@@ -18,16 +18,16 @@
 
 ## 0.0 执行日志与当前状态
 
-### 当前状态快照(截至 2026-08-28)
+### 当前状态快照(截至 2026-08-29)
 
 - **dsh `0.1.1-rc.2` 运行中**:`~/Desktop/self-evolve/dsh-playground` 起 `dsh web`(:3080,nohup 独立进程)。DSH_HOME=`~/.dsh`;web profile 默认 `workspace-write` + `approval: ask`;session 落盘 `~/.dsh/sessions`(JSONL)。重启命令:`cd ~/Desktop/self-evolve/dsh-playground && npx -y @deepseek-ai/dsh web`。
 - **桥已上线,零 TS**:web profile(`~/.dsh/profiles/web/cordis.patch.yml`)经 `dsh-mcp-client` 挂 `youzi-market` 桥 = **repo 内纯 Python MCP server**(`.venv/bin/python -m youzi_mcp.market`,env `YOUZI_SNAPSHOT`+`PYTHONPATH`)。工具面:`mcp__youzi-market__{ping, market_brief, candidates, get_bars}`,真 PIT 快照数据(2026-05-26..06-12,14 交易日)经 `GuardedSource(as_of=day)`。**market 参数只留槽位**:cn 默认,us/crypto 诚实报"尚未接入";symbol 支持 `cn:` 前缀。
-- **仓库前沿 `main`=`134c0b6`(2026-08-28 merge PR #5,本地与 origin 同步,584 测试全绿)**:`youzi_mcp/` 桥 + 市场📈/策略📜/账户💰三大件 IA + **live 决策后端**(live.db 6 表 + `youzi/application/live_decision.py` 薄编排 + `youzi_web/api.py` 8 端点)全部在 main;**6 月 SQLite 运营库(4af6b2c 七表)已退役**,账务纪律统一为 fill 只增不改、持仓/现金=fold(fills) 纯派生、operation_id 幂等。repo venv 含 `mcp` 2.1.1(uv 装:`uv pip install --python .venv/bin/python mcp`)。headless E2E 四项全通(真简报/候选/K 线 + crypto 槽位报错)。
+- **仓库前沿 `main`=`265220e`(2026-08-29 FF 并入 W2 dsh 基石,703 测试全绿;领先 origin 9 commit 未推)**:三大件 IA + live 决策后端 + 模拟盘账户 v1 + **dsh 运行时基石(L2)**——live 决策可经 `deepseek-harness-sdk`(实测 0.1.1rc1)在 headless dsh session 内跑,`engine=direct|dsh` 双臂可切可比、未装配 422 绝不静默回落;三只读桥 `youzi_mcp.{market,harness,ops}`(会话级 `YOUZI_AS_OF` 带外钳制 / H 版本 env 钉死 / ops 只读冻结上下文文件不连 live.db);live.db v2(`engine`/`session_ref`);组合文件 `configs/dsh/youzi-live.cordis.yml` 版本化,生产工具面 16 只实测无 bash/fs(R1 实证 + 真白名单回归锁)。dsh 臂可选 extra:`uv pip install --python .venv/bin/python --prerelease=allow -e ".[dsh]"`。
 - **§0.3 即刻清单(纯 Python 四项)仍挂起**(08-25 用户决策:dsh 先行);§0.4 冷冻库不变。
 
 ### 下一步候选
 
-① **④ live 串联**(组装序收官):选日 → `POST /api/agent-runs` → adopt → 驾驶舱展示建议单 → confirm 按钮(补 confirm Web 端点)→ 入账联动模拟盘;② PR #5 留债:`build_service` 缺 key 500→503、连接 yield-close、live 侧 `sentiment_norm` 回灌、`/api/market/snapshot` 与 market_core 读模型统一;③ 继续挂固定插件 `youzi-ops`(改读 live.db)/ `youzi-harness`(harness_core 已有,包 MCP 壳即可);④ W0 余 3 项(零工具组合/温度/spawn 沙箱辖域)按需补测;⑤ 灵活层 `youzi-research`/`youzi-lab`(HMR 热插拔,孵化位)。
+① **真机 smoke**:`DEEPSEEK_API_KEY=... python scripts/smoke_dsh_live.py <YYYYMMDD>`(真 LLM 之下每层已无 key 验过,补"真模型会不会把工具用得合理"这最后一问);② **④ live 串联**(组装序收官):选日 → `POST /api/agent-runs`(带 engine 选择,`/api/engines` 探测)→ adopt → 驾驶舱建议单 → confirm 按钮 → 入账联动模拟盘;③ PR #5 留债:`build_service` 缺 key 500→503、连接 yield-close、`sentiment_norm` 回灌、`/api/market/snapshot` 与 market_core 统一;④ W0 余 2 项(温度控制/spawn 沙箱辖域——L2 组合无 subagent/subprocess,暂无消费方,留触发条件);⑤ 灵活层 `youzi-research`/`youzi-lab`(HMR 热插拔,孵化位)。
 
 ### 执行日志
 
@@ -41,6 +41,7 @@
 | 08-28 | **③ 账户/live 后端经 PR #5 入 main(`134c0b6`,584 测试)**:另一会话产出 live.db 6 表事务域(agent_run 单向状态机 / adopt 单事务 / fill 幂等)+ `LiveDecisionService` 薄编排(run 冻结市场+账户+H → adopt 纯离线校验,拒绝 t+1 取数)+ `/api/*` 8 端点。本会话评审:独立 venv 实测 549 绿、试合并暴露与 6 月运营库的 5 个 add/add 架构级冲突 → **裁决:6 月 store 退役,live 侧接任**(fold 纪律=此前 ledger.jsonl 提案的内核,介质落 SQLite);评审四修(`ensure_full_ts` 完整 ISO→422 / 基线后补录告警 / `busy_timeout=5000` / 科创板 `min_lot` 200 股)+ 回归测试进 PR;合 main 后 584 绿 → push main(19 commit)→ merge → 删分支。留债:confirm Web 端点、缺 key 500→503、连接 yield-close、sentiment_norm 回灌、market/snapshot 与 market_core 统一 |
 | 08-29 | **W2 dsh 运行时基石(L2)落地,分支 `w2-dsh-keystone`(4 commit,607→669 测试,待评审)**。**W2-0 侦察两项全通,§3.5 fallback 作废**:零工具组合被 `agent-spine-demo` 接受;`config.env`→runtime→桥子进程三跳透传成立且冲突键上 SDK 值胜出(⇒ `YOUZI_AS_OF` 顶不掉)。**头号手法发现:本机 SSE 假上游 + 请求体截获 = 无 key 也能实证"模型可见工具面"与跑通完整 turn**——生产组合文件实测 16 只工具(12 只 youzi 只读桥 + 4 只惰性内建),无 bash/fs/editor/subagent/web,R1 由实证支撑。三处尽调修正:SDK 实为 `0.1.1rc1`(非 dev0)· spine 插件名 `dsh-agent-spine-demo` · session 落 `{root}/{cwd-slug}/{id}/session.jsonl.zstd`(压缩且分层,⇒ session_ref 必须发现式解析)· 另 `DSH_SYSTEM_PROMPT` 无效 ⇒ 两臂仅 system/user 角色边界不同、内容逐字相同。**W2-1**:market 桥 `YOUZI_AS_OF` 带外钳制(越界诚实报错不静默钳)+ `youzi-harness`/`youzi-ops` 双只读桥(H 版本带外钉死;ops 只读冻结上下文文件、不连 live.db)。**W2-2**:`youzi/agent/dsh_policy.py`(as_of 由决策日自算并盖写 base_env;SDK 符号单点 lazy import;FakeTransport 全离线)+ live.db v2(engine/session_ref,按实际列缺才补、半升级可自愈)+ 双臂工厂接线(未装配 → 422,**绝不静默回落 direct**)。**W2-3**:`/api/agent-runs` engine 参数 + `/api/engines` 探测 + 版本化组合文件 + `scripts/smoke_dsh_live.py`(需真 key,未跑)。**顺手修**:autouse fixture 结构性隔离 live.db —— `test_web_strategy` 的 client 只隔离了 `YOUZI_RUNS_DIR`,其路由经 `build_service()` 落到默认路径,跑一次全量测试就会在用户真账本上建表(本波抬 SCHEMA_VERSION 时还顺手迁移了它)。发现全文 `docs/findings/2026-08-29-w2-recon.md` |
 | 08-28(下) | **③ 账户模块=模拟盘 v1 落地(`fdfa2be`,607 测试)**:用户定调"account 先做模拟盘"。schema 零改动三约定:开户=opening 基线(现金即刻绝对口径)、虚拟成交走同一 `record_fill` 幂等、UI 标注;接真实账户=broker 基线零迁移。总览页(账户卡/持仓现价浮盈/流水/开户+入账表单,费用 JS 预估)。**18-agent 对抗式评审 14 确认项全修**,含 blocking:表单 min/step 在真浏览器提交不出去(curl QA 绕过了它);及幂等键复用假确认、opening 盖既有流水静默吞账、broker 基线持仓整个市值算浮盈、跨站表单 POST、双开 TOCTOU。Playwright 真浏览器全链路对账通过 |
+| 08-29 | **W2 · dsh 升回基石(L2)并入 main(`265220e`,703 测试)**:用户拍板"dsh 是 hedge fund agent 的基石"→ spec(`2026-08-29-dsh-runtime-keystone.md`)→ **Opus 子会话全波次实施**(7+2 commit)。W2-0 双赌全赢:零工具组合被 spine 接受、env 三跳透传(config.env 冲突键胜出 → `YOUZI_AS_OF` 顶不掉);**本机 SSE 假上游手法无 key 实证生产工具面 16 只(无 bash/fs)并跑通整链 `svc.run(engine="dsh")`**;四处尽调修正(SDK 0.1.1rc1 / spine-demo / session zstd 分层布局→session_ref 发现式 / `DSH_SYSTEM_PROMPT` 被忽略→两臂提示同内容不同角色边界)。19-agent 对抗评审 12 确认(blocking:`finish_reason` 被忽略→断流被记成 succeeded 假空仓,污染双臂对比)全修。留:真机 smoke 待 key |
 
 ### W0 侦察清单状态
 
@@ -96,7 +97,7 @@ UI 三份并存由此化解:**B-web=钱路径本体 · youzi_web 冻结=保险 �
 
 ### 图零 · 已落地架构(2026-08-28 实况,main=`d0a54ef`,607 测试)
 
-组装序 ①市场→②策略→③账户(模拟盘)已点亮,PR #5 live 事务域并入、6 月运营库退役;youzi_web 唯一门面、dsh 降级为经 MCP 桥的引擎。红=防火墙,金=人(钱路径),蓝=共享读模型,灰=分域真相源,紫=dsh。
+组装序 ①市场→②策略→③账户(模拟盘)已点亮,PR #5 live 事务域并入、6 月运营库退役;youzi_web 唯一门面,**dsh = 运行时基石(L2,08-29)**:live 决策可经 SDK 在 headless dsh session 内跑,engine 双臂可切可比。红=防火墙,金=人(钱路径),蓝=共享读模型,灰=分域真相源,紫=dsh。
 
 ```mermaid
 graph TB
@@ -144,9 +145,9 @@ graph TB
         API["api.py /api/*<br/>agent-runs / adopt / accounts / strategies"]
     end
 
-    subgraph DSHE["dsh 引擎(降级;嵌入=v2)"]
-        MCP["youzi_mcp.market<br/>纯 Python MCP server(stdio)"]
-        DSHW["dsh web / headless<br/>经 dsh-mcp-client 挂桥"]
+    subgraph DSHE["dsh 运行时(基石 L2)"]
+        MCP["youzi_mcp.{market,harness,ops}<br/>三只读 MCP 桥(stdio,YOUZI_AS_OF 带外钳制)"]
+        DSHW["headless dsh session<br/>SDK 驱动;组合文件无 bash/fs(R1)"]
     end
 
     AK -->|"capture_window(幂等续跑)"| PIT
@@ -175,7 +176,9 @@ graph TB
     HUMAN -->|"浏览器表单 / JSON API"| FACC
     HUMAN --> API
     MC --> MCP
+    HC --> MCP
     MCP --> DSHW
+    SVC -->|"engine=dsh:SDK 驱动一个 turn<br/>(direct 臂 = 直连 LLMClient,可拔)"| DSHW
 
     classDef fw fill:#fde8e8,stroke:#c0392b,color:#6e1e14
     classDef human fill:#fff3cd,stroke:#b8860b,color:#5c4400
