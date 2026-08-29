@@ -12,7 +12,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+# pyyaml 供 R1 回归锁用真解析器读 dsh 组合文件(手搓的行前缀解析被行尾注释、
+# flow 式写法各绕过一次 —— 红线的锁不该建在假解析器上)。
+dev = ["pytest>=8.0", "pyyaml>=6.0"]
 # dsh 臂(engine="dsh")。**有意可选**:全部测试走 FakeTransport,不装也全绿;
 # 不装时 `dsh_available()` 为 False,请求 dsh 臂得到 422 而非半死不活的运行时。
 # 仍是 rc 版且随上游 Node 主 repo 浮动 → 装它要 `--prerelease=allow`:

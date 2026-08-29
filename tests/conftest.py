@@ -47,8 +47,8 @@ def sample_calendar() -> list[date]:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_live_db(tmp_path, monkeypatch):
-    """**结构性**隔离:没有任何测试能碰到仓库里那份真实 `live.db`(用户的账本)。
+def _isolate_env(tmp_path, monkeypatch):
+    """**结构性**隔离:测试不受开发机残留 env 影响,也碰不到真实 `live.db`(用户账本)。
 
     起因(W2):`test_web_strategy.py` 的 client fixture 只隔离了 `YOUZI_RUNS_DIR`,
     其路由经 `build_service()` → `connect()` 落到了默认路径,于是跑一次全量测试
@@ -58,5 +58,10 @@ def _isolate_live_db(tmp_path, monkeypatch):
 
     自带 `YOUZI_LIVE_DB` 的测试(如 test_web_account 的 env fixture)在本 fixture
     之后 setenv,仍然是它说了算。
+
+    `YOUZI_DSH_CORDIS` 一并清掉:开发者跑完 smoke 后 shell 里常留着这根 export,
+    留着它 R1 回归锁会去审**另一个文件**——指向不存在的文件是假红(还看得见),
+    指向另一份干净组合则是**假绿**(看不见),后者更坏。
     """
     monkeypatch.setenv("YOUZI_LIVE_DB", str(tmp_path / "live.db"))
+    monkeypatch.delenv("YOUZI_DSH_CORDIS", raising=False)
