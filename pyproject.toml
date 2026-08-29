@@ -13,6 +13,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+# dsh 臂(engine="dsh")。**有意可选**:全部测试走 FakeTransport,不装也全绿;
+# 不装时 `dsh_available()` 为 False,请求 dsh 臂得到 422 而非半死不活的运行时。
+# 仍是 rc 版且随上游 Node 主 repo 浮动 → 装它要 `--prerelease=allow`:
+#   uv pip install --python .venv/bin/python --prerelease=allow -e ".[dsh]"
+dsh = ["deepseek-harness-sdk"]
 
 [build-system]
 requires = ["setuptools>=68"]
