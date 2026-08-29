@@ -6,6 +6,7 @@ import re
 from datetime import date as Date
 from pathlib import Path
 
+from youzi.data.snapshot_source import SnapshotMissingError
 from youzi.data.source import GuardedSource
 from youzi.replay.firewall import AsOfGuard
 from youzi.universe.universe import build_universe
@@ -13,6 +14,15 @@ from youzi.universe.universe import build_universe
 KNOWN_MARKETS = ("cn",)
 _CN_CODE = re.compile(r"^\d{6}$")
 _MAX_CANDIDATES = 80
+
+
+class AsOfViolation(ValueError):
+    """工具参数显式越过会话上界 `YOUZI_AS_OF`。
+
+    **诚实报错,不静默钳制**:悄悄把 day 改成上界,模型拿到的是一份日期与它
+    所请求的不同的数据,却毫不知情——那比拒绝更危险。错误文案里带上 as_of,
+    让越界在审计里一眼可见。
+    """
 
 
 def market_error(market: str) -> str | None:
@@ -49,6 +59,56 @@ def available_days(snapshot_root: str) -> list[Date]:
         except ValueError:
             continue
     return days
+
+
+def resolve_as_of(raw: str | None) -> Date | None:
+    """`YOUZI_AS_OF` → 会话级数据上界(带外注入,模型改不动)。
+
+    未设(交互 / web profile 场景)→ None,行为不变:快照自身即上界。
+    设了但格式非法 → **抛错**。一个读不懂的上界比没有上界更危险:静默忽略
+    等于在以为有防火墙的时候悄悄把它拆了。
+    """
+    s = (raw or "").strip()
+    if not s:
+        return None
+    try:
+        return Date.fromisoformat(s)
+    except ValueError:
+        raise ValueError(f"YOUZI_AS_OF 格式非法: {raw!r}(须 YYYY-MM-DD)") from None
+
+
+def resolve_day(day: str, available: list[Date], as_of: Date | None) -> Date:
+    """工具参数 `day` → 交易日,并施加会话上界。
+
+    - 显式 `day` > as_of → `AsOfViolation`;
+    - `day` 留空 → **上界内最新的快照交易日**(as_of 未设时即快照最新日)。
+      不写成 `min(快照最新日, as_of)`:as_of 落在周末或非交易日时,min 会返回
+      一个根本没有数据的日期,把"上界"变成"空结果"。
+    """
+    if day:
+        d = Date.fromisoformat(day)
+        if as_of is not None and d > as_of:
+            raise AsOfViolation(
+                f"请求日 {d.isoformat()} 越过本会话数据上界 as_of={as_of.isoformat()};"
+                "决策时刻只能看 ≤as_of 的信息")
+        return d
+    usable = [d for d in available if as_of is None or d <= as_of]
+    if not usable:
+        bound = f"(上界 as_of={as_of.isoformat()})" if as_of is not None else ""
+        raise SnapshotMissingError(f"快照在上界内无任何交易日数据{bound}")
+    return usable[-1]
+
+
+def check_end(end: Date, as_of: Date | None) -> None:
+    """K 线窗口右端的上界校验。
+
+    只守 `end`,`start` 任意早——与 `GuardedSource.daily_ohlcv` 的语义一致
+    (历史窗口本就该能往回拉,越界的只有未来那一侧)。
+    """
+    if as_of is not None and end > as_of:
+        raise AsOfViolation(
+            f"K 线 end={end.isoformat()} 越过本会话数据上界 as_of={as_of.isoformat()};"
+            "start 可任意早,end 不可越界")
 
 
 def market_brief(source, day: Date) -> dict:
