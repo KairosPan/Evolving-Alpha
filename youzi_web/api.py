@@ -15,16 +15,25 @@ service 经 FastAPI 依赖注入(`get_service`)取得,测试用
 """
 from __future__ import annotations
 
+import importlib.util
 import os
+import sys
 from datetime import date as Date
 from pathlib import Path
 from typing import Literal
+
+from youzi.config import PROJECT_ROOT
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from youzi.application.live_decision import LiveDecisionService, StrategyNotFoundError
+from youzi.application.live_decision import (
+    AgentRunContext,
+    EngineNotAvailableError,
+    LiveDecisionService,
+    StrategyNotFoundError,
+)
 from youzi.store.account_repo import AccountRepo, ensure_full_ts
 from youzi.store.agent_run_repo import AgentRunRepository
 from youzi.store.db import connect
@@ -61,7 +70,64 @@ def build_service() -> LiveDecisionService:
         source=source, llm=llm, agent_runs=AgentRunRepository(conn),
         accounts=AccountRepo(conn), ops=OpsRepository(conn),
         snapshot_store=SnapshotStore(Path(store_dir)) if store_dir else None,
-        model=model)
+        model=model, agent_factories=dsh_factories())
+
+
+def dsh_cordis_path() -> Path:
+    """dsh 组合文件路径:`YOUZI_DSH_CORDIS` 覆盖,默认仓库里那份版本化组合。"""
+    return Path(os.environ.get("YOUZI_DSH_CORDIS")
+                or (PROJECT_ROOT / "configs" / "dsh" / "youzi-live.cordis.yml"))
+
+
+def dsh_available() -> bool:
+    """dsh 臂是否装配齐:SDK 装了 + 组合文件在。**缺任一就不装配**。
+
+    不装配 ≠ 悄悄降级:`_factory_for` 会对 engine='dsh' 诚实抛错 → 422。
+    """
+    return (importlib.util.find_spec("deepseek_harness") is not None
+            and dsh_cordis_path().is_file())
+
+
+def dsh_factories() -> dict:
+    """engine='dsh' 的 agent 工厂(装配不齐 → 空字典,即"本部署没有这条臂")。
+
+    桥进程要的一切都在 `base_env` 里带外注入:`YOUZI_AS_OF` 由
+    `DshSessionPolicy` 自己按决策日盖写,这里**不传也传不动**。
+    `YOUZI_LIVE_DB` 有意不传——桥没有到账本的路径(R2)。
+    """
+    if not dsh_available():
+        return {}
+    from youzi.agent.dsh_policy import DshSessionPolicy, SdkTransport
+
+    cordis = str(dsh_cordis_path())
+    workspace = Path(os.environ.get("YOUZI_DSH_WORKSPACE")
+                     or (PROJECT_ROOT / "data" / "dsh_workspace"))
+    session_root = Path(os.environ.get("DSH_SESSION_ROOT")
+                        or (PROJECT_ROOT / "data" / "dsh_sessions"))
+    workspace.mkdir(parents=True, exist_ok=True)
+    session_root.mkdir(parents=True, exist_ok=True)
+    model = os.environ.get("YOUZI_DSH_MODEL", "deepseek-v4-flash")
+
+    def _factory(harness, llm, ctx: AgentRunContext):
+        transport = SdkTransport(cordis=cordis, cwd=workspace,
+                                 session_root=session_root, model=model,
+                                 api_key=os.environ.get("DEEPSEEK_API_KEY"))
+        base_env = {
+            "YOUZI_PYTHON": sys.executable,          # 桥进程用同一个解释器
+            "PYTHONPATH": str(PROJECT_ROOT),         # 让 -m youzi_mcp.* 解析得到
+            "YOUZI_STRATEGY": ctx.strategy_ref,
+            "DSH_SESSION_ROOT": str(session_root),
+        }
+        if snap_dir := os.environ.get("YOUZI_SNAPSHOT"):
+            base_env["YOUZI_SNAPSHOT"] = snap_dir
+        if store_dir := os.environ.get("YOUZI_HARNESS_SNAPSHOTS"):
+            base_env["YOUZI_HARNESS_SNAPSHOTS"] = store_dir
+        if ctx.account_context_path:
+            base_env["YOUZI_ACCOUNT_CTX"] = ctx.account_context_path
+        return DshSessionPolicy(harness, transport, base_env=base_env,
+                                session_prefix=f"youzi-{ctx.run_id[:8]}")
+
+    return {"dsh": _factory}
 
 
 def get_service() -> LiveDecisionService:
@@ -77,6 +143,9 @@ class AgentRunRequest(BaseModel):
     trade_date: Date
     strategy_version: str = "seed"
     account_id: str = Field(min_length=1)
+    # direct=直连 DeepSeek(默认,零依赖);dsh=headless harness session。
+    # 本部署没装配 dsh 时请求它 → 422,**不静默回落**(否则两臂历史被悄悄混淆)。
+    engine: Literal["direct", "dsh"] = "direct"
 
 
 class OpenAccountRequest(BaseModel):
@@ -115,9 +184,21 @@ def _session_json(session) -> dict:
 # ── 端点 ─────────────────────────────────────────────────────────────────
 @router.post("/agent-runs", status_code=201)
 def create_agent_run(body: AgentRunRequest, svc: LiveDecisionService = Service) -> dict:
-    """跑一次建议。LLM 失败会落 failed 的 AgentRun 并 201 返回(失败也是记录)。"""
-    run = svc.run(body.trade_date, body.strategy_version, body.account_id)
+    """跑一次建议。LLM 失败会落 failed 的 AgentRun 并 201 返回(失败也是记录)。
+
+    engine 未装配 → 422(在建 run 之前,不留污染记录)。
+    """
+    run = svc.run(body.trade_date, body.strategy_version, body.account_id,
+                  engine=body.engine)
     return _run_json(run)
+
+
+@router.get("/engines")
+def engines() -> list[dict]:
+    """可用决策引擎。web 据此决定要不要显示 dsh 选项,而不是让用户点了才吃 422。"""
+    return [{"engine": "direct", "available": True, "label": "直连 DeepSeek"},
+            {"engine": "dsh", "available": dsh_available(),
+             "label": "dsh headless session(只读工具面)"}]
 
 
 @router.get("/agent-runs/{run_id}")
@@ -204,6 +285,9 @@ def install_api(app: FastAPI) -> None:
         DuplicateError, lambda request, exc: _err(409, exc))
     app.add_exception_handler(
         StrategyNotFoundError, lambda request, exc: _err(422, exc))
+    app.add_exception_handler(
+        EngineNotAvailableError, lambda request, exc: _err(422, exc))
 
 
-__all__ = ["router", "install_api", "get_service", "build_service"]
+__all__ = ["router", "install_api", "get_service", "build_service",
+           "dsh_available", "dsh_cordis_path", "dsh_factories"]

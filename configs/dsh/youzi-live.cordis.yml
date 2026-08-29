@@ -1,0 +1,75 @@
+# youzi live 决策的 dsh 组合(L2 基石)。SDK 以 cordis= 指向本文件拉起 headless runtime。
+#
+# ⚠ 红线 R1:**永不**挂 bash / fs / pty / str-replace-editor / subagent / web。
+# 捆绑默认组合(deepseek_harness_runtime/runtime/cordis.yml)比本文件多三行
+# —— subprocess / bash / fs-local —— 本文件就是把那三行摘掉的版本。
+# W2-0 已实证:摘掉后 runtime 正常启动,模型可见工具面只剩
+#   job_kill · job_list · job_output(无执行器 → 无 job 可建,惰性)
+#   skill(未挂 skill-filesystem → 技能目录为空,惰性)
+#   mcp__youzi-{market,harness,ops}__*(下面三只只读桥)
+# 改动本文件后请重跑工具面回归(见 docs/findings/2026-08-29-w2-recon.md 的假上游手法),
+# 别靠肉眼审 YAML 判断模型能碰到什么。
+#
+# 路径不写死:command 走 YOUZI_PYTHON,其余变量(YOUZI_AS_OF / YOUZI_SNAPSHOT /
+# YOUZI_STRATEGY / YOUZI_ACCOUNT_CTX / PYTHONPATH / DEEPSEEK_API_KEY)由 SDK 的
+# config.env 带外注入并被子进程继承(W2-0 实证:继承 + 冲突键 config.env 胜出)。
+
+# SDK 的 stdio JSON-RPC 入口;没有它 Python 侧驱动不了 turn。
+- id: sdk-jsonrpc-server
+  name: '@deepseek-ai/dsh-sdk-jsonrpc-server'
+
+# agent 主干;SDK server 按 sessionId 建 agent。
+- id: agent-core
+  name: '@deepseek-ai/dsh-agent-spine-demo'
+  config:
+    workspaceContext:
+      maxBytes: 65536
+
+# DeepSeek 适配器:key 与 base_url 都不内联,按请求从环境/凭据缝解析。
+- id: llm-deepseek
+  name: '@deepseek-ai/dsh-llm-deepseek'
+
+# 会话 JSONL(实际落 {root}/{cwd-slug}/{id}/session.jsonl.zstd)。
+# 这是**观测投影**,不是真相源:真相仍在 live.db / PIT / seeds(红线 R2)。
+- id: sessions
+  name: '@deepseek-ai/dsh-session-persistence-jsonl'
+  config:
+    root: !!js process.env.DSH_SESSION_ROOT ?? './.sessions'
+
+- id: session-checkpoints
+  name: '@deepseek-ai/dsh-session-checkpoint-policy'
+
+# ── youzi 只读桥 ×3(模型能碰到的全部领域能力就这些) ────────────────────────
+
+# 行情:≤YOUZI_AS_OF 的盘面 / 候选 / K 线(桥内取数仍经 GuardedSource)
+- id: mcp-youzi-market
+  name: '@deepseek-ai/dsh-mcp-client'
+  config:
+    serverName: youzi-market
+    transport: stdio
+    command: !!js process.env.YOUZI_PYTHON ?? 'python3'
+    args:
+      - '-m'
+      - youzi_mcp.market
+
+# 打法:H 的技能/纪律/记忆/周期/相位透镜(版本由 YOUZI_STRATEGY 钉死,无 meta-tool)
+- id: mcp-youzi-harness
+  name: '@deepseek-ai/dsh-mcp-client'
+  config:
+    serverName: youzi-harness
+    transport: stdio
+    command: !!js process.env.YOUZI_PYTHON ?? 'python3'
+    args:
+      - '-m'
+      - youzi_mcp.harness
+
+# 账户:决策时刻的**冻结**上下文(只读临时文件,不连 live.db;零写工具)
+- id: mcp-youzi-ops
+  name: '@deepseek-ai/dsh-mcp-client'
+  config:
+    serverName: youzi-ops
+    transport: stdio
+    command: !!js process.env.YOUZI_PYTHON ?? 'python3'
+    args:
+      - '-m'
+      - youzi_mcp.ops
