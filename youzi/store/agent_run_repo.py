@@ -28,6 +28,9 @@ from pydantic import BaseModel, ConfigDict
 from youzi.store.errors import IllegalTransitionError, NotFoundError
 
 AgentRunStatus = Literal["pending", "running", "succeeded", "failed"]
+# 与 `db._ENGINES` 的 DDL CHECK 成对(改一处必须改另一处):SQL 侧拦写入,
+# 这里拦读出——`create()` 以 `require()` 回读收尾,故脏值在写入路径上也会当场炸。
+AgentRunEngine = Literal["direct", "dsh"]
 
 # 合法后继态;空集合=终态
 _ALLOWED: dict[str, frozenset[str]] = {
@@ -60,7 +63,7 @@ class AgentRun(BaseModel):
     model: str = ""
     temperature: float | None = None
     prompt_fingerprint: str = ""
-    engine: str = "direct"                # direct=直连 DeepSeek;dsh=headless session
+    engine: AgentRunEngine = "direct"     # direct=直连 DeepSeek;dsh=headless session
     session_ref: str | None = None        # dsh 会话日志定位(尽力,可为 None)
     status: AgentRunStatus
     raw_output: str | None = None

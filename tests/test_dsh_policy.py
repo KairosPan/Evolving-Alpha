@@ -10,8 +10,10 @@ from youzi.agent.agent import LLMAgentPolicy
 from youzi.agent.dsh_policy import (
     DshSessionPolicy,
     FakeTransport,
+    TurnFailedError,
     TurnResult,
     _discover_session_ref,
+    ensure_turn_completed,
 )
 from youzi.data.source import GuardedSource
 from youzi.features.builder import build_market_state
@@ -127,10 +129,47 @@ def test_malformed_output_falls_back_to_no_trade():
     assert pkg.candidates == [] and pkg.no_trade_reason
 
 
-def test_empty_final_text_is_no_trade_not_crash():
-    """RunResult.final_response 为空(turn 没产出)→ 空仓兜底,与 malformed 同语义。"""
-    pkg = _policy(FakeTransport(default_reply="")).decide(*_world())
-    assert pkg.candidates == []
+def test_empty_text_on_a_completed_turn_is_no_trade():
+    """turn 正常收尾但模型回了空 → 空仓兜底,与 direct 臂的 malformed 语义**对称**。
+
+    这一条必须留成 succeeded:它是"模型给了个坏答案",不是"决策没发生"。
+    """
+    pkg = _policy(FakeTransport(default_reply="", finish_reason="completed")).decide(*_world())
+    assert pkg.candidates == [] and pkg.no_trade_reason
+
+
+def test_uncompleted_turn_raises_instead_of_faking_a_no_trade():
+    """turn 没正常收尾(recon 实证的 STREAM_CLOSED)→ 抛错,由 service 落 failed。
+
+    SDK 在这种情形下**不抛异常**,照常返回 final_response='' 的 RunResult,
+    与"模型回了空"在返回值上一模一样。若不看 finish_reason,dsh 臂会天天产出
+    假空仓、而 direct 臂同样故障全是 failed,双臂对比被静默污染。
+    """
+    for reason in ("error", "aborted", None):
+        t = FakeTransport(default_reply="", finish_reason=reason)
+        with pytest.raises(TurnFailedError, match="未正常收尾"):
+            _policy(t).decide(*_world())
+
+
+def test_turn_failed_error_names_the_reason_and_session():
+    t = FakeTransport(default_reply="", finish_reason="error",
+                      session_ref="/s/ws/sid/session.jsonl.zstd")
+    with pytest.raises(TurnFailedError) as e:
+        _policy(t).decide(*_world())
+    assert "'error'" in str(e.value) and "session.jsonl.zstd" in str(e.value)
+
+
+def test_completed_turn_carries_finish_reason_for_audit():
+    p = _policy(FakeTransport(default_reply=PICK))
+    p.decide(*_world())
+    assert p.last_turn.finish_reason == "completed"
+
+
+def test_ensure_turn_completed_gate():
+    ensure_turn_completed("completed")                  # 唯一放行值
+    for bad in ("error", "max_tokens", "", None):
+        with pytest.raises(TurnFailedError):
+            ensure_turn_completed(bad)
 
 
 def test_transport_error_propagates_for_orchestrator_to_record():
@@ -174,13 +213,28 @@ def test_discover_session_ref_missing_is_none_not_fabricated(tmp_path):
     assert _discover_session_ref(str(tmp_path / "no-such-dir"), "nope") is None
 
 
-def test_sdk_symbols_are_lazy_imported():
-    """SDK 符号只出现在 run_turn 体内:没装 SDK 的离线环境 import 本模块不该炸。
+def test_sdk_import_lives_only_inside_sdk_transport_run_turn():
+    """SDK 的 import 只许出现在 `SdkTransport.run_turn` 体内。
 
-    (本测试本身就是证据——它 import 了本模块,而 CI 环境不保证装了 SDK。)
+    按 AST 定位而不是切字符串:字符串锚点 `def run_turn(self, system` 的**首次**
+    出现是 `DshTransport` 协议的同名方法,切在那里会把整个 SdkTransport 类体
+    (含 `__init__`)划进"已检查"区——往构造期加一句 eager import,守卫照样绿,
+    而离线测试从不构造 SdkTransport,回归会静默溜过去。
     """
+    import ast
     import youzi.agent.dsh_policy as mod
-    src = __import__("pathlib").Path(mod.__file__).read_text(encoding="utf-8")
-    before_run_turn, _, inside = src.partition("    def run_turn(self, system")
-    assert "deepseek_harness" in inside            # 确实用了 SDK
-    assert "deepseek_harness" not in before_run_turn   # 但不在模块/构造期
+
+    tree = ast.parse(__import__("pathlib").Path(mod.__file__).read_text(encoding="utf-8"))
+    cls = next(n for n in tree.body
+               if isinstance(n, ast.ClassDef) and n.name == "SdkTransport")
+    run_turn = next(n for n in cls.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "run_turn")
+    allowed = set(range(run_turn.lineno, (run_turn.end_lineno or run_turn.lineno) + 1))
+
+    sites = [n.lineno for n in ast.walk(tree)
+             if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("deepseek_harness")]
+    sites += [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Import)
+              and any(a.name.startswith("deepseek_harness") for a in n.names)]
+    assert sites, "没找到 SDK import —— 锚点或模块结构变了,守卫已失效"
+    assert set(sites) <= allowed, (
+        f"SDK import 出现在 SdkTransport.run_turn({min(allowed)}-{max(allowed)} 行)之外:{sites}")

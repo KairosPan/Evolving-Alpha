@@ -23,8 +23,13 @@ _SEEDS = Path(os.environ.get("YOUZI_SEEDS") or (PROJECT_ROOT / "seeds"))
 _SNAP_DIR = os.environ.get("YOUZI_HARNESS_SNAPSHOTS")
 
 # H 版本由 env 带外钉死,**进程启动时载入一次**:agent 没有换版本的工具,
-# 桥里这份 H 与 AgentRun 的 harness_snapshot_ref 因此恒一致。载入失败直接在
-# import 期炸掉(桥在 dsh initialize 阶段被拉起,配错立刻暴露)。
+# 故桥里这份 H 在整个会话内不会漂,且其 ref 与 AgentRun.harness_snapshot_ref 同源。
+#
+# ⚠ 边界(别把它读成比实际更强的保证):同一个 ref 字符串只保证**版本标识**一致,
+# 不保证**内容**一致——`seed` 指哪个目录取决于 YOUZI_SEEDS。装配方(见
+# youzi_web.api.dsh_factories)必须把桥指到 service 实际用的那个种子目录,
+# 否则两份都自称 "seed" 的 H 可以内容不同而全程零报错。
+# 载入失败直接在 import 期炸掉(桥在 dsh initialize 阶段被拉起,配错立刻暴露)。
 _H, _REF = core.load_strategy(
     _STRATEGY, seeds_dir=_SEEDS,
     snapshot_store=SnapshotStore(Path(_SNAP_DIR)) if _SNAP_DIR else None)

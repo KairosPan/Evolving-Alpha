@@ -83,10 +83,15 @@ class AgentRunContext:
 
     `account_context_path` 是**冻结**账户上下文的临时文件路径:ops 桥只读它,
     不连 live.db——决策与 adopt 校验因此看到同一个世界(纪律 2 延伸到桥侧)。
+
+    `seeds_dir` 是 service 实际用的种子目录:harness 桥必须被指到**同一个**目录,
+    否则提示里渲染的 H 与桥工具返回的 H 可以是两份不同内容却都自称 "seed" 的东西
+    ——ref 对账全绿、零报错,而 agent 钻取到的打法根本不是它被注入的那套。
     """
     run_id: str
     trade_date: Date
     strategy_ref: str
+    seeds_dir: str | None = None
     account_context_path: str | None = None
 
 
@@ -120,10 +125,14 @@ def _frozen_account_file(account_ctx: dict, *, enabled: bool):
         Path(path).unlink(missing_ok=True)
 
 
-def _raw_of(agent) -> str:
-    """dsh 臂不经 LLMClient,模型原文在 transport 的 turn 上(direct 臂 → 空串)。"""
+def _audit_raw(recorder: "_RecordingLLM", agent) -> str | None:
+    """落库的模型原文:direct 臂取 recorder,dsh 臂取 transport 的 turn。
+
+    两者都没有 → **None 而不是空串**:"这次运行压根没拿到输出"与"模型回了个
+    空串"是两件事,用同一个值表示会把前者伪装成后者。
+    """
     turn = getattr(agent, "last_turn", None)
-    return getattr(turn, "final_text", "") or ""
+    return recorder.raw or getattr(turn, "final_text", "") or None
 
 
 class _RecordingLLM:
@@ -349,12 +358,17 @@ class LiveDecisionService:
 
         recorder = _RecordingLLM(self._llm)
         agent = None
-        # 冻结账户上下文落成临时文件供 ops 桥只读;direct 臂不写(R3:零改动)
-        with _frozen_account_file(account_ctx, enabled=engine != DIRECT_ENGINE) as ctx_path:
-            ctx = AgentRunContext(run_id=run.run_id, trade_date=trade_date,
-                                  strategy_ref=harness_ref,
-                                  account_context_path=ctx_path)
-            try:
+        try:
+            # 冻结账户上下文落成临时文件供 ops 桥只读;direct 臂不写(R3:零改动)。
+            # `with` **在 try 之内**:mkstemp/json.dump 在 __enter__ 期执行,把它放在
+            # try 外面时,一个不可写的 TMPDIR 就能让 run 永久停在 running 且无 error
+            # ——正是本文件 docstring 自称最危险的"没有记录的失败"。
+            with _frozen_account_file(account_ctx,
+                                      enabled=engine != DIRECT_ENGINE) as ctx_path:
+                ctx = AgentRunContext(run_id=run.run_id, trade_date=trade_date,
+                                      strategy_ref=harness_ref,
+                                      seeds_dir=str(self._seeds_dir),
+                                      account_context_path=ctx_path)
                 state = self._observe(trade_date, guarded)
                 universe = build_universe(guarded, trade_date)
                 # 防火墙:agent 只拿冻结的 state/universe,不持有 source 或仓储句柄
@@ -362,19 +376,15 @@ class LiveDecisionService:
                 pkg = agent.decide(state, universe)
                 entries = {c.code: self._entry_context(c, universe, guarded, trade_date)
                            for c in pkg.candidates}
-            except Exception as e:                   # noqa: BLE001 — 任何失败都要留痕
-                self._record_session_ref(run.run_id, agent)   # 炸掉的会话最该被翻开
-                return self._runs.mark_failed(
-                    run.run_id, error=f"{type(e).__name__}: {e}", raw_output=recorder.raw)
+        except Exception as e:                       # noqa: BLE001 — 任何失败都要留痕
+            self._record_audit(run.run_id, recorder, agent)
+            return self._runs.mark_failed(
+                run.run_id, error=f"{type(e).__name__}: {e}",
+                raw_output=_audit_raw(recorder, agent))
 
-        self._record_session_ref(run.run_id, agent)
-        # 两臂都留提示指纹:dsh 臂的 session 日志格式无兼容承诺,live.db 里的
-        # 指纹+原文必须自足(不依赖会话还能不能读)
-        fingerprint = recorder.fingerprint or getattr(agent, "prompt_fingerprint", "")
-        if fingerprint:
-            self._runs.set_prompt_fingerprint(run.run_id, fingerprint)
+        self._record_audit(run.run_id, recorder, agent)
         return self._runs.mark_succeeded(
-            run.run_id, raw_output=recorder.raw or _raw_of(agent),
+            run.run_id, raw_output=_audit_raw(recorder, agent) or "",
             parsed_output={"decision": pkg.model_dump(mode="json"), "entries": entries})
 
     def _factory_for(self, engine: str) -> AgentFactory:
@@ -386,11 +396,20 @@ class LiveDecisionService:
                 f"决策引擎 '{engine}' 在本部署未装配(可用:{avail})")
         return factory
 
-    def _record_session_ref(self, run_id: str, agent) -> None:
-        """dsh 臂的会话定位落库(direct 臂的 policy 没有这个属性,自然跳过)。"""
-        ref = getattr(agent, "session_ref", None)
+    def _record_audit(self, run_id: str, recorder: "_RecordingLLM", agent) -> None:
+        """把审计元数据落库——**成功与失败走同一条路**。
+
+        失败的 run 才是最需要复盘的那一条:一次已经花过钱的 turn,如果只留下
+        `error` 而丢掉提示指纹与模型原文,就再也复现不出来了。session 日志格式
+        `version=0` 无兼容承诺(且已经变过一次布局),所以 live.db 里的
+        `prompt_fingerprint`/`raw_output` 必须自足,不能指望回头去读会话。
+        """
+        ref = getattr(agent, "session_ref", None)     # direct 臂无此属性,自然跳过
         if ref:
             self._runs.set_session_ref(run_id, ref)
+        fingerprint = recorder.fingerprint or getattr(agent, "prompt_fingerprint", "")
+        if fingerprint:
+            self._runs.set_prompt_fingerprint(run_id, fingerprint)
 
     def adopt(self, agent_run_id: str) -> OpsSession:
         """采纳一次运行 → 建议单(ops_session + ops_candidate)。

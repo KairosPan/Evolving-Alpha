@@ -40,6 +40,21 @@ from youzi.schemas.market import MarketState
 from youzi.universe.universe import CandidateUniverse
 
 
+TURN_COMPLETED = "completed"
+
+
+class TurnFailedError(RuntimeError):
+    """turn 没有正常收尾(基础设施级失败),**不是**模型给了个坏答案。
+
+    两者必须分开:模型胡说 → `parse_decision` 兜底成空仓,是一条合法的
+    succeeded 运行;而 turn 本身炸了(流中断 / 超时 / 上游不可达)→ 这次决策
+    根本没发生,必须落 failed。SDK 在后者不抛异常、照常返回一个
+    `final_response=''` 的 RunResult,两种情形在返回值上长得一模一样——
+    靠 `finish_reason` 才分得开。分不开的后果是 dsh 臂天天产出"假空仓",
+    而 direct 臂同样故障下全是 failed,双臂对比被静默污染。
+    """
+
+
 @dataclass(frozen=True)
 class TurnResult:
     """一次 dsh turn 的产物。
@@ -50,6 +65,22 @@ class TurnResult:
     """
     final_text: str
     session_ref: str | None = None
+    finish_reason: str | None = None
+
+
+def ensure_turn_completed(finish_reason: str | None, *,
+                          session_ref: str | None = None) -> None:
+    """turn 收尾状态闸门:非 `completed`(含 None)→ `TurnFailedError`。
+
+    `completed` + 空 `final_text` **不在**本闸门管辖范围:那是模型确实回了空,
+    交给 `parse_decision` 兜底成空仓,与 direct 臂的 malformed 语义对称。
+    """
+    if finish_reason == TURN_COMPLETED:
+        return
+    where = f";会话日志 {session_ref}" if session_ref else ""
+    raise TurnFailedError(
+        f"dsh turn 未正常收尾:finish_reason={finish_reason!r}"
+        f"(期望 {TURN_COMPLETED!r}){where}")
 
 
 class DshTransport(Protocol):
@@ -98,6 +129,9 @@ class SdkTransport:
         self._base_url = base_url
         self._api_key = api_key
         self._timeout = request_timeout_seconds
+        # 即便 run_turn 抛错也留下的会话定位:炸掉的 turn 最该被翻开,而异常路径
+        # 没有 TurnResult 可以承载它,故走这条实例侧信道供编排层读。
+        self.last_session_ref: str | None = None
 
     def run_turn(self, system: str, user: str, *,
                  env: dict[str, str], session_id: str) -> TurnResult:
@@ -115,38 +149,58 @@ class SdkTransport:
             env=dict(env), request_timeout_seconds=self._timeout)
         harness = DeepSeekHarness(cfg)
         harness.start()
+        res = None
         try:
             # spine 拥有 system prompt(DSH_SYSTEM_PROMPT 实测无效),故整段一起送
             res = harness.run(f"{system}\n\n{user}", session_id=session_id)
         finally:
-            harness.close()
-        return TurnResult(
-            final_text=res.final_response or "",
-            session_ref=_discover_session_ref(res.session_root or self._session_root,
-                                              res.session_id or session_id))
+            harness.close()             # 先 close 让 sessions 插件 flush 完
+            # 成功与失败都做一次发现:会话在 initialize 阶段就建立了,turn 炸掉
+            # 不代表盘上没有日志。发现本身失败绝不能盖掉真正的错误。
+            try:
+                self.last_session_ref = _discover_session_ref(
+                    (res.session_root if res else None) or self._session_root,
+                    (res.session_id if res else None) or session_id)
+            except OSError:
+                self.last_session_ref = None
+
+        ensure_turn_completed(res.finish_reason, session_ref=self.last_session_ref)
+        return TurnResult(final_text=res.final_response or "",
+                          session_ref=self.last_session_ref,
+                          finish_reason=res.finish_reason)
 
 
 @dataclass
 class FakeTransport:
     """离线测试替身:回放预设 final_text,并把收到的每一跳原样记下来供断言。
 
-    `replies` 逐次弹出(耗尽后回落 `default_reply`);`raises` 非 None 时直接抛,
-    用来测"transport 炸了 → 落 failed run 而不是裸抛"。
+    **忠实性要点**:它跑与 `SdkTransport` 同一个 `ensure_turn_completed` 闸门、
+    同样在异常路径上留 `last_session_ref`。替身若比真身宽松,测试绿了也只是绿了
+    替身——`finish_reason` 这条恰恰是真身身上出过问题的地方。
+
+    `replies` 逐次弹出(耗尽后回落 `default_reply`);`raises` 非 None 时直接抛
+    (测"transport 炸了 → 落 failed run 而不是裸抛");`finish_reason` 非
+    `completed` 时按真身语义抛 `TurnFailedError`。
     """
     replies: list[str] = field(default_factory=list)
     default_reply: str = ""
     session_ref: str | None = "fake://session"
+    finish_reason: str = TURN_COMPLETED
     raises: Exception | None = None
     calls: list[dict] = field(default_factory=list)
+    last_session_ref: str | None = None
 
     def run_turn(self, system: str, user: str, *,
                  env: dict[str, str], session_id: str) -> TurnResult:
         self.calls.append({"system": system, "user": user,
                            "env": dict(env), "session_id": session_id})
+        self.last_session_ref = self.session_ref      # 会话已建,抛错也留得下定位
         if self.raises is not None:
             raise self.raises
+        ensure_turn_completed(self.finish_reason, session_ref=self.session_ref)
         reply = self.replies.pop(0) if self.replies else self.default_reply
-        return TurnResult(final_text=reply, session_ref=self.session_ref)
+        return TurnResult(final_text=reply, session_ref=self.session_ref,
+                          finish_reason=self.finish_reason)
 
 
 class DshSessionPolicy:
@@ -179,8 +233,17 @@ class DshSessionPolicy:
         self.prompt_fingerprint: str = ""
 
     @property
+    def base_env(self) -> dict[str, str]:
+        """带外注入给桥进程的基础环境(只读副本;供装配层测试与审计断言)。"""
+        return dict(self._base_env)
+
+    @property
     def session_ref(self) -> str | None:
-        return self.last_turn.session_ref if self.last_turn else None
+        """会话定位。turn 抛错时没有 TurnResult,回落 transport 的侧信道——
+        炸掉的那次会话日志通常**已经在盘上**,不该因为异常就报告成 NULL。"""
+        if self.last_turn is not None:
+            return self.last_turn.session_ref
+        return getattr(self._transport, "last_session_ref", None)
 
     def _session_id(self, day: Date) -> str:
         """一次决策一个会话:同日重跑不会污染上一次的会话状态。"""
@@ -209,4 +272,5 @@ class DshSessionPolicy:
 
 
 __all__ = ["DshSessionPolicy", "DshTransport", "FakeTransport", "SdkTransport",
-           "TurnResult"]
+           "TurnResult", "TurnFailedError", "ensure_turn_completed",
+           "TURN_COMPLETED"]

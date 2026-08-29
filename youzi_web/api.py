@@ -118,6 +118,10 @@ def dsh_factories() -> dict:
             "YOUZI_STRATEGY": ctx.strategy_ref,
             "DSH_SESSION_ROOT": str(session_root),
         }
+        if ctx.seeds_dir:
+            # 把桥钉到 service **实际用的**种子目录:同名 "seed" 不等于同内容,
+            # 不显式传就只能靠两侧默认值恰好相同(见 AgentRunContext.seeds_dir)
+            base_env["YOUZI_SEEDS"] = ctx.seeds_dir
         if snap_dir := os.environ.get("YOUZI_SNAPSHOT"):
             base_env["YOUZI_SNAPSHOT"] = snap_dir
         if store_dir := os.environ.get("YOUZI_HARNESS_SNAPSHOTS"):

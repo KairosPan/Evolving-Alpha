@@ -23,6 +23,7 @@ from youzi.store.ops_repo import OpsRepository
 from youzi_mcp import ops_core
 
 D = date(2024, 6, 26)
+SEEDS = Path(__file__).resolve().parent.parent / "seeds"
 PICK = ('{"regime_read":"主升","candidates":[{"code":"600000","pattern":"highest_board",'
         '"reason":"最高板","confidence":0.8}],"no_trade_reason":""}')
 
@@ -54,6 +55,21 @@ CREATE TABLE agent_run (
 
 def _columns(conn, table) -> set[str]:
     return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _make_v1_db(p) -> None:
+    """造一个 v1 形状的库。
+
+    **落 WAL**:v1 的 `connect()` 本来就设了 `journal_mode=WAL`,真实旧库一定是
+    WAL。留在默认 delete 模式会让并发测试去比"谁先把库切成 WAL"(切换要排他锁),
+    那是 fixture 自己制造的噪声,不是被测的迁移竞态。
+    """
+    raw = sqlite3.connect(p)
+    raw.execute("PRAGMA journal_mode=WAL")
+    raw.executescript(_V1_AGENT_RUN)
+    raw.execute("PRAGMA user_version = 1")
+    raw.commit()
+    raw.close()
 
 
 # ── v1 → v2 迁移 ──────────────────────────────────────────────────────────
@@ -110,6 +126,75 @@ def test_future_version_refused_loudly(tmp_path):
     connect(p).execute("PRAGMA user_version = 99")
     with pytest.raises(RuntimeError, match="高于本代码支持"):
         connect(p)
+
+
+def test_concurrent_first_connect_does_not_duplicate_column(tmp_path, monkeypatch):
+    """"查列→ALTER"非原子:web 每请求一条连接,首次面对旧库会并发迁移。
+
+    **确定性复现**:在"查列"返回之后、ALTER 之前放一道屏障,逼两条连接都看到
+    "engine 列不存在",然后先后 ALTER。裸靠线程赛跑只有约四成命中率,那种测试
+    抓不抓得到 bug 全看运气,不配当回归锁。
+    """
+    import threading
+    import youzi.store.db as db_mod
+
+    p = tmp_path / "live.db"
+    _make_v1_db(p)
+
+    real = db_mod._table_columns
+    barrier = threading.Barrier(2, timeout=10)
+    seen = threading.local()
+
+    def _synced(conn, table):
+        cols = real(conn, table)
+        seen.n = getattr(seen, "n", 0) + 1
+        if seen.n == 2:          # 第 2 次 = engine 的存在性判定刚刚返回"不存在"
+            barrier.wait()
+        return cols
+
+    monkeypatch.setattr(db_mod, "_table_columns", _synced)
+
+    errors: list[Exception] = []
+
+    def _open():
+        try:
+            connect(p).close()
+        except Exception as e:                       # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=_open) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors, f"并发首次连接报错: {errors}"
+
+    monkeypatch.setattr(db_mod, "_table_columns", real)
+    conn = connect(p)
+    assert {"engine", "session_ref"} <= _columns(conn, "agent_run")
+
+
+def test_engine_column_rejects_dirty_values(tmp_path):
+    """engine 列的存在意义就是"两臂历史可分",脏值直接毁掉它——约束进 schema。"""
+    conn = connect(tmp_path / "live.db")
+    repo = AgentRunRepository(conn)
+    for bad in ("DSH", "dsh ", "anthropic", ""):
+        with pytest.raises(Exception):               # SQL CHECK 或读回 Literal 校验
+            repo.create(trade_date=D, strategy_id="s", engine=bad)
+    for good in ("direct", "dsh"):
+        assert repo.create(trade_date=D, strategy_id="s", engine=good).engine == good
+
+
+def test_migrated_db_gets_the_same_check_as_a_fresh_one(tmp_path):
+    """旧库 ALTER 上来也要带 CHECK —— 不留"老库没约束"的分叉(SQLite 实测支持)。"""
+    p = tmp_path / "live.db"
+    _make_v1_db(p)
+
+    conn = connect(p)
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO agent_run (run_id, trade_date, strategy_id, status,"
+            " created_at, engine) VALUES ('x','2024-06-26','s','pending','t','BOGUS')")
 
 
 # ── engine 双臂接线 ───────────────────────────────────────────────────────
@@ -199,11 +284,110 @@ def test_failed_run_after_a_good_turn_still_records_session_ref():
     assert run.session_ref == "/sessions/ws/sid/session.jsonl.zstd"
 
 
-def test_transport_raise_leaves_no_fabricated_session_ref():
-    """transport 本身就炸了 → 没有 TurnResult,session_ref 诚实留空,不臆造。"""
-    run = _service(FakeTransport(raises=RuntimeError("起不来"))).run(
+def test_transport_raise_still_records_the_session_that_did_start():
+    """turn 抛错 ≠ 没有会话:桥/会话在 initialize 阶段就建立了,日志通常已在盘上。
+
+    没有 TurnResult 可承载 ref,故经 transport 的 last_session_ref 侧信道取——
+    否则最该被翻开的那份日志在 live.db 里恒为 NULL,只能手工 glob 去找。
+    """
+    t = FakeTransport(raises=RuntimeError("起不来"),
+                      session_ref="/sessions/ws/sid/session.jsonl.zstd")
+    run = _service(t).run(D, "seed", "A", engine="dsh")
+    assert run.status == "failed"
+    assert run.session_ref == "/sessions/ws/sid/session.jsonl.zstd"
+
+
+def test_no_session_at_all_is_honest_null_not_fabricated():
+    """会话真没建起来(如 SDK 未装/组合文件坏)→ 诚实 NULL,不臆造一条路径。"""
+    run = _service(FakeTransport(raises=RuntimeError("起不来"), session_ref=None)).run(
         D, "seed", "A", engine="dsh")
     assert run.status == "failed" and run.session_ref is None
+
+
+def test_uncompleted_turn_lands_a_failed_run_not_a_fake_no_trade():
+    """基础设施级 turn 失败必须记成 failed,不能伪装成"系统看过盘后选择空仓"。
+
+    否则 dsh 臂天天产出假空仓、direct 臂同故障全是 failed,双臂对比被静默污染。
+    """
+    run = _service(FakeTransport(default_reply="", finish_reason="error")).run(
+        D, "seed", "A", engine="dsh")
+    assert run.status == "failed"
+    assert "未正常收尾" in (run.error or "") and "'error'" in (run.error or "")
+
+
+def test_completed_empty_turn_stays_a_succeeded_no_trade():
+    """对照组:正常收尾 + 空输出 = 合法空仓 succeeded(与 direct 臂 malformed 对称)。"""
+    run = _service(FakeTransport(default_reply="", finish_reason="completed")).run(
+        D, "seed", "A", engine="dsh")
+    assert run.status == "succeeded"
+    assert run.parsed_output()["decision"]["candidates"] == []
+
+
+# ── 失败路径的自足审计(session 格式无兼容承诺,live.db 必须自己站得住) ────
+
+def test_failed_run_keeps_the_paid_turn_output_and_fingerprint():
+    """turn 成功、后续炸掉:已花钱拿到的模型原文与提示指纹都不许丢。"""
+    svc = _service(FakeTransport(default_reply=PICK))
+    def _boom(*a, **k):
+        raise RuntimeError("取价炸了")
+    svc._entry_context = _boom
+    run = svc.run(D, "seed", "A", engine="dsh")
+    assert run.status == "failed"
+    assert run.raw_output == PICK                    # 此前恒为 None
+    assert len(run.prompt_fingerprint) == 16         # 此前恒为 ''
+
+
+def test_direct_arm_failed_run_also_keeps_fingerprint():
+    """direct 臂同样:LLM 抛错前提示已渲染完,指纹算得出就该落库。"""
+    class _BoomLLM:
+        def complete(self, system, user):
+            raise RuntimeError("上游 502")
+    conn = connect(":memory:")
+    svc = LiveDecisionService(
+        source=_source(), llm=_BoomLLM(), agent_runs=AgentRunRepository(conn),
+        accounts=AccountRepo(conn), ops=OpsRepository(conn), model="mock")
+    run = svc.run(D, "seed", "A")
+    assert run.status == "failed" and "502" in (run.error or "")
+    assert len(run.prompt_fingerprint) == 16
+
+
+def test_never_ran_turn_records_none_not_empty_string():
+    """"压根没拿到输出"与"模型回了空串"是两件事,别用同一个值表示。"""
+    run = _service(FakeTransport(raises=RuntimeError("起不来"))).run(
+        D, "seed", "A", engine="dsh")
+    assert run.raw_output is None
+
+
+# ── 冻结上下文文件建不出来时(⑤) ─────────────────────────────────────────
+
+def test_unwritable_tmpdir_lands_a_failed_run_not_a_stuck_running(monkeypatch):
+    """mkstemp 在 __enter__ 期执行:它炸掉不能让 run 永久停在 running。"""
+    import youzi.application.live_decision as mod
+    def _boom(*a, **k):
+        raise OSError("No space left on device")
+    monkeypatch.setattr(mod.tempfile, "mkstemp", _boom)
+    run = _service(FakeTransport(default_reply=PICK)).run(D, "seed", "A", engine="dsh")
+    assert run.status == "failed"                    # 不是 running,也不是裸抛
+    assert "No space left" in (run.error or "")
+
+
+def test_direct_arm_unaffected_by_tmpdir(monkeypatch):
+    """direct 臂根本不写这个文件(enabled=False 在 mkstemp 之前短路)。"""
+    import youzi.application.live_decision as mod
+    def _boom(*a, **k):
+        raise OSError("不该被调用")
+    monkeypatch.setattr(mod.tempfile, "mkstemp", _boom)
+    assert _service().run(D, "seed", "A").status == "succeeded"
+
+
+# ── 种子目录一致性(⑥) ───────────────────────────────────────────────────
+
+def test_context_carries_the_services_actual_seeds_dir(tmp_path):
+    """桥必须被指到 service 实际用的种子目录,而不是各自默认值恰好相同。"""
+    seen: list = []
+    _service(FakeTransport(default_reply=PICK), seen=seen).run(
+        D, "seed", "A", engine="dsh")
+    assert seen[0].seeds_dir == str(SEEDS)
 
 
 # ── 冻结账户上下文文件(R2:桥不连 live.db) ───────────────────────────────

@@ -28,6 +28,10 @@ SCHEMA_VERSION = 2
 # agent_run 状态机取值(与 AgentRunRepository._ALLOWED 同源,DDL 侧 CHECK 兜底)
 _RUN_STATUSES = ("pending", "running", "succeeded", "failed")
 
+# 决策引擎取值。这根列的存在意义就是"两臂历史可分",脏值直接毁掉它的用途,
+# 故与 status 同规格进 schema 而不是只靠 service 层 _factory_for 的字典键单侧把关。
+_ENGINES = ("direct", "dsh")
+
 _DDL = f"""
 CREATE TABLE IF NOT EXISTS agent_run (
     run_id               TEXT PRIMARY KEY,
@@ -41,7 +45,8 @@ CREATE TABLE IF NOT EXISTS agent_run (
     model                TEXT NOT NULL DEFAULT '',
     temperature          REAL,
     prompt_fingerprint   TEXT NOT NULL DEFAULT '',
-    engine               TEXT NOT NULL DEFAULT 'direct',   -- direct | dsh(v2)
+    engine               TEXT NOT NULL DEFAULT 'direct'    -- v2
+                         CHECK (engine IN {_ENGINES}),
     session_ref          TEXT,                             -- dsh 会话日志定位(v2)
     status               TEXT NOT NULL
                          CHECK (status IN {_RUN_STATUSES}),
@@ -123,9 +128,10 @@ def db_path() -> Path:
     return Path(os.environ.get("YOUZI_LIVE_DB", str(PROJECT_ROOT / "live.db")))
 
 
-# v1 → v2 补列:(表, 列, 列定义)。ALTER 不能加 UNIQUE/外键,故只放平凡列。
+# v1 → v2 补列:(表, 列, 列定义)。ALTER 不能加 UNIQUE/外键,但 **CHECK 可以**
+# 且真的生效(实测),故迁移上来的旧库与新建库拿到同一套约束,不留"老库没约束"的分叉。
 _V2_COLUMNS = (
-    ("agent_run", "engine", "TEXT NOT NULL DEFAULT 'direct'"),
+    ("agent_run", "engine", f"TEXT NOT NULL DEFAULT 'direct' CHECK (engine IN {_ENGINES})"),
     ("agent_run", "session_ref", "TEXT"),
 )
 
@@ -140,12 +146,21 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
     幂等来自"缺才加":库因为任何原因停在半升级态(戳还没打、列加了一半),
     重连都能自愈,而不是撞上 duplicate column 然后整个 web 层起不来。
     表不存在则跳过——那是全新库,`_DDL` 会照 v2 形状直接建好。
+
+    "查列→ALTER"不是原子的:web 每请求一条连接,首次面对旧库时两个并发请求可以
+    同时看到列缺失、先后 ALTER,后者撞 duplicate column(实测 4 线程 200 轮命中
+    185 轮,窗口一点不窄)。**把它当成"别人已经迁好了"**——这正是本函数
+    "缺才加"语义的并发版本,而不是一个需要向上报的错误。
     """
     for table, column, decl in _V2_COLUMNS:
         if not _table_columns(conn, table):        # 表还不存在:新库,交给 _DDL
             continue
         if column not in _table_columns(conn, table):
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e).lower():
+                    raise                          # 别的 OperationalError 照常大声失败
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
@@ -174,8 +189,11 @@ def connect(path: str | Path | None = None) -> sqlite3.Connection:
         p.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(p), check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    # busy_timeout **必须第一个设**:切 journal_mode 自身要短暂拿排他锁,而在
+    # timeout 还是默认 0 的时候撞上另一条连接就立刻 "database is locked"。
+    # 顺序写反时,并发首次连接会零星 500(迁移并发测试里实测到)。
+    conn.execute("PRAGMA busy_timeout=5000")      # 锁竞争时等待,而非立刻 SQLITE_BUSY→500
     conn.execute("PRAGMA journal_mode=WAL")       # 读写并发(单写多读),崩溃安全
     conn.execute("PRAGMA foreign_keys=ON")        # 外键默认关闭,必须显式开
-    conn.execute("PRAGMA busy_timeout=5000")      # 写锁竞争时等待,而非立刻 SQLITE_BUSY→500
     init_schema(conn)
     return conn
