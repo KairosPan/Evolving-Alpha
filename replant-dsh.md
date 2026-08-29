@@ -91,7 +91,104 @@ UI 三份并存由此化解:**B-web=钱路径本体 · youzi_web 冻结=保险 �
 
 ## 0.5 架构对照图(v2)
 
-### 图一 · 现架构(协议缝已有,组合靠代码)
+### 图零 · 已落地架构(2026-08-28 实况,main=`d0a54ef`,607 测试)
+
+组装序 ①市场→②策略→③账户(模拟盘)已点亮,PR #5 live 事务域并入、6 月运营库退役;youzi_web 唯一门面、dsh 降级为经 MCP 桥的引擎。红=防火墙,金=人(钱路径),蓝=共享读模型,灰=分域真相源,紫=dsh。
+
+```mermaid
+graph TB
+    AK["akshare<br/>(仅手动 capture / smoke)"]
+    DS["DeepSeek API"]
+    HUMAN["人 👤<br/>确认决策 / 回报成交<br/>钱路径不经任何 agent"]
+
+    subgraph STORE["分域真相源"]
+        PIT["PITStore parquet<br/>YOUZI_SNAPSHOT(市场事实,只增)"]
+        SEEDS["seeds/ 种子 H(JSON)"]
+        LDB["live.db(SQLite WAL,6 表)<br/>agent_run / ops_session·candidate<br/>decision / fill / account_snapshot"]
+        RUNS["runs/ ComparisonReport(JSON)"]
+    end
+
+    subgraph DOMAIN["领域 youzi/(零 web 依赖)"]
+        subgraph DATAFW["数据 + 防火墙"]
+            SRC["MarketDataSource 协议<br/>Akshare / Snapshot / Fake"]
+            FW["GuardedSource + AsOfGuard<br/>≤t 未来函数防火墙"]
+            FRZ["universe / features<br/>→ frozen MarketState / Universe"]
+        end
+        subgraph ACT["act 半环"]
+            LLMC["LLMClient<br/>DeepSeek / Mock / Cached"]
+            AGENT["LLMAgentPolicy<br/>+ parse 幻觉过滤"]
+        end
+        subgraph EVO["自进化 refine 半环(北极星机器)"]
+            H["H=(p,G,K,M) 活体<br/>相位透镜 select_for_prompt"]
+            MT["9 meta-tool → EditLog<br/>Refiner + 优势化信用"]
+            LOOP["InnerLoop / compare 四臂<br/>eval 延迟打分 · 可成交收益尺"]
+        end
+        subgraph LIVE["live 事务域(PR#5 + ③模拟盘)"]
+            SVC["LiveDecisionService<br/>run 冻结市场+账户+H<br/>→ adopt 纯离线校验(不取 t+1)"]
+            REPO["AgentRunRepo / OpsRepo / AccountRepo<br/>fill 只增不改 · 持仓/现金 = fold(fills)<br/>operation_id 幂等 · opening 基线开户"]
+        end
+    end
+
+    subgraph SHARED["共享读模型 youzi_mcp(纯逻辑,零 MCP 依赖)"]
+        MC["market_core"]
+        HC["harness_core"]
+    end
+
+    subgraph WEBAPP["唯一门面 youzi_web(单向依赖领域)"]
+        FMKT["📈 市场<br/>盘面 / K 线 / api/market/*"]
+        FSTR["📜 策略(产品核心)<br/>技能库+相位透镜 / 纪律 / 周期环<br/>+ 研究三视图 · 决策驾驶舱"]
+        FACC["💰 账户(模拟盘 v1)<br/>开户 / 持仓折叠+现价浮盈 / 入账表单"]
+        API["api.py /api/*<br/>agent-runs / adopt / accounts / strategies"]
+    end
+
+    subgraph DSHE["dsh 引擎(降级;嵌入=v2)"]
+        MCP["youzi_mcp.market<br/>纯 Python MCP server(stdio)"]
+        DSHW["dsh web / headless<br/>经 dsh-mcp-client 挂桥"]
+    end
+
+    AK -->|"capture_window(幂等续跑)"| PIT
+    PIT --> SRC
+    SRC --> FW
+    FW --> FRZ
+    FRZ --> AGENT
+    DS --> LLMC
+    LLMC --> AGENT
+    SEEDS -->|load_seeds| H
+    H -->|"渲染进系统提示(所见即注入)"| AGENT
+    AGENT --> LOOP
+    LOOP -->|refine| MT
+    MT --> H
+    LOOP -->|"HCH vs Hexpert…"| RUNS
+    AGENT --> SVC
+    SVC --> REPO
+    REPO --> LDB
+    FW --> MC
+    H --> HC
+    MC --> FMKT
+    HC --> FSTR
+    RUNS --> FSTR
+    REPO <-->|"表单写入 / fold 读出"| FACC
+    SVC --> API
+    HUMAN -->|"浏览器表单 / JSON API"| FACC
+    HUMAN --> API
+    MC --> MCP
+    MCP --> DSHW
+
+    classDef fw fill:#fde8e8,stroke:#c0392b,color:#6e1e14
+    classDef human fill:#fff3cd,stroke:#b8860b,color:#5c4400
+    classDef seam fill:#e7f1ff,stroke:#4a7dbd,color:#173a63
+    classDef store fill:#f0f0f4,stroke:#8a958f,color:#22302b
+    classDef dsh fill:#f3ecfa,stroke:#7d5ba6,color:#3d2a52
+    classDef base fill:#ffffff,stroke:#8a958f,color:#22302b
+    class FW fw
+    class HUMAN human
+    class MC,HC seam
+    class PIT,SEEDS,LDB,RUNS store
+    class MCP,DSHW dsh
+    class AK,DS,SRC,FRZ,LLMC,AGENT,H,MT,LOOP,SVC,REPO,FMKT,FSTR,FACC,API base
+```
+
+### 图一 · 现架构(2026-08-25 提案时点;组合靠代码——历史对照,已被图零取代)
 
 ```mermaid
 graph TB
