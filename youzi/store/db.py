@@ -10,6 +10,10 @@ Python 侧(repo)再做一遍——双侧强制,单侧被绕过也不会脏数据
 版本管理用 `PRAGMA user_version`(初版=1),**建表完成后最后打戳**:
 中途崩溃 → user_version 仍是 0 → 下次启动重跑建表(CREATE IF NOT EXISTS 幂等),
 不会出现"戳了版本但表没建全"的半初始化态。
+
+v2(W2):`agent_run` 加 `engine` / `session_ref`——一次运行是走 direct(直连
+DeepSeek)还是 dsh(headless session)必须落库,否则两臂的历史混在一起无法对比。
+旧库升级走 ALTER,既有行 `engine` 默认 `'direct'`(它们确实是直连跑出来的)。
 """
 from __future__ import annotations
 
@@ -19,7 +23,7 @@ from pathlib import Path
 
 from youzi.config import PROJECT_ROOT
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # agent_run 状态机取值(与 AgentRunRepository._ALLOWED 同源,DDL 侧 CHECK 兜底)
 _RUN_STATUSES = ("pending", "running", "succeeded", "failed")
@@ -37,6 +41,8 @@ CREATE TABLE IF NOT EXISTS agent_run (
     model                TEXT NOT NULL DEFAULT '',
     temperature          REAL,
     prompt_fingerprint   TEXT NOT NULL DEFAULT '',
+    engine               TEXT NOT NULL DEFAULT 'direct',   -- direct | dsh(v2)
+    session_ref          TEXT,                             -- dsh 会话日志定位(v2)
     status               TEXT NOT NULL
                          CHECK (status IN {_RUN_STATUSES}),
     raw_output           TEXT,
@@ -117,16 +123,42 @@ def db_path() -> Path:
     return Path(os.environ.get("YOUZI_LIVE_DB", str(PROJECT_ROOT / "live.db")))
 
 
+# v1 → v2 补列:(表, 列, 列定义)。ALTER 不能加 UNIQUE/外键,故只放平凡列。
+_V2_COLUMNS = (
+    ("agent_run", "engine", "TEXT NOT NULL DEFAULT 'direct'"),
+    ("agent_run", "session_ref", "TEXT"),
+)
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate_columns(conn: sqlite3.Connection) -> None:
+    """按**实际列**补齐缺失列,而不是只信 user_version。
+
+    幂等来自"缺才加":库因为任何原因停在半升级态(戳还没打、列加了一半),
+    重连都能自愈,而不是撞上 duplicate column 然后整个 web 层起不来。
+    表不存在则跳过——那是全新库,`_DDL` 会照 v2 形状直接建好。
+    """
+    for table, column, decl in _V2_COLUMNS:
+        if not _table_columns(conn, table):        # 表还不存在:新库,交给 _DDL
+            continue
+        if column not in _table_columns(conn, table):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
-    """建表(幂等)+ 打版本戳。库版本高于本代码 → 大声拒绝,不猜测兼容。"""
+    """建表(幂等)+ 迁移 + 打版本戳。库版本高于本代码 → 大声拒绝,不猜测兼容。"""
     current = conn.execute("PRAGMA user_version").fetchone()[0]
     if current > SCHEMA_VERSION:
         raise RuntimeError(
             f"live.db schema 版本 {current} 高于本代码支持的 {SCHEMA_VERSION};"
             "请升级代码,勿降级写入")
     with conn:
+        _migrate_columns(conn)      # 先补旧表的列,再让建表脚本兜住新表
         conn.executescript(_DDL)
-        # 建表全部成功后**最后**打戳(半初始化不会被误判为已就绪)
+        # 建表+迁移全部成功后**最后**打戳(半初始化不会被误判为已就绪)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION:d}")
 
 

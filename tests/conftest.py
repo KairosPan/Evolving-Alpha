@@ -44,3 +44,19 @@ class FakeSource:
 @pytest.fixture
 def sample_calendar() -> list[date]:
     return [date(2024, 6, 26), date(2024, 6, 27), date(2024, 6, 28)]
+
+
+@pytest.fixture(autouse=True)
+def _isolate_live_db(tmp_path, monkeypatch):
+    """**结构性**隔离:没有任何测试能碰到仓库里那份真实 `live.db`(用户的账本)。
+
+    起因(W2):`test_web_strategy.py` 的 client fixture 只隔离了 `YOUZI_RUNS_DIR`,
+    其路由经 `build_service()` → `connect()` 落到了默认路径,于是跑一次全量测试
+    就会在用户的真账本上建表——本波把 SCHEMA_VERSION 抬到 2 时,它还顺手把真库
+    迁移了。逐个 fixture 补 setenv 是靠纪律;autouse 是靠结构,新写的测试文件
+    默认就在隔离里,不必记得这条。
+
+    自带 `YOUZI_LIVE_DB` 的测试(如 test_web_account 的 env fixture)在本 fixture
+    之后 setenv,仍然是它说了算。
+    """
+    monkeypatch.setenv("YOUZI_LIVE_DB", str(tmp_path / "live.db"))

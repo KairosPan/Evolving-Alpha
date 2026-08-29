@@ -25,8 +25,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+import tempfile
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date as Date, datetime as DateTime, time as Time
 from pathlib import Path
+from typing import Callable
 
 from youzi.agent.agent import LLMAgentPolicy
 from youzi.data.source import GuardedSource
@@ -56,8 +62,68 @@ def min_lot(code: str) -> int:
     return 200 if str(code).startswith("68") else LOT
 
 
+DIRECT_ENGINE = "direct"
+
+
 class StrategyNotFoundError(ValueError):
     """请求了不存在的策略版本 → web 层映射 422。"""
+
+
+class EngineNotAvailableError(ValueError):
+    """请求了本部署未装配的决策引擎 → web 层映射 422。
+
+    **绝不静默回落 direct**:用户点了 dsh 臂却拿到一条 direct 的运行,两臂对比
+    的数据就被悄悄污染了,而 live.db 里还写着他以为的那个 engine。
+    """
+
+
+@dataclass(frozen=True)
+class AgentRunContext:
+    """把"这一次运行"的身份递给 agent 工厂(direct 臂用不到,dsh 臂靠它注入带外量)。
+
+    `account_context_path` 是**冻结**账户上下文的临时文件路径:ops 桥只读它,
+    不连 live.db——决策与 adopt 校验因此看到同一个世界(纪律 2 延伸到桥侧)。
+    """
+    run_id: str
+    trade_date: Date
+    strategy_ref: str
+    account_context_path: str | None = None
+
+
+# (harness, llm, ctx) → DecisionPolicy。三参而非两参:ops 桥要的冻结上下文路径
+# 是**每次运行**才知道的,塞不进构造期的闭包。
+AgentFactory = Callable[[object, object, AgentRunContext], object]
+
+
+def _direct_factory(harness, llm, ctx: AgentRunContext):
+    """direct 臂 = 现状,零改动(R3:dsh 随时可拔,拔掉就是这条路径)。"""
+    return LLMAgentPolicy(harness, llm)
+
+
+@contextmanager
+def _frozen_account_file(account_ctx: dict, *, enabled: bool):
+    """把冻结账户上下文落成临时文件供 ops 桥只读,用完即删。
+
+    走文件而不是让桥连 live.db:桥进程从此**没有**到账本的路径(R2),
+    且它读到的与 `adopt()` 校验读的是同一份冻结 JSON。`mkstemp` 建的是 0600,
+    账户明细不落成人人可读的文件。
+    """
+    if not enabled:
+        yield None
+        return
+    fd, path = tempfile.mkstemp(prefix="youzi-acct-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(account_ctx, fh, ensure_ascii=False)
+        yield path
+    finally:
+        Path(path).unlink(missing_ok=True)
+
+
+def _raw_of(agent) -> str:
+    """dsh 臂不经 LLMClient,模型原文在 transport 的 turn 上(direct 臂 → 空串)。"""
+    turn = getattr(agent, "last_turn", None)
+    return getattr(turn, "final_text", "") or ""
 
 
 class _RecordingLLM:
@@ -189,7 +255,8 @@ class LiveDecisionService:
                  accounts: AccountRepo, ops: OpsRepository,
                  seeds_dir: str | Path | None = None, snapshot_store=None,
                  strategy_id: str = "llm_agent", model: str = "",
-                 temperature: float | None = None) -> None:
+                 temperature: float | None = None,
+                 agent_factories: dict[str, AgentFactory] | None = None) -> None:
         self._source = source
         self._llm = llm
         self._runs = agent_runs
@@ -200,6 +267,10 @@ class LiveDecisionService:
         self._strategy_id = strategy_id
         self._model = model
         self._temperature = temperature
+        # engine → 工厂。service 自己**不 import SDK**:dsh 臂由装配方注入,
+        # 没装配就只有 direct 一臂,请求 dsh 会被诚实拒绝而不是悄悄降级。
+        self._agent_factories: dict[str, AgentFactory] = {
+            DIRECT_ENGINE: _direct_factory, **(agent_factories or {})}
 
     # ── 只读查询 ──────────────────────────────────────────────────────────
     def list_strategies(self) -> list[dict]:
@@ -245,14 +316,17 @@ class LiveDecisionService:
         return self._ops.require_session(session_id)
 
     # ── 用例 ─────────────────────────────────────────────────────────────
-    def run(self, trade_date: Date, strategy_version: str, account_id: str) -> AgentRun:
-        """跑一次建议:冻结市场 + 冻结账户 → LLM → 落 AgentRun。
+    def run(self, trade_date: Date, strategy_version: str, account_id: str,
+            engine: str = DIRECT_ENGINE) -> AgentRun:
+        """跑一次建议:冻结市场 + 冻结账户 → agent(direct 或 dsh)→ 落 AgentRun。
 
-        `strategy_version` 非法 → `StrategyNotFoundError`(**在建 run 之前**抛,
-        参数错不该污染运行历史)。之后的任何失败(取数 / LLM / 解析)都落成
-        **failed 的 AgentRun** 并返回,不裸抛——实盘链路上"没有记录的失败"最危险。
+        `strategy_version` / `engine` 非法 → `StrategyNotFoundError` /
+        `EngineNotAvailableError`(**在建 run 之前**抛,参数错不该污染运行历史)。
+        之后的任何失败(取数 / LLM / dsh / 解析)都落成 **failed 的 AgentRun**
+        并返回,不裸抛——实盘链路上"没有记录的失败"最危险。
         """
-        harness, harness_ref = self._load_harness(strategy_version)   # 先校验参数
+        factory = self._factory_for(engine)                           # 先校验参数
+        harness, harness_ref = self._load_harness(strategy_version)
 
         guarded = self._guarded(trade_date)
         as_of = DateTime.combine(trade_date, CLOSE_TIME)     # 行情时间轴(≤t 防火墙)
@@ -269,27 +343,54 @@ class LiveDecisionService:
             market_as_of=as_of.isoformat(),
             snapshot_ref=f"{type(self._source).__name__}@{trade_date.isoformat()}",
             harness_snapshot_ref=harness_ref, account_id=account_id,
-            account_context=account_ctx, model=self._model, temperature=self._temperature)
+            account_context=account_ctx, model=self._model,
+            temperature=self._temperature, engine=engine)
         self._runs.mark_running(run.run_id)
 
         recorder = _RecordingLLM(self._llm)
-        try:
-            state = self._observe(trade_date, guarded)
-            universe = build_universe(guarded, trade_date)
-            # 防火墙:agent 只拿冻结的 state/universe,不持有 source 或仓储句柄
-            agent = LLMAgentPolicy(harness, recorder)
-            pkg = agent.decide(state, universe)
-            entries = {c.code: self._entry_context(c, universe, guarded, trade_date)
-                       for c in pkg.candidates}
-        except Exception as e:                       # noqa: BLE001 — 任何失败都要留痕
-            return self._runs.mark_failed(
-                run.run_id, error=f"{type(e).__name__}: {e}", raw_output=recorder.raw)
+        agent = None
+        # 冻结账户上下文落成临时文件供 ops 桥只读;direct 臂不写(R3:零改动)
+        with _frozen_account_file(account_ctx, enabled=engine != DIRECT_ENGINE) as ctx_path:
+            ctx = AgentRunContext(run_id=run.run_id, trade_date=trade_date,
+                                  strategy_ref=harness_ref,
+                                  account_context_path=ctx_path)
+            try:
+                state = self._observe(trade_date, guarded)
+                universe = build_universe(guarded, trade_date)
+                # 防火墙:agent 只拿冻结的 state/universe,不持有 source 或仓储句柄
+                agent = factory(harness, recorder, ctx)
+                pkg = agent.decide(state, universe)
+                entries = {c.code: self._entry_context(c, universe, guarded, trade_date)
+                           for c in pkg.candidates}
+            except Exception as e:                   # noqa: BLE001 — 任何失败都要留痕
+                self._record_session_ref(run.run_id, agent)   # 炸掉的会话最该被翻开
+                return self._runs.mark_failed(
+                    run.run_id, error=f"{type(e).__name__}: {e}", raw_output=recorder.raw)
 
-        if recorder.fingerprint:
-            self._runs.set_prompt_fingerprint(run.run_id, recorder.fingerprint)
+        self._record_session_ref(run.run_id, agent)
+        # 两臂都留提示指纹:dsh 臂的 session 日志格式无兼容承诺,live.db 里的
+        # 指纹+原文必须自足(不依赖会话还能不能读)
+        fingerprint = recorder.fingerprint or getattr(agent, "prompt_fingerprint", "")
+        if fingerprint:
+            self._runs.set_prompt_fingerprint(run.run_id, fingerprint)
         return self._runs.mark_succeeded(
-            run.run_id, raw_output=recorder.raw or "",
+            run.run_id, raw_output=recorder.raw or _raw_of(agent),
             parsed_output={"decision": pkg.model_dump(mode="json"), "entries": entries})
+
+    def _factory_for(self, engine: str) -> AgentFactory:
+        """engine → agent 工厂;未装配的 engine 诚实拒绝,不回落 direct。"""
+        factory = self._agent_factories.get(engine)
+        if factory is None:
+            avail = ", ".join(sorted(self._agent_factories))
+            raise EngineNotAvailableError(
+                f"决策引擎 '{engine}' 在本部署未装配(可用:{avail})")
+        return factory
+
+    def _record_session_ref(self, run_id: str, agent) -> None:
+        """dsh 臂的会话定位落库(direct 臂的 policy 没有这个属性,自然跳过)。"""
+        ref = getattr(agent, "session_ref", None)
+        if ref:
+            self._runs.set_session_ref(run_id, ref)
 
     def adopt(self, agent_run_id: str) -> OpsSession:
         """采纳一次运行 → 建议单(ops_session + ops_candidate)。
@@ -429,5 +530,6 @@ def _default_seeds_dir() -> Path:
     return Path(__file__).resolve().parent.parent.parent / "seeds"
 
 
-__all__ = ["LiveDecisionService", "StrategyNotFoundError", "check_candidate", "LOT",
-           "min_lot"]
+__all__ = ["LiveDecisionService", "StrategyNotFoundError", "EngineNotAvailableError",
+           "AgentRunContext", "AgentFactory", "DIRECT_ENGINE", "check_candidate",
+           "LOT", "min_lot"]

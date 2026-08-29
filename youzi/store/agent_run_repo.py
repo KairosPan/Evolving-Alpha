@@ -40,8 +40,9 @@ _ALLOWED: dict[str, frozenset[str]] = {
 _COLUMNS = (
     "run_id", "trade_date", "market_as_of", "snapshot_ref", "strategy_id",
     "harness_snapshot_ref", "account_id", "account_context_json", "model",
-    "temperature", "prompt_fingerprint", "status", "raw_output",
-    "parsed_output_json", "error", "created_at", "finished_at", "adopted_at",
+    "temperature", "prompt_fingerprint", "engine", "session_ref", "status",
+    "raw_output", "parsed_output_json", "error", "created_at", "finished_at",
+    "adopted_at",
 )
 
 
@@ -59,6 +60,8 @@ class AgentRun(BaseModel):
     model: str = ""
     temperature: float | None = None
     prompt_fingerprint: str = ""
+    engine: str = "direct"                # direct=直连 DeepSeek;dsh=headless session
+    session_ref: str | None = None        # dsh 会话日志定位(尽力,可为 None)
     status: AgentRunStatus
     raw_output: str | None = None
     parsed_output_json: str | None = None
@@ -147,7 +150,7 @@ class AgentRunRepository:
                harness_snapshot_ref: str | None = None, account_id: str = "",
                account_context: dict | None = None, model: str = "",
                temperature: float | None = None,
-               prompt_fingerprint: str = "") -> AgentRun:
+               prompt_fingerprint: str = "", engine: str = "direct") -> AgentRun:
         """建一条 pending 运行。先落 pending 再干活 → 进程崩溃也留下痕迹。"""
         rid = run_id or uuid.uuid4().hex
         ctx = (json.dumps(account_context, ensure_ascii=False)
@@ -156,11 +159,11 @@ class AgentRunRepository:
             self._conn.execute(
                 "INSERT INTO agent_run (run_id, trade_date, market_as_of, snapshot_ref,"
                 " strategy_id, harness_snapshot_ref, account_id, account_context_json,"
-                " model, temperature, prompt_fingerprint, status, created_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?)",
+                " model, temperature, prompt_fingerprint, engine, status, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)",
                 (rid, trade_date.isoformat(), market_as_of, snapshot_ref, strategy_id,
                  harness_snapshot_ref, account_id, ctx, model, temperature,
-                 prompt_fingerprint, _now()))
+                 prompt_fingerprint, engine, _now()))
         return self.require(rid)
 
     def _transition(self, run_id: str, target: AgentRunStatus, sets: dict) -> AgentRun:
@@ -195,6 +198,17 @@ class AgentRunRepository:
             self._conn.execute(
                 "UPDATE agent_run SET prompt_fingerprint = ? WHERE run_id = ?",
                 (fingerprint, run_id))
+
+    def set_session_ref(self, run_id: str, session_ref: str | None) -> None:
+        """补写 dsh 会话定位(纯元数据,与状态机正交——同 set_prompt_fingerprint)。
+
+        **成功与失败都该写**:一次炸掉的 dsh turn 留下的会话日志,恰恰是最该被
+        翻开看的那一份。
+        """
+        with self._conn:
+            self._conn.execute(
+                "UPDATE agent_run SET session_ref = ? WHERE run_id = ?",
+                (session_ref, run_id))
 
     def mark_succeeded(self, run_id: str, *, raw_output: str = "",
                        parsed_output: dict | None = None) -> AgentRun:
