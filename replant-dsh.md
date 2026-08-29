@@ -44,7 +44,8 @@
 ### W0 侦察清单状态
 
 - **已答**:① approval=ask(web 默认;headless 实证 agent 改文件不问人)② `ctx.commands` 确认(斜杠命令、结果不进模型历史;注册在 cordis 插件侧)③ schedule 确认(会话级 `schedule_create/list/delete`,every≥5min)④ `--patch`/`--dump-config`/`dsh plugin add`(=pnpm)全通 ⑦ session=JSONL `~/.dsh/sessions`;官方包带中文 README。
-- **未测**:⑤ 零工具组合 ⑥ 温度控制 ⑧ spawn 子进程沙箱辖域;`llm-replay` 不在本版包清单。
+- **未测**:⑤ 零工具组合 ⑥ 温度控制 ⑧ spawn 子进程沙箱辖域。
+- **修正(08-29 复查 npm)**:`@deepseek-ai/dsh-llm-replay` **存在且一直随主包同步发版**(0.0.1-rc.1→0.1.1-rc.2;其 `latest` tag 钉在 0.0.1-rc.1、装新版要用 `next` tag),W0 时"不在本版包清单"是被滞后的 latest tag 误导。官方描述:"Replay LLM plugin: short-circuits llm/stream with model chunks reconstructed from a recorded session JSONL (keyless snapshot tests)"——正是冷冻库 W-R record/replay 的官方件,解冻时先试它再考虑自建代理。
 - **踩坑**:python `mcp` SDK 2.1.1 已把 `FastMCP` 更名 `MCPServer`;macOS 无 `timeout` 命令。
 
 ### 关键 spec 与发现文档
