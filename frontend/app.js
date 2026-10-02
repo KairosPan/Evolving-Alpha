@@ -4,6 +4,7 @@ import {
   initialPositions,
   initialOrders,
 } from "./data.js";
+import { createMarketUI } from "./market-ui.js";
 
 const icons = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
@@ -75,6 +76,7 @@ const fromHash = () =>
     : "overview";
 const state = {
   page: fromHash(),
+  mode: ["overview", "watchlist"].includes(fromHash()) ? "live" : "demo",
   scenario: "repair",
   filter: "all",
   query: "",
@@ -97,6 +99,12 @@ const state = {
 const app = document.querySelector("#app");
 const detailDialog = document.querySelector("#detail-dialog");
 const modal = document.querySelector("#modal");
+const market = createMarketUI({
+  onChange: () => render(),
+  toast,
+  openModal,
+  closeModal,
+});
 let toastTimer;
 const s = () => scenarios[state.scenario];
 const time = () => {
@@ -185,16 +193,17 @@ function render() {
     <a class="brand" href="#overview" aria-label="轮回 首页"><img class="brand-mark" src="/favicon.svg" alt=""/><div><div class="brand-name">轮回</div><div class="brand-sub">LUNHUI INTELLIGENCE</div></div></a>
     <button class="workspace-switch" data-action="about"><span class="workspace-icon">${icon("layers")}</span><span>个人研究空间</span>${icon("down")}</button>
     <div class="nav-label">工作空间</div>
-    <nav>${navs.map((n, i) => `${i === 4 ? '<div class="nav-group-spacer"></div><div class="nav-label">研究与管理</div>' : ""}<a class="nav-link ${state.page === n.id ? "active" : ""}" href="#${n.id}" ${state.page === n.id ? 'aria-current="page"' : ""}>${icon(n.icon)}<span>${n.label}</span>${n.id === "watchlist" ? `<span class="nav-count">${candidates().length}</span>` : ""}</a>`).join("")}</nav>
+    <nav>${navs.map((n, i) => `${i === 4 ? '<div class="nav-group-spacer"></div><div class="nav-label">研究与管理</div>' : ""}<a class="nav-link ${state.page === n.id ? "active" : ""}" href="#${n.id}" ${state.page === n.id ? 'aria-current="page"' : ""}>${icon(n.icon)}<span>${n.label}</span>${n.id === "watchlist" ? `<span class="nav-count">${state.mode === "live" ? market.count : candidates().length}</span>` : ""}</a>`).join("")}</nav>
     <div class="sidebar-bottom"><div class="principle">${icon("leaf")}没有模式内的机会，<br/>等待也是一种交易。</div>
-    <button class="agent-mini" data-action="runtime"><div class="mini-heading">${icon("sparkles")}DeepSeek Harness</div><p>研究 · 反证 · 决策编排</p><div class="row" style="margin-top:9px;font-size:9px;color:#8a9b78"><span class="dot"></span>本地演示环境${icon("chevron")}</div></button>
+    <button class="agent-mini" data-action="runtime"><div class="mini-heading">${icon("sparkles")}DeepSeek Harness</div><p>研究 · 反证 · 决策编排</p><div class="row" style="margin-top:9px;font-size:9px;color:#8a9b78"><span class="dot"></span>研究编排待接入${icon("chevron")}</div></button>
     <div class="profile"><div class="avatar">LP</div><div><div class="profile-name">Lunhui Research</div><p>个人工作空间</p></div>${icon("down")}</div></div>
   </aside>
-  <div class="app-body"><header class="topbar"><div class="row"><button class="icon-button mobile-menu" data-action="menu" aria-label="打开导航">${icon("menu")}</button><div class="breadcrumb">工作空间 ${icon("chevron")}<span>${page.label}</span></div></div><div class="top-actions"><button class="search-trigger" data-action="search" aria-label="搜索候选或页面">${icon("search")}<span>搜索候选或页面</span><kbd class="key">⌘ K</kbd></button><span class="top-divider"></span><span class="badge green">模拟演示</span><button class="icon-button notification" data-action="notifications" aria-label="查看模拟事件">${icon("bell")}</button></div></header>
-  <main id="main" class="main" tabindex="-1"><div class="page-heading"><div><div class="title-row"><h1>${page.label}</h1><span class="badge gray">${state.page === "overview" ? "MARKET OVERVIEW" : { watchlist: "WATCHLIST", plans: "PLAYBOOKS", portfolio: "PORTFOLIO", review: "RESEARCH", risk: "RISK CENTER" }[state.page]}</span></div><p class="subtitle">${subtitle()}</p></div>${headingActions()}</div>
-  ${renderPage()}<footer class="footer"><div class="footer-left"><span><span class="dot"></span> 全部为合成数据 · 未接入实时行情</span><span>交易时区 Asia/Shanghai</span></div><span>LUNHUI / FRONTEND PREVIEW 0.1</span></footer></main></div>`;
+  <div class="app-body"><header class="topbar"><div class="row"><button class="icon-button mobile-menu" data-action="menu" aria-label="打开导航">${icon("menu")}</button><div class="breadcrumb">工作空间 ${icon("chevron")}<span>${page.label}</span></div></div><div class="top-actions"><button class="search-trigger" data-action="search" aria-label="${state.mode === "live" ? "添加自选股票" : "搜索候选或页面"}">${icon("search")}<span>${state.mode === "live" ? "添加自选股票" : "搜索候选或页面"}</span><kbd class="key">⌘ K</kbd></button><span class="top-divider"></span><div class="segmented data-mode" aria-label="数据模式"><button data-mode="live" class="${state.mode === "live" ? "active" : ""}" aria-pressed="${state.mode === "live"}">真实行情</button><button data-mode="demo" class="${state.mode === "demo" ? "active" : ""}" aria-pressed="${state.mode === "demo"}">模拟研究</button></div><button class="icon-button notification" data-action="notifications" aria-label="${state.mode === "live" ? "查看行情连接说明" : "查看模拟事件"}">${icon("bell")}</button></div></header>
+  <main id="main" class="main" tabindex="-1"><div class="page-heading"><div><div class="title-row"><h1>${state.mode === "live" ? (state.page === "watchlist" ? "自选行情" : "行情工作台") : page.label}</h1><span class="badge gray">${state.page === "overview" ? "MARKET OVERVIEW" : { watchlist: "WATCHLIST", plans: "PLAYBOOKS", portfolio: "PORTFOLIO", review: "RESEARCH", risk: "RISK CENTER" }[state.page]}</span></div><p class="subtitle">${subtitle()}</p></div>${headingActions()}</div>
+  ${state.mode === "demo" ? '<div class="demo-mode-note">模拟研究模式 · 以下情景、证券、账户与策略事件均为合成数据。</div>' : ""}${renderPage()}<footer class="footer"><div class="footer-left"><span><span class="dot"></span> ${state.mode === "live" ? escape(market.footer()) : "合成演示数据 · 未使用真实行情"}</span><span>交易时区 Asia/Shanghai</span></div><span>LUNHUI / MARKET WORKSPACE 0.2</span></footer></main></div>`;
 }
 function subtitle() {
+  if (state.mode === "live") return market.subtitle();
   return {
     overview: `${s().date.replaceAll("-", " / ")}　星期三　·　合成盘中快照 ${time()}`,
     watchlist: "跟踪有证据的机会，保留每一个反对理由。",
@@ -205,6 +214,7 @@ function subtitle() {
   }[state.page];
 }
 function headingActions() {
+  if (state.mode === "live") return market.actions();
   return `<div class="heading-actions"><div class="select-wrap"><label for="scenario" class="sr-only" hidden>演示情景</label><select id="scenario" class="scenario-select" aria-label="切换演示情景">${Object.values(
     scenarios,
   )
@@ -217,6 +227,7 @@ function headingActions() {
     )}</select>${icon("down")}</div>${state.page === "overview" ? `<button class="btn" data-action="pause">${icon(state.paused ? "play" : "pause")}${state.paused ? "恢复观察" : "暂停观察"}</button><button class="btn primary" data-action="run" ${state.paused || state.running ? "disabled" : ""}>${icon("sparkles")}${state.running ? "演示进行中" : "运行一轮模拟"}</button>` : state.page === "review" ? `<button class="btn primary" data-action="export">${icon("download")}导出复盘</button>` : state.page === "plans" ? `<button class="btn primary" data-action="edit-plan">${icon("edit")}编辑预期</button>` : state.page === "risk" ? `<button class="btn primary" data-action="edit-risk">${icon("shield")}模拟限额</button>` : `<button class="btn" data-action="reset">${icon("reset")}重置演示</button>`}</div>`;
 }
 function renderPage() {
+  if (state.mode === "live") return market.render(state.page === "watchlist");
   return {
     overview: overview,
     watchlist: watchlist,
@@ -398,7 +409,7 @@ function risk() {
 }
 
 function openModal(title, body, footer = "") {
-  modal.innerHTML = `<div class="dialog-top"><h2 id="modal-title">${title}</h2><button class="icon-button" data-action="close-modal" aria-label="关闭弹窗">${icon("close")}</button></div><div class="dialog-body">${body}</div>${footer ? `<div class="dialog-actions">${footer}</div>` : ""}`;
+  modal.innerHTML = `<div class="dialog-top"><h2 id="modal-title">${escape(title)}</h2><button class="icon-button" data-action="close-modal" aria-label="关闭弹窗">${icon("close")}</button></div><div class="dialog-body">${body}</div>${footer ? `<div class="dialog-actions">${footer}</div>` : ""}`;
   if (!modal.open) modal.showModal();
 }
 function closeModal() {
@@ -656,6 +667,23 @@ modal.addEventListener("input", (e) => {
 document.addEventListener("click", (e) => {
   const el = e.target.closest("button,a,[data-action]");
   if (!el) return;
+  if (el.dataset.mode) {
+    state.mode = el.dataset.mode;
+    state.runToken++;
+    state.running = false;
+    closeModal();
+    closeDetail();
+    if (
+      state.mode === "live" &&
+      !["overview", "watchlist"].includes(state.page)
+    ) {
+      state.page = "overview";
+      location.hash = "overview";
+    }
+    market.setActive(state.mode === "live");
+    render();
+    return;
+  }
   if (el.dataset.detail) {
     showDetail(el.dataset.detail);
     return;
@@ -775,7 +803,8 @@ document.addEventListener("click", (e) => {
       closeDetail();
       break;
     case "search":
-      showSearch();
+      if (state.mode === "live") market.addDialog();
+      else showSearch();
       break;
     case "runtime":
       runtime();
@@ -786,10 +815,17 @@ document.addEventListener("click", (e) => {
     case "about":
       openModal(
         "轮回研究空间",
-        `<p>围绕周期、情绪、题材与预期差构建的智能交易工作台。这一版是独立前端，所有数据与事件均为合成示例。</p><div class="divider"></div><p>你可以切换情景、检查证据、记录模拟提案、调整模拟计划，以及查看持仓与撤单状态。页面刷新后恢复初始演示。</p>`,
+        `<p>围绕周期、情绪、题材与预期差构建的智能交易工作台。真实行情模式已接入腾讯公开报价与日 K；模拟研究模式使用合成示例。</p><div class="divider"></div><p>你可以切换情景、检查证据、记录模拟提案、调整模拟计划，以及查看持仓与撤单状态。页面刷新后恢复初始演示。</p>`,
       );
       break;
     case "notifications":
+      if (state.mode === "live") {
+        openModal(
+          "行情连接说明",
+          "<p>通过本机服务读取腾讯公开报价。盘中每 15 秒刷新，休市每 60 秒刷新；切到后台或模拟模式时暂停轮询。数据可能延迟，请以单只证券的报价时间为准。</p><div class='divider'></div><p>当前仅接入行情展示；研究编排、情绪计算和实盘交易尚未连接。</p>",
+        );
+        break;
+      }
       openModal(
         "模拟事件",
         `<span class="badge gray">${s().label} · 合成时间线</span><div class="timeline" style="padding-left:0;padding-right:0;margin-top:10px">${[
@@ -902,6 +938,8 @@ window.addEventListener("hashchange", () => {
   closeModal();
   closeDetail();
   state.page = fromHash();
+  if (!["overview", "watchlist"].includes(state.page)) state.mode = "demo";
+  market.setActive(state.mode === "live");
   state.mobileOpen = false;
   state.query = "";
   state.filter = "all";
@@ -912,7 +950,8 @@ document.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
     closeDetail();
-    showSearch();
+    if (state.mode === "live") market.addDialog();
+    else showSearch();
   }
   if (
     e.key === "Escape" &&
@@ -961,6 +1000,7 @@ for (const d of [modal, detailDialog])
       d === modal ? closeModal() : closeDetail();
   });
 render();
+market.setActive(state.mode === "live");
 
 matchMedia("(max-width: 760px)").addEventListener("change", () => {
   state.mobileOpen = false;

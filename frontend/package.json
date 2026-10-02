@@ -1,13 +1,14 @@
 {
   "name": "lunhui-workbench-preview",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Standalone Lunhui trading agent UI with synthetic data",
+  "description": "Standalone Lunhui market dashboard with read-only A-share quotes and isolated simulation",
   "scripts": {
     "dev": "node server.mjs",
     "start": "node server.mjs",
-    "check": "node --check app.js && node --check data.js && node --check server.mjs"
+    "check": "node --check app.js && node --check data.js && node --check market-ui.js && node --check server.mjs && node --check market-provider.mjs && node --check market-service.mjs && node --check market-calendar.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "engines": {
     "node": ">=20"
