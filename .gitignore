@@ -1,4 +1,4 @@
-# This branch contains a design package. Allow implementation roots explicitly later.
+# Keep this clean-slate branch limited to the design package and standalone frontend.
 /*
 !/.gitignore
 !/README.md
@@ -6,5 +6,7 @@
 !/contracts/
 !/examples/
 !/references/
+!/frontend/
 **/.DS_Store
 **/__pycache__/
+**/node_modules/
