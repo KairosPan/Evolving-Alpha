@@ -1,0 +1,10 @@
+# This branch contains a design package. Allow implementation roots explicitly later.
+/*
+!/.gitignore
+!/README.md
+!/docs/
+!/contracts/
+!/examples/
+!/references/
+**/.DS_Store
+**/__pycache__/
