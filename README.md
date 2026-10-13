@@ -11,6 +11,7 @@
 1. [系统设计](docs/system-design.md)：产品范围、架构、角色、一天的工作流、故障处理。
 2. [策略规格](docs/strategy-spec.md)：《轮回》原意到可观测状态、交易假设与失效条件的映射。
 3. [dsh 接入设计](docs/dsh-integration.md)：官方能力、插件边界、部署与版本策略。
+   已实现的单轮研究入口与运行边界见 [前端运行说明](frontend/README.md) 和 [Harness 适配器](frontend/harness/README.md)。
 4. [数据与决策契约](docs/contracts.md)：时点数据、证据、预期、交易意图、风险审批与事件记录。
 5. [风控与验证](docs/risk-and-evaluation.md)：A 股规则、不可成交、订单一致性与样本外评测。
 6. [实施路线](docs/implementation-plan.md)：从可回放研究到模拟交易，每个阶段的完成条件。
@@ -24,8 +25,10 @@
 
 ## 当前交付状态
 
-已提供可评审的设计包，以及 [独立前端原型](frontend/README.md)。前端可用 `cd frontend && npm run dev` 启动，在 [本机预览](http://127.0.0.1:4173) 体验工作台、策略、证据、模拟持仓与风控流程，无需安装依赖。
+已提供可评审的设计包，以及 [独立研究工作台](frontend/README.md)。使用 Node.js 22+，运行 `cd frontend && npm ci && npm run dev`，在 [本机预览](http://127.0.0.1:4173) 查看真实行情和按需运行的单轮研究；端口占用时可设置 `PORT`。
 
-设计包包含 JSON Schema 和合成决策示例；**已接入腾讯公开报价与 60 日日 K；尚未实现 DeepSeek 运行时、券商连接或实际回测。** 真实行情和合成研究演示独立切换。所有策略参数初值均是工程或研究假设，不能视为已经验证的获利规则。
+**已接入腾讯公开报价、60 日日 K 和官方 DeepSeek Harness `0.2.0-rc.2`，并完成真实模型调用。** 模型读取冻结的行情与策略证据，输出带引用、反证和缺口的 WATCH/WAIT 报告。报告、任务状态和运行元数据保存在本机；刷新页面不会重跑模型。
+
+目前是只读研究入口，未实现券商连接、实际回测或完整交易内核。缺少分钟数据、冻结题材和催化证据时，S01/S02 保持不可评估。真实研究和合成账户演示独立切换；结构和引用校验不等于自然语言事实核验，也没有收益验证。
 
 原始资料保存在 [轮回.docx](references/lunhui/轮回.docx)，可检索的段落编号见 [extracted.txt](references/lunhui/extracted.txt)。设计以 `Pxxxx` 标注原文出处；这些编号是 OOXML 段落编号，不是页码。

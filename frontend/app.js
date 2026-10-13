@@ -195,12 +195,12 @@ function render() {
     <div class="nav-label">工作空间</div>
     <nav>${navs.map((n, i) => `${i === 4 ? '<div class="nav-group-spacer"></div><div class="nav-label">研究与管理</div>' : ""}<a class="nav-link ${state.page === n.id ? "active" : ""}" href="#${n.id}" ${state.page === n.id ? 'aria-current="page"' : ""}>${icon(n.icon)}<span>${n.label}</span>${n.id === "watchlist" ? `<span class="nav-count">${state.mode === "live" ? market.count : candidates().length}</span>` : ""}</a>`).join("")}</nav>
     <div class="sidebar-bottom"><div class="principle">${icon("leaf")}没有模式内的机会，<br/>等待也是一种交易。</div>
-    <button class="agent-mini" data-action="runtime"><div class="mini-heading">${icon("sparkles")}DeepSeek Harness</div><p>研究 · 反证 · 决策编排</p><div class="row" style="margin-top:9px;font-size:9px;color:#8a9b78"><span class="dot"></span>研究编排待接入${icon("chevron")}</div></button>
+    <button class="agent-mini" data-action="runtime"><div class="mini-heading">${icon("sparkles")}DeepSeek Harness</div><p>研究 · 反证 · 决策编排</p><div class="row" style="margin-top:9px;font-size:9px;color:#8a9b78"><span class="dot"></span>${escape(market.analysisStatus())}${icon("chevron")}</div></button>
     <div class="profile"><div class="avatar">LP</div><div><div class="profile-name">Lunhui Research</div><p>个人工作空间</p></div>${icon("down")}</div></div>
   </aside>
   <div class="app-body"><header class="topbar"><div class="row"><button class="icon-button mobile-menu" data-action="menu" aria-label="打开导航">${icon("menu")}</button><div class="breadcrumb">工作空间 ${icon("chevron")}<span>${page.label}</span></div></div><div class="top-actions"><button class="search-trigger" data-action="search" aria-label="${state.mode === "live" ? "添加自选股票" : "搜索候选或页面"}">${icon("search")}<span>${state.mode === "live" ? "添加自选股票" : "搜索候选或页面"}</span><kbd class="key">⌘ K</kbd></button><span class="top-divider"></span><div class="segmented data-mode" aria-label="数据模式"><button data-mode="live" class="${state.mode === "live" ? "active" : ""}" aria-pressed="${state.mode === "live"}">真实行情</button><button data-mode="demo" class="${state.mode === "demo" ? "active" : ""}" aria-pressed="${state.mode === "demo"}">模拟研究</button></div><button class="icon-button notification" data-action="notifications" aria-label="${state.mode === "live" ? "查看行情连接说明" : "查看模拟事件"}">${icon("bell")}</button></div></header>
   <main id="main" class="main" tabindex="-1"><div class="page-heading"><div><div class="title-row"><h1>${state.mode === "live" ? (state.page === "watchlist" ? "自选行情" : "行情工作台") : page.label}</h1><span class="badge gray">${state.page === "overview" ? "MARKET OVERVIEW" : { watchlist: "WATCHLIST", plans: "PLAYBOOKS", portfolio: "PORTFOLIO", review: "RESEARCH", risk: "RISK CENTER" }[state.page]}</span></div><p class="subtitle">${subtitle()}</p></div>${headingActions()}</div>
-  ${state.mode === "demo" ? '<div class="demo-mode-note">模拟研究模式 · 以下情景、证券、账户与策略事件均为合成数据。</div>' : ""}${renderPage()}<footer class="footer"><div class="footer-left"><span><span class="dot"></span> ${state.mode === "live" ? escape(market.footer()) : "合成演示数据 · 未使用真实行情"}</span><span>交易时区 Asia/Shanghai</span></div><span>LUNHUI / MARKET WORKSPACE 0.2</span></footer></main></div>`;
+  ${state.mode === "demo" ? '<div class="demo-mode-note">模拟研究模式 · 以下情景、证券、账户与策略事件均为合成数据。</div>' : ""}${renderPage()}<footer class="footer"><div class="footer-left"><span><span class="dot"></span> ${state.mode === "live" ? escape(market.footer()) : "合成演示数据 · 未使用真实行情"}</span><span>交易时区 Asia/Shanghai</span></div><span>LUNHUI / MARKET WORKSPACE 0.3</span></footer></main></div>`;
 }
 function subtitle() {
   if (state.mode === "live") return market.subtitle();
@@ -490,9 +490,17 @@ function searchResults(q) {
   return `${cs.map((c) => `<button class="search-result" data-search-detail="${c.id}"><span class="stock-initial">${c.name.replace("模拟", "")[0]}</span><div>${c.name}<small>${c.symbol} · ${c.theme}</small></div>${icon("chevron")}</button>`).join("")}${ns.map((n) => `<button class="search-result" data-search-page="${n.id}">${icon(n.icon)}<div>${n.label}<small>工作空间</small></div>${icon("chevron")}</button>`).join("")}`;
 }
 function runtime() {
+  if (state.mode === "live") {
+    openModal(
+      "DeepSeek Harness · 真实研究",
+      market.analysisRuntime(),
+      '<button class="btn primary" data-action="close-modal">返回工作台</button>',
+    );
+    return;
+  }
   openModal(
     "Agent 研究流程",
-    `<span class="badge gray">界面演示 · 未调用 DeepSeek Harness</span><p style="margin-top:14px">以下展示计划接入的研究协作流程。本页通过预设步骤演示，不会发送模型请求。</p><ul class="condition-list">${[
+    `<span class="badge gray">界面演示 · 未调用 DeepSeek Harness</span><p style="margin-top:14px">以下是保留的合成研究示例，通过预设步骤演示，不会发送模型请求。真实行情模式已接入独立分析通道，当前状态：${escape(market.analysisStatus())}。</p><ul class="condition-list">${[
       ["01", "市场与题材研究", "读取同一个时点快照，描述市场与主线状态。"],
       ["02", "个股与预期研究", "对照冻结计划，验证候选是否完成联合条件。"],
       ["03", "反证审查", "保留最强反例，列明假设失效的条件。"],
@@ -822,7 +830,7 @@ document.addEventListener("click", (e) => {
       if (state.mode === "live") {
         openModal(
           "行情连接说明",
-          "<p>通过本机服务读取腾讯公开报价。盘中每 15 秒刷新，休市每 60 秒刷新；切到后台或模拟模式时暂停轮询。数据可能延迟，请以单只证券的报价时间为准。</p><div class='divider'></div><p>当前仅接入行情展示；研究编排、情绪计算和实盘交易尚未连接。</p>",
+          `<p>通过本机服务读取腾讯公开报价。盘中每 15 秒刷新，休市每 60 秒刷新；切到后台或模拟模式时暂停行情轮询。数据可能延迟，请以单只证券的报价时间为准。</p><div class="divider"></div><p>真实分析按点击单轮运行，覆盖 4 指数和前 4 只自选；不自动重跑模型，不产生委托。Harness 状态：${escape(market.analysisStatus())}。</p>`,
         );
         break;
       }

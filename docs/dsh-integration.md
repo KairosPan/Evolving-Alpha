@@ -1,6 +1,8 @@
 # DeepSeek Harness 接入设计
 
-本设计将官方 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness) 作为交易研究运行时：它组织模型、工具、角色和会话；独立领域服务维护时点数据、交易意图、风控、资金与订单。本文定义目标接口和实施验收条件，尚未安装 dsh、配置可运行 profile 或验证真实模型调用。
+本设计将官方 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness) 作为交易研究运行时：它组织模型、工具、角色和会话；独立领域服务维护时点数据、交易意图、风控、资金与订单。本文主体定义完整交易系统的目标接口和实施验收条件。
+
+2026-10-12 实施更新：已安装并锁定 npm `@deepseek-ai/dsh@0.2.0-rc.2`，创建可运行的最小研究 profile，通过官方 headless launcher 和真实腾讯行情完成 DeepSeek Flash 调用。实际代码与权限见 [Harness 适配器](../frontend/harness/README.md)，启动、凭据和验证见 [工作台说明](../frontend/README.md)。本阶段只实现单个只读研究 agent、三个工具和本地报告；以下多角色、领域账本、订单与生产隔离仍是目标设计。
 
 核查日期为 2026-10-01。上游处于 developer preview；下列能力以链接中的官方主分支文档为依据。本文中的 `lunhui-*` 名称均为拟建业务插件或工具，不是已发布包。
 
@@ -94,7 +96,7 @@ DSH Session 保留研究轨迹。日志 append 与抗崩溃持久化不同，只
 
 ## 6. 版本固定与发布记录
 
-本次读取的上游主分支根 manifest 标记 `0.2.0-rc.2`，但这不是已安装版本或 npm 发布状态证明。未将所有研究资料对应到同一不可变 commit，因此**目前尚未锁定上游版本**；不能把本文主分支链接当成可复现依赖。[上游 manifest](https://github.com/deepseek-ai/deepseek-harness/blob/master/package.json)
+最初设计时读取的上游主分支根 manifest 标记 `0.2.0-rc.2`，不能单凭它证明 npm 发布状态。现已在 `frontend/package.json` 固定实际 npm 版本，并提交包含制品完整性信息的 lockfile；适配器在启动前核对包名与版本。本文主分支链接仍仅用于阅读参考，不是可复现依赖。[上游 manifest](https://github.com/deepseek-ai/deepseek-harness/blob/master/package.json)
 
 实施第一阶段必须形成发布清单：
 
@@ -108,7 +110,7 @@ DSH Session 保留研究轨迹。日志 append 与抗崩溃持久化不同，只
 
 ## 7. 实施验收条件
 
-以下尚未执行，是运行时接入的完成条件。具体策略和订单测试见[风控与验证](risk-and-evaluation.md)。
+以下是完整交易系统运行时接入的生产验收条件，尚未全部执行。当前只读入口的已执行测试另列于工作台说明；具体策略和订单测试见[风控与验证](risk-and-evaluation.md)。
 
 | 验证 | 必须观察到的结果 |
 |---|---|
@@ -125,4 +127,4 @@ DSH Session 保留研究轨迹。日志 append 与抗崩溃持久化不同，只
 | 运行预算 | 合成与回放任务符合候选数、工具数、重试数和总期限；资源耗尽退回 WAIT，不阻塞对账 |
 | 升级恢复 | 新旧 preset/工具版本有明确拒绝或迁移行为；无法忠实恢复的旧 Session 不被静默当作新上下文 |
 
-只有以上接口与装配证据齐全，才能称为“已接入 DeepSeek Harness”。目前交付的是设计规格；没有可运行交易 agent、真实行情连接或回测收益结论。
+以上条件齐全才能称为完整交易运行时通过生产验收。当前已实际接入官方 Harness 的单轮只读研究入口和真实行情，不代表多角色交易系统完成，也没有实盘或回测收益结论。

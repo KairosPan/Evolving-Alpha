@@ -1,3 +1,5 @@
+import { createAnalysisUI } from "./analysis-ui.js";
+
 const INDICES = ["sh000001", "sz399001", "sz399006", "sh000300"];
 const DEFAULT_WATCH = ["sh600519", "sz000001", "sh601318", "sz000333"];
 const NAMES = {
@@ -56,6 +58,11 @@ export function createMarketUI({ onChange, toast, openModal, closeModal }) {
     paused: false,
     offline: !navigator.onLine,
   };
+  const analysis = createAnalysisUI({
+    onChange,
+    toast,
+    getSymbols: () => [...INDICES, ...watch.slice(0, 4)],
+  });
   let timer,
     requestId = 0,
     historyId = 0,
@@ -214,7 +221,7 @@ export function createMarketUI({ onChange, toast, openModal, closeModal }) {
         })
         .join(
           "",
-        )}${[0, Math.floor((bars.length - 1) / 2), bars.length - 1].map((i, j) => `<text x="${j === 0 ? left : j === 2 ? right : x(i)}" y="${h - 6}" text-anchor="${j === 0 ? "start" : j === 2 ? "end" : "middle"}">${bars[i].date}</text>`).join("")}</svg>`;
+        )}${[0, Math.floor((bars.length - 1) / 2), bars.length - 1].map((i, j) => `<text x="${j === 0 ? left : j === 2 ? right : x(i)}" y="${h - 6}" text-anchor="${j === 0 ? "start" : j === 2 ? "end" : "middle"}">${esc(bars[i].date)}</text>`).join("")}</svg>`;
     }
     return `<section class="panel market-chart-panel"><div class="panel-header"><div><h2 class="panel-title">价格走势 <span class="badge gray">日 K · 最近 60 个交易日</span></h2><p class="panel-kicker">${esc(q?.name || NAMES[state.selected] || state.selected)} · ${state.selected.toUpperCase()} · ${INDICES.includes(state.selected) ? "指数点位" : state.history?.adjustment === "qfq" ? "前复权价格（元）" : "不复权价格（元）"}</p></div><button class="text-button" data-market="history-refresh" ${state.historyLoading ? "disabled" : ""}>刷新日 K ↻</button></div><div class="market-chart-head"><strong class="number ${tone(q?.changePercent)}">${num(q?.last)}</strong><span class="${tone(q?.changePercent)}">${pct(q?.changePercent)}</span>${quality(q)}<span class="market-chart-tip">红涨 · 绿跌</span></div>${plot}<div class="market-chart-foot"><span>日 K 截至 ${esc(last?.date || "—")} · 获取于 ${stamp(state.history?.receivedAt)}</span><span>${state.historyError ? esc(state.historyError) : state.history?.cache?.state === "stale" ? "日 K 更新失败 · 显示缓存" : "悬停 K 线查看 OHLC"}</span></div></section>`;
   }
@@ -241,10 +248,10 @@ export function createMarketUI({ onChange, toast, openModal, closeModal }) {
         .map((q) => q.quotedAt)
         .filter(Boolean)
         .sort();
-    return `<section class="panel market-source"><div class="panel-header"><h2 class="panel-title">行情连接</h2><span class="badge ${unhealthy() ? "amber" : "green"}">${unhealthy() ? "需关注" : "只读"}</span></div><div class="panel-body"><div class="market-source-logo"><span>Q</span><div><strong>腾讯公开行情</strong><p>沪深指数 / 主板股票</p></div></div><dl class="market-facts"><div><dt>交易状态</dt><dd>${esc(status())}</dd></div><div><dt>最近报价</dt><dd>${stamp(quoteTimes.at(-1))}</dd></div><div><dt>服务器获取</dt><dd>${stamp(data?.receivedAt)}</dd></div><div><dt>下个交易日</dt><dd>${esc(data?.session.nextTradingDate || "—")}</dd></div><div><dt>刷新频率</dt><dd>${state.paused ? "已暂停" : document.hidden ? "后台已暂停" : data?.session.isOpen ? "15 秒" : "60 秒"}</dd></div><div><dt>缓存状态</dt><dd>${{ fresh: "刚从上游获取", cached: "短期缓存", stale: "旧缓存 · 更新失败", unavailable: "无可用数据" }[data?.cache.state] || "等待连接"}</dd></div></dl>${state.error || data?.error ? `<p class="market-warning">${esc(state.error || data.error)}</p>` : ""}${(data?.warnings || []).length ? `<p class="market-warning">${data.warnings.map(esc).join("；")}</p>` : ""}<p class="market-small">时间均为北京时间。收盘快照与盘中更新分开标识；来源异常时保留旧值并显式标记。</p></div></section><section class="panel market-next"><div class="panel-body"><div class="eyebrow">RESEARCH PIPELINE</div><h3>先有事实，再有判断</h3><p>行情已接入价格层。情绪周期、题材强度与策略信号仍待计算，Harness 尚未连接。</p><div class="market-pipeline"><span class="badge green">01 行情</span><span>→</span><span class="badge gray">02 研究</span><span>→</span><span class="badge gray">03 风控</span></div><button class="text-button" data-mode="demo">查看模拟研究流程 →</button></div></section>`;
+    return `<section class="panel market-source"><div class="panel-header"><h2 class="panel-title">行情连接</h2><span class="badge ${unhealthy() ? "amber" : "green"}">${unhealthy() ? "需关注" : "只读"}</span></div><div class="panel-body"><div class="market-source-logo"><span>Q</span><div><strong>腾讯公开行情</strong><p>沪深指数 / 主板股票</p></div></div><dl class="market-facts"><div><dt>交易状态</dt><dd>${esc(status())}</dd></div><div><dt>最近报价</dt><dd>${stamp(quoteTimes.at(-1))}</dd></div><div><dt>服务器获取</dt><dd>${stamp(data?.receivedAt)}</dd></div><div><dt>下个交易日</dt><dd>${esc(data?.session.nextTradingDate || "—")}</dd></div><div><dt>刷新频率</dt><dd>${state.paused ? "已暂停" : document.hidden ? "后台已暂停" : data?.session.isOpen ? "15 秒" : "60 秒"}</dd></div><div><dt>缓存状态</dt><dd>${{ fresh: "刚从上游获取", cached: "短期缓存", stale: "旧缓存 · 更新失败", unavailable: "无可用数据" }[data?.cache.state] || "等待连接"}</dd></div></dl>${state.error || data?.error ? `<p class="market-warning">${esc(state.error || data.error)}</p>` : ""}${(data?.warnings || []).length ? `<p class="market-warning">${data.warnings.map(esc).join("；")}</p>` : ""}<p class="market-small">时间均为北京时间。收盘快照与盘中更新分开标识；来源异常时保留旧值并显式标记。</p></div></section>${analysis.sourcePanel()}`;
   }
   function render(full = false) {
-    return `<div class="context-banner ${unhealthy() ? "retreat" : ""}" role="status"><span class="market-status-dot ${unhealthy() ? "warning" : ""}"></span><div><strong>${esc(status())}</strong>　${state.offline ? "网络恢复后自动重连，当前数值仅为旧快照。" : state.snapshot?.session.isOpen ? "按固定间隔获取公开报价，请以每只证券的报价时间为准。" : state.snapshot ? `最近交易日 ${esc(state.snapshot.session.expectedQuoteDate || "未知")}，当前展示最近可用报价。` : "正在连接真实行情源…"}</div><span class="banner-meta">${state.paused ? "自动刷新已暂停" : "Asia / Shanghai"}</span></div>${indices()}<div class="market-layout"><div class="market-main">${full ? watchlist() + chart() : chart() + watchlist()}</div><aside class="market-side">${sourcePanel()}</aside></div>`;
+    return `<div class="context-banner ${unhealthy() ? "retreat" : ""}" role="status"><span class="market-status-dot ${unhealthy() ? "warning" : ""}"></span><div><strong>${esc(status())}</strong>　${state.offline ? "网络恢复后自动重连，当前数值仅为旧快照。" : state.snapshot?.session.isOpen ? "按固定间隔获取公开报价，请以每只证券的报价时间为准。" : state.snapshot ? `最近交易日 ${esc(state.snapshot.session.expectedQuoteDate || "未知")}，当前展示最近可用报价。` : "正在连接真实行情源…"}</div><span class="banner-meta">${state.paused ? "自动刷新已暂停" : "Asia / Shanghai"}</span></div>${indices()}<div class="market-layout"><div class="market-main">${full ? watchlist() + chart() + analysis.render() : chart() + analysis.render() + watchlist()}</div><aside class="market-side">${sourcePanel()}</aside></div>`;
   }
   function persist() {
     try {
@@ -372,14 +379,17 @@ export function createMarketUI({ onChange, toast, openModal, closeModal }) {
       return status();
     },
     actions: () =>
-      `<div class="heading-actions"><button class="btn" data-market="pause">${state.paused ? "▷ 恢复刷新" : "Ⅱ 暂停刷新"}</button><button class="btn primary" data-market="refresh" ${state.loading || state.offline ? "disabled" : ""}>${state.loading ? "正在刷新…" : "↻ 刷新行情"}</button></div>`,
+      `<div class="heading-actions"><button class="btn" data-market="pause">${state.paused ? "▷ 恢复刷新" : "Ⅱ 暂停刷新"}</button><button class="btn" data-market="refresh" ${state.loading || state.offline ? "disabled" : ""}>${state.loading ? "正在刷新…" : "↻ 刷新行情"}</button>${analysis.actions()}</div>`,
     subtitle: () =>
-      `腾讯公开报价 · ${state.snapshot?.session.date || "北京时间"} · 只读行情`,
+      `腾讯公开报价 · ${esc(state.snapshot?.session.date || "北京时间")} · ${esc(analysis.subtitle())}`,
     footer: () => `腾讯公开行情 · ${state.paused ? "自动刷新暂停" : status()}`,
     addDialog,
     detail,
+    analysisStatus: analysis.statusLabel,
+    analysisRuntime: analysis.runtimeMarkup,
     setActive(active) {
       state.active = active;
+      analysis.setActive(active);
       clearTimeout(timer);
       if (active) {
         refresh();

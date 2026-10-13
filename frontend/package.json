@@ -1,16 +1,20 @@
 {
   "name": "lunhui-workbench-preview",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Standalone Lunhui market dashboard with read-only A-share quotes and isolated simulation",
+  "description": "Lunhui market dashboard with official DeepSeek Harness read-only analysis",
   "scripts": {
     "dev": "node server.mjs",
     "start": "node server.mjs",
-    "check": "node --check app.js && node --check data.js && node --check market-ui.js && node --check server.mjs && node --check market-provider.mjs && node --check market-service.mjs && node --check market-calendar.mjs",
-    "test": "node --test test/*.test.mjs"
+    "check": "node --check app.js && node --check data.js && node --check market-ui.js && node --check server.mjs && node --check market-provider.mjs && node --check market-service.mjs && node --check market-calendar.mjs && node --check analysis-ui.js && node --check analysis-config.mjs && node --check analysis-contract.mjs && node --check analysis-service.mjs && node --check harness/runner.mjs && node --check harness/plugin.mjs",
+    "test": "node --test test/*.test.mjs harness/*.test.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.0-rc.2",
+    "yaml": "2.9.1"
   }
 }
