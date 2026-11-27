@@ -47,33 +47,69 @@ export function weightedStats(returns: readonly number[], halfLife: number): { n
   return { nEff: sw, mean, variance: ss / sw };
 }
 
-export interface CellEvidence { playbookId: string; family: string; state: MarketState; returns: readonly number[]; replayPrior?: { mean: number; n: number } }
+export interface CellEvidence {
+  playbookId: string; family: string; state: MarketState; returns: readonly number[];
+  /** Optional, parallel to `returns`: a global, strictly increasing sample sequence (e.g. signal settlement order). */
+  seqs?: readonly number[];
+  replayPrior?: { mean: number; n: number };
+}
 export interface CellPosterior { mean: number; sd: number; pPositive: number; nEff: number }
+
+/** Upper-level pool: merged on seq when every member supplies seqs, else concatenated in evidence order. */
+function poolReturns(members: readonly CellEvidence[]): number[] {
+  if (!members.every((e) => e.seqs !== undefined)) return members.flatMap((e) => [...e.returns]);
+  const pairs = members.flatMap((e) => e.returns.map((x, i) => ({ seq: e.seqs![i]!, x })));
+  pairs.sort((a, b) => a.seq - b.seq);
+  for (let i = 1; i < pairs.length; i++) {
+    if (pairs[i]!.seq === pairs[i - 1]!.seq) throw new RangeError(`cellPosteriors: duplicate seq ${pairs[i]!.seq} across cells`);
+  }
+  return pairs.map((p) => p.x);
+}
+
+function validate(e: CellEvidence, key: string): void {
+  if (e.seqs !== undefined) {
+    if (e.seqs.length !== e.returns.length) throw new RangeError(`cellPosteriors: ${key} seqs length ${e.seqs.length} != returns length ${e.returns.length}`);
+    e.seqs.forEach((q, i) => {
+      if (!Number.isFinite(q)) throw new RangeError(`cellPosteriors: ${key} non-finite seq at ${i}`);
+      if (i > 0 && !(q > e.seqs![i - 1]!)) throw new RangeError(`cellPosteriors: ${key} seqs must be strictly increasing`);
+    });
+  }
+  if (e.replayPrior !== undefined) {
+    const { mean, n } = e.replayPrior;
+    if (!(Number.isFinite(n) && n >= 0) || !Number.isFinite(mean)) {
+      throw new RangeError(`cellPosteriors: ${key} replayPrior needs finite n >= 0 and finite mean, got n=${n} mean=${mean}`);
+    }
+  }
+}
 
 /**
  * Three-level shrinkage: state baseline (prior mean 0) → family × state → cell (plus a capped replay prior).
- * Upper levels re-weight the pooled returns of all member cells. CellEvidence carries no timestamps, so the pooled
- * sample is the concatenation of member cells' returns in evidence order; callers wanting a strict time merge must
- * order the evidence accordingly. Keys are `${playbookId}|${state}`, in evidence order.
+ * Upper levels re-weight the pooled returns of all member cells. When every member cell of a pool supplies `seqs`,
+ * the pool is merged on seq (time order). Otherwise the pooled sample is the concatenation of member cells' returns
+ * in evidence order; callers wanting a strict time merge must then order the evidence accordingly.
+ * Keys are `${playbookId}|${state}`, in evidence order.
  */
 export function cellPosteriors(evidence: readonly CellEvidence[], cfg: AllocationConfig): Map<string, CellPosterior> {
   const h = cfg.halfLifeSignals;
   const k = cfg.shrinkStrength;
-  const statePool = new Map<MarketState, number[]>();
-  const familyPool = new Map<string, number[]>();
+  const stateMembers = new Map<MarketState, CellEvidence[]>();
+  const familyMembers = new Map<string, CellEvidence[]>();
   const seen = new Set<string>();
   for (const e of evidence) {
     const key = `${e.playbookId}|${e.state}`;
     if (seen.has(key)) throw new Error(`cellPosteriors: duplicate cell ${key}`);
     seen.add(key);
-    const sp = statePool.get(e.state) ?? [];
-    sp.push(...e.returns);
-    statePool.set(e.state, sp);
+    validate(e, key);
+    const sm = stateMembers.get(e.state) ?? [];
+    sm.push(e);
+    stateMembers.set(e.state, sm);
     const fk = `${e.family}|${e.state}`;
-    const fp = familyPool.get(fk) ?? [];
-    fp.push(...e.returns);
-    familyPool.set(fk, fp);
+    const fm = familyMembers.get(fk) ?? [];
+    fm.push(e);
+    familyMembers.set(fk, fm);
   }
+  const statePool = new Map([...stateMembers].map(([s, m]) => [s, poolReturns(m)] as const));
+  const familyPool = new Map([...familyMembers].map(([f, m]) => [f, poolReturns(m)] as const));
   const stateStats = new Map<MarketState, { nEff: number; mean: number; variance: number; mu: number }>();
   for (const [s, xs] of statePool) {
     const st = weightedStats(xs, h);
@@ -90,7 +126,7 @@ export function cellPosteriors(evidence: readonly CellEvidence[], cfg: Allocatio
     const c = weightedStats(e.returns, h);
     const ss = stateStats.get(e.state)!;
     const muFs = familyMu.get(`${e.family}|${e.state}`)!;
-    const nr = e.replayPrior ? Math.max(0, Math.min(e.replayPrior.n, cfg.priorWeightCapSignals)) : 0;
+    const nr = e.replayPrior ? Math.min(e.replayPrior.n, cfg.priorWeightCapSignals) : 0;
     const mr = e.replayPrior && nr > 0 ? e.replayPrior.mean : 0;
     const denom = c.nEff + nr + k;
     const mean = (c.nEff * c.mean + nr * mr + k * muFs) / denom;
@@ -106,7 +142,7 @@ export interface AllocationState { on: Record<string, Partial<Record<MarketState
 
 /**
  * One daily step. Output covers every playbook × state mentioned in `prev`, `post` or `allowed`.
- * A state outside `allowed[playbook]`, or one without a posterior, is off with share 0.
+ * A state outside `allowed[playbook]` is off with share 0. An allowed cell without a posterior throws (caller error).
  * On/off: p ≥ on opens, p ≤ off closes, otherwise prev (absent = off). Closing is immediate (share 0, no rate limit).
  * Shares per state among open playbooks: q = μ − z·sd, z = −normInv(conservativeQuantile); raw = max(q, 0);
  * Σraw = 0 → equal split, else raw/Σraw; cap at shareCap; limit |Δ| vs prev to maxDailyShareChange; scale if Σ > 1.
@@ -138,6 +174,7 @@ export function nextAllocation(prev: AllocationState, post: ReadonlyMap<string, 
   for (const [key, { playbookId, state }] of sorted) {
     const p = post.get(key);
     const permitted = (allowed[playbookId] ?? []).includes(state);
+    if (permitted && !p) throw new Error(`nextAllocation: no posterior for allowed cell ${key}`);
     let isOn = false;
     if (permitted && p) {
       if (p.pPositive >= cfg.onThreshold - P_TOL) isOn = true;

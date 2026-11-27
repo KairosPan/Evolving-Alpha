@@ -81,7 +81,7 @@ test("on/off hysteresis and allowed states", () => {
   const prevOn: AllocationState = { on: { p: { REPAIR: true } }, shares: { p: { REPAIR: 0.3 } } };
   // p = 0.5, prev on → stays on.
   let n = nextAllocation(prevOn, new Map([["p|REPAIR", post(0.01, 0.01, 0.5)]]), { p: ["REPAIR"] }, cfg);
-  assert.equal(n.on.p!.REPAIR, true); assert.ok(n.shares.p!.REPAIR! > 0);
+  assert.equal(n.on.p!.REPAIR, true); near(n.shares.p!.REPAIR!, 0.4); // target 0.5 (sole open, cap), limited from 0.3
   // p = 0.5, prev off (or absent) → stays off.
   n = nextAllocation(empty(), new Map([["p|REPAIR", post(0.01, 0.01, 0.5)]]), { p: ["REPAIR"] }, cfg);
   assert.equal(n.on.p!.REPAIR, false); assert.equal(n.shares.p!.REPAIR, 0);
@@ -89,15 +89,17 @@ test("on/off hysteresis and allowed states", () => {
   n = nextAllocation(prevOn, new Map([["p|REPAIR", post(0.01, 0.01, 0.39)]]), { p: ["REPAIR"] }, cfg);
   assert.equal(n.on.p!.REPAIR, false); assert.equal(n.shares.p!.REPAIR, 0);
   // p = 0.9 but the state is not allowed → off.
-  n = nextAllocation(prevOn, new Map([["p|REPAIR", post(0.01, 0.01, 0.9)]]), { p: ["CHAOS"] }, cfg);
+  n = nextAllocation(prevOn, new Map([["p|REPAIR", post(0.01, 0.01, 0.9)], ["p|CHAOS", post(0, 0.01, 0.5)]]), { p: ["CHAOS"] }, cfg);
   assert.equal(n.on.p!.REPAIR, false); assert.equal(n.shares.p!.REPAIR, 0);
   // Thresholds are inclusive and robust to float noise: one ulp below 0.6 opens, one ulp above 0.4 closes.
   n = nextAllocation(empty(), new Map([["p|REPAIR", post(0.01, 0, 0.6 * (1 - Number.EPSILON))]]), { p: ["REPAIR"] }, cfg);
   assert.equal(n.on.p!.REPAIR, true);
   n = nextAllocation(prevOn, new Map([["p|REPAIR", post(0.01, 0, 0.4 * (1 + Number.EPSILON))]]), { p: ["REPAIR"] }, cfg);
   assert.equal(n.on.p!.REPAIR, false);
-  // An allowed state with no posterior is off.
-  n = nextAllocation(prevOn, new Map(), { p: ["REPAIR"] }, cfg);
+  // An allowed cell with no posterior is a caller error.
+  assert.throws(() => nextAllocation(prevOn, new Map(), { p: ["REPAIR"] }, cfg), /no posterior/);
+  // A non-allowed cell without a posterior (only in prev) is simply off.
+  n = nextAllocation(prevOn, new Map(), {}, cfg);
   assert.equal(n.on.p!.REPAIR, false); assert.equal(n.shares.p!.REPAIR, 0);
 });
 
@@ -139,4 +141,45 @@ test("nextAllocation is deterministic and does not mutate its inputs", () => {
   const r2 = nextAllocation(prev, posts, { a: ["REPAIR"] }, cfg);
   assert.equal(JSON.stringify(r1), JSON.stringify(r2));
   assert.equal(JSON.stringify(prev), snapshot);
+});
+
+test("replay priors are validated", () => {
+  const base = { playbookId: "p", family: "F", state: "REPAIR" as const, returns: [0.01] };
+  for (const replayPrior of [{ mean: 0.01, n: -1 }, { mean: 0.01, n: Number.NaN }, { mean: Number.POSITIVE_INFINITY, n: 5 }, { mean: Number.NaN, n: 5 }]) {
+    assert.throws(() => cellPosteriors([{ ...base, replayPrior }], cfg), RangeError);
+  }
+  assert.doesNotThrow(() => cellPosteriors([{ ...base, replayPrior: { mean: 0.01, n: 0 } }], cfg));
+});
+
+test("with seqs, upper levels merge on seq so evidence order does not matter", () => {
+  const a = { playbookId: "a", family: "F", state: "REPAIR" as const, returns: [0.05, -0.02, 0.04], seqs: [1, 4, 6] };
+  const b = { playbookId: "b", family: "F", state: "REPAIR" as const, returns: [-0.03, 0.01], seqs: [2, 5] };
+  const c = { playbookId: "c", family: "G", state: "REPAIR" as const, returns: [0.02], seqs: [3] };
+  const m1 = cellPosteriors([a, b, c], cfg);
+  const m2 = cellPosteriors([c, b, a], cfg);
+  for (const key of ["a|REPAIR", "b|REPAIR", "c|REPAIR"]) assert.deepEqual(m1.get(key), m2.get(key));
+  // μ_s from the seq-ordered pool [0.05, -0.03, 0.02, -0.02, 0.01, 0.04]; c's family G pool is c alone (empty → no, one sample).
+  const k = cfg.shrinkStrength;
+  const sp = weightedStats([0.05, -0.03, 0.02, -0.02, 0.01, 0.04], cfg.halfLifeSignals);
+  const muS = (sp.nEff * sp.mean) / (sp.nEff + k);
+  const cs = weightedStats([0.02], cfg.halfLifeSignals);
+  const muFsG = (cs.nEff * cs.mean + k * muS) / (cs.nEff + k);
+  near(m1.get("c|REPAIR")!.mean, (cs.nEff * cs.mean + k * muFsG) / (cs.nEff + k));
+  // Without seqs the evidence order changes the pooled weights.
+  const strip = ({ seqs: _s, ...rest }: typeof a) => rest;
+  assert.notEqual(cellPosteriors([strip(a), strip(b), strip(c)], cfg).get("c|REPAIR")!.mean,
+    cellPosteriors([strip(c), strip(b), strip(a)], cfg).get("c|REPAIR")!.mean);
+  // If any cell in the pool lacks seqs, fall back to evidence-order concatenation.
+  const mixed = cellPosteriors([a, strip(b), c], cfg).get("c|REPAIR")!.mean;
+  const concat = cellPosteriors([strip(a), strip(b), strip(c)], cfg).get("c|REPAIR")!.mean;
+  assert.equal(mixed, concat);
+});
+
+test("seqs are validated", () => {
+  const base = { playbookId: "a", family: "F", state: "REPAIR" as const, returns: [0.01, 0.02] };
+  assert.throws(() => cellPosteriors([{ ...base, seqs: [1] }], cfg), RangeError);
+  assert.throws(() => cellPosteriors([{ ...base, seqs: [2, 1] }], cfg), RangeError);
+  assert.throws(() => cellPosteriors([{ ...base, seqs: [1, Number.NaN] }], cfg), RangeError);
+  const other = { playbookId: "b", family: "F", state: "REPAIR" as const, returns: [0.03], seqs: [2] };
+  assert.throws(() => cellPosteriors([{ ...base, seqs: [1, 2] }, other], cfg), /duplicate seq/);
 });
