@@ -113,3 +113,58 @@ Read `docs/ruler/r1-e5-signoff.md` first: it lists what is still open before sig
 - **Recovery.** There is no un-switch-off command and none should be made by editing the ledger. The only way back on is a new `agent_patch` proposal through the gates (G0, G1 or G2, observation); the previously switched-off config can be re-proposed but gets no shortcut. After a model-only change the config hash is new, so it also needs the gates.
 - **No scheduled tasks.** Nothing here creates a cron job, scheduled agent or background loop. Running `daily` (with or without `--live-agent`) is the operator's decision, by hand, after each day's capture.
 - **First reviewer config.** `configs/agent/reviewer-v1.json` is a draft; it is submitted with `evolution propose ... --file configs/agent/reviewer-v1.json --by <name>` only after the user has signed `r1-e5` and is present. A real `npm run freeze-addendum-e5` refuses until `r1-e4.json` exists; it never writes a signature.
+
+## Failures that end one proposal, not the day (final review fixes)
+
+- **Evidence errors.** When one proposal's evidence cannot be assembled (a diff that no longer applies, a bad definition that
+  throws while it is replayed or scored), that proposal ends with a whitelisted reason and the day goes on: G1
+  `VETO EVIDENCE_ERROR`, G2 `REJECT EVIDENCE_ERROR`, observation `ROLLBACK EVIDENCE_ERROR` (the rollback is applied as for any
+  observation rollback), each followed by `Notice{WARN, EVIDENCE_FAILURE}` (text: proposal id, gate, reason and the error's
+  class name, never its message). A G1 veto of this kind carries the trial index when hidden data may have been read (a grant
+  was written or the port archived the failure). Ledger, archive, grant and missing-port errors still stop `daily`.
+- **Interrupted G1 replay.** A G1 replay writes its replay ledgers into `<ns>/g1/<proposalId>.staging/` and renames the
+  directory to `<ns>/g1/<proposalId>/` together with `evidence.json` in one step. If `daily` finds leftovers without
+  `evidence.json` (a crash mid-replay, or a pre-fix `g1/<proposalId>/` without it), it never replays again — that would be a
+  second, unrecorded read of SEALED — but archives `failure.json` (`REPLAY_INTERRUPTED`) and the next `daily` vetoes the
+  proposal G1 `VETO REPLAY_INTERRUPTED`. A replay that throws is archived as `EVIDENCE_ERROR` the same way. Never delete or
+  edit anything under `<ns>/g1/`: `verify` reads the archive (or the failure marker) back, and a changed or unreadable one is
+  `G1_ARCHIVE` (exit 2), not a crash.
+- **Corrupt proposer recording.** A recording under `llm/<inputHash>/` that cannot be read or does not check is never run over:
+  the day writes `PROPOSER_NO_RECORDING` and `Notice{WARN, PROPOSER_RECORDING_CORRUPT}` and goes on. A recording that a day
+  did record (`LlmRunRecorded`) and that is later missing or corrupt is `verify`'s `LLM_RECORDING`.
+- **Agent proposals without r1-e5.** While `r1-e5` is unsigned, G0 vetoes every agent-scope proposal
+  `AGENT_ADDENDUM_UNSIGNED` (so no day ever needs the agent phase it could not run), and `propose` refuses an agent-scope
+  draft up front.
+- **Addendum drift.** Every `SegmentStarted` binds `r1-e3` (`addendumHash`), `r1-e4` (`addendum4Hash`) and `r1-e5`
+  (`addendum5Hash`, null while unsigned). `verify` against other signed addenda stops at the first segment written under the
+  old ones with `ADDENDUM_DRIFT` (exit 2), before comparing any logic. Days written while `r1-e5` was unsigned still verify
+  after it is signed (they are recomputed with `r1-e5` absent).
+- **AWAITING_RECORDINGS has no deadline.** An agent proposal in the WITH_REPLAY lane stays in G1 `CONTINUE
+  AWAITING_RECORDINGS` until `agent-g1 --live` has recorded its archive reviews; nothing times it out. It never blocks a day,
+  but it holds the agent scope (a second agent proposal is vetoed `IN_FLIGHT`). Run `agent-g1 --store <dir> --proposal <id>`
+  weekly to see what is missing; if the reviews cannot be made (no price, no key, budget), the proposal waits. There is no
+  withdraw command (see Known gaps).
+- **State rules.** A `state_rule_patch` is range-checked (`stateRulesProblem`): `warmupDays` an integer in 1..250,
+  `minWindowDays` and `confirmDays` integers in 1..warmupDays + 1, counts ≥ 0, return thresholds in [−1, 1], rates in [0, 1].
+  Out of range is a G0 veto (`CONTRACT`, and `OPERATOR:` from the operator itself).
+- **Config values that would hang.** Loading the calibrated `r1-stats.json`, freezing `r1` and loading the signed `r1` refuse a
+  `checkInterval`, window, minimum / maximum day count or bootstrap `blockLength` / `resamples` of zero or below
+  (`StatsConfigError`).
+
+## Known gaps
+
+What the design asks for and this branch does not implement, stated precisely so it is not mistaken for done:
+
+- **§8.7 revision recompute.** A change to `r1` or `r1-e3`/`r1-e4`/`r1-e5` after days were written has no path that recomputes
+  history as revisions under the new ruler. `verify` reports `ADDENDUM_DRIFT` (a changed `r1` shows as `LOGIC`); the only
+  supported way to change a signed ruler or addendum is a new namespace started with `init`.
+- **§16 M and E forward archiving.** "M 层和 E 层的前向归档也从接入之日开始" is not built: there is no minute-bar (M) or
+  event/announcement (E) capture, store layout or certification, and no data source has been chosen for either. Only D-tier
+  ingest exists (`tools/ingest`). Every M/E-tier playbook stays at `research`.
+- **The `extreme` slippage tier.** `ruler.slippageBps.extreme` (120 bps) exists and `npm run replay -- --profile extreme` can
+  replay with it, but no gate, scan or report reads it (G1 uses base and conservative only). The design names "三档滑点重复检验"
+  as a mitigation (§21) without saying which gate decides on the third tier, so it is left unwired rather than guessed.
+- **No withdraw / deadline for a waiting agent G1** (above). A proposal stuck in `AWAITING_RECORDINGS` holds the agent scope
+  until its reviews are recorded.
+- **Attributor, workbench "进化" page, DIVERGENCE / PAPER_RISK_GATE monitors** remain as the spec defers them (optional or
+  waiting for M3).
