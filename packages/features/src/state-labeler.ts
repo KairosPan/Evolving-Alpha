@@ -16,12 +16,24 @@ export interface StateLabeler { readonly ruleVersion: string; label(date: IsoDat
  */
 export function createStateLabeler(store: DailyStore, rules: StateRules = STATE_RULES_V1, cache: MarketFeatureCache = new MarketFeatureCache(store)): StateLabeler {
   const ruleVersion = stateRulesVersion(rules);
+  const calendar = store.tradingDays();
+  /** Index of the first element for which `pred` holds (calendar is ascending). */
+  const lowerBound = (pred: (d: IsoDate) => boolean): number => {
+    let lo = 0, hi = calendar.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pred(calendar[mid] as IsoDate)) hi = mid; else lo = mid + 1;
+    }
+    return lo;
+  };
+  const firstIdx = lowerBound((d) => d >= store.firstDate);
   return {
     ruleVersion,
     label(date) {
       if (date > store.lastDate) throw new FutureDataAccessError(`${date} is after the last data day ${store.lastDate}`);
-      const days = store.tradingDays().filter((d) => d <= date && d >= store.firstDate).slice(-(rules.warmupDays + 1));
-      if (days[days.length - 1] !== date) throw new RangeError(`${date} is not a trading day`);
+      const end = lowerBound((d) => d > date); // exclusive
+      if (end === 0 || calendar[end - 1] !== date || end - 1 < firstIdx) throw new RangeError(`${date} is not a trading day`);
+      const days = calendar.slice(Math.max(firstIdx, end - (rules.warmupDays + 1)), end);
       const last = classifySeries(days.map((d) => cache.get(d)), rules).at(-1)!;
       return { date, state: last.state, candidate: last.candidate, ruleVersion };
     },
