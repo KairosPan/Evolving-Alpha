@@ -367,7 +367,7 @@ export function challengerTables(records: readonly LedgerRecord[], f: InFlight, 
 export function challengerArmScores(records: readonly LedgerRecord[], f: InFlight, newDays: readonly PlaybookDayScore[],
   labelerFor: (ruleVersion: string) => StateLabeler, prevTradingDay: (d: IsoDate) => IsoDate | null, profile: SlippageProfile = "base"): ArmDayScore[] {
   const p = f.proposal;
-  if (seriesKind(p) !== "GLOBAL" || !shadowing(f)) return [];
+  if (!shadowing(f) || seriesKind(p) !== "GLOBAL") return []; // shadowing first: a finished agent-scope proposal has no series kind
   const armId = challengerArmId(p.proposalId);
   const done = new Set<IsoDate>();
   const days = new Map<string, PlaybookDayScore>();

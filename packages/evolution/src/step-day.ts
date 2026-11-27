@@ -86,6 +86,8 @@ export function weeklyReportText(records: readonly LedgerRecord[], date: IsoDate
 }
 
 export const DEV_LEDGER_NOTICE = "DEV_LEDGER", G1_EVIDENCE_NOTICE = "G1_EVIDENCE";
+/** Interim hold (E5 Task 2 → Task 9): the BACKLOG reason and Notice code for an agent-scope proposal that G0 passed. */
+export const AGENT_GATES_NOT_AVAILABLE = "AGENT_GATES_NOT_AVAILABLE";
 /** The notice that opens a human proposal's manual segment (`propose`, E4 Task 13); text: canonicalJson({ by, proposalId }). */
 export const HUMAN_PROPOSAL = "HUMAN_PROPOSAL";
 
@@ -502,13 +504,21 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
         return;
       }
       const version = foldVersions(chain.records).current();
-      chain.push({
-        type: "GateVerdict",
-        payload: g0Decide(p, {
-          version, defs, records: chain.records, stats, ruler: config.ruler, addendum4: config.addendum4, decisionDayIndex: ports.decisionDayIndex,
-          testability: (q) => ({ expectedDays: expectedDaysOf(g0Lambda(q, { version, defs, ruler: config.ruler, records: chain.records, ports }), q.preregistration) }),
-        }),
+      const verdict = g0Decide(p, {
+        version, defs, records: chain.records, stats, ruler: config.ruler, addendum4: config.addendum4, decisionDayIndex: ports.decisionDayIndex,
+        testability: (q) => ({ expectedDays: expectedDaysOf(g0Lambda(q, { version, defs, ruler: config.ruler, records: chain.records, ports }), q.preregistration) }),
       });
+      // INTERIM HOLD — E5 Task 9 removes this. G0 judges agent-scope proposals (agent_patch, ablate{prompt_section}), but
+      // their G1/G2 do not exist yet: a PASS would wedge every later day (and verify) in G1 or G2. It becomes a BACKLOG with
+      // reason AGENT_GATES_NOT_AVAILABLE (phase DONE; no G1 trial, so no trial index, quarterly budget, cooldown or
+      // in-flight effect), made visible once by a Notice whose text is the proposal id.
+      if (verdict.outcome === "PASS" && p.scope === "agent") {
+        chain.push({ type: "GateVerdict", payload: { ...verdict, outcome: "BACKLOG", reasons: [AGENT_GATES_NOT_AVAILABLE] } });
+        const noted = chain.records.some((r) => r.type === "Notice" && r.payload.code === AGENT_GATES_NOT_AVAILABLE && r.payload.text === p.proposalId);
+        if (!noted) chain.push({ type: "Notice", payload: { date, level: "INFO", code: AGENT_GATES_NOT_AVAILABLE, text: p.proposalId } });
+        return;
+      }
+      chain.push({ type: "GateVerdict", payload: verdict });
     };
     // Phases as of the start of this step: a proposal that passes G0 today waits for tomorrow's G1.
     const phases = foldInFlight(chain.records);

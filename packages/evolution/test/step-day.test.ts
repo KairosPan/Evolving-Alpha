@@ -17,10 +17,11 @@ import { requireLiveConfig, testEvolutionConfig, TestConfigError } from "#evolut
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { manualFreeze } from "#evolution/monitor-wiring.ts";
 import { buildInstruction, instructionHash } from "#evolution/execution-port.ts";
-import { foldVersions, promoteScope } from "#evolution/versions.ts";
+import { foldVersions, genesisVersion, promoteScope } from "#evolution/versions.ts";
+import { foldInFlight } from "#evolution/gates.ts";
 import { grantFor } from "#evolution/replay-evidence.ts";
 import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
-import { devLedgerHead, genesisEvents, stepDay, StepDayError } from "#evolution/step-day.ts";
+import { AGENT_GATES_NOT_AVAILABLE, HUMAN_PROPOSAL, devLedgerHead, genesisEvents, stepDay, StepDayError } from "#evolution/step-day.ts";
 import { activationProposal, buildProposal } from "#evolution/proposals.ts";
 import { foldDefinitions } from "#evolution/definitions.ts";
 import { pinStore } from "#evolution/runner-ports.ts";
@@ -577,4 +578,57 @@ test("E4 T5 fix 1: a local change whose scope definition moved since its base ve
   const v = events.find((e) => e.type === "GateVerdict" && e.payload.gate === "G1");
   assert.ok(v?.type === "GateVerdict");
   assert.deepEqual([v.payload.proposalId, v.payload.outcome, v.payload.reasons], [p.proposalId, "VETO", ["BASE_MOVED"]]);
+});
+
+test("E5 T2 interim hold: an agent_patch that G0 passes is a BACKLOG AGENT_GATES_NOT_AVAILABLE, later days run and verify passes", () => {
+  // Genesis with R05-D-a active, so the development ledger gives the global testability a positive rate and G0 passes.
+  const gen = genesis(CONFIG, DEV_HEAD).map((e): LedgerEvent => {
+    if (e.type !== "VersionRegistered") return e;
+    const scopes = structuredClone(e.payload.scopes), a = scopes["playbook:R05-D-a"]!;
+    assert.ok(a.kind === "playbook");
+    scopes["playbook:R05-D-a"] = { ...a, status: "active" };
+    return { type: "VersionRegistered", payload: genesisVersion({ scopes, rulerHash: e.payload.rulerHash, riskPolicyVersion: e.payload.riskPolicyVersion, effectiveDate: e.payload.effectiveDate }) };
+  });
+  const ports = (d: IsoDate) => makePorts(CONFIG, d, { devLedger: DEV_LEDGER });
+  const dir = join(tmp, `run-${dirs++}`);
+  const records = writeSegment(dir, GENESIS, gen, []);
+  const write = (path: string, events: readonly LedgerEvent[]): LedgerRecord[] => {
+    const last = records.at(-1)!;
+    const w = LedgerWriter.create(path, { prevHash: last.hash, firstSeq: last.seq + 1 });
+    const out = events.map((e) => w.append(e));
+    w.commit();
+    records.push(...out);
+    return out;
+  };
+  const day = (D: IsoDate) => write(segmentPath(dir, D), stepDay(records, D, CONFIG, ports(D)));
+  const [d0, d1] = FORWARD as [IsoDate, IsoDate];
+  day(d0);
+  // A human agent_patch, written as `propose` writes it: a manual segment of the last runner day, judged at G0 the next day.
+  const config = {
+    schema: "agent-config/1", systemPrompt: "Review the given signals only.", sections: [{ id: "role", text: "Confirm or veto each signal." }],
+    tools: ["read_review_batch", "read_playbook_specs", "submit_reviews"], requestedModel: "deepseek-flash", modelCutoff: null,
+    reasoningEffort: "low", maxSteps: 4, maxToolCalls: 6,
+  };
+  const p = buildProposal({ scope: "agent", operator: "agent_patch", diff: { config }, hypothesis: { text: "a reviewer helps", direction: "UP", magnitude: null, states: [] },
+    basis: { ledgerRefs: [], tags: [], passages: [] } }, { source: "HUMAN", submittedOn: d1, version: foldVersions(records).current(), defs: foldDefinitions(records, CONFIG.ruler), ruler: CONFIG.ruler, stats: CONFIG.ruler.stats });
+  assert.equal(p.newDef.kind, "agent");
+  write(segmentPath(dir, d0, { manual: 1 }), [
+    { type: "Notice", payload: { date: d0, level: "INFO", code: HUMAN_PROPOSAL, text: canonicalJson({ by: "tester", proposalId: p.proposalId }) } },
+    { type: "ProposalSubmitted", payload: { proposal: p } },
+  ]);
+  // At least three more days, through the weekly day (scans, weekly report).
+  const later = FORWARD.filter((d) => d > d0 && d <= FRIDAY);
+  assert.ok(later.length >= 3);
+  const segs = later.map(day);
+  assert.ok(segs.flat().some((r) => r.type === "WeeklyReportWritten"));
+  const g0 = segs.flat().flatMap((r) => (r.type === "GateVerdict" && r.payload.proposalId === p.proposalId ? [r.payload] : []));
+  assert.equal(g0.length, 1);
+  assert.deepEqual([g0[0]!.gate, g0[0]!.date, g0[0]!.outcome, g0[0]!.reasons], ["G0", d1, "BACKLOG", [AGENT_GATES_NOT_AVAILABLE]]);
+  assert.equal(typeof g0[0]!.stats.expectedDays, "number"); // G0 itself passed: testability was computed
+  const notices = segs.flat().filter((r) => r.type === "Notice" && r.payload.code === AGENT_GATES_NOT_AVAILABLE);
+  assert.deepEqual(notices.map((r) => r.payload), [{ date: d1, level: "INFO", code: AGENT_GATES_NOT_AVAILABLE, text: p.proposalId }]);
+  // A non-trial backlog: the proposal is done, never entered G1 and wrote nothing hidden.
+  assert.equal(foldInFlight(records).find((f) => f.proposal.proposalId === p.proposalId)?.phase, "DONE");
+  assert.ok(!segs.flat().some((r) => r.type === "SealedAccessed" || r.type === "HiddenReplayGranted"));
+  assert.deepEqual(verifyEvolution(dir, CONFIG, (D) => ports(D)), { ok: true, firstMismatch: null, reason: null });
 });

@@ -305,7 +305,8 @@ export function draftProblem(d: unknown, split: Pick<Split, "roleOf">): string |
 }
 
 /**
- * Drafts of a recording to proposals (source LLM, channel by channelOf: WITH_REPLAY). Only the first `input.maxProposals`
+ * Drafts of a recording to proposals (source LLM, channel by channelOf: WITH_REPLAY, except agent-scope drafts, which are
+ * NO_REPLAY here because no agent lane context is passed). Only the first `input.maxProposals`
  * drafts are read (the rest: OVER_MAX_PROPOSALS). Each draft, in order: draftProblem (SCHEMA:<errors>, HIDDEN_DATE); a
  * passage it cites outside the input's `passageIds` (PASSAGE — the worker's tool refuses these too; E4 Task 13 checks it
  * again at intake, before G0); buildProposal (SCOPE for a scope the version lacks, BUILD for any other failure); a second
