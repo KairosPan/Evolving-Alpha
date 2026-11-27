@@ -162,6 +162,230 @@
         "payload"
       ],
       "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "VersionRegistered"
+        },
+        "payload": {
+          "$ref": "#/$defs/VersionRegistered"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "DefinitionStored"
+        },
+        "payload": {
+          "$ref": "#/$defs/DefinitionStored"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ProposalSubmitted"
+        },
+        "payload": {
+          "$ref": "#/$defs/ProposalSubmitted"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "GateVerdict"
+        },
+        "payload": {
+          "$ref": "#/$defs/GateVerdict"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "Promotion"
+        },
+        "payload": {
+          "$ref": "#/$defs/Promotion"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "Rollback"
+        },
+        "payload": {
+          "$ref": "#/$defs/Rollback"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "MonitorChecked"
+        },
+        "payload": {
+          "$ref": "#/$defs/MonitorChecked"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "EvolutionFrozen"
+        },
+        "payload": {
+          "$ref": "#/$defs/EvolutionFrozen"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "AllocationState"
+        },
+        "payload": {
+          "$ref": "#/$defs/AllocationState"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "AllocationFrozen"
+        },
+        "payload": {
+          "$ref": "#/$defs/AllocationFrozen"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "SealedAccessed"
+        },
+        "payload": {
+          "$ref": "#/$defs/SealedAccessed"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "SegmentStarted"
+        },
+        "payload": {
+          "$ref": "#/$defs/SegmentStarted"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ExecutionRef"
+        },
+        "payload": {
+          "$ref": "#/$defs/ExecutionRef"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "Notice"
+        },
+        "payload": {
+          "$ref": "#/$defs/Notice"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
     }
   ],
   "$defs": {
@@ -577,7 +801,10 @@
           "enum": [
             "CASH",
             "REFERENCE_POOL",
-            "LITERAL"
+            "LITERAL",
+            "INCUMBENT",
+            "ADAPTIVE",
+            "STATIC"
           ]
         },
         "shares": {
@@ -627,6 +854,705 @@
         "kind",
         "shares",
         "holdDays"
+      ],
+      "additionalProperties": false
+    },
+    "VersionRegistered": {
+      "type": "object",
+      "properties": {
+        "versionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scopes": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+          },
+          "additionalProperties": {
+            "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeDef"
+          }
+        },
+        "previous": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeDef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+          }
+        },
+        "reason": {
+          "enum": [
+            "GENESIS",
+            "PROMOTION",
+            "ROLLBACK",
+            "MONITOR"
+          ]
+        },
+        "proposalId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rulerHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "riskPolicyVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effectiveDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "required": [
+        "versionId",
+        "ordinal",
+        "parentId",
+        "scopes",
+        "previous",
+        "changed",
+        "reason",
+        "proposalId",
+        "rulerHash",
+        "riskPolicyVersion",
+        "effectiveDate"
+      ],
+      "additionalProperties": false
+    },
+    "DefinitionStored": {
+      "type": "object",
+      "properties": {
+        "defHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "playbook",
+            "state_rules",
+            "allocation_config",
+            "agent"
+          ]
+        },
+        "body": {}
+      },
+      "required": [
+        "defHash",
+        "kind",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "ProposalSubmitted": {
+      "type": "object",
+      "properties": {
+        "proposal": {
+          "$ref": "https://lunhui.invalid/contracts/proposal.schema.json"
+        }
+      },
+      "required": [
+        "proposal"
+      ],
+      "additionalProperties": false
+    },
+    "GateVerdict": {
+      "type": "object",
+      "properties": {
+        "proposalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gate": {
+          "enum": [
+            "G0",
+            "G1",
+            "G2",
+            "OBSERVATION"
+          ]
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "outcome": {
+          "enum": [
+            "PASS",
+            "VETO",
+            "BACKLOG",
+            "PROMOTE",
+            "REJECT",
+            "CONTINUE",
+            "INSUFFICIENT",
+            "PAUSED",
+            "DEFERRED",
+            "ROLLBACK",
+            "PASSED"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "stats": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "alphaUsed": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trialIndex": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prediction": {
+          "anyOf": [
+            {
+              "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/Prediction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "proposalId",
+        "gate",
+        "date",
+        "outcome",
+        "reasons",
+        "stats",
+        "alphaUsed",
+        "trialIndex",
+        "prediction"
+      ],
+      "additionalProperties": false
+    },
+    "Promotion": {
+      "type": "object",
+      "properties": {
+        "proposalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+        },
+        "fromVersionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "toVersionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effectiveDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "required": [
+        "proposalId",
+        "scope",
+        "fromVersionId",
+        "toVersionId",
+        "effectiveDate"
+      ],
+      "additionalProperties": false
+    },
+    "Rollback": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+        },
+        "fromVersionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "toVersionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effectiveDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "cause": {
+          "enum": [
+            "OBSERVATION",
+            "MONITOR"
+          ]
+        },
+        "proposalId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "scope",
+        "fromVersionId",
+        "toVersionId",
+        "effectiveDate",
+        "cause",
+        "proposalId"
+      ],
+      "additionalProperties": false
+    },
+    "MonitorChecked": {
+      "type": "object",
+      "properties": {
+        "monitor": {
+          "enum": [
+            "OBSERVATION",
+            "AGENT_VS_RULE",
+            "ADAPTIVE_VS_STATIC",
+            "INCUMBENT_VS_CASH",
+            "ROLLBACK_COUNT",
+            "DIVERGENCE",
+            "PAPER_RISK_GATE",
+            "INCOMPLETE_RATE"
+          ]
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "status": {
+          "enum": [
+            "UNARMED",
+            "ARMED",
+            "TRIGGERED",
+            "NOT_APPLICABLE",
+            "RECOVERED"
+          ]
+        },
+        "armedDays": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stat": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "n": {
+                  "type": "number"
+                },
+                "mean": {
+                  "type": "number"
+                },
+                "z": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "n",
+                "mean",
+                "z"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "action": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "monitor",
+        "date",
+        "status",
+        "armedDays",
+        "stat",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "EvolutionFrozen": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "SLOW_LOOP",
+            "ALLOCATION",
+            "PROMOTIONS",
+            "GATES"
+          ]
+        },
+        "on": {
+          "type": "boolean"
+        },
+        "cause": {
+          "enum": [
+            "OBSERVATION",
+            "AGENT_VS_RULE",
+            "ADAPTIVE_VS_STATIC",
+            "INCUMBENT_VS_CASH",
+            "ROLLBACK_COUNT",
+            "DIVERGENCE",
+            "PAPER_RISK_GATE",
+            "INCOMPLETE_RATE",
+            "MANUAL"
+          ]
+        },
+        "by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "required": [
+        "kind",
+        "on",
+        "cause",
+        "by",
+        "date"
+      ],
+      "additionalProperties": false
+    },
+    "AllocationState": {
+      "type": "object",
+      "properties": {
+        "on": {
+          "type": "object",
+          "patternProperties": {
+            "^.+$": {
+              "type": "object",
+              "patternProperties": {
+                "^(UNKNOWN|CHAOS|IGNITION|EXPANSION|CLIMAX|RETREAT|REPAIR)$": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "shares": {
+          "type": "object",
+          "patternProperties": {
+            "^.+$": {
+              "type": "object",
+              "patternProperties": {
+                "^(UNKNOWN|CHAOS|IGNITION|EXPANSION|CLIMAX|RETREAT|REPAIR)$": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "on",
+        "shares"
+      ],
+      "additionalProperties": false
+    },
+    "AllocationFrozen": {
+      "type": "object",
+      "properties": {
+        "effectiveDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "versionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "enum": [
+            "ADAPTIVE",
+            "STATIC",
+            "FROZEN"
+          ]
+        },
+        "adaptive": {
+          "$ref": "#/$defs/AllocationState"
+        },
+        "static": {
+          "$ref": "#/$defs/AllocationState"
+        },
+        "applied": {
+          "$ref": "#/$defs/AllocationState"
+        },
+        "configHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "basis": {
+          "type": "object",
+          "properties": {
+            "segment": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "head": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "segment",
+            "head"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "effectiveDate",
+        "versionId",
+        "mode",
+        "adaptive",
+        "static",
+        "applied",
+        "configHash",
+        "basis"
+      ],
+      "additionalProperties": false
+    },
+    "SealedAccessed": {
+      "type": "object",
+      "properties": {
+        "proposalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "SEALED",
+              "FORWARD_SEALED"
+            ]
+          }
+        },
+        "ranges": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              }
+            ],
+            "items": false,
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "required": [
+        "proposalId",
+        "scope",
+        "roles",
+        "ranges",
+        "date"
+      ],
+      "additionalProperties": false
+    },
+    "SegmentStarted": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "rulerHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "addendumHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "datasetHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stateRuleVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "env": {
+          "enum": [
+            "replay",
+            "shadow",
+            "paper"
+          ]
+        }
+      },
+      "required": [
+        "date",
+        "rulerHash",
+        "addendumHash",
+        "datasetHash",
+        "stateRuleVersion",
+        "env"
+      ],
+      "additionalProperties": false
+    },
+    "ExecutionRef": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "port": {
+          "enum": [
+            "SHADOW",
+            "PAPER"
+          ]
+        },
+        "receipt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "instructionHash": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "date",
+        "port",
+        "receipt",
+        "instructionHash"
+      ],
+      "additionalProperties": false
+    },
+    "Notice": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "level": {
+          "enum": [
+            "INFO",
+            "WARN"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "level",
+        "code",
+        "text"
       ],
       "additionalProperties": false
     }

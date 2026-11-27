@@ -10,6 +10,7 @@ const load = (name: string): Record<string, unknown> =>
 const ajv = new Ajv2020({ allErrors: true });
 ajv.addSchema(load("signal"));
 ajv.addSchema(load("outcome"));
+ajv.addSchema(load("proposal"));
 const ledgerSchema = load("ledger-event");
 const validateLedgerEvent = ajv.compile(ledgerSchema);
 const branchTypes = (ledgerSchema.oneOf as { properties: { type: { const: string } } }[]).map((b) => b.properties.type.const);

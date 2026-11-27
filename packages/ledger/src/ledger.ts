@@ -1,4 +1,6 @@
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { join } from "node:path";
+import type { IsoDate } from "#data/types.ts";
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import type { LedgerEvent, LedgerRecord } from "#ledger/types.ts";
 import { LedgerValidationError, validateEvent } from "#ledger/schemas.ts";
@@ -16,19 +18,26 @@ function chainHash(prevHash: string, seq: number, event: LedgerEvent): string {
 export class LedgerWriter {
   readonly #path: string;
   readonly #fd: number;
-  #seq = 0;
-  #head = GENESIS_HASH;
+  #seq: number;
+  #head: string;
   #open = true;
 
-  private constructor(path: string, fd: number) {
+  private constructor(path: string, fd: number, prevHash: string, firstSeq: number) {
     this.#path = path;
     this.#fd = fd;
+    this.#head = prevHash;
+    this.#seq = firstSeq - 1;
   }
 
-  /** Opens `path + ".tmp"` for writing; the ledger only appears at `path` on commit(). */
-  static create(path: string): LedgerWriter {
+  /**
+   * Opens `path + ".tmp"` for writing; the ledger only appears at `path` on commit().
+   * `opts` continues a chain from an earlier segment: the first record gets `prevHash` and `seq = firstSeq`.
+   */
+  static create(path: string, opts?: { prevHash: string; firstSeq: number }): LedgerWriter {
     if (existsSync(path)) throw new LedgerExistsError(`ledger already exists: ${path}`);
-    return new LedgerWriter(path, openSync(path + ".tmp", "w"));
+    const prevHash = opts?.prevHash ?? GENESIS_HASH, firstSeq = opts?.firstSeq ?? 1;
+    if (!Number.isInteger(firstSeq) || firstSeq < 1) throw new Error(`invalid firstSeq: ${firstSeq}`);
+    return new LedgerWriter(path, openSync(path + ".tmp", "w"), prevHash, firstSeq);
   }
 
   get head(): string {
@@ -66,13 +75,17 @@ export class LedgerWriter {
 }
 
 export function readLedger(path: string): LedgerRecord[] {
+  return readChain(path, GENESIS_HASH, 1);
+}
+
+function readChain(path: string, startHash: string, firstSeq: number): LedgerRecord[] {
   const text = readFileSync(path, "utf8");
   if (text === "") return [];
   if (!text.endsWith("\n")) throw new LedgerIntegrityError(`ledger ${path}: truncated final line`);
   const records: LedgerRecord[] = [];
-  let prev = GENESIS_HASH;
+  let prev = startHash;
   for (const [i, line] of text.slice(0, -1).split("\n").entries()) {
-    const seq = i + 1;
+    const seq = firstSeq + i;
     const fail = (why: string): never => {
       throw new LedgerIntegrityError(`ledger ${path}: seq ${seq}: ${why}`);
     };
@@ -99,4 +112,29 @@ export function readLedger(path: string): LedgerRecord[] {
     prev = rec.hash;
   }
   return records;
+}
+
+const SEGMENT_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
+
+export function segmentPath(dir: string, date: IsoDate): string {
+  return join(dir, `${date}.jsonl`);
+}
+
+/** Reads every `<date>.jsonl` segment of `dir` in date order as one chain; a broken link names the offending file. */
+export function readSegments(dir: string): { records: LedgerRecord[]; segments: { date: IsoDate; path: string; head: string }[] } {
+  const files = readdirSync(dir).map((f) => SEGMENT_FILE.exec(f)).filter((m): m is RegExpExecArray => m !== null)
+    .sort((a, b) => (a[1]! < b[1]! ? -1 : 1));
+  const records: LedgerRecord[] = [];
+  const segments: { date: IsoDate; path: string; head: string }[] = [];
+  let head = GENESIS_HASH, nextSeq = 1;
+  for (const m of files) {
+    const path = join(dir, m[0]);
+    const recs = readChain(path, head, nextSeq);
+    if (recs.length === 0) throw new LedgerIntegrityError(`ledger segment ${path}: empty segment`);
+    head = recs[recs.length - 1]!.hash;
+    nextSeq += recs.length;
+    records.push(...recs);
+    segments.push({ date: m[1]!, path, head });
+  }
+  return { records, segments };
 }

@@ -1,0 +1,305 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lunhui.invalid/contracts/proposal.schema.json",
+  "title": "Proposal",
+  "type": "object",
+  "properties": {
+    "proposalId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scope": {
+      "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+    },
+    "operator": {
+      "enum": [
+        "param_patch",
+        "predicate_add",
+        "predicate_remove",
+        "allowed_states_patch",
+        "exit_policy_patch",
+        "playbook_activate",
+        "playbook_retire",
+        "state_rule_patch",
+        "allocation_config_patch",
+        "agent_patch",
+        "ablate"
+      ]
+    },
+    "diff": {
+      "type": "object"
+    },
+    "hypothesis": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "direction": {
+          "enum": [
+            "UP",
+            "NONINFERIOR"
+          ]
+        },
+        "magnitude": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "UNKNOWN",
+              "CHAOS",
+              "IGNITION",
+              "EXPANSION",
+              "CLIMAX",
+              "RETREAT",
+              "REPAIR"
+            ]
+          }
+        }
+      },
+      "required": [
+        "text",
+        "direction",
+        "magnitude",
+        "states"
+      ],
+      "additionalProperties": false
+    },
+    "basis": {
+      "type": "object",
+      "properties": {
+        "ledgerRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "passages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "ledgerRefs",
+        "tags",
+        "passages"
+      ],
+      "additionalProperties": false
+    },
+    "preregistration": {
+      "type": "object",
+      "properties": {
+        "minDays": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "minDiffSignals": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxDays": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "minDays",
+        "minDiffSignals",
+        "maxDays"
+      ],
+      "additionalProperties": false
+    },
+    "source": {
+      "enum": [
+        "LLM",
+        "ACTIVATION_SCAN",
+        "SUBTRACTION_SCAN",
+        "REVIVAL_SCAN",
+        "HUMAN"
+      ]
+    },
+    "submittedOn": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "baseVersionId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "newDef": {
+      "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeDef"
+    },
+    "channel": {
+      "enum": [
+        "WITH_REPLAY",
+        "NO_REPLAY"
+      ]
+    }
+  },
+  "required": [
+    "proposalId",
+    "scope",
+    "operator",
+    "diff",
+    "hypothesis",
+    "basis",
+    "preregistration",
+    "source",
+    "submittedOn",
+    "baseVersionId",
+    "newDef",
+    "channel"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "ScopeId": {
+      "type": "string",
+      "pattern": "^(playbook:.+|state_rules|allocation_config|agent)$"
+    },
+    "ScopeDef": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "playbook"
+            },
+            "playbookId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "playbookHash": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "enum": [
+                "shadow",
+                "active",
+                "retired"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "playbookId",
+            "playbookHash",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "state_rules"
+            },
+            "ruleVersion": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind",
+            "ruleVersion"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "allocation_config"
+            },
+            "configHash": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind",
+            "configHash"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "agent"
+            },
+            "configHash": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "configHash"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Prediction": {
+      "type": "object",
+      "properties": {
+        "mean": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "signalsPerDay": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "fillRate": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "required": [
+        "mean",
+        "signalsPerDay",
+        "fillRate"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

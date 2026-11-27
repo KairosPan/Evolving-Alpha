@@ -11,7 +11,8 @@
     "#evaluation/*": "./packages/evaluation/src/*",
     "#replay/*": "./packages/replay/src/*",
     "#features/*": "./packages/features/src/*",
-    "#playbooks/*": "./packages/playbooks/src/*"
+    "#playbooks/*": "./packages/playbooks/src/*",
+    "#evolution/*": "./packages/evolution/src/*"
   },
   "scripts": {
     "test": "node --test \"packages/**/test/*.test.ts\"",
@@ -22,7 +23,8 @@
     "validate-store": "node packages/data/scripts/validate-store.ts",
     "cross-check": "node packages/data/scripts/cross-check.ts",
     "shadow": "node packages/replay/src/cli.ts shadow",
-    "freeze-playbooks": "node packages/replay/src/cli.ts freeze-playbooks"
+    "freeze-playbooks": "node packages/replay/src/cli.ts freeze-playbooks",
+    "evolution": "node packages/evolution/src/cli.ts"
   },
   "dependencies": {
     "ajv": "8.20.0"
