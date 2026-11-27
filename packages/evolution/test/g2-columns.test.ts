@@ -244,7 +244,7 @@ test("allocation_config_patch: with onThreshold 0.55 a cell at pPositive 0.58 op
   });
   assert.equal(incumbent.applied.on["R05-D-x"]?.REPAIR, false);
   w.add({ type: "AllocationFrozen", payload: incumbent });
-  const c = challengerTables(w.records, w.inflight(p), { version, defs, effectiveDate: D, basis: { segment: t, head: "h" } });
+  const c = challengerTables(w.records, w.inflight(p), { version, defs, effectiveDate: D, replayPriors: new Map() });
   assert.ok(c !== null);
   assert.equal(c.proposalId, p.proposalId);
   assert.equal(c.effectiveDate, D);
@@ -252,8 +252,8 @@ test("allocation_config_patch: with onThreshold 0.55 a cell at pPositive 0.58 op
   assert.ok((c.table.shares["R05-D-x"]?.REPAIR ?? 0) > 0);
   // Only an allocation change has a table; nothing for a state-rule change or a proposal outside G2/OBSERVATION.
   const sr = w.propose({ scope: "state_rules", operator: "state_rule_patch", diff: { rules: { confirmDays: 3 } } }, "LLM", CAL[0]!);
-  assert.equal(challengerTables(w.records, { proposal: sr, phase: "G2", registeredOn: CAL[0]!, prediction: P, promotedOn: null }, { version, defs, effectiveDate: D, basis: { segment: t, head: "h" } }), null);
-  assert.equal(challengerTables(w.records, { ...w.inflight(p), phase: "G1" }, { version, defs, effectiveDate: D, basis: { segment: t, head: "h" } }), null);
+  assert.equal(challengerTables(w.records, { proposal: sr, phase: "G2", registeredOn: CAL[0]!, prediction: P, promotedOn: null }, { version, defs, effectiveDate: D, replayPriors: new Map() }), null);
+  assert.equal(challengerTables(w.records, { ...w.inflight(p), phase: "G1" }, { version, defs, effectiveDate: D, replayPriors: new Map() }), null);
 
   // The challenger arm scores by its own table and pairs with arm:incumbent; diffSignals = selected signals of the playbook
   // whose share differs between the arms.
@@ -457,14 +457,130 @@ test("challenger tables recompute exactly from the ledger with the development-l
     if (r.type !== "ChallengerTableFrozen") continue;
     const before = records.slice(0, i);
     const f = foldInFlight(before).find((x) => x.proposal.proposalId === p.proposalId)!;
-    const frozen = before.findLast((x) => x.type === "AllocationFrozen")!;
-    assert.ok(frozen.type === "AllocationFrozen");
     const again = challengerTables(before, f, {
       version: foldVersions(before).current(), defs: foldDefinitions(before, CONFIG.ruler), effectiveDate: r.payload.effectiveDate,
-      basis: frozen.payload.basis, replayPriors: priors,
+      replayPriors: priors,
     });
     assert.deepEqual(again, r.payload);
     checked += 1;
   }
   assert.equal(checked, 4);
+});
+
+// ---- Fix round 1 ----
+
+test("fix 1 (I1): the preregistration overrides the column — a tighter maxDays ends G2 at its own horizon", () => {
+  const run = (pre: Proposal["preregistration"] | null): GateVerdict => {
+    const w = new World("shadow");
+    const base = activationProposal({ scope: "playbook:R05-D-x", version: w.genesis, submittedOn: CAL[0]!, source: "HUMAN", basis: { ledgerRefs: [], tags: [], passages: [] }, stats: STATS });
+    const p = pre === null ? base : { ...base, proposalId: "p-pre", preregistration: pre };
+    w.inG2(p, CAL[0]!);
+    let v: GateVerdict | undefined;
+    for (let k = 1; k <= 25; k++) {
+      w.day(w.hash, CAL[k]!, 0, [`s${k}`]);
+      v = w.step(CAL[k]!).find((x) => x.proposalId === p.proposalId && x.gate === "G2");
+    }
+    return v!;
+  };
+  assert.equal(STATS.g2NoReplay.maxDays, 120);
+  assert.deepEqual([run(null).outcome, run(null).reasons], ["CONTINUE", ["NOT_YET"]]);
+  const tight = run({ minDays: 20, minDiffSignals: 0, maxDays: 25 });
+  assert.deepEqual([tight.outcome, tight.reasons], ["INSUFFICIENT", ["MAX_DAYS"]]);
+});
+
+test("fix 1 (I2): local days count on the union of old and new allowedStates — an added state shows its gain", () => {
+  const w = new World("active", ["REPAIR", "EXPANSION"]);
+  const p = w.propose({ scope: "playbook:R05-D-x", operator: "allowed_states_patch", diff: { add: ["RETREAT"], remove: [] } }, "LLM", CAL[0]!);
+  assert.ok(p.newDef.kind === "playbook");
+  const newHash = p.newDef.playbookHash;
+  w.inG2(p, CAL[0]!);
+  const counted: IsoDate[] = [];
+  for (let k = 1; k <= 9; k++) {
+    const state: MarketState = k % 3 === 0 ? "RETREAT" : k % 3 === 1 ? "REPAIR" : "CHAOS";
+    w.label(CAL[k]!, state);
+    if (state !== "CHAOS") counted.push(CAL[k + 1]!);
+    w.day(w.hash, CAL[k + 1]!, 0, state === "RETREAT" ? [] : [`o${k}`]);
+    w.day(newHash, CAL[k + 1]!, state === "RETREAT" ? 0.02 : 0, state === "RETREAT" ? [`r${k}`] : [`o${k}`]);
+  }
+  const s = challengerSeries(w.inflight(p), w.records, CAL[0]!);
+  assert.deepEqual(s.challenger.map((d) => d.date), counted, "REPAIR and the added RETREAT count; CHAOS is allowed by neither");
+  assert.equal(s.challenger.filter((d) => d.score === 0.02).length, 3);
+  assert.equal(s.diffSignals, 3, "one new RETREAT signal per RETREAT day; REPAIR days select the same code");
+});
+
+test("fix 1 (minor): a G2 proposal whose scope moved since its base version is rejected BASE_MOVED instead of promoted", () => {
+  const w = new World("shadow");
+  const p = activationProposal({ scope: "playbook:R05-D-x", version: w.genesis, submittedOn: CAL[0]!, source: "HUMAN", basis: { ledgerRefs: [], tags: [], passages: [] }, stats: STATS });
+  w.inG2(p, CAL[0]!);
+  for (let k = 1; k <= 19; k++) { w.day(w.hash, CAL[k]!, 0.01, [`s${k}`]); w.step(CAL[k]!); }
+  const cur = foldVersions(w.records).current(), was = cur.scopes[p.scope]!;
+  assert.ok(was.kind === "playbook");
+  w.add({ type: "VersionRegistered", payload: promoteScope(cur, p.scope, { ...was, playbookHash: "moved" }, { proposalId: "p-other", effectiveDate: CAL[19]! }) });
+  w.day(w.hash, CAL[20]!, 0.01, ["s20"]);
+  const v = w.step(CAL[20]!).find((x) => x.proposalId === p.proposalId)!;
+  assert.deepEqual([v.gate, v.outcome, v.reasons], ["G2", "REJECT", ["BASE_MOVED"]]);
+  assert.ok(!w.records.some((r) => r.type === "Promotion" && r.payload.proposalId === p.proposalId));
+  assert.equal(w.inflight(p).phase, "DONE");
+});
+
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LedgerWriter, segmentPath } from "#ledger/ledger.ts";
+import { verifyEvolution } from "#evolution/verify.ts";
+import type { EvolutionConfig } from "#evolution/config.ts";
+
+const tmp = mkdtempSync(join(tmpdir(), "g2-columns-"));
+process.on("exit", () => rmSync(tmp, { recursive: true, force: true }));
+
+function writeSegment(dir: string, date: IsoDate, events: readonly LedgerEvent[], after: readonly LedgerRecord[]): LedgerRecord[] {
+  mkdirSync(dir, { recursive: true });
+  const last = after.at(-1);
+  const w = LedgerWriter.create(segmentPath(dir, date), last === undefined ? undefined : { prevHash: last.hash, firstSeq: last.seq + 1 });
+  const out = events.map((e) => w.append(e));
+  w.commit();
+  return out;
+}
+
+/**
+ * A promotion through stepDay that verify can recompute: the proposal and its G0/G1 PASS ride in the genesis segment (not
+ * recomputed), and a short G2 lane (minDays 2, a look every day) promotes a pair within its wide prediction quickly.
+ */
+function promotionRun(draft: Omit<ProposalDraft, "basis" | "hypothesis">, name: string): void {
+  const stats: StatsConfig = { ...STATS, g2WithReplay: { ...STATS.g2WithReplay, minDays: 2, minDiffSignals: 0, checkInterval: 1, maxDays: 10 } };
+  const config: EvolutionConfig = { ...CONFIG, ruler: { ...CONFIG.ruler, stats } };
+  const dir = join(tmp, name);
+  // No development ledger: the weekly activation scan stays quiet (its proposals would need a G1 replay).
+  const dayPorts = (D: IsoDate): Ports => ports(D, { devLedger: [] });
+  const gen = genesisEvents({
+    registry: reg, lock, config, effectiveDate: GENESIS, stateRuleVersion: stateRulesVersion(STATE_RULES_V1),
+    datasetHash: pinStore(storeUpTo(GENESIS), GENESIS).datasetHash, devLedgerHead: devLedgerHead([]),
+  });
+  const genRecords = encodeSegment(gen, "0".repeat(64), 1).records;
+  const p = buildProposal({ ...draft, hypothesis: { text: "h", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: [] } },
+    { source: "LLM", submittedOn: GENESIS, version: foldVersions(genRecords).current(), defs: foldDefinitions(genRecords, config.ruler), ruler: config.ruler, stats });
+  const wide: Prediction = { mean: [-1, 1], signalsPerDay: [0, 100], fillRate: [0, 1] };
+  const records = writeSegment(dir, GENESIS, [...gen, { type: "ProposalSubmitted", payload: { proposal: p } }, verdict(p, "G0", "PASS", GENESIS), verdict(p, "G1", "PASS", GENESIS, wide)], []);
+  let promotedOn: number | null = null;
+  for (let i = 0; i < FORWARD.length && (promotedOn === null || i <= promotedOn + 2); i++) {
+    const D = FORWARD[i]!;
+    records.push(...writeSegment(dir, D, stepDay(records, D, config, dayPorts(D)), records));
+    if (promotedOn === null && records.some((r) => r.type === "Promotion" && r.payload.proposalId === p.proposalId)) promotedOn = i;
+  }
+  assert.ok(promotedOn !== null, `${name}: promoted (G2: ${records.flatMap((r) => (r.type === "GateVerdict" && r.payload.gate === "G2" ? [r.payload.reasons.join("+")] : [])).join(", ")})`);
+  // The new definition is stored right before the version that puts it in force.
+  const i = records.findIndex((r) => r.type === "VersionRegistered" && r.payload.proposalId === p.proposalId);
+  const stored = records[i - 1]!;
+  const want = p.newDef.kind === "playbook" ? p.newDef.playbookHash : p.newDef.kind === "allocation_config" ? p.newDef.configHash : null;
+  assert.ok(stored.type === "DefinitionStored" && stored.payload.defHash === want, `${name}: DefinitionStored before VersionRegistered`);
+  assert.equal(foldInFlight(records).find((f) => f.proposal.proposalId === p.proposalId)!.phase, "OBSERVATION");
+  assert.deepEqual(verifyEvolution(dir, config, dayPorts), { ok: true, firstMismatch: null, reason: null });
+}
+
+test("fix 1 (I3): an allocation_config_patch promotion stores its config; stepDay runs that day and the next two, and verify passes", () => {
+  promotionRun({ scope: "allocation_config", operator: "allocation_config_patch", diff: { config: { onThreshold: 0.55 } } }, "alloc");
+});
+
+test("fix 1 (I3): a param_patch promotion stores its playbook; stepDay runs that day and the next two, and verify passes", () => {
+  promotionRun({ scope: "playbook:R05-D-a", operator: "param_patch", diff: { params: { minBoards: 2 } } }, "param");
 });

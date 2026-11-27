@@ -11,7 +11,7 @@ import type { StateRules } from "#features/state-rules.ts";
 import type { StateLabeler } from "#features/state-labeler.ts";
 import { GENESIS_HASH, chainHash, validateEvent } from "#ledger/ledger.ts";
 import type {
-  ArmDayScore, ArmRegistered, GateVerdict, HiddenReplayGranted, LedgerEvent, LedgerRecord, MarketState, Operator, PlaybookDayScore, Proposal,
+  ArmDayScore, ArmRegistered, DefinitionStored, GateVerdict, HiddenReplayGranted, LedgerEvent, LedgerRecord, MarketState, Operator, PlaybookDayScore, Proposal,
   ScopeDef, Signal, VersionRegistered,
 } from "#ledger/types.ts";
 import { compilePlaybook } from "#playbooks/compile.ts";
@@ -266,6 +266,19 @@ function fixedArmScores(records: readonly LedgerRecord[], newDays: readonly Play
 }
 
 /**
+ * The DefinitionStored a promotion of `p` must write: its diff applied to its base version (stored body, hash checked),
+ * or null when the new definition is already stored or the change only sets a status (activate, retire).
+ */
+export function promotedDefinition(p: Proposal, versions: VersionIndex, defs: DefinitionLibrary, ruler: EvolutionConfig["ruler"]): DefinitionStored | null {
+  const base = versions.versions.find((v) => v.versionId === p.baseVersionId);
+  if (base === undefined) throw new StepDayError(`proposal ${p.proposalId}: base version ${p.baseVersionId} is not on the ledger`);
+  const applied = applyOperator(p, base, defs, ruler);
+  if (canonicalJson(applied.newDef) !== canonicalJson(p.newDef)) throw new StepDayError(`proposal ${p.proposalId}: its diff no longer rebuilds its new definition`);
+  if (applied.stored === null || defs.has(applied.stored.defHash)) return null;
+  return structuredClone(applied.stored);
+}
+
+/**
  * State rules by version for a challenger labeler: stored, or the new rules of an in-flight state_rule_patch, rebuilt from
  * its diff on its base version (a proposal's body is stored only once promoted).
  */
@@ -331,7 +344,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   const pinned = pinnedDevLedgerHead(prior), given = devLedgerHead(ports.devLedger);
   if (pinned !== given) throw new StepDayError(`the development ledger ends at ${given}, the genesis pinned ${pinned}`);
   const stats = config.ruler.stats;
-  const defs = foldDefinitions(prior, config.ruler);
+  let defs = foldDefinitions(prior, config.ruler);
   const priorVersions = foldVersions(prior);
   const today = priorVersions.at(date);
   const stateScope = today.scopes.state_rules;
@@ -403,7 +416,10 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   chain.push(...advanceGates({
     records: chain.records, versions: foldVersions(chain.records), stats, date, nextTradingDay: ports.nextTradingDay,
     gatesPaused: freezes.gates, promotionsPaused: freezes.promotions, slowLoopFrozen: freezes.slowLoop,
+    definitionFor: (p) => promotedDefinition(p, priorVersions, defs, config.ruler),
   }));
+  // A promotion stored its new definition: later steps (G0, the allocation tables, tomorrow's emitters) resolve it.
+  defs = foldDefinitions(chain.records, config.ruler);
 
   // 5.
   if (!freezes.slowLoop) {
@@ -515,7 +531,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   chain.push({ type: "AllocationFrozen", payload: frozen });
   // 6b. A challenger table per allocation_config_patch in G2 / OBSERVATION, after the live table.
   for (const f of foldInFlight(chain.records)) {
-    const table = challengerTables(chain.records, f, { version: next, defs, effectiveDate, basis: { segment: date, head: chain.head }, replayPriors });
+    const table = challengerTables(chain.records, f, { version: next, defs, effectiveDate, replayPriors });
     if (table !== null) chain.push({ type: "ChallengerTableFrozen", payload: table });
   }
 

@@ -77,11 +77,23 @@ function baseDef(versions: VersionIndex, p: Proposal): ScopeDef {
   return d;
 }
 
-/** Allowed states of a stored playbook definition (read from its DefinitionStored body). */
-function allowedStatesOf(records: readonly LedgerRecord[], hash: string): Set<MarketState> {
+/** Allowed states of a stored playbook definition (read from its DefinitionStored body); null if it is not stored. */
+function storedAllowedStates(records: readonly LedgerRecord[], hash: string): MarketState[] | null {
   const d = records.find((r) => r.type === "DefinitionStored" && r.payload.kind === "playbook" && r.payload.defHash === hash);
-  if (d?.type !== "DefinitionStored") throw new ChallengerError(`playbook definition ${hash} is not stored`);
-  return new Set((d.payload.body as PlaybookDef).allowedStates);
+  return d?.type === "DefinitionStored" ? (d.payload.body as PlaybookDef).allowedStates : null;
+}
+
+/**
+ * States a local pair counts (ruling, fix round 1): the union of the old and the new definition's allowedStates, so an
+ * allowed_states_patch that adds a state shows its gain there. The new definition's states are read from its body when
+ * stored, else derived from the diff (only allowed_states_patch changes allowedStates: old ∪ diff.add).
+ */
+function countedStates(records: readonly LedgerRecord[], p: Proposal, oldHash: string, newHash: string): Set<MarketState> {
+  const old = storedAllowedStates(records, oldHash);
+  if (old === null) throw new ChallengerError(`playbook definition ${oldHash} is not stored`);
+  const neu = storedAllowedStates(records, newHash)
+    ?? (p.operator === "allowed_states_patch" ? [...old, ...((p.diff as { add?: MarketState[] }).add ?? [])] : old);
+  return new Set([...old, ...neu]);
 }
 
 /**
@@ -171,7 +183,7 @@ function activationDetail(f: InFlight, records: readonly LedgerRecord[], after: 
 
 /**
  * Local: the new hash's day scores against the old hash's (the base version's definition), on the decision days both
- * sides scored whose signal-day label (rule version in force) the old definition allows. A retirement scores the new side
+ * sides scored whose signal-day label (rule version in force) the old or the new definition allows. A retirement scores the new side
  * 0 on the old side's days. diffSignals sums, over those days, the symmetric difference of the two sides' selected codes.
  */
 function localDetail(f: InFlight, records: readonly LedgerRecord[], after: IsoDate): Detail {
@@ -180,7 +192,7 @@ function localDetail(f: InFlight, records: readonly LedgerRecord[], after: IsoDa
   const base = baseDef(versions, p);
   if (base.kind !== "playbook") throw new ChallengerError(`proposal ${p.proposalId}: ${p.scope} is not a playbook scope`);
   const retire = nd.status === "retired";
-  const allowed = allowedStatesOf(records, base.playbookHash);
+  const allowed = countedStates(records, p, base.playbookHash, nd.playbookHash);
   const { labels, dates } = signalLabels(records, versions);
   const old = playbookDays(records, base.playbookHash, after);
   const neu = retire ? null : playbookDays(records, nd.playbookHash, after);
@@ -305,12 +317,11 @@ function proposedConfig(p: Proposal, records: readonly LedgerRecord[], defs: Def
  * the proposed config, in OBSERVATION with the replaced one (the side not in force). The previous table is the proposal's
  * last ChallengerTableFrozen; the first one continues from the incumbent's adaptive table before `effectiveDate`, so both
  * start alike and differ only by config. Evidence and allowed cells are the version's (`version`), with `replayPriors`
- * (not in the plan's signature; stepDay passes the development-ledger priors the live table uses; default none). `basis`
- * is accepted for symmetry with AllocationFrozen; ChallengerTableFrozen does not carry it. Null for any other proposal.
+ * (the development-ledger priors the live table uses, so the two tables differ only by config). Departure from the plan's
+ * signature: `replayPriors` added; `basis` dropped (ChallengerTableFrozen carries none). Null for any other proposal.
  */
 export function challengerTables(records: readonly LedgerRecord[], f: InFlight, ctx: {
-  version: VersionRegistered; defs: DefinitionLibrary; effectiveDate: IsoDate; basis: { segment: IsoDate; head: string };
-  replayPriors?: ReadonlyMap<string, { mean: number; n: number }>;
+  version: VersionRegistered; defs: DefinitionLibrary; effectiveDate: IsoDate; replayPriors: ReadonlyMap<string, { mean: number; n: number }>;
 }): ChallengerTableFrozen | null {
   const p = f.proposal;
   if (p.operator !== "allocation_config_patch" || !shadowing(f)) return null;
@@ -327,7 +338,7 @@ export function challengerTables(records: readonly LedgerRecord[], f: InFlight, 
   const prev: AllocationState = last?.type === "ChallengerTableFrozen" ? last.payload.table : live?.type === "AllocationFrozen" ? live.payload.adaptive : EMPTY_ALLOCATION;
   const allowed: Record<string, MarketState[]> = {};
   for (const d of Object.values(ctx.version.scopes)) if (d.kind === "playbook" && d.status === "active") allowed[d.playbookId] = [...ctx.defs.playbook(d.playbookHash).def.allowedStates];
-  const evidence = allocationEvidence(records, ctx.version, ctx.defs, ctx.replayPriors ?? new Map());
+  const evidence = allocationEvidence(records, ctx.version, ctx.defs, ctx.replayPriors);
   const table = nextAllocation(prev, cellPosteriors(evidence, config), allowed, config);
   return { proposalId: p.proposalId, effectiveDate: ctx.effectiveDate, table: structuredClone(table) };
 }

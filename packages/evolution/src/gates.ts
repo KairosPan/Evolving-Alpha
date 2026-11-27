@@ -9,7 +9,7 @@ import type { Decision, G2Config, Prediction } from "#evaluation/decide.ts";
 import type { ScreenResult } from "#evaluation/screens.ts";
 import type { SeqStat } from "#evaluation/sequential.ts";
 import type { StatsConfig } from "#evaluation/stats-config.ts";
-import type { GateName, GateOutcome, GateVerdict, LedgerEvent, LedgerRecord, Proposal, ScopeId } from "#ledger/types.ts";
+import type { DefinitionStored, GateName, GateOutcome, GateVerdict, LedgerEvent, LedgerRecord, Proposal, ScopeDef, ScopeId } from "#ledger/types.ts";
 import { challengerSeries, g2Entry, g2Screens } from "#evolution/challenger-arms.ts";
 import type { G2Series } from "#evolution/challenger-arms.ts";
 import { isGlobalScope, promoteScope, rollbackScope } from "#evolution/versions.ts";
@@ -69,6 +69,12 @@ export function foldInFlight(records: readonly LedgerRecord[]): InFlight[] {
 
 export interface GateContext {
   records: readonly LedgerRecord[]; versions: VersionIndex; stats: StatsConfig; date: IsoDate;
+  /**
+   * The definition a promotion must store before its VersionRegistered (a new playbook hash, state rules or allocation
+   * config); null when it is already stored or the change is a status change. Optional: without it nothing is stored
+   * (gate-level tests with synthetic hashes); stepDay always passes it.
+   */
+  definitionFor?: (p: Proposal) => DefinitionStored | null;
   nextTradingDay: (d: IsoDate) => IsoDate; gatesPaused: boolean; promotionsPaused: boolean; slowLoopFrozen: boolean;
 }
 
@@ -129,6 +135,12 @@ function statFields(n: number | null, stat: SeqStat | null, look: number | null,
 
 const sameDef = (a: unknown, b: unknown): boolean => canonicalJson(a ?? null) === canonicalJson(b ?? null);
 
+/** Same basis: a playbook scope by hash (a status change by a monitor does not move it), any other scope by definition. */
+function sameBasis(a: ScopeDef | undefined, b: ScopeDef | undefined): boolean {
+  if (a?.kind === "playbook" && b?.kind === "playbook") return a.playbookHash === b.playbookHash;
+  return sameDef(a, b);
+}
+
 /** g2Decide verdicts that stand for an ablation too: not a look, paused, past the horizon, harm, or before the minimum. */
 const ABLATE_KEEPS = new Set(["NOT_A_LOOK_DAY", "EXCLUDED_RATIO", "BEYOND_HORIZON", "HARM", "MIN_DURATION"]);
 
@@ -141,7 +153,9 @@ const ABLATE_KEEPS = new Set(["NOT_A_LOOK_DAY", "EXCLUDED_RATIO", "BEYOND_HORIZO
  */
 function g2Verdict(f: InFlight, s: G2Series, screens: ScreenResult, stats: StatsConfig): { d: Decision; alpha: number; extra: Record<string, number | null> } {
   const noReplay = f.proposal.channel === "NO_REPLAY";
-  const cfg: G2Config = noReplay ? stats.g2NoReplay : stats.g2WithReplay;
+  // §11.2: the preregistration (minDays, minDiffSignals, maxDays; G0 refuses a looser one) overrides the column's values,
+  // the boundary schedule included.
+  const cfg: G2Config = { ...(noReplay ? stats.g2NoReplay : stats.g2WithReplay), ...f.proposal.preregistration };
   if (!noReplay && f.prediction === null) throw new GateStateError(`proposal ${f.proposal.proposalId}: a WITH_REPLAY proposal in G2 without a prediction`);
   const d = g2Decide({
     challenger: s.challenger, incumbent: s.incumbent, diffSignals: s.diffSignals, screens, observed: s.observed,
@@ -156,7 +170,7 @@ function g2Verdict(f: InFlight, s: G2Series, screens: ScreenResult, stats: Stats
 }
 
 /**
- * One day of gate work, in this order: observation verdicts (with rollbacks), then G2 verdicts (with promotions) in the
+ * One day of gate work (a promotion writes DefinitionStored from ctx.definitionFor, VersionRegistered, Promotion), in this order: observation verdicts (with rollbacks), then G2 verdicts (with promotions) in the
  * order the proposals entered G2, each on its column (g2Verdict). Returns GateVerdict, VersionRegistered, Promotion and Rollback events; every version change takes effect
  * on nextTradingDay(date). gatesPaused writes PAUSED without deciding; slowLoopFrozen and promotionsPaused only hold
  * promotions (DEFERRED), never rollbacks.
@@ -216,7 +230,13 @@ export function advanceGates(ctx: GateContext): LedgerEvent[] {
 
     const can = globalPromotedToday ? { ok: false as const, reason: "GLOBAL_OBSERVATION" as const } : canPromote(f.proposal.scope, ctx);
     if (!can.ok) { write(f, "G2", "DEFERRED", [can.reason], st, alpha); continue; }
+    // A proposal is judged against the definition it was written for: if its scope moved since its base version (another
+    // proposal of the scope promoted or rolled back meanwhile), it cannot be promoted — G2 REJECT BASE_MOVED, any column.
+    const base = ctx.versions.versions.find((x) => x.versionId === f.proposal.baseVersionId)?.scopes[f.proposal.scope];
+    if (!sameBasis(base, cur.scopes[f.proposal.scope])) { write(f, "G2", "REJECT", ["BASE_MOVED"], st, alpha); continue; }
     write(f, "G2", "PROMOTE", [d.reason], st, alpha);
+    const stored = ctx.definitionFor?.(f.proposal) ?? null;
+    if (stored !== null) out.push({ type: "DefinitionStored", payload: stored });
     const v = promoteScope(cur, f.proposal.scope, f.proposal.newDef, { proposalId: f.proposal.proposalId, effectiveDate });
     out.push({ type: "VersionRegistered", payload: v });
     out.push({ type: "Promotion", payload: { proposalId: f.proposal.proposalId, scope: f.proposal.scope, fromVersionId: cur.versionId, toVersionId: v.versionId, effectiveDate } });
