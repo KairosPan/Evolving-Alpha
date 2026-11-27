@@ -1,6 +1,6 @@
 import type { Code, IsoDate } from "#data/types.ts";
 import type { AsOfView } from "#data/as-of-view.ts";
-import { isEntryEligible, limitPct, limitPrices } from "#data/rules.ts";
+import { strongMembersOn } from "#features/market.ts";
 import type { Signal } from "#ledger/types.ts";
 import type { SettleContext } from "#replay/settle.ts";
 import { settleSignal } from "#replay/settle.ts";
@@ -17,24 +17,7 @@ export interface Baseline {
 
 /** Eligible stocks that closed at the limit-up price without a one-word board, ascending by code. */
 export function strongPortfolio(view: AsOfView): Code[] {
-  const date = view.asOf;
-  const out: Code[] = [];
-  for (const code of view.universe()) {
-    const bar = view.bar(code, date);
-    if (bar === undefined) continue;
-    const ok = isEntryEligible({
-      security: view.security(code),
-      bar,
-      tradingDaysSinceListing: view.tradingDaysSinceListing(code),
-      date,
-    });
-    if (!ok.ok) continue;
-    const up = limitPrices(bar.preclose, limitPct(code, date, false)).up;
-    if (bar.close !== up) continue;
-    if (bar.open === up && bar.high === up && bar.low === up) continue;
-    out.push(code);
-  }
-  return out.sort();
+  return strongMembersOn(view, view.asOf);
 }
 
 export function referenceSignal(
