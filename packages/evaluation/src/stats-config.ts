@@ -58,6 +58,12 @@ export function loadCalibratedOrInitial(path: string = DEFAULT_PATH): { stats: S
   if (!isObject(parsed)) throw new Error(`${path}: expected an object`);
   if (!isObject(parsed.stats)) throw new Error(`${path}: missing stats`);
   if (!isObject(parsed.allocation)) throw new Error(`${path}: missing allocation`);
+  // Targets are pass conditions, not calibratable parameters: a file that moves them is rejected.
+  const t = parsed.stats.targets, want = STATS_R1_INITIAL.targets;
+  if (!isObject(t) || t.falsePromotionsPerQuarterMax !== want.falsePromotionsPerQuarterMax
+    || t.monitorFalseTriggerPerArmedDayMax !== want.monitorFalseTriggerPerArmedDayMax) {
+    throw new Error(`${path}: targets differ from the pinned values ${JSON.stringify(want)}`);
+  }
   return {
     stats: deepFreeze(parsed.stats as unknown as StatsConfig),
     allocation: deepFreeze(parsed.allocation as unknown as AllocationConfig),

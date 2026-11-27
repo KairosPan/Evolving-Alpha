@@ -16,7 +16,8 @@ import { boundarySchedule } from "#evaluation/sequential.ts";
 import { dayScores, generateWorld, pairedVariant, unitT } from "#evaluation/synth.ts";
 import type { SynthConfig, SynthPlaybook, SynthSignal, SynthWorld, VariantSpec } from "#evaluation/synth.ts";
 import {
-  BASE_MAGNITUDES, FLIP_MIN_SUCCESS, FLIP_WITHIN_SIGNALS, MISSING_MIN_PAUSED_SHARE, POWER_MONOTONE_SLACK, REPS, SEEDS, TARGET_ALPHA,
+  BASE_MAGNITUDES, FALSE_PROMOTIONS_PER_QUARTER_MAX, FLIP_MIN_SUCCESS, FLIP_WITHIN_SIGNALS, MISSING_MIN_PAUSED_SHARE, MONITOR_FALSE_TRIGGER_PER_ARMED_DAY_MAX, POWER_MONOTONE_SLACK, REPS,
+  SCOPES_PER_QUARTER, SEEDS, TARGET_ALPHA,
   rateTolerance,
 } from "./criteria.ts";
 import type { Calibratable, Profile, ScenarioResult } from "./criteria.ts";
@@ -211,11 +212,11 @@ export function s2BatchNull(c: Calibratable, p: Profile, m: Magnitudes = BASE_MA
     metrics[`P${j}`] = promoted / R;
     sum += promoted / R;
   }
-  const expected = c.stats.concurrency.local * sum;
+  const expected = SCOPES_PER_QUARTER * sum;
   metrics["expectedFalsePerQuarter"] = round(expected);
-  metrics["limit"] = c.stats.targets.falsePromotionsPerQuarterMax;
+  metrics["limit"] = FALSE_PROMOTIONS_PER_QUARTER_MAX;
   metrics["proposals"] = J * R;
-  return { id: "S2", seed, reps: R, pass: expected <= c.stats.targets.falsePromotionsPerQuarterMax, metrics };
+  return { id: "S2", seed, reps: R, pass: expected <= FALSE_PROMOTIONS_PER_QUARTER_MAX, metrics };
 }
 
 // ---------- S3 power ----------
@@ -330,7 +331,7 @@ export function s5MonitorsNull(c: Calibratable, p: Profile, m: Magnitudes = BASE
       add("observation", o.verdict === "ROLLBACK" ? 1 : 0, o.day);
     }
   }
-  const limit = c.stats.targets.monitorFalseTriggerPerArmedDayMax;
+  const limit = MONITOR_FALSE_TRIGGER_PER_ARMED_DAY_MAX;
   const metrics: Record<string, number | string> = { limit };
   let pass = true;
   for (const [key, [triggers, armed]] of Object.entries(tally)) {
@@ -351,7 +352,7 @@ const FLIP_MEAN = 0.03;
 export function s6CellFlip(c: Calibratable, p: Profile, m: Magnitudes = BASE_MAGNITUDES): ScenarioResult {
   const R = REPS[p]["S6"]!, seed = SEEDS["S6"]!;
   const n = 3 * FLIP_SEGMENT;
-  let success = 0, closed = 0, reopened = 0, openAtFlip = 0;
+  let success = 0, closed = 0, reopened = 0, openAtFlip = 0, closedAtSecondFlip = 0;
   const closeLags: number[] = [], reopenLags: number[] = [];
   for (let i = 0; i < R; i++) {
     const rng = mulberry32(seed + i);
@@ -363,7 +364,10 @@ export function s6CellFlip(c: Calibratable, p: Profile, m: Magnitudes = BASE_MAG
       state = nextAllocation(state, post, { [PB]: [STATE] }, c.allocation);
       on.push(state.on[PB]?.[STATE] === true);
     }
-    if (on[FLIP_SEGMENT - 1]) openAtFlip++;
+    // Success needs the full cycle: open at the first flip, closed by the second, closed and reopened within the limit.
+    const openFirst = on[FLIP_SEGMENT - 1] === true, closedSecond = on[2 * FLIP_SEGMENT - 1] === false;
+    if (openFirst) openAtFlip++;
+    if (closedSecond) closedAtSecondFlip++;
     // Lag = number of signals after the flip at which the cell is first seen off (resp. on).
     const lagTo = (from: number, want: boolean): number | null => {
       for (let t = from; t < n; t++) if (on[t] === want) return t - from + 1;
@@ -376,12 +380,12 @@ export function s6CellFlip(c: Calibratable, p: Profile, m: Magnitudes = BASE_MAG
     if (reopenLag !== null) reopenLags.push(reopenLag);
     if (closeOk) closed++;
     if (reopenOk) reopened++;
-    if (closeOk && reopenOk) success++;
+    if (openFirst && closeOk && closedSecond && reopenOk) success++;
   }
   return {
     id: "S6", seed, reps: R, pass: success / R >= FLIP_MIN_SUCCESS,
     metrics: {
-      successRate: success / R, closeWithinRate: closed / R, reopenWithinRate: reopened / R, openAtFlipRate: openAtFlip / R,
+      successRate: success / R, closeWithinRate: closed / R, reopenWithinRate: reopened / R, openAtFlipRate: openAtFlip / R, closedAtSecondFlipRate: closedAtSecondFlip / R,
       medianCloseLag: orNone(median(closeLags)), medianReopenLag: orNone(median(reopenLags)), within: FLIP_WITHIN_SIGNALS, minSuccess: FLIP_MIN_SUCCESS,
     },
   };

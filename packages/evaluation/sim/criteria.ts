@@ -31,6 +31,13 @@ export function rateTolerance(alpha: number, reps: number): number {
   return 2 * Math.sqrt((alpha * (1 - alpha)) / reps);
 }
 
+/** S2: expected false promotions per quarter must not exceed this (design appendix C target; pinned, not calibratable). */
+export const FALSE_PROMOTIONS_PER_QUARTER_MAX = 0.5;
+/** S2: local scopes per quarter in the batch-null budget (decision 10; pinned independently of concurrency.local). */
+export const SCOPES_PER_QUARTER = 12;
+/** S5: false triggers per armed decision day must not exceed this (design §13.2; pinned, not calibratable). */
+export const MONITOR_FALSE_TRIGGER_PER_ARMED_DAY_MAX = 1 / 500;
+
 /** Allowed simulation error when checking that power does not decrease with the effect (S3). */
 export const POWER_MONOTONE_SLACK = 0.02;
 /** S6: the cell must close / reopen within this many signals of a flip, in at least FLIP_MIN_SUCCESS of the runs. */
