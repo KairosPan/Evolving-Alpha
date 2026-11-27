@@ -8,6 +8,7 @@ import { VISIBLE_ROLES } from "#data/split.ts";
 import { armDayScore } from "#evaluation/day-score.ts";
 import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
 import type { StateRules } from "#features/state-rules.ts";
+import type { StateLabeler } from "#features/state-labeler.ts";
 import { GENESIS_HASH, chainHash, validateEvent } from "#ledger/ledger.ts";
 import type {
   ArmDayScore, ArmRegistered, GateVerdict, HiddenReplayGranted, LedgerEvent, LedgerRecord, MarketState, Operator, PlaybookDayScore, Proposal,
@@ -26,6 +27,7 @@ import {
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { defHashOf, foldDefinitions } from "#evolution/definitions.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
+import { challengerArmScores, challengerTables } from "#evolution/challenger-arms.ts";
 import { buildInstruction, instructionHash } from "#evolution/execution-port.ts";
 import type { ExecutionPort } from "#evolution/execution-port.ts";
 import type { FactsSource } from "#evolution/facts.ts";
@@ -54,6 +56,11 @@ export interface Ports {
   visibleSignals?: (def: CompiledPlaybook, signalDays: readonly IsoDate[]) => readonly Signal[];
   /** Archived G1 evidence by proposal (verify reads it instead of replaying sealed data). Not used by stepDay. */
   g1Archive?: (proposalId: string) => G1Evidence | null;
+  /**
+   * A labeler over the day's store with the given state rules, for the challenger arm of a state_rule_patch (E4 Task 6).
+   * Optional: stepDay throws if such a proposal needs a label without it.
+   */
+  labelerFor?: (rules: StateRules) => StateLabeler;
 }
 
 export const DEV_LEDGER_NOTICE = "DEV_LEDGER", G1_EVIDENCE_NOTICE = "G1_EVIDENCE";
@@ -157,15 +164,20 @@ export function proposalPlaybook(p: Proposal, versions: VersionIndex, defs: Defi
 /**
  * Definitions that emit signals on a day (Task 4): every playbook scope of the version in force, whatever its status,
  * plus the new definition of each in-flight playbook proposal; deduplicated and ordered by playbookHash. `resolve` gives
- * the definition of a proposal's new hash when `defs` does not store it (default: `defs`, which throws).
+ * the definition of a proposal's new hash when `defs` does not store it (default: `defs`, which throws). `replaced` (E4
+ * Task 6) gives the definition a local proposal in OBSERVATION replaced; it keeps emitting so the observation period can
+ * pair new against old (stored, so `defs` resolves it).
  */
 export function emittingDefinitions(version: VersionRegistered, inflight: readonly InFlight[], defs: DefinitionLibrary,
-  resolve: (p: Proposal) => CompiledPlaybook = (p) => defs.playbook((p.newDef as Extract<ScopeDef, { kind: "playbook" }>).playbookHash)): CompiledPlaybook[] {
+  resolve: (p: Proposal) => CompiledPlaybook = (p) => defs.playbook((p.newDef as Extract<ScopeDef, { kind: "playbook" }>).playbookHash),
+  replaced?: (p: Proposal) => string | null): CompiledPlaybook[] {
   const out = new Map<string, () => CompiledPlaybook>();
   for (const d of Object.values(version.scopes)) if (d.kind === "playbook") out.set(d.playbookHash, () => defs.playbook(d.playbookHash));
   for (const f of inflight) {
     const nd = f.proposal.newDef;
     if (f.phase !== "DONE" && nd.kind === "playbook" && !out.has(nd.playbookHash)) out.set(nd.playbookHash, () => resolve(f.proposal));
+    const old = f.phase === "OBSERVATION" && replaced !== undefined ? replaced(f.proposal) : null;
+    if (old !== null && !out.has(old)) out.set(old, () => defs.playbook(old));
   }
   return [...out.keys()].sort(cmp).map((h) => out.get(h)!());
 }
@@ -254,6 +266,23 @@ function fixedArmScores(records: readonly LedgerRecord[], newDays: readonly Play
 }
 
 /**
+ * State rules by version for a challenger labeler: stored, or the new rules of an in-flight state_rule_patch, rebuilt from
+ * its diff on its base version (a proposal's body is stored only once promoted).
+ */
+function stateRulesFor(ruleVersion: string, records: readonly LedgerRecord[], inflight: readonly InFlight[], versions: VersionIndex,
+  defs: DefinitionLibrary, ruler: EvolutionConfig["ruler"]): StateRules {
+  for (const r of records) {
+    if (r.type === "DefinitionStored" && r.payload.kind === "state_rules" && stateRulesVersion(r.payload.body as StateRules) === ruleVersion) return r.payload.body as StateRules;
+  }
+  const f = inflight.find((x) => x.proposal.newDef.kind === "state_rules" && x.proposal.newDef.ruleVersion === ruleVersion);
+  const base = f === undefined ? undefined : versions.versions.find((v) => v.versionId === f.proposal.baseVersionId);
+  if (f === undefined || base === undefined) throw new StepDayError(`state rules ${ruleVersion} are neither stored nor proposed in flight`);
+  const body = applyOperator(f.proposal, base, defs, ruler).stored?.body as StateRules | undefined;
+  if (body === undefined || stateRulesVersion(body) !== ruleVersion) throw new StepDayError(`proposal ${f.proposal.proposalId}: its diff does not rebuild state rules ${ruleVersion}`);
+  return body;
+}
+
+/**
  * Testability λ of a proposal in G0 over the visible days of the development ledger plus `records` (testability.ts).
  * Signal days come from SignalEmitted, else the calendar; a definition the ledgers do not hold is emitted by
  * `ports.visibleSignals`.
@@ -276,16 +305,19 @@ export function g0Lambda(q: Proposal, i: { version: VersionRegistered; defs: Def
  * One trading day, events in this fixed order:
  * 1. SegmentStarted.
  * 2. MarketStateLabeled; SignalEmitted, SignalRejected; OutcomeSettled; PlaybookDayScored; ArmDayScored of the reference
- *    pool, cash and literal arms, then the three dynamic arms (only registered arms).
+ *    pool, cash and literal arms, then the three dynamic arms (only registered arms), then the challenger arm of each
+ *    global proposal in G2 / OBSERVATION (challenger-arms.ts).
  * 3. runMonitors (each action right after its MonitorChecked).
  * 4. advanceGates, with freeze flags from foldFreezes after step 3.
- * 5. Unless the slow loop is frozen: G0 for proposals in G0, G1 for proposals in G1 (HiddenReplayGranted for a local or
+ * 5. Unless the slow loop is frozen: G0 for proposals in G0, G1 for proposals in G1 (a NO_REPLAY proposal never has one:
+ *    its G0 PASS goes straight to G2; HiddenReplayGranted for a local or
  *    global change, SealedAccessed, GateVerdict — runG1Ablate for an ablate, runG1 otherwise — then a G1_EVIDENCE Notice
  *    with the replay-ledger heads; a local change whose scope definition moved since p.baseVersionId gets G1 VETO
  *    BASE_MOVED instead), and
  *    on the weekly day the activation scan (ProposalSubmitted, then its G0). With GATES frozen, G0/G1 write PAUSED and no
  *    scan runs.
- * 6. AllocationFrozen, effective nextTradingDay(date).
+ * 6. AllocationFrozen, effective nextTradingDay(date); then a ChallengerTableFrozen for each allocation_config_patch in
+ *    G2 / OBSERVATION.
  * 7. ExecutionRef for the day's budget instruction.
  * Throws if `date` is not after the last runner day in `prior`.
  */
@@ -315,12 +347,16 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   // 2. Facts. The previous day's emitting set is the one of the runner day before (only if it was a runner day).
   const inflightBefore = foldInFlight(prior);
   const resolve = (p: Proposal): CompiledPlaybook => proposalPlaybook(p, priorVersions, defs, config.ruler);
-  const emitting = emittingDefinitions(today, inflightBefore, defs, resolve);
+  const replaced = (p: Proposal): string | null => {
+    const b = priorVersions.versions.find((v) => v.versionId === p.baseVersionId)?.scopes[p.scope];
+    return b?.kind === "playbook" ? b.playbookHash : null;
+  };
+  const emitting = emittingDefinitions(today, inflightBefore, defs, resolve, replaced);
   const prevDay = ports.prevTradingDay(date);
   let prevEmitting: CompiledPlaybook[] = [];
   if (prevDay !== null && prior.some((r) => r.type === "MarketStateLabeled" && r.payload.date === prevDay)) {
     const at = prior.findLastIndex((r) => r.type === "SegmentStarted" && r.payload.date === prevDay);
-    prevEmitting = emittingDefinitions(priorVersions.at(prevDay), foldInFlight(prior.slice(0, at)), defs, resolve);
+    prevEmitting = emittingDefinitions(priorVersions.at(prevDay), foldInFlight(prior.slice(0, at)), defs, resolve, replaced);
   }
   const facts = ports.facts.factsFor(date, emitting, foldPending(prior, ports.nextTradingDay), prevEmitting);
   if (facts.label.ruleVersion !== stateScope.ruleVersion) {
@@ -341,6 +377,20 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   labels.set(date, facts.label.state);
   const dynamic = dynamicArmScores(prior, facts.playbookDays, labels, priorVersions, ports.prevTradingDay, config.profile);
   chain.push(...dynamic.filter((a) => registered.has(a.armId)).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
+  // Challenger arms of global proposals in G2 / OBSERVATION (own arm ids; nothing live reads them).
+  const labelers = new Map<string, StateLabeler>();
+  const labelerFor = (ruleVersion: string): StateLabeler => {
+    let l = labelers.get(ruleVersion);
+    if (l === undefined) {
+      if (ports.labelerFor === undefined) throw new StepDayError(`no labelerFor port to label with state rules ${ruleVersion}`);
+      l = ports.labelerFor(stateRulesFor(ruleVersion, prior, inflightBefore, priorVersions, defs, config.ruler));
+      labelers.set(ruleVersion, l);
+    }
+    return l;
+  };
+  for (const f of inflightBefore) {
+    chain.push(...challengerArmScores(chain.records, f, [], labelerFor, ports.prevTradingDay, config.profile).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
+  }
 
   // 3.
   chain.push(...runMonitors({
@@ -456,12 +506,18 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   const allocScope = next.scopes.allocation_config;
   if (allocScope === undefined || allocScope.kind !== "allocation_config") throw new VersionError("no allocation_config scope");
   const after = foldFreezes(chain.records);
+  const replayPriors = devReplayPriors(ports.devLedger);
   const frozen = freezeAllocation({
     records: chain.records, version: next, defs, config: defs.allocationConfig(allocScope.configHash), configHash: allocScope.configHash,
     mode: after.allocation ? "FROZEN" : foldAllocationMode(chain.records), effectiveDate, basis: { segment: date, head: chain.head },
-    replayPriors: devReplayPriors(ports.devLedger),
+    replayPriors,
   });
   chain.push({ type: "AllocationFrozen", payload: frozen });
+  // 6b. A challenger table per allocation_config_patch in G2 / OBSERVATION, after the live table.
+  for (const f of foldInFlight(chain.records)) {
+    const table = challengerTables(chain.records, f, { version: next, defs, effectiveDate, basis: { segment: date, head: chain.head }, replayPriors });
+    if (table !== null) chain.push({ type: "ChallengerTableFrozen", payload: table });
+  }
 
   // 7.
   const instruction = buildInstruction(frozen, facts.signals, config.ruler.slotsPerPlaybook, facts.label.state, playbookHashes(next));

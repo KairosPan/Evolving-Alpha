@@ -89,6 +89,8 @@ export function runnerPorts(i: {
       });
     },
     g1Archive: (proposalId) => readG1Archive(i.workDir, proposalId),
+    // A state_rule_patch's challenger arm labels recent (visible) days with other rules, over the facts store.
+    labelerFor: (rules) => createStateLabeler(s, rules),
     execution: SHADOW_EXECUTION, split,
     nextTradingDay: (d) => {
       const n = s.nextTradingDay(d);

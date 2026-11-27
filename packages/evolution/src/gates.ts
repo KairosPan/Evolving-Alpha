@@ -1,28 +1,36 @@
 // In-flight proposal state machine after G1: G2 (shadow forward evidence), promotion, the observation period and its
 // per-scope rollback, concurrency caps and the global-observation hold (design 11.4). The statistics are E2's g2Decide,
-// observationDecide and screenAbsolute only; every threshold comes from the StatsConfig passed in.
+// observationDecide, nonInferiority and the screens only; every threshold comes from the StatsConfig passed in. The forward
+// pairs come from challenger-arms.ts (E4 Task 6): activation against cash, local new against old, global arm against arm.
 import type { IsoDate } from "#data/types.ts";
 import { canonicalJson } from "#data/hash.ts";
-import { g2Decide, observationDecide } from "#evaluation/decide.ts";
-import type { Prediction } from "#evaluation/decide.ts";
-import type { DailyScore } from "#evaluation/paired.ts";
-import { screenAbsolute } from "#evaluation/screens.ts";
+import { g2Decide, nonInferiority, observationDecide } from "#evaluation/decide.ts";
+import type { Decision, G2Config, Prediction } from "#evaluation/decide.ts";
 import type { ScreenResult } from "#evaluation/screens.ts";
 import type { SeqStat } from "#evaluation/sequential.ts";
 import type { StatsConfig } from "#evaluation/stats-config.ts";
-import type { GateName, GateOutcome, GateVerdict, LedgerEvent, LedgerRecord, Outcome, PlaybookDayScore, Proposal, ScopeId } from "#ledger/types.ts";
+import type { GateName, GateOutcome, GateVerdict, LedgerEvent, LedgerRecord, Proposal, ScopeId } from "#ledger/types.ts";
+import { challengerSeries, g2Entry, g2Screens } from "#evolution/challenger-arms.ts";
+import type { G2Series } from "#evolution/challenger-arms.ts";
 import { isGlobalScope, promoteScope, rollbackScope } from "#evolution/versions.ts";
 import type { VersionIndex } from "#evolution/versions.ts";
+
+// The E3 entry point, now for every kind of proposal.
+export { challengerSeries };
+export type { G2Series };
 
 export type ProposalPhase = "G0" | "G1" | "G2" | "OBSERVATION" | "DONE";
 export interface InFlight { proposal: Proposal; phase: ProposalPhase; registeredOn: IsoDate; prediction: Prediction | null; promotedOn: IsoDate | null }
 
 export class GateStateError extends Error {}
 
-/** Phase reached by a verdict of the proposal's current gate; null keeps the phase. */
-function transition(gate: GateName, outcome: GateOutcome): ProposalPhase | null {
+/**
+ * Phase reached by a verdict of the proposal's current gate; null keeps the phase. A NO_REPLAY proposal skips G1 (design
+ * §11.3): its G0 PASS goes straight to G2, with no hidden replay, no sealed read and no trial.
+ */
+function transition(gate: GateName, outcome: GateOutcome, channel: Proposal["channel"]): ProposalPhase | null {
   switch (gate) {
-    case "G0": return outcome === "PASS" ? "G1" : outcome === "VETO" || outcome === "BACKLOG" ? "DONE" : null;
+    case "G0": return outcome === "PASS" ? (channel === "NO_REPLAY" ? "G2" : "G1") : outcome === "VETO" || outcome === "BACKLOG" ? "DONE" : null;
     case "G1": return outcome === "PASS" ? "G2" : outcome === "VETO" ? "DONE" : null;
     case "G2": return outcome === "PROMOTE" ? "OBSERVATION" : outcome === "REJECT" || outcome === "INSUFFICIENT" ? "DONE" : null;
     case "OBSERVATION": return outcome === "ROLLBACK" || outcome === "PASSED" ? "DONE" : null;
@@ -31,8 +39,9 @@ function transition(gate: GateName, outcome: GateOutcome): ProposalPhase | null 
 
 /**
  * Every submitted proposal with its phase, in submission order. registeredOn is the submission day; the prediction is
- * the G1 PASS one; promotedOn is the day of the G2 PROMOTE verdict. A verdict for a gate other than the proposal's
- * current phase is a broken ledger and throws; verdicts without a ProposalSubmitted are ignored.
+ * the G1 PASS one (null for a NO_REPLAY proposal, which never has a G1); promotedOn is the day of the G2 PROMOTE verdict.
+ * A verdict for a gate other than the proposal's current phase is a broken ledger and throws (a G1 verdict for a
+ * NO_REPLAY proposal included); verdicts without a ProposalSubmitted are ignored.
  */
 export function foldInFlight(records: readonly LedgerRecord[]): InFlight[] {
   const byId = new Map<string, InFlight>();
@@ -46,7 +55,7 @@ export function foldInFlight(records: readonly LedgerRecord[]): InFlight[] {
     const v = r.payload, f = byId.get(v.proposalId);
     if (f === undefined) continue;
     if (v.gate !== f.phase) throw new GateStateError(`proposal ${v.proposalId}: ${v.gate} verdict while in phase ${f.phase}`);
-    const to = transition(v.gate, v.outcome);
+    const to = transition(v.gate, v.outcome, f.proposal.channel);
     if (to === null) continue;
     if (v.gate === "G1" && to === "G2") {
       if (v.prediction === null) throw new GateStateError(`proposal ${v.proposalId}: G1 PASS without a prediction`);
@@ -56,67 +65,6 @@ export function foldInFlight(records: readonly LedgerRecord[]): InFlight[] {
     f.phase = to;
   }
   return [...byId.values()];
-}
-
-interface Forward { days: PlaybookDayScore[]; outcomes: Map<string, Outcome>; violations: number }
-
-/** Base-profile day scores of the proposal's playbook with decisionDate > after, its selected outcomes and INVALID_EXIT rejections. */
-function forward(f: InFlight, records: readonly LedgerRecord[], after: IsoDate): Forward {
-  const def = f.proposal.newDef;
-  if (def.kind !== "playbook") throw new GateStateError(`proposal ${f.proposal.proposalId}: E3 only evaluates playbook activations, not ${def.kind}`);
-  const days: PlaybookDayScore[] = [];
-  const outcomes = new Map<string, Outcome>();
-  let violations = 0;
-  for (const r of records) {
-    if (r.type === "PlaybookDayScored") {
-      const s = r.payload;
-      if (s.playbookHash === def.playbookHash && s.profile === "base" && s.decisionDate > after) days.push(s);
-    } else if (r.type === "OutcomeSettled" && r.payload.profile === "base") outcomes.set(r.payload.signalId, r.payload);
-    else if (r.type === "SignalRejected" && r.payload.reason === "INVALID_EXIT" && r.payload.playbookHash === def.playbookHash
-      && r.payload.signalDate >= after) violations += 1; // signals of day `after` decide on the next day
-  }
-  days.sort((a, b) => (a.decisionDate < b.decisionDate ? -1 : a.decisionDate > b.decisionDate ? 1 : 0));
-  return { days, outcomes, violations };
-}
-
-function selectedOutcomes(fw: Forward): (Outcome | undefined)[] {
-  return fw.days.flatMap((d) => d.selected).map((id) => fw.outcomes.get(id));
-}
-
-/**
- * Activation: the playbook's day scores after `after` against 0 on the same dates. diffSignals = selected signals of those
- * days; observed = selected signals per scored day and filled / (filled + unfillable) of them.
- */
-export function challengerSeries(f: InFlight, records: readonly LedgerRecord[], after: IsoDate): {
-  challenger: DailyScore[]; incumbent: DailyScore[]; diffSignals: number; observed: { signalsPerDay: number; fillRate: number };
-} {
-  const fw = forward(f, records, after);
-  const challenger = fw.days.map((d) => ({ date: d.decisionDate, score: d.score, complete: d.status === "SCORED" }));
-  const incumbent = fw.days.map((d) => ({ date: d.decisionDate, score: 0, complete: true }));
-  const selected = selectedOutcomes(fw);
-  const filled = selected.filter((o) => o?.status === "FILLED").length;
-  const unfillable = selected.filter((o) => o?.status === "UNFILLABLE").length;
-  return {
-    challenger, incumbent, diffSignals: selected.length,
-    observed: {
-      signalsPerDay: fw.days.length > 0 ? selected.length / fw.days.length : 0,
-      fillRate: filled + unfillable > 0 ? filled / (filled + unfillable) : 0,
-    },
-  };
-}
-
-function forwardScreens(f: InFlight, records: readonly LedgerRecord[], after: IsoDate, stats: StatsConfig): ScreenResult {
-  const fw = forward(f, records, after);
-  const selected = selectedOutcomes(fw);
-  const filled = selected.filter((o) => o?.status === "FILLED");
-  return screenAbsolute({
-    violations: fw.violations,
-    scores: fw.days.flatMap((d) => (d.status === "SCORED" && d.score !== null ? [d.score] : [])),
-    exposure: {
-      filled: filled.length, unfillable: selected.filter((o) => o?.status === "UNFILLABLE").length,
-      exitBlocked: filled.filter((o) => o!.blockedDays > 0).length,
-    },
-  }, stats.screens);
 }
 
 export interface GateContext {
@@ -181,9 +129,35 @@ function statFields(n: number | null, stat: SeqStat | null, look: number | null,
 
 const sameDef = (a: unknown, b: unknown): boolean => canonicalJson(a ?? null) === canonicalJson(b ?? null);
 
+/** g2Decide verdicts that stand for an ablation too: not a look, paused, past the horizon, harm, or before the minimum. */
+const ABLATE_KEEPS = new Set(["NOT_A_LOOK_DAY", "EXCLUDED_RATIO", "BEYOND_HORIZON", "HARM", "MIN_DURATION"]);
+
 /**
- * One day of gate work, in this order: observation verdicts (with rollbacks), then G2 verdicts (with promotions) in G1
- * PASS order. Returns GateVerdict, VersionRegistered, Promotion and Rollback events; every version change takes effect
+ * The G2 decision of one proposal on its column: NO_REPLAY → g2Decide(g2NoReplay) without a prediction; WITH_REPLAY →
+ * g2Decide(g2WithReplay) with the G1 prediction (E3). An `ablate` (decision 4) first takes g2Decide's harm boundary and
+ * minimum; on a look day past the minimum it is decided by nonInferiority(incumbent, challenger): NONINFERIOR with the
+ * screens passing promotes ("NONINFERIOR"), otherwise CONTINUE, or INSUFFICIENT at the horizon. `alpha` is the alpha the
+ * verdict used; `extra` adds the non-inferiority upper bound.
+ */
+function g2Verdict(f: InFlight, s: G2Series, screens: ScreenResult, stats: StatsConfig): { d: Decision; alpha: number; extra: Record<string, number | null> } {
+  const noReplay = f.proposal.channel === "NO_REPLAY";
+  const cfg: G2Config = noReplay ? stats.g2NoReplay : stats.g2WithReplay;
+  if (!noReplay && f.prediction === null) throw new GateStateError(`proposal ${f.proposal.proposalId}: a WITH_REPLAY proposal in G2 without a prediction`);
+  const d = g2Decide({
+    challenger: s.challenger, incumbent: s.incumbent, diffSignals: s.diffSignals, screens, observed: s.observed,
+    ...(noReplay ? {} : { prediction: f.prediction! }),
+  }, cfg);
+  if (f.proposal.operator !== "ablate" || ABLATE_KEEPS.has(d.reason)) return { d, alpha: cfg.alpha, extra: {} };
+  const ni = nonInferiority(s.incumbent, s.challenger, stats.nonInferiority);
+  const extra = { niUpper: ni.upper };
+  if (ni.verdict === "NONINFERIOR" && screens.pass) return { d: { ...d, verdict: "PROMOTE", reason: "NONINFERIOR" }, alpha: stats.nonInferiority.alpha, extra };
+  const verdict = d.n >= cfg.maxDays ? "INSUFFICIENT" : "CONTINUE";
+  return { d: { ...d, verdict, reason: verdict === "INSUFFICIENT" ? "MAX_DAYS" : `NI_${ni.verdict}` }, alpha: stats.nonInferiority.alpha, extra };
+}
+
+/**
+ * One day of gate work, in this order: observation verdicts (with rollbacks), then G2 verdicts (with promotions) in the
+ * order the proposals entered G2, each on its column (g2Verdict). Returns GateVerdict, VersionRegistered, Promotion and Rollback events; every version change takes effect
  * on nextTradingDay(date). gatesPaused writes PAUSED without deciding; slowLoopFrozen and promotionsPaused only hold
  * promotions (DEFERRED), never rollbacks.
  */
@@ -222,12 +196,10 @@ export function advanceGates(ctx: GateContext): LedgerEvent[] {
     cur = v;
   }
 
-  // G2 slots go by G1 PASS order, so a proposal holding a slot is never displaced by one that passed G1 later.
-  const g1Pass = new Map<string, number>();
-  ctx.records.forEach((r, i) => {
-    if (r.type === "GateVerdict" && r.payload.gate === "G1" && r.payload.outcome === "PASS") g1Pass.set(r.payload.proposalId, i);
-  });
-  const g2 = inflight.filter((f) => f.phase === "G2").sort((a, b) => g1Pass.get(a.proposal.proposalId)! - g1Pass.get(b.proposal.proposalId)!);
+  // G2 slots go by the order of entering G2 (G1 PASS, or G0 PASS for NO_REPLAY), so a proposal holding a slot is never
+  // displaced by one that entered later.
+  const entered = new Map(inflight.filter((f) => f.phase === "G2").map((f) => [f.proposal.proposalId, g2Entry(ctx.records, f.proposal.proposalId)!.index]));
+  const g2 = inflight.filter((f) => f.phase === "G2").sort((a, b) => entered.get(a.proposal.proposalId)! - entered.get(b.proposal.proposalId)!);
   const admitted: InFlight[] = [];
   let globalPromotedToday = false;
   for (const f of g2) {
@@ -237,16 +209,14 @@ export function advanceGates(ctx: GateContext): LedgerEvent[] {
     admitted.push(f);
 
     const s = challengerSeries(f, ctx.records, f.registeredOn);
-    const d = g2Decide({
-      challenger: s.challenger, incumbent: s.incumbent, diffSignals: s.diffSignals,
-      screens: forwardScreens(f, ctx.records, f.registeredOn, stats), prediction: f.prediction!, observed: s.observed,
-    }, stats.g2WithReplay);
-    const st = statFields(d.n, d.stat, d.look, { boundary: d.boundary, diffSignals: s.diffSignals, signalsPerDay: s.observed.signalsPerDay, fillRate: s.observed.fillRate });
-    if (d.verdict !== "PROMOTE") { write(f, "G2", d.verdict, [d.reason], st, stats.g2WithReplay.alpha); continue; }
+    const screens = g2Screens(f, ctx.records, f.registeredOn, stats);
+    const { d, alpha, extra } = g2Verdict(f, s, screens, stats);
+    const st = statFields(d.n, d.stat, d.look, { boundary: d.boundary, diffSignals: s.diffSignals, signalsPerDay: s.observed.signalsPerDay, fillRate: s.observed.fillRate, ...extra });
+    if (d.verdict !== "PROMOTE") { write(f, "G2", d.verdict, [d.reason], st, alpha); continue; }
 
     const can = globalPromotedToday ? { ok: false as const, reason: "GLOBAL_OBSERVATION" as const } : canPromote(f.proposal.scope, ctx);
-    if (!can.ok) { write(f, "G2", "DEFERRED", [can.reason], st, stats.g2WithReplay.alpha); continue; }
-    write(f, "G2", "PROMOTE", [d.reason], st, stats.g2WithReplay.alpha);
+    if (!can.ok) { write(f, "G2", "DEFERRED", [can.reason], st, alpha); continue; }
+    write(f, "G2", "PROMOTE", [d.reason], st, alpha);
     const v = promoteScope(cur, f.proposal.scope, f.proposal.newDef, { proposalId: f.proposal.proposalId, effectiveDate });
     out.push({ type: "VersionRegistered", payload: v });
     out.push({ type: "Promotion", payload: { proposalId: f.proposal.proposalId, scope: f.proposal.scope, fromVersionId: cur.versionId, toVersionId: v.versionId, effectiveDate } });

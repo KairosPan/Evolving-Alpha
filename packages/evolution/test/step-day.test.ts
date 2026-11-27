@@ -398,7 +398,7 @@ test("fix 1 (I4): a G2 verdict from advanceGates sits after the monitors and bef
   const k = 4, at = FORWARD[k]!, next = FORWARD[k + 1]!;
   const records = main.records.filter((r) => r.seq <= main.segments.get(at)!.at(-1)!.seq);
   const p = activationProposal({
-    scope: "playbook:R05-D-a", version: foldVersions(records).current(), submittedOn: at, source: "HUMAN",
+    scope: "playbook:R05-D-a", version: foldVersions(records).current(), submittedOn: at, source: "ACTIVATION_SCAN", // WITH_REPLAY: it has a G1
     basis: { ledgerRefs: [], tags: [], passages: [] }, stats: CONFIG.ruler.stats,
   });
   const verdict = (gate: "G0" | "G1"): LedgerEvent => ({

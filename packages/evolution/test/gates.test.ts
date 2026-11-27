@@ -263,7 +263,7 @@ test("which promotions hold a global observation", () => {
 
   // A tracked global proposal holds exactly while it is in OBSERVATION, whatever the calendar window says.
   const t = new World(genesis());
-  const gp = { ...activationProposal({ scope: "playbook:A", version: t.genesis, submittedOn: CAL[1]!, source: "HUMAN", basis: { ledgerRefs: [], tags: [], passages: [] }, stats: STATS }),
+  const gp = { ...activationProposal({ scope: "playbook:A", version: t.genesis, submittedOn: CAL[1]!, source: "LLM", basis: { ledgerRefs: [], tags: [], passages: [] }, stats: STATS }),
     proposalId: "p-tracked", scope: "allocation_config", operator: "allocation_config_patch", diff: { config: {} }, newDef: { kind: "allocation_config", configHash: "c2" } } as Proposal;
   t.add({ type: "ProposalSubmitted", payload: { proposal: gp } });
   for (const [gate, outcome] of [["G0", "PASS"], ["G1", "PASS"], ["G2", "PROMOTE"]] as const) {
