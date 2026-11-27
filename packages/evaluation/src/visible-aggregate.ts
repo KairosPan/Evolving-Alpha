@@ -37,3 +37,31 @@ export function visibleAggregate(records: readonly LedgerRecord[], split: Split)
   }
   return { byPlaybookState, days: days.size };
 }
+
+export interface VisibleFilled { signalId: string; playbookHash: string; signalDate: IsoDate; r: number; tags: string[] }
+
+/** Visible FILLED outcomes with a finite r, per playbookHash, signalDate ascending (ties by signalId); a repeated signalId counts once. */
+export function visibleFilled(records: readonly LedgerRecord[], split: Split): Map<string, VisibleFilled[]> {
+  const signals = new Map<string, Signal>();
+  const outcomes = new Map<string, Outcome>();
+  for (const r of records) {
+    if (r.type === "SignalEmitted") signals.set(r.payload.signalId, r.payload);
+    else if (r.type === "OutcomeSettled") outcomes.set(r.payload.signalId, r.payload);
+  }
+  const out = new Map<string, VisibleFilled[]>();
+  for (const s of signals.values()) {
+    const o = outcomes.get(s.signalId);
+    if (o === undefined || o.status !== "FILLED" || o.r === null) continue;
+    if (!VISIBLE_ROLES.has(visibilityOf(split, o.touchedDates ?? [s.decisionDate ?? s.signalDate]))) continue;
+    const list = out.get(s.playbookHash) ?? [];
+    list.push({ signalId: s.signalId, playbookHash: s.playbookHash, signalDate: s.signalDate, r: o.r, tags: [...o.tags] });
+    out.set(s.playbookHash, list);
+  }
+  for (const list of out.values()) list.sort((a, b) => (a.signalDate < b.signalDate ? -1 : a.signalDate > b.signalDate ? 1 : a.signalId < b.signalId ? -1 : 1));
+  return out;
+}
+
+/** Visible FILLED returns per playbookHash, signalDate ascending. */
+export function visibleFilledReturns(records: readonly LedgerRecord[], split: Split): Map<string, number[]> {
+  return new Map([...visibleFilled(records, split)].map(([h, l]) => [h, l.map((x) => x.r)] as const));
+}
