@@ -266,7 +266,7 @@ function paperRiskGate(ctx: MonitorContext): Result {
 }
 
 /**
- * A decision day is incomplete when any day score of a non-retired playbook (in the version in force that day) is
+ * A decision day is incomplete when any day score of a non-retired playbook (the hash of the version in force that day) is
  * INCOMPLETE. The GATES freeze is released automatically only when this monitor set it.
  */
 function incompleteRate(ctx: MonitorContext, freezes: FreezeState): Result {
@@ -276,7 +276,8 @@ function incompleteRate(ctx: MonitorContext, freezes: FreezeState): Result {
     if (r.type !== "PlaybookDayScored") continue;
     const p = r.payload;
     const scope = ctx.versions.at(p.decisionDate).scopes[`${LOCAL_PREFIX}${p.playbookId}`];
-    if (scope === undefined || scope.kind !== "playbook" || scope.status === "retired") continue;
+    // The hash in force only: a challenger or a replaced old definition shares the playbookId but is not in the version.
+    if (scope === undefined || scope.kind !== "playbook" || scope.status === "retired" || scope.playbookHash !== p.playbookHash) continue;
     flags.set(p.decisionDate, (flags.get(p.decisionDate) ?? false) || p.status === "INCOMPLETE");
   }
   const series = [...flags.keys()].sort().map((d) => flags.get(d)!);

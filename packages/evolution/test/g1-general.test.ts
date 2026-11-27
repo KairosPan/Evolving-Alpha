@@ -169,7 +169,7 @@ test("ablate (decision 4): equal days are NONINFERIOR and pass; −0.001 a day f
   assert.equal(nonInferiority(inc, inc, STATS_R1_INITIAL.nonInferiority).verdict, "NONINFERIOR");
   const pass = runG1Ablate(p, evidence(p, input(same)), STATS_R1_INITIAL, "2026-03-03");
   assert.deepEqual([pass.gate, pass.outcome, pass.reasons, pass.trialIndex], ["G1", "PASS", [], 2]);
-  assert.equal(pass.alphaUsed, STATS_R1_INITIAL.nonInferiority.alpha);
+  assert.equal(pass.alphaUsed, STATS_R1_INITIAL.nonInferiority.alpha / 2);
   assert.deepEqual(pass.prediction, g1Prediction(input(same), STATS_R1_INITIAL.g1));
   validateEvent({ type: "GateVerdict", payload: pass });
 
@@ -276,6 +276,17 @@ test("a retirement (or ablate of a playbook) scores the new side 0 on the old de
   assert.deepEqual(ev.input.val.challenger, ev.input.val.incumbent.map((d) => ({ date: d.date, score: 0, complete: true })));
   assert.deepEqual(ev.input.neighborMeans, []);
   assert.equal(ev.input.valCounts.signals, 0);
+  // Screens: relative, with zero challenger exposure and no violations, against the old definition's selected signals.
+  const recs = readLedger(ev.ledgers.find((l) => basename(l) === "val-base-old.jsonl")!);
+  const outcomes = new Map(recs.flatMap((r) => (r.type === "OutcomeSettled" ? [[r.payload.signalId, r.payload] as const] : [])));
+  const picked = recs.flatMap((r) => (r.type === "PlaybookDayScored" ? r.payload.selected : [])).map((id) => outcomes.get(id));
+  const filled = picked.filter((o) => o?.status === "FILLED");
+  const usable = (xs: readonly DailyScore[]) => xs.flatMap((d) => (d.complete && d.score !== null ? [d.score] : []));
+  assert.deepEqual(ev.input.screens, screenRelative({
+    violations: 0, challenger: usable(ev.input.val.challenger), incumbent: usable(ev.input.val.incumbent),
+    challengerExposure: { filled: 0, unfillable: 0, exitBlocked: 0 },
+    incumbentExposure: { filled: filled.length, unfillable: picked.filter((o) => o?.status === "UNFILLABLE").length, exitBlocked: filled.filter((o) => o!.blockedDays > 0).length },
+  }, ruler.stats.screens));
 });
 
 // ---- Global evidence (decision 3) ----
@@ -344,4 +355,19 @@ test("allocation_config_patch: tables are replayed from an empty table with the 
   const archive = readFileSync(join(ev.ledgers[0]!, "..", "evidence.json"), "utf8");
   assert.ok(archive.includes(p.proposalId));
   assert.throws(() => port(tmp()).globalEvidence(p, version, defs, [...granted(g), rec({ type: "SealedAccessed", payload: ev.sealedAccess })], 1, g), SealedReuseError);
+});
+
+test("ablate: the non-inferiority alpha is divided by the trial index, as G1's is (§11.5)", () => {
+  const p = propose({ scope: SCOPE, operator: "ablate", diff: { target: { kind: "playbook" } } });
+  // Upper bound ≈ 0.000457 at alpha 0.05 (below the 0.0005 margin) and ≈ 0.000544 at alpha 0.025 (above it).
+  const days = (f: (k: number) => number) => ds(Array.from({ length: 30 }, (_, k) => f(k)));
+  const inc = days((k) => X[k % 10]!), ch = days((k) => X[k % 10]! + (k % 2 === 0 ? 0.0034 : -0.0034));
+  const pair: Pair = { challenger: ch, incumbent: inc }, same: Pair = { challenger: inc, incumbent: inc };
+  const at = (trialIndex: number) => runG1Ablate(p, evidence(p, {
+    val: pair, valConservative: pair, sealed: [same], trialIndex, neighborMeans: [], byState: [], screens: { pass: true }, valCounts: counts,
+  }), STATS_R1_INITIAL, "2026-03-03");
+  const t1 = at(1), t2 = at(2);
+  assert.deepEqual([t1.outcome, t1.alphaUsed], ["PASS", 0.05]);
+  assert.deepEqual([t2.outcome, t2.reasons, t2.alphaUsed], ["VETO", ["NOT_NONINFERIOR"], 0.025]);
+  assert.ok(t1.stats.niUpper! < STATS_R1_INITIAL.nonInferiority.margin && t2.stats.niUpper! >= STATS_R1_INITIAL.nonInferiority.margin);
 });

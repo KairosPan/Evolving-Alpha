@@ -35,7 +35,7 @@ import type { InFlight } from "#evolution/gates.ts";
 import { foldAllocationMode, foldFreezes, runMonitors } from "#evolution/monitor-wiring.ts";
 import { expectedDaysOf, g0Decide } from "#evolution/proposals.ts";
 import { applyOperator } from "#evolution/operators.ts";
-import { assertHiddenGrant, grantFor, runG1, runG1Ablate } from "#evolution/replay-evidence.ts";
+import { grantFor, runG1, runG1Ablate } from "#evolution/replay-evidence.ts";
 import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
 import { proposalLambda } from "#evolution/testability.ts";
 import { trialIndex } from "#evolution/trials.ts";
@@ -281,7 +281,8 @@ export function g0Lambda(q: Proposal, i: { version: VersionRegistered; defs: Def
  * 4. advanceGates, with freeze flags from foldFreezes after step 3.
  * 5. Unless the slow loop is frozen: G0 for proposals in G0, G1 for proposals in G1 (HiddenReplayGranted for a local or
  *    global change, SealedAccessed, GateVerdict — runG1Ablate for an ablate, runG1 otherwise — then a G1_EVIDENCE Notice
- *    with the replay-ledger heads), and
+ *    with the replay-ledger heads; a local change whose scope definition moved since p.baseVersionId gets G1 VETO
+ *    BASE_MOVED instead), and
  *    on the weekly day the activation scan (ProposalSubmitted, then its G0). With GATES frozen, G0/G1 write PAUSED and no
  *    scan runs.
  * 6. AllocationFrozen, effective nextTradingDay(date).
@@ -389,11 +390,20 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
       // activation replays under the freeze lock (E3).
       const version = foldVersions(chain.records).current(), tIndex = trialIndex(chain.records, p.scope);
       const grant = (hashes: string[]): HiddenReplayGranted => {
-        const g = grantFor(p, hashes, date);
-        assertHiddenGrant(g);
+        const g = grantFor(p, hashes, date); // grantFor refuses any visible role
         chain.push({ type: "HiddenReplayGranted", payload: g });
         return g;
       };
+      // A local change is judged against the definition it was written for: if the scope's definition in the version in
+      // force differs from the one in p.baseVersionId, G1 vetoes with BASE_MOVED (terminal; nothing hidden is read).
+      if (LOCAL_G1.has(p.operator)) {
+        const base = foldVersions(chain.records).versions.find((v) => v.versionId === p.baseVersionId)?.scopes[p.scope];
+        const cur = version.scopes[p.scope];
+        if (base?.kind !== "playbook" || cur?.kind !== "playbook" || base.playbookHash !== cur.playbookHash) {
+          chain.push({ type: "GateVerdict", payload: { proposalId: p.proposalId, gate: "G1", date, outcome: "VETO", reasons: ["BASE_MOVED"], stats: {}, alphaUsed: null, trialIndex: null, prediction: null } });
+          continue;
+        }
+      }
       let ev: G1Evidence;
       if (p.operator === "playbook_activate") {
         if (p.newDef.kind !== "playbook") throw new StepDayError(`proposal ${p.proposalId}: an activation must name a playbook`);

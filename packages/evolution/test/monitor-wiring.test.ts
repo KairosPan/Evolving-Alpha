@@ -198,6 +198,8 @@ test("Review Focus 4: an incomplete-rate alarm pauses gates and recovers automat
   for (let day = 1; day <= 60; day++) {
     w.playbookDay("A", day, !(day >= 38 && day <= 40));
     w.playbookDay("R", day, false); // a retired playbook's incomplete days do not count
+    // Nor do those of another hash of A (an in-flight challenger or a replaced definition): only the hash in force counts.
+    w.add({ type: "PlaybookDayScored", payload: { playbookId: "A", playbookHash: "h-A-challenger", decisionDate: CAL[day]!, profile: "base", status: "INCOMPLETE", score: null, selected: [] } });
     const out = w.run(day);
     for (const f of ofType(out, "EvolutionFrozen")) {
       assert.equal(f.kind, "GATES");

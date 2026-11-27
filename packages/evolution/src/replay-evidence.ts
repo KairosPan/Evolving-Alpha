@@ -107,11 +107,15 @@ const g1Stats = (ev: G1Evidence): GateVerdict["stats"] => {
  * Decision 4, G1 of an `ablate`: validation nonInferiority(old, new) must be NONINFERIOR and every sealed pair must have
  * z > −stateHarmZ. Reasons: VAL_PAUSED / VAL_TOO_SHORT / NOT_NONINFERIOR (the nonInferiority verdict PAUSED / INSUFFICIENT
  * / NOT_SHOWN), SEALED_MISSING, SEALED_HARM (a paused sealed pair counts as harm). A PASS carries g1Prediction so G2 has
- * the same prediction as any other WITH_REPLAY proposal; alphaUsed is the non-inferiority alpha.
+ * the same prediction as any other WITH_REPLAY proposal. The non-inferiority alpha is corrected for the scope's trial count
+ * as G1's is (§11.5): alphaUsed = nonInferiority.alpha / trialIndex.
  */
 export function runG1Ablate(p: Proposal, ev: G1Evidence, stats: StatsConfig, date: IsoDate): GateVerdict {
   const { input } = ev;
-  const ni = nonInferiority(input.val.incumbent, input.val.challenger, stats.nonInferiority);
+  if (!Number.isFinite(input.trialIndex) || input.trialIndex < 1) throw new RangeError(`runG1Ablate: trialIndex must be ≥ 1, got ${input.trialIndex}`);
+  // §11.5 trial correction, exactly as g1Decide applies it to G1 (alpha / trialIndex).
+  const alphaUsed = stats.nonInferiority.alpha / input.trialIndex;
+  const ni = nonInferiority(input.val.incumbent, input.val.challenger, { ...stats.nonInferiority, alpha: alphaUsed });
   const reasons: string[] = [];
   if (ni.verdict === "PAUSED") reasons.push("VAL_PAUSED");
   else if (ni.verdict === "INSUFFICIENT") reasons.push("VAL_TOO_SHORT");
@@ -124,7 +128,7 @@ export function runG1Ablate(p: Proposal, ev: G1Evidence, stats: StatsConfig, dat
   const pass = reasons.length === 0;
   return {
     proposalId: p.proposalId, gate: "G1", date, outcome: pass ? "PASS" : "VETO", reasons, stats: { ...g1Stats(ev), niUpper: ni.upper },
-    alphaUsed: stats.nonInferiority.alpha, trialIndex: input.trialIndex, prediction: pass ? g1Prediction(input, stats.g1) : null,
+    alphaUsed, trialIndex: input.trialIndex, prediction: pass ? g1Prediction(input, stats.g1) : null,
   };
 }
 
@@ -337,6 +341,9 @@ function replayingPort(i: PortCommon & StoreAndLabeler): ComputingPort {
     .sort(byDate).map(asDaily);
 
   /**
+   * Hidden-data note: neighbour hashes are not in the lock or the grant, yet they are emitted over the VAL range here
+   * (E3 precedent). They touch VAL only, never SEALED or FORWARD_SEALED, and are scored in memory without a ledger.
+   *
    * A neighbour's day scores, derived from a definition and scored in memory over the validation range (no ledger). Without
    * `incumbent`: the mean of its scored days (E3, against cash); with it: the mean of neighbour − incumbent on the days both
    * scored (a local change, whose incumbent is the old definition).

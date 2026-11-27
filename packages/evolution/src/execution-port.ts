@@ -56,7 +56,8 @@ const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 /**
  * `lines`: rows of `applied` with share > 0 (playbookId order, then state order of the table). `entries`: today's signals of
  * every playbook whose share in `labelOfSignalDate` is > 0, chosen by E0's top-K rule (priority desc, code asc; reused from
- * `playbookDayScore`), each with slotShare = share / k.
+ * `playbookDayScore`), each with slotShare = share / k. A signal whose hash is not the one `hashes` gives for its playbook (an
+ * in-flight challenger, a replaced old definition) is ignored.
  * `hashes` (playbookId → playbookHash, from the version in force) is supplied by the caller; a line without one throws.
  */
 export function buildInstruction(frozen: AllocationFrozen, todaysSignals: readonly Signal[], k: number, labelOfSignalDate: MarketState,
@@ -74,7 +75,11 @@ export function buildInstruction(frozen: AllocationFrozen, todaysSignals: readon
   }
   const entries: ProposedEntry[] = [];
   const byPlaybook = new Map<string, Signal[]>();
-  for (const s of todaysSignals) byPlaybook.set(s.playbookId, [...(byPlaybook.get(s.playbookId) ?? []), s]);
+  // Only signals of the hash in force: an unpromoted challenger shares its incumbent's playbookId but is never executed.
+  for (const s of todaysSignals) {
+    if (hashes.get(s.playbookId) !== s.playbookHash) continue;
+    byPlaybook.set(s.playbookId, [...(byPlaybook.get(s.playbookId) ?? []), s]);
+  }
   for (const playbookId of [...byPlaybook.keys()].sort(cmp)) {
     const share = sharesFor(frozen.applied, playbookId, labelOfSignalDate);
     if (!(share > 0)) continue;

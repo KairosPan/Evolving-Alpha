@@ -521,3 +521,60 @@ test("E4 T5: an ablate is replayed as a local change and judged by runG1Ablate (
   assert.deepEqual([v2.outcome, v2.alphaUsed], ["VETO", CONFIG.ruler.stats.g1.alpha]);
   assert.ok(v2.reasons.includes("VAL_NOT_SIGNIFICANT"));
 });
+
+test("E4 T5 fix 1 (Critical): an in-flight challenger emits but never enters the budget instruction", () => {
+  // R05-D-a active from D (as in the instruction carry test). A challenger of it passed G0 on D; a GATES freeze keeps it
+  // in G1 (PAUSED), so it keeps emitting. Every day's ExecutionRef must equal the run without the challenger.
+  const upTo = FORWARD[2]!, D = FORWARD[3]!, days = FORWARD.slice(4, 7);
+  const base = run(FORWARD.slice(0, 3), CONFIG, () => ({ devLedger: DEV_LEDGER }), genesis(CONFIG, DEV_HEAD));
+  const plain = base.records.filter((r) => r.seq <= base.segments.get(upTo)!.at(-1)!.seq);
+  const cur = foldVersions(plain).current();
+  const scope = "playbook:R05-D-a", was = cur.scopes[scope]!;
+  assert.ok(was.kind === "playbook");
+  appendTo(plain, [{ type: "VersionRegistered", payload: promoteScope(cur, scope, { ...was, status: "active" }, { proposalId: "p-hand", effectiveDate: D }) }]);
+  appendTo(plain, stepDay(plain, D, CONFIG, makePorts(CONFIG, D, { devLedger: DEV_LEDGER })));
+  appendTo(plain, [manualFreeze("GATES", true, "tester", D)]);
+  const p = buildProposal({ scope, operator: "exit_policy_patch", diff: { exit: { maxHoldDays: 1 } }, hypothesis: { text: "h", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: [] } },
+    { source: "LLM", submittedOn: D, version: foldVersions(plain).current(), defs: foldDefinitions(plain, CONFIG.ruler), ruler: CONFIG.ruler, stats: CONFIG.ruler.stats });
+  assert.ok(p.newDef.kind === "playbook");
+  const challengerHash = p.newDef.playbookHash;
+  const withC = [...plain];
+  appendTo(withC, [{ type: "ProposalSubmitted", payload: { proposal: p } }, {
+    type: "GateVerdict", payload: { proposalId: p.proposalId, gate: "G0", date: D, outcome: "PASS", reasons: [], stats: {}, alphaUsed: null, trialIndex: null, prediction: null },
+  }]);
+  const hashes = new Map([["R05-D-a", hashA], ["R06-D-b", reg.entries[1]!.compiled!.playbookHash]]);
+  const signals = (es: readonly LedgerEvent[]) => es.flatMap((e) => (e.type === "SignalEmitted" ? [e.payload] : []));
+  let emitted = false, executed = false;
+  for (const E of days) {
+    const a = stepDay(plain, E, CONFIG, makePorts(CONFIG, E, { devLedger: DEV_LEDGER }));
+    const b = stepDay(withC, E, CONFIG, makePorts(CONFIG, E, { devLedger: DEV_LEDGER }));
+    const ref = (es: readonly LedgerEvent[]) => es.find((e) => e.type === "ExecutionRef")!;
+    assert.deepEqual(ref(b).payload, ref(a).payload, `instruction on ${E}`);
+    const frozen = b.find((e) => e.type === "AllocationFrozen"), label = b.find((e) => e.type === "MarketStateLabeled");
+    assert.ok(frozen?.type === "AllocationFrozen" && label?.type === "MarketStateLabeled");
+    const all = buildInstruction(frozen.payload, signals(b), CONFIG.ruler.slotsPerPlaybook, label.payload.state, hashes);
+    const incumbentOnly = buildInstruction(frozen.payload, signals(b).filter((s) => s.playbookHash !== challengerHash), CONFIG.ruler.slotsPerPlaybook, label.payload.state, hashes);
+    assert.deepEqual(all, incumbentOnly);
+    if (signals(b).some((s) => s.playbookHash === challengerHash)) emitted = true;
+    if (all.entries.some((x) => x.playbookId === "R05-D-a")) executed = true;
+    appendTo(plain, a);
+    appendTo(withC, b);
+  }
+  assert.ok(emitted, "the challenger emitted on some day");
+  assert.ok(executed, "the incumbent was executed on some day");
+});
+
+test("E4 T5 fix 1: a local change whose scope definition moved since its base version is vetoed BASE_MOVED, reading nothing", () => {
+  const { records, p, next } = inG1({ scope: "playbook:R05-D-a", operator: "exit_policy_patch", diff: { exit: { maxHoldDays: 1 } } });
+  const cur = foldVersions(records).current(), was = cur.scopes["playbook:R05-D-a"]!;
+  assert.ok(was.kind === "playbook");
+  // A version (effective later, so today's facts still use the old one) that replaced the playbook's definition.
+  appendTo(records, [{ type: "VersionRegistered", payload: promoteScope(cur, "playbook:R05-D-a", { ...was, playbookHash: "moved" }, { proposalId: "p-other", effectiveDate: FORWARD[20]! }) }]);
+  const calls: Call[] = [];
+  const events = stepDay(records, next, CONFIG, makePorts(CONFIG, next, { replay: recording(next, calls) }));
+  assert.equal(calls.length, 0);
+  assert.ok(!events.some((e) => e.type === "HiddenReplayGranted" || e.type === "SealedAccessed"));
+  const v = events.find((e) => e.type === "GateVerdict" && e.payload.gate === "G1");
+  assert.ok(v?.type === "GateVerdict");
+  assert.deepEqual([v.payload.proposalId, v.payload.outcome, v.payload.reasons], [p.proposalId, "VETO", ["BASE_MOVED"]]);
+});
