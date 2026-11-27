@@ -40,7 +40,7 @@ Daily routine: capture, then `evolution daily`, then `evolution status`. Schedul
 
 ### Freeze and unfreeze
 
-`evolution freeze|unfreeze --store S --kind <SLOW_LOOP|ALLOCATION|PROMOTIONS> --by <name> --date D` appends a manual segment to the day of the last segment (D must be that day). A freeze stops that part of the evolution; only a person releases it. The `GATES` freeze is set and released automatically by the incomplete-rate monitor; the CLI does not accept `--kind GATES` today (see crash recovery below).
+`evolution freeze|unfreeze --store S --kind <SLOW_LOOP|ALLOCATION|PROMOTIONS|GATES> --by <name> --date D` appends a manual segment to the day of the last segment (D must be that day). A freeze stops that part of the evolution; only a person releases it. `GATES` pauses G0/G1/G2/observation verdicts (they are written as `PAUSED`). The incomplete-rate monitor also sets and releases a `GATES` freeze itself, but it auto-releases only a freeze it set (cause `INCOMPLETE_RATE`); a manual `GATES` freeze is never auto-released and needs `unfreeze --kind GATES`.
 
 ### Verify exit codes
 
@@ -55,7 +55,13 @@ Daily routine: capture, then `evolution daily`, then `evolution status`. Schedul
 
 ### Crash recovery: G1 archive
 
-A crash between the G1 replays and the write of `g1/<proposalId>/evidence.json` leaves a `g1/<proposalId>/` directory without evidence. Every later day then refuses to run (exit 5, fail-closed): the runner will not replay sealed data twice. **Never delete `g1/` directories.** The intended recovery is a manual `GATES` freeze, so that G1 writes `PAUSED` for the proposal instead of reading sealed data again. Caveat: `packages/evolution/src/cli.ts` accepts only `SLOW_LOOP`, `ALLOCATION` and `PROMOTIONS` for `freeze`, so `evolution freeze --kind GATES` is rejected as shipped. Until the CLI offers it, stop and ask for a code change rather than working around it by editing the ledger or the archive.
+A crash between the G1 replays and the write of `g1/<proposalId>/evidence.json` leaves a `g1/<proposalId>/` directory without evidence. Every later day then refuses to run (exit 5, fail-closed): the runner will not replay sealed data twice. **Never delete `g1/` directories.** Recovery: freeze the gates by hand so the stuck proposal's G1 is written `PAUSED` instead of reading sealed data again:
+
+```
+npm run evolution -- freeze --store S --kind GATES --by <name> --date <last segment day>
+```
+
+then run the days again in order. Lift it with `unfreeze --kind GATES` only after the cause is understood.
 
 ### Shadow is not paper-trading P&L
 

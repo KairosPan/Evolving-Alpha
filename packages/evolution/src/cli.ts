@@ -181,12 +181,12 @@ function status(argv: string[]): void {
   });
 }
 
-const MANUAL_KINDS: readonly FreezeKind[] = ["SLOW_LOOP", "ALLOCATION", "PROMOTIONS"];
+const MANUAL_KINDS: readonly FreezeKind[] = ["SLOW_LOOP", "ALLOCATION", "PROMOTIONS", "GATES"];
 
 function setFreeze(argv: string[], on: boolean): void {
   const { values } = parseArgs({ args: argv, options: { store: { type: "string" }, kind: { type: "string" }, by: { type: "string" }, date: { type: "string" }, namespace: { type: "string", default: "main" } } });
   const { store, kind, by, date, namespace } = values;
-  const usage = `usage: ${on ? "freeze" : "unfreeze"} --store <dir> --kind <SLOW_LOOP|ALLOCATION|PROMOTIONS> --by <name> --date <YYYY-MM-DD> [--namespace main]`;
+  const usage = `usage: ${on ? "freeze" : "unfreeze"} --store <dir> --kind <SLOW_LOOP|ALLOCATION|PROMOTIONS|GATES> --by <name> --date <YYYY-MM-DD> [--namespace main]`;
   if (!store || !kind || !by || by.trim() === "" || !isDate(date) || !MANUAL_KINDS.includes(kind as FreezeKind)) return fail(usage);
   const dir = segDir(store, namespace);
   const files = segmentFiles(dir);

@@ -119,7 +119,7 @@ test("manual freeze and unfreeze are recorded and continue the chain", () => {
   assert.equal(cli(e, "daily", "--date", D1).status, 0);
   // Only the day of the last segment can take a manual segment, and only the manual kinds.
   assert.equal(cli(e, "freeze", "--kind", "ALLOCATION", "--by", "tester", "--date", GENESIS).status, 5);
-  assert.equal(cli(e, "freeze", "--kind", "GATES", "--by", "tester", "--date", D1).status, 1);
+  assert.equal(cli(e, "freeze", "--kind", "BOGUS", "--by", "tester", "--date", D1).status, 1);
   const frz = cli(e, "freeze", "--kind", "ALLOCATION", "--by", "tester", "--date", D1);
   assert.equal(frz.status, 0, frz.stderr);
   assert.ok(existsSync(join(segments(e), `${D1}.manual-1.jsonl`)));
@@ -197,4 +197,31 @@ test("fix 1 (I2): init pins the development ledger; daily and verify refuse anot
   assert.equal(cli(e, "verify", "--dev-ledger", other).status, 1);
   assert.equal(cli(e, "verify").status, 1);
   assert.equal(cli(e, "verify", "--dev-ledger", pinned).status, 0);
+});
+
+test("a manual GATES freeze is recorded, is never auto-released, and a manual unfreeze lifts it", () => {
+  const e = setup();
+  assert.equal(cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS).status, 0);
+  writeDays(e.store, D1);
+  assert.equal(cli(e, "daily", "--date", D1).status, 0);
+  const frz = cli(e, "freeze", "--kind", "GATES", "--by", "tester", "--date", D1);
+  assert.equal(frz.status, 0, frz.stderr);
+  assert.ok(existsSync(join(segments(e), `${D1}.manual-1.jsonl`)));
+  const gates = (): boolean => (JSON.parse(cli(e, "status").stdout) as { freezes: { gates: boolean } }).freezes.gates;
+  assert.equal(gates(), true);
+
+  // The incomplete-rate condition is clear on these days (no INCOMPLETE scores): a MANUAL freeze must stay.
+  for (const d of [D2, D3]) {
+    writeDays(e.store, d);
+    const r = cli(e, "daily", "--date", d);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(gates(), true);
+  }
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+
+  assert.equal(cli(e, "unfreeze", "--kind", "GATES", "--by", "tester", "--date", D3).status, 0);
+  assert.equal(gates(), false);
+  const { records } = readSegments(segments(e));
+  const f = records.filter((r) => r.type === "EvolutionFrozen");
+  assert.deepEqual(f.map((r) => r.type === "EvolutionFrozen" && [r.payload.kind, r.payload.on, r.payload.cause]), [["GATES", true, "MANUAL"], ["GATES", false, "MANUAL"]]);
 });
