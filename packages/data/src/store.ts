@@ -25,6 +25,7 @@ export interface DailyStore {
   bar(code: Code, date: IsoDate): DailyBar | undefined;
   barsBetween(code: Code, from: IsoDate, to: IsoDate): DailyBar[]; // closed interval, ascending
   lastBarBefore(code: Code, date: IsoDate): DailyBar | undefined; // strictly before date
+  lastBars(code: Code, to: IsoDate, n: number): DailyBar[]; // last n rows with date <= to (rows, not calendar days), ascending
   codesOn(date: IsoDate): Code[]; // codes with a row that day, ascending
   security(code: Code): Security | undefined;
   availability(date: IsoDate): AvailabilityBasis | undefined;
@@ -210,6 +211,15 @@ class ColumnarStore implements DailyStore {
     const bound = this.dayIndex.get(date) ?? this.firstAfter(date);
     const i = c.lowerBound(bound) - 1;
     return i >= 0 ? this.make(code, c, i) : undefined;
+  }
+
+  lastBars(code: Code, to: IsoDate, n: number): DailyBar[] {
+    const c = this.cols.get(code);
+    if (!c || n <= 0) return [];
+    const end = c.lowerBound(this.firstAfter(to)); // rows with calendar index <= to
+    const out: DailyBar[] = [];
+    for (let i = Math.max(0, end - n); i < end; i++) out.push(this.make(code, c, i));
+    return out;
   }
 
   codesOn(date: IsoDate): Code[] {

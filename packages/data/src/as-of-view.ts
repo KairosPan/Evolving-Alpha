@@ -14,7 +14,9 @@ export interface AsOfView {
   tradingDaysSinceListing(code: Code): number;
 }
 
-const EPOCH: IsoDate = "0000-01-01";
+function checkCount(n: number): void {
+  if (!Number.isInteger(n) || n < 0) throw new RangeError(`n must be a non-negative integer, got ${n}`);
+}
 
 /** Number of calendar days <= d (or < d when `strict`); the calendar is ascending. */
 function countThrough(days: readonly IsoDate[], d: IsoDate, strict = false): number {
@@ -46,8 +48,8 @@ export function asOf(store: DailyStore, date: IsoDate): AsOfView {
     },
 
     history(code, n) {
-      if (n <= 0) return [];
-      return store.barsBetween(code, EPOCH, date).slice(-n);
+      checkCount(n);
+      return store.lastBars(code, date, n);
     },
 
     universe() {
@@ -57,11 +59,12 @@ export function asOf(store: DailyStore, date: IsoDate): AsOfView {
     security(code) {
       const s = store.security(code);
       if (!s || s.listDate > date) return undefined;
-      return s.delistDate !== null && s.delistDate > date ? { ...s, delistDate: null } : s;
+      return { ...s, delistDate: s.delistDate !== null && s.delistDate > date ? null : s.delistDate };
     },
 
     tradingDays(n) {
-      return n <= 0 ? [] : days.slice(Math.max(0, upTo - n), upTo);
+      checkCount(n);
+      return n === 0 ? [] : days.slice(Math.max(0, upTo - n), upTo);
     },
 
     tradingDaysSinceListing(code) {

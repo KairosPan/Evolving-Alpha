@@ -66,3 +66,19 @@ test("snapshotId embeds the dataset hash prefix and asOf", () => {
 test("asOf rejects dates beyond lastDate", () => {
   assert.throws(() => asOf(store, "2026-03-02"), FutureDataAccessError);
 });
+
+test("history and tradingDays reject invalid n", () => {
+  const v = asOf(store, "2026-02-13");
+  for (const n of [NaN, -1, 1.5]) {
+    assert.throws(() => v.history("sh600010", n), RangeError);
+    assert.throws(() => v.tradingDays(n), RangeError);
+  }
+  assert.deepEqual(v.history("sh600010", 0), []);
+  assert.deepEqual(v.tradingDays(0), []);
+});
+
+test("security returns a copy, not the store's object", () => {
+  const v = asOf(store, "2026-02-13");
+  assert.notEqual(v.security("sh600010"), store.security("sh600010"));
+  assert.deepEqual(v.security("sh600010"), store.security("sh600010"));
+});

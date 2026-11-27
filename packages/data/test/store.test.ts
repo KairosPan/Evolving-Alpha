@@ -236,3 +236,16 @@ test("dot-files in the bars tree are ignored", () => {
   writeFileSync(join(dir, "d1/bars/2026/.DS_Store"), "x");
   assert.equal(loadStore(dir).lastDate, "2026-02-27");
 });
+
+test("lastBars returns exactly n rows by row, skipping calendar gaps", () => {
+  const cal: IsoDate[] = ["2026-02-10", "2026-02-11", "2026-02-12", "2026-02-13", "2026-02-24"];
+  const mk = (d: IsoDate) => bar("sh600010", d, { o: 1000, h: 1010, l: 990, c: 1005, pc: 1000 });
+  const filler = (d: IsoDate) => bar("sh600030", d, { o: 500, h: 520, l: 495, c: 510, pc: 500 });
+  // sh600010 has no rows on 02-11 and 02-13
+  const store = storeFromBars([mk("2026-02-10"), mk("2026-02-12"), mk("2026-02-24"), filler("2026-02-11"), filler("2026-02-13")], [sec("sh600010"), sec("sh600030")], cal);
+  assert.deepEqual(store.lastBars("sh600010", "2026-02-24", 3).map((b) => b.date), ["2026-02-10", "2026-02-12", "2026-02-24"]);
+  assert.deepEqual(store.lastBars("sh600010", "2026-02-13", 2).map((b) => b.date), ["2026-02-10", "2026-02-12"]);
+  assert.deepEqual(store.lastBars("sh600010", "2026-02-24", 99).length, 3);
+  assert.deepEqual(store.lastBars("sh600010", "2026-02-24", 0), []);
+  assert.deepEqual(store.lastBars("nope", "2026-02-24", 3), []);
+});
