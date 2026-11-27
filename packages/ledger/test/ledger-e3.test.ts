@@ -119,6 +119,21 @@ test("E3 payloads that violate the contract are rejected", () => {
   w.abort();
 });
 
+test("AllocationState is a payload shape, not an event type", () => {
+  const w = LedgerWriter.create(segmentPath(tmpDir(), "2026-12-01"));
+  assert.throws(() => w.append({ type: "AllocationState", payload: alloc } as never), LedgerValidationError);
+  w.abort();
+});
+
+test("readSegments on a missing directory is an empty ledger", () => {
+  assert.deepEqual(readSegments(join(tmpDir(), "nope")), { records: [], segments: [] });
+});
+
+test("create rejects a malformed prevHash", () => {
+  const path = segmentPath(tmpDir(), "2026-12-01");
+  for (const prevHash of ["abc", "G".repeat(64), "A".repeat(64)]) assert.throws(() => LedgerWriter.create(path, { prevHash, firstSeq: 2 }), /prevHash/);
+});
+
 test("the #evolution subpath import maps to packages/evolution", async () => {
   const missing = "#evolution/does-not-exist.ts";
   await assert.rejects(import(missing), /Cannot find module|ERR_MODULE_NOT_FOUND/);

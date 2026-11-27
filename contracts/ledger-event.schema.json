@@ -295,22 +295,6 @@
       "type": "object",
       "properties": {
         "type": {
-          "const": "AllocationState"
-        },
-        "payload": {
-          "$ref": "#/$defs/AllocationState"
-        }
-      },
-      "required": [
-        "type",
-        "payload"
-      ],
-      "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "properties": {
-        "type": {
           "const": "AllocationFrozen"
         },
         "payload": {

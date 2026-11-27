@@ -36,6 +36,7 @@ export class LedgerWriter {
   static create(path: string, opts?: { prevHash: string; firstSeq: number }): LedgerWriter {
     if (existsSync(path)) throw new LedgerExistsError(`ledger already exists: ${path}`);
     const prevHash = opts?.prevHash ?? GENESIS_HASH, firstSeq = opts?.firstSeq ?? 1;
+    if (!/^[0-9a-f]{64}$/.test(prevHash)) throw new Error(`invalid prevHash: ${prevHash}`);
     if (!Number.isInteger(firstSeq) || firstSeq < 1) throw new Error(`invalid firstSeq: ${firstSeq}`);
     return new LedgerWriter(path, openSync(path + ".tmp", "w"), prevHash, firstSeq);
   }
@@ -120,8 +121,9 @@ export function segmentPath(dir: string, date: IsoDate): string {
   return join(dir, `${date}.jsonl`);
 }
 
-/** Reads every `<date>.jsonl` segment of `dir` in date order as one chain; a broken link names the offending file. */
+/** Reads every `<date>.jsonl` segment of `dir` in date order as one chain; a broken link names the offending file. A missing directory reads as an empty ledger. */
 export function readSegments(dir: string): { records: LedgerRecord[]; segments: { date: IsoDate; path: string; head: string }[] } {
+  if (!existsSync(dir)) return { records: [], segments: [] };
   const files = readdirSync(dir).map((f) => SEGMENT_FILE.exec(f)).filter((m): m is RegExpExecArray => m !== null)
     .sort((a, b) => (a[1]! < b[1]! ? -1 : 1));
   const records: LedgerRecord[] = [];
