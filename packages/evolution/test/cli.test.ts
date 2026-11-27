@@ -228,3 +228,45 @@ test("a manual GATES freeze is recorded, is never auto-released, and a manual un
   const f = records.filter((r) => r.type === "EvolutionFrozen");
   assert.deepEqual(f.map((r) => r.type === "EvolutionFrozen" && [r.payload.kind, r.payload.on, r.payload.cause]), [["GATES", true, "MANUAL"], ["GATES", false, "MANUAL"]]);
 });
+
+test("report --week: the runner writes the file on the last trading day, verify and report check it, a missing file is regenerated", () => {
+  const e = setup();
+  assert.equal(cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS).status, 0);
+  const reports = join(e.store, "evolution", "main", "reports");
+  assert.equal(cli(e, "report", "--week", "2027-W03").status, 1, "no report before the week ends");
+  assert.equal(cli(e, "report", "--week", "2027-3").status, 1, "a malformed week is a usage error");
+  for (const d of FORWARD.slice(0, 3)) {
+    writeDays(e.store, d);
+    assert.equal(cli(e, "daily", "--date", d).status, 0);
+    assert.equal(existsSync(reports), false, `${d} is not the last day of its week`);
+  }
+  const friday = FORWARD[3]!;
+  writeDays(e.store, friday);
+  assert.equal(cli(e, "daily", "--date", friday).status, 0);
+  const file = join(reports, "2027-W03.md");
+  const text = readFileSync(file, "utf8");
+  assert.match(text, /^进化周报  2027-W03    现役 v0    尺子 r1\n/);
+  const ev = readSegments(segments(e)).records.find((r) => r.type === "WeeklyReportWritten");
+  assert.deepEqual(ev?.type === "WeeklyReportWritten" && [ev.payload.isoWeek, ev.payload.path], ["2027-W03", "reports/2027-W03.md"]);
+
+  // Same-date idempotency: nothing changes, the file included.
+  const before = snapshot(join(e.store, "evolution"));
+  assert.match(cli(e, "daily", "--date", friday).stdout, /already processed/);
+  assert.deepEqual(snapshot(join(e.store, "evolution")), before);
+
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+  const printed = cli(e, "report", "--week", "2027-W03");
+  assert.equal(printed.status, 0, printed.stderr);
+  assert.equal(printed.stdout, text);
+
+  // A changed file is caught by both commands; a missing one is rebuilt from the ledger, byte for byte.
+  writeFileSync(file, `${text}tampered\n`);
+  assert.equal(cli(e, "verify").status, 2);
+  assert.equal(cli(e, "report", "--week", "2027-W03").status, 2);
+  rmSync(file);
+  const rebuilt = cli(e, "report", "--week", "2027-W03");
+  assert.equal(rebuilt.status, 0, rebuilt.stderr);
+  assert.equal(rebuilt.stdout, text);
+  assert.equal(readFileSync(file, "utf8"), text);
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+});

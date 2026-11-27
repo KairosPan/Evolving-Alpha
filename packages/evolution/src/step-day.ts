@@ -46,6 +46,8 @@ import { labelsAsOfDay, labelsFor } from "#evolution/labels.ts";
 import { recomputeInFlight, relabelEvents } from "#evolution/recompute.ts";
 import type { VersionIndex } from "#evolution/versions.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
+import type { SensitivityRow } from "#evolution/scans.ts";
+import { buildWeeklyReport, isoWeekOf, renderWeeklyReport, reportPath } from "#evolution/weekly-report.ts";
 
 export interface Ports {
   facts: FactsSource; replay: ReplayEvidencePort; execution: ExecutionPort; split: Split;
@@ -63,6 +65,21 @@ export interface Ports {
    * Optional: stepDay throws if such a proposal needs a label without it.
    */
   labelerFor?: (rules: StateRules) => StateLabeler;
+  /**
+   * DEV-only parameter sensitivity rows for the weekly report (E4 Task 8's sensitivityDiagnostics), asked for only on the
+   * last trading day of an ISO week. Optional: without it the report's sensitivity table is empty.
+   */
+  sensitivity?: (version: VersionRegistered, defs: DefinitionLibrary) => SensitivityRow[];
+}
+
+/**
+ * The weekly report text as of the end of `date`'s segment minus the WeeklyReportWritten event itself: `records` is every
+ * record before that event. The runner writes this text to `<namespace>/reports/<isoWeek>.md`; stepDay records its sha256.
+ */
+export function weeklyReportText(records: readonly LedgerRecord[], date: IsoDate, config: EvolutionConfig, ports: Ports): string {
+  const version = foldVersions(records).current();
+  const sensitivity = ports.sensitivity?.(version, foldDefinitions(records, config.ruler)) ?? [];
+  return renderWeeklyReport(buildWeeklyReport(records, isoWeekOf(date), { ruler: config.ruler, stats: config.ruler.stats, split: ports.split, sensitivity }));
 }
 
 export const DEV_LEDGER_NOTICE = "DEV_LEDGER", G1_EVIDENCE_NOTICE = "G1_EVIDENCE";
@@ -337,7 +354,7 @@ export function g0Lambda(q: Proposal, i: { version: VersionRegistered; defs: Def
  *    on the weekly day the activation scan (ProposalSubmitted, then its G0). With GATES frozen, G0/G1 write PAUSED and no
  *    scan runs.
  * 6. AllocationFrozen, effective nextTradingDay(date); then a ChallengerTableFrozen for each allocation_config_patch in
- *    G2 / OBSERVATION.
+ *    G2 / OBSERVATION. On the last trading day of the ISO week, WeeklyReportWritten (the sha256 of weeklyReportText).
  * 7. ExecutionRef for the day's budget instruction.
  * Throws if `date` is not after the last runner day in `prior`.
  */
@@ -556,6 +573,12 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   for (const f of foldInFlight(chain.records)) {
     const table = challengerTables(chain.records, f, { version: next, defs, effectiveDate, replayPriors, labels: inForceLabels });
     if (table !== null) chain.push({ type: "ChallengerTableFrozen", payload: table });
+  }
+
+  // 6c. On the last trading day of the ISO week: the weekly report's hash (the runner writes the file).
+  if (isWeeklyDay(date, ports.nextTradingDay(date))) {
+    const isoWeek = isoWeekOf(date);
+    chain.push({ type: "WeeklyReportWritten", payload: { isoWeek, sha256: sha256Hex(weeklyReportText(chain.records, date, config, ports)), path: reportPath(isoWeek) } });
   }
 
   // 7.

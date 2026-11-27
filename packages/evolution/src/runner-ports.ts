@@ -15,7 +15,8 @@ import type { PlaybookLock } from "#playbooks/freeze.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { SHADOW_EXECUTION } from "#evolution/execution-port.ts";
 import { storeFactsSource } from "#evolution/facts.ts";
-import { readG1Archive, storeReplayEvidence } from "#evolution/replay-evidence.ts";
+import { StoreCoverageError, readG1Archive, storeReplayEvidence } from "#evolution/replay-evidence.ts";
+import { sensitivityDiagnostics } from "#evolution/scans.ts";
 import type { Ports } from "#evolution/step-day.ts";
 
 /** Calendar days of history loaded before the run day (state-label warm-up and pending settlements). */
@@ -117,6 +118,16 @@ export function runnerPorts(i: {
       });
     },
     g1Archive: (proposalId) => readG1Archive(i.workDir, proposalId),
+    // Weekly report only: neighbour definitions replayed on the DEV segment (cached under <workDir>/sensitivity). A store
+    // that does not reach back to the DEV segment gives an empty table: the table is a diagnostic and must not stop the day.
+    sensitivity: (version, defs) => {
+      try {
+        return sensitivityDiagnostics({ store: loadFull().store, ruler: config.ruler, version, defs, workDir: i.workDir });
+      } catch (e) {
+        if (e instanceof StoreCoverageError) return [];
+        throw e;
+      }
+    },
     // The rules in force label the day and, after a state_rules change, relabel earlier runner days; a state_rule_patch's
     // challenger arm labels recent days with other rules. All over the facts store (LOOKBACK_DAYS covers the warm-up).
     labelerFor,
