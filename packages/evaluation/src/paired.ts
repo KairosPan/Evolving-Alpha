@@ -16,6 +16,22 @@ function usable(d: DailyScore | undefined): number | null {
   return d !== undefined && d.complete && d.score !== null ? d.score : null;
 }
 
+/** Moving-block bootstrap means of `values` (length-preserving resamples); returned unsorted. */
+export function blockBootstrapMeans(values: readonly number[], blockLength: number, resamples: number, seed: number): Float64Array {
+  const n = values.length;
+  const rand = mulberry32(seed);
+  const means = new Float64Array(resamples);
+  for (let r = 0; r < resamples; r++) {
+    let sum = 0, count = 0;
+    while (count < n) {
+      const start = Math.floor(rand() * (n - blockLength + 1));
+      for (let k = 0; k < blockLength && count < n; k++, count++) sum += values[start + k]!;
+    }
+    means[r] = sum / n;
+  }
+  return means;
+}
+
 /** Paired a-minus-b daily differences with a moving-block bootstrap interval of the mean. */
 export function pairedDailyDiff(a: readonly DailyScore[], b: readonly DailyScore[], opts: PairedOptions): PairedResult {
   const byA = new Map(a.map((d) => [d.date, d] as const));
@@ -35,18 +51,9 @@ export function pairedDailyDiff(a: readonly DailyScore[], b: readonly DailyScore
   const L = opts.blockLength;
   if (n < L) return { status: "INSUFFICIENT", n, excluded, mean, lower: null, upper: null };
 
-  const rand = mulberry32(opts.seed);
+  const means = blockBootstrapMeans(diffs, L, opts.resamples, opts.seed);
   const B = opts.resamples;
-  const means = new Array<number>(B);
-  for (let r = 0; r < B; r++) {
-    let sum = 0, count = 0;
-    while (count < n) {
-      const start = Math.floor(rand() * (n - L + 1));
-      for (let k = 0; k < L && count < n; k++, count++) sum += diffs[start + k]!;
-    }
-    means[r] = sum / n;
-  }
-  means.sort((p, q) => p - q);
+  means.sort();
   const lower = means[Math.floor(opts.alpha * B)]!;
   const upper = means[Math.ceil((1 - opts.alpha) * B) - 1]!;
   return { status: "OK", n, excluded, mean, lower, upper };
