@@ -1,6 +1,7 @@
 // Full recomputation check (design §12): every runner segment is recomputed with stepDay from the records before it and
-// the ports of its date, encoded as the ledger writer encodes it, and compared byte for byte with the file. The genesis
-// segment and manual segments (freezes, human proposals) are not recomputed; they are checked as links of the hash chain.
+// the ports of its date, and every agent segment with stepAgentPhase (E5 Task 7), encoded as the ledger writer encodes it,
+// and compared byte for byte with the file. The genesis segment and manual segments (freezes, human proposals, pins) are
+// not recomputed; they are checked as links of the hash chain.
 import { readFileSync } from "node:fs";
 import type { IsoDate } from "#data/types.ts";
 import { canonicalJson } from "#data/hash.ts";
@@ -8,6 +9,10 @@ import { GENESIS_HASH, LedgerIntegrityError, chainHash, readChain, segmentFiles 
 import type { LedgerEvent, LedgerRecord } from "#ledger/types.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { HUMAN_PROPOSAL, stepDay } from "#evolution/step-day.ts";
+import { AGENT_UNAVAILABLE, AgentPhaseError, agentPhaseNeeded, stepAgentPhase } from "#evolution/agent-phase.ts";
+import type { AgentPhasePorts, AgentSkip, AgentWho } from "#evolution/agent-phase.ts";
+import { AgentPortError } from "#evolution/agent-port.ts";
+import type { AgentPort } from "#evolution/agent-port.ts";
 import { PROPOSER_PIN, PROPOSER_REFUSALS, parsePin } from "#evolution/proposer.ts";
 import type { Ports } from "#evolution/step-day.ts";
 
@@ -24,11 +29,36 @@ export function encodeSegment(events: readonly LedgerEvent[], prevHash: string, 
   return { records, text: records.map((r) => canonicalJson(r) + "\n").join("") };
 }
 
-export type MismatchReason = "DATA_DRIFT" | "LOGIC" | "CHAIN" | "G1_ARCHIVE" | "LLM_RECORDING";
+export type MismatchReason = "DATA_DRIFT" | "LOGIC" | "CHAIN" | "G1_ARCHIVE" | "LLM_RECORDING" | "AGENT_RECORDING";
 export interface VerifyResult { ok: boolean; firstMismatch: IsoDate | null; reason: MismatchReason | null }
 
 class NoSealedReplay extends Error {}
 class MissingRecording extends Error {}
+class MissingAgentRecording extends Error {}
+
+const whoKey = (w: AgentWho): string => `${w.role}|${w.agentConfigHash}|${w.proposalId ?? ""}`;
+
+/**
+ * What an agent segment's text says about its agents: the recording paths of the runs it recorded (LlmRunRecorded of role
+ * AGENT), and, per agent, the runner's refusal (an AgentUnavailable whose reason is a circumstance — NO_CREDENTIAL, BUDGET,
+ * ERROR — with the detail of its AGENT_UNAVAILABLE notice, if any).
+ */
+function agentSegmentFacts(text: string): { recordings: Set<string>; skips: Map<string, AgentSkip> } {
+  const recordings = new Set<string>(), skips = new Map<string, AgentSkip>(), details = new Map<string, string | null>();
+  for (const line of text.split("\n")) {
+    if (line === "") continue;
+    const r = JSON.parse(line) as LedgerRecord;
+    if (r.type === "LlmRunRecorded" && r.payload.role === "AGENT") recordings.add(r.payload.recording);
+    else if (r.type === "AgentUnavailable" && (r.payload.reason === "NO_CREDENTIAL" || r.payload.reason === "BUDGET" || r.payload.reason === "ERROR")) {
+      skips.set(whoKey(r.payload), { reason: r.payload.reason, detail: null });
+    } else if (r.type === "Notice" && r.payload.code === AGENT_UNAVAILABLE) {
+      const n = JSON.parse(r.payload.text) as AgentWho & { detail: string | null };
+      details.set(whoKey(n), n.detail);
+    }
+  }
+  for (const [k, s] of skips) s.detail = details.get(k) ?? null;
+  return { recordings, skips };
+}
 
 /** Input hashes of the LLM runs the segment text records, and whether it holds any proposer notice or run. */
 function llmRunsIn(text: string): { hashes: Set<string>; any: boolean } {
@@ -86,21 +116,75 @@ function sealedIn(text: string): Set<string> {
 }
 
 /**
- * `dir` holds the segments (`<date>.jsonl`, `<date>.agent.jsonl`, `<date>.manual-<n>.jsonl`); only the `<date>.jsonl` ones are replayed, the others are chain-read. The first segment is the genesis. For a runner
+ * `dir` holds the segments (`<date>.jsonl`, `<date>.agent.jsonl`, `<date>.manual-<n>.jsonl`); the `<date>.jsonl` and
+ * `<date>.agent.jsonl` ones are replayed, the manual ones chain-read. The first segment is the genesis. For a runner
  * segment, the recorded SegmentStarted.datasetHash is compared first with the ports' (a difference is DATA_DRIFT: the
  * store changed, not the logic), then the segment is recomputed and compared byte for byte (LOGIC). Sealed data is never
  * replayed: G1 evidence comes only from `ports.g1Archive`, checked by the recomputed G1_EVIDENCE notice; a missing
  * archive is G1_ARCHIVE. LLM proposer runs come only from `ports.proposer`'s recordings: a segment that recorded a run whose
  * recording is gone, or any proposer event without a proposer port, is LLM_RECORDING. firstMismatch is the date of the
  * first failing segment. `ports` gets the records before the segment (e.g. for the proposer pin in force on its date).
+ *
+ * Agent segments (E5 Task 7): a runner segment whose day needs an agent phase must be followed by its agent segment, and an
+ * agent segment must follow such a runner segment (LOGIC otherwise). The agent segment is recomputed with stepAgentPhase over
+ * `agentPorts(date, records)` (its store's dataset hash first: DATA_DRIFT): the agent recordings are read only for the runs
+ * the segment recorded — one that is now missing or unreadable is AGENT_RECORDING, never a crash — and an agent the day
+ * found no recording for finds none again; the runner's refusals are read back from the segment. Without `agentPorts` an
+ * agent segment is AGENT_RECORDING.
  */
-export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (date: IsoDate, records: readonly LedgerRecord[]) => Ports): VerifyResult {
+export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (date: IsoDate, records: readonly LedgerRecord[]) => Ports,
+  agentPorts?: (date: IsoDate, records: readonly LedgerRecord[]) => AgentPhasePorts): VerifyResult {
   const records: LedgerRecord[] = [];
   let head = GENESIS_HASH, nextSeq = 1;
   const files = segmentFiles(dir);
   const bad = (date: IsoDate, reason: MismatchReason): VerifyResult => ({ ok: false, firstMismatch: date, reason });
+  // The date whose runner segment left its ExecutionRef to an agent segment that has not been read yet.
+  let pendingAgent: IsoDate | null = null;
   for (const [k, seg] of files.entries()) {
-    if (k === 0 || seg.kind !== "main") {
+    if (pendingAgent !== null && !(seg.kind === "agent" && seg.date === pendingAgent)) return bad(pendingAgent, "LOGIC");
+    if (seg.kind === "agent") {
+      if (pendingAgent !== seg.date) return bad(seg.date, "LOGIC");
+      pendingAgent = null;
+      const text = readFileSync(seg.path, "utf8");
+      let first: LedgerRecord;
+      try {
+        first = JSON.parse(text.slice(0, text.indexOf("\n"))) as LedgerRecord;
+      } catch {
+        return bad(seg.date, "CHAIN");
+      }
+      if (first.type !== "SegmentStarted" || first.payload.date !== seg.date) return bad(seg.date, "CHAIN");
+      if (agentPorts === undefined) return bad(seg.date, "AGENT_RECORDING");
+      const p = agentPorts(seg.date, records);
+      if (p.store.datasetHash !== first.payload.datasetHash) return bad(seg.date, "DATA_DRIFT");
+      const facts = agentSegmentFacts(text);
+      // Recordings are read-only inputs, read only where the segment recorded a run.
+      const agents: AgentPort = {
+        lookup(agentConfigHash, snapshotHash) {
+          const recorded = [...facts.recordings].some((path) => path.endsWith(`/agent/${agentConfigHash}/${snapshotHash}`));
+          if (!recorded) return null;
+          let found;
+          try {
+            found = p.agents.lookup(agentConfigHash, snapshotHash);
+          } catch (e) {
+            if (e instanceof AgentPortError) throw new MissingAgentRecording(e.message);
+            throw e;
+          }
+          if (found === null) throw new MissingAgentRecording(`${agentConfigHash}/${snapshotHash}`);
+          return found;
+        },
+      };
+      let events: LedgerEvent[];
+      try {
+        events = stepAgentPhase(records, seg.date, config, { ...p, agents, skipped: (who) => facts.skips.get(whoKey(who)) ?? null });
+      } catch (e) {
+        if (e instanceof MissingAgentRecording) return bad(seg.date, "AGENT_RECORDING");
+        if (e instanceof AgentPhaseError) return bad(seg.date, "LOGIC");
+        throw e;
+      }
+      const want = encodeSegment(events, head, nextSeq);
+      if (text !== want.text) return bad(seg.date, "LOGIC");
+      records.push(...want.records);
+    } else if (k === 0 || seg.kind !== "main") {
       let recs: LedgerRecord[];
       try {
         recs = readChain(seg.path, head, nextSeq);
@@ -166,9 +250,12 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
       const want = encodeSegment(events, head, nextSeq);
       if (text !== want.text) return bad(seg.date, "LOGIC");
       records.push(...want.records);
+      // stepDay left the ExecutionRef to the agent phase: the agent segment of the same date must come next.
+      if (agentPhaseNeeded(records, seg.date)) pendingAgent = seg.date;
     }
     head = records[records.length - 1]!.hash;
     nextSeq = records[records.length - 1]!.seq + 1;
   }
+  if (pendingAgent !== null) return bad(pendingAgent, "LOGIC");
   return { ok: files.length > 0, firstMismatch: null, reason: null };
 }

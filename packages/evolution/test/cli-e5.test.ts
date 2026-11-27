@@ -1,0 +1,363 @@
+// E5 Task 7: `daily [--live-agent]` with the agent phase, through the real CLI process. No test makes a model request or
+// needs a key: the reviewer is a stub script set through LUNHUI_REVIEWER_CLI (test-only), and DEEPSEEK_API_KEY is absent
+// or fake. The agent layer is switched on by rewriting the genesis segment (the gates cannot promote an agent before E5
+// Task 9; a genesis is chain-read only).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { DailyBar, IsoDate } from "#data/types.ts";
+import { splitHash } from "#data/split.ts";
+import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
+import { buildR1Candidate, rulerV1Hash } from "#evaluation/ruler-v1.ts";
+import { STATS_R1_INITIAL } from "#evaluation/stats-config.ts";
+import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
+import { LedgerWriter, readLedger, readSegments } from "#ledger/ledger.ts";
+import type { AgentConfig, LedgerEvent, LedgerRecord, Notice } from "#ledger/types.ts";
+import { makeLock } from "#playbooks/freeze.ts";
+import { buildRegistry } from "#playbooks/registry.ts";
+import { REVIEWER_TOOLS, agentConfigHash } from "#evolution/agent-config.ts";
+import { AGENT_UNAVAILABLE } from "#evolution/agent-phase.ts";
+import { addendumHash, e3AddendumInitial, e4AddendumInitial, e5AddendumInitial } from "#evolution/config.ts";
+import type { E4Addendum } from "#evolution/config.ts";
+import { PROPOSER_PIN } from "#evolution/proposer.ts";
+import { genesisVersion } from "#evolution/versions.ts";
+import { writeStoreDir } from "../../data/test/helpers.ts";
+import { BATCH, CALENDAR, FORWARD, GENESIS, ROWS, SECS } from "./runner-fixture.ts";
+
+const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+const HASH_TS = pathToFileURL(fileURLToPath(new URL("../../data/src/hash.ts", import.meta.url))).href;
+const PRESET_MJS = pathToFileURL(fileURLToPath(new URL("../../../apps/research-worker/lib/preset-hash.mjs", import.meta.url))).href;
+const root = mkdtempSync(join(tmpdir(), "evo-cli-e5-"));
+process.on("exit", () => rmSync(root, { recursive: true, force: true }));
+let n = 0;
+
+const FAKE_KEY = "test-not-a-real-key";
+const PRICED: E4Addendum["llm"]["prices"] = { "deepseek-flash": { inputPerMTok: 2, outputPerMTok: 8, cacheReadPerMTok: 0.5 } };
+const CFG_A: AgentConfig = {
+  schema: "agent-config/1", systemPrompt: "Review the given signals only.", sections: [{ id: "role", text: "Confirm or veto each signal." }],
+  tools: [...REVIEWER_TOOLS], requestedModel: "deepseek-flash", modelCutoff: null, reasoningEffort: "low", maxSteps: 4, maxToolCalls: 6,
+};
+const A = agentConfigHash(CFG_A);
+const T = FORWARD[10]!; // the first day of this world whose review batch is not empty
+const TO_T = FORWARD.slice(0, 11);
+
+type ReviewerMode = "ok" | "crash" | "refuse" | "wrong-preset";
+
+/**
+ * A stand-in for apps/research-worker/reviewer/cli.mjs (same arguments, files and exit codes; no dsh, no model, no
+ * network). `ok`: confirms every signal, run.json with the reviewer preset hash of the config (lib/preset-hash.mjs),
+ * usage 1,000 / 100 tokens (0 for an empty batch), costCny null, worker.json usageComplete. `crash`: exits 1 leaving no file.
+ * `refuse`: exits 2 (refused before any run).
+ * `wrong-preset`: like ok with another presetHash. Every call is logged with the model the config names and the child env.
+ */
+function writeReviewerStub(dir: string, mode: ReviewerMode): string {
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `reviewer-${mode}.mjs`), log = join(dir, "calls.log");
+  writeFileSync(path, `
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { canonicalJson, sha256Hex } from ${JSON.stringify(HASH_TS)};
+import { reviewerPresetHashOf } from ${JSON.stringify(PRESET_MJS)};
+const argv = process.argv.slice(2);
+const arg = (k) => argv[argv.indexOf(k) + 1];
+const config = JSON.parse(readFileSync(arg("--config"), "utf8"));
+const snapshot = JSON.parse(readFileSync(arg("--snapshot"), "utf8"));
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, requestedModel: config.requestedModel, key: process.env.DEEPSEEK_API_KEY ?? null,
+  env: Object.keys(process.env).sort(), items: snapshot.items.length }) + "\\n");
+if (${JSON.stringify(mode)} === "crash") process.exit(1);
+if (${JSON.stringify(mode)} === "refuse") process.exit(2);
+const runDir = arg("--run-dir");
+mkdirSync(runDir, { mode: 0o700 });
+const reviews = snapshot.items.map((i) => ({ signalId: i.signalId, action: "CONFIRM", reason: "stub" }));
+const text = JSON.stringify(reviews);
+writeFileSync(join(runDir, "input.json"), JSON.stringify(snapshot));
+writeFileSync(join(runDir, "config.json"), JSON.stringify(config));
+writeFileSync(join(runDir, "reviews.json"), text);
+const empty = snapshot.items.length === 0;
+writeFileSync(join(runDir, "run.json"), JSON.stringify({
+  runId: "stub-" + sha256Hex(canonicalJson(snapshot)).slice(0, 12), role: "AGENT", inputHash: sha256Hex(canonicalJson(snapshot)),
+  presetHash: ${JSON.stringify(mode)} === "wrong-preset" ? "0".repeat(64) : reviewerPresetHashOf(sha256Hex(canonicalJson(config))), harnessVersion: "stub",
+  requestedModel: config.requestedModel, responseModels: null,
+  usage: empty ? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, reasoningTokens: 0 } : { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, reasoningTokens: 0 },
+  costCny: null, outcome: "SUBMITTED", outputHash: sha256Hex(text),
+}));
+writeFileSync(join(runDir, "worker.json"), JSON.stringify({ usageComplete: true }));
+process.exit(0);
+`);
+  return path;
+}
+
+function reviewerCalls(dir: string): { argv: string[]; requestedModel: string; key: string | null; env: string[]; items: number }[] {
+  try {
+    return readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as { argv: string[]; requestedModel: string; key: string | null; env: string[]; items: number });
+  } catch {
+    return [];
+  }
+}
+
+interface Env { store: string; rulers: string; worker: string; env: NodeJS.ProcessEnv; add4: E4Addendum }
+
+function writeDays(store: string, upTo: IsoDate): void {
+  const days: Record<IsoDate, DailyBar[]> = {};
+  for (const r of ROWS) if (r.date <= upTo) (days[r.date] ??= []).push(r);
+  writeStoreDir(store, { calendar: CALENDAR, securities: SECS, days });
+}
+
+const w = (d: string, name: string, v: unknown): void => writeFileSync(join(d, name), JSON.stringify(v));
+
+/** Signs r1-e5 (the initial E5 addendum) over the r1-e4 of `e`. */
+function signE5(e: Env): void {
+  const add5 = e5AddendumInitial(addendumHash(e.add4));
+  w(e.rulers, "r1-e5.json", add5);
+  w(e.rulers, "r1-e5.signature.json", { addendum: "r1-e5", addendumHash: addendumHash(add5), parentAddendumHash: addendumHash(e.add4), signedBy: "test-signer", signedOn: "2027-01-01" });
+}
+
+/** A store up to the genesis day, signed r1 / r1-e3 / r1-e4 (llm as given) and, unless `e5: false`, r1-e5; a stub reviewer. */
+function setup(i: { llm?: Partial<E4Addendum["llm"]>; mode?: ReviewerMode; key?: string; e5?: boolean; root?: string } = {}): Env {
+  const dir = join(i.root ?? root, `case-${n++}`);
+  const store = join(dir, "store"), rulers = join(dir, "rulers"), pb = join(dir, "playbooks"), worker = join(dir, "worker");
+  mkdirSync(rulers, { recursive: true });
+  mkdirSync(pb, { recursive: true });
+  writeDays(store, GENESIS);
+  const r1 = buildR1Candidate({
+    base: RULER_R0_DRAFT, stats: STATS_R1_INITIAL, certification: { certified: true, split_hash: splitHash(RULER_R0_DRAFT.split) }, calibrationReport: "test",
+  });
+  const h = rulerV1Hash(r1), add = e3AddendumInitial(h), base4 = e4AddendumInitial(addendumHash(add));
+  const add4: E4Addendum = { ...base4, llm: { ...base4.llm, ...i.llm } };
+  w(rulers, "r1.json", r1);
+  w(rulers, "r1.signature.json", { ruler: "r1", rulerHash: h, signedBy: "test-signer", signedOn: "2027-01-01" });
+  w(rulers, "r1-e3.json", add);
+  w(rulers, "r1-e3.signature.json", { addendum: "r1-e3", addendumHash: addendumHash(add), parentRulerHash: h, signedBy: "test-signer", signedOn: "2027-01-01" });
+  w(rulers, "r1-e4.json", add4);
+  w(rulers, "r1-e4.signature.json", { addendum: "r1-e4", addendumHash: addendumHash(add4), parentAddendumHash: addendumHash(add), signedBy: "test-signer", signedOn: "2027-01-01" });
+  w(pb, `${BATCH.batchId}.json`, BATCH);
+  w(pb, `${BATCH.batchId}.lock.json`, makeLock(buildRegistry(BATCH), stateRulesVersion(STATE_RULES_V1), "tester", GENESIS));
+  const env: NodeJS.ProcessEnv = {
+    ...process.env, LUNHUI_RULERS_DIR: rulers, LUNHUI_PLAYBOOK_DIR: pb, LUNHUI_REVIEWER_CLI: writeReviewerStub(worker, i.mode ?? "ok"),
+    LUNHUI_PROPOSER_CLI: join(worker, "no-proposer-expected.mjs"),
+  };
+  delete env["DEEPSEEK_API_KEY"];
+  delete env["LUNHUI_MODEL"];
+  if (i.key !== undefined) env["DEEPSEEK_API_KEY"] = i.key;
+  const e: Env = { store, rulers, worker, env, add4 };
+  if (i.e5 !== false) signE5(e);
+  return e;
+}
+
+/** Every CLI invocation in this file: the key's value must never appear in what it prints. */
+function cli(e: Env, ...args: string[]): { status: number | null; stdout: string; stderr: string } {
+  const r = spawnSync(process.execPath, [CLI, args[0]!, "--store", e.store, ...args.slice(1)], { env: e.env, encoding: "utf8" });
+  assert.ok(!r.stdout.includes(FAKE_KEY) && !r.stderr.includes(FAKE_KEY), `the key was printed by ${args.join(" ")}`);
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+const nsDir = (e: Env) => join(e.store, "evolution", "main");
+const segDir = (e: Env) => join(nsDir(e), "segments");
+
+/** init, then the genesis rewritten with both playbooks active and the agent layer on with CFG_A. */
+function initWithAgent(e: Env): void {
+  const r = cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS);
+  assert.equal(r.status, 0, r.stderr);
+  const path = join(segDir(e), `${GENESIS}.jsonl`);
+  const events = readLedger(path).flatMap((rec): LedgerEvent[] => {
+    const ev = { type: rec.type, payload: rec.payload } as LedgerEvent;
+    if (ev.type !== "VersionRegistered") return [ev];
+    const scopes = structuredClone(ev.payload.scopes);
+    for (const [k, s] of Object.entries(scopes)) if (s.kind === "playbook") scopes[k] = { ...s, status: "active" };
+    scopes.agent = { kind: "agent", configHash: A };
+    return [
+      { type: "DefinitionStored", payload: { defHash: A, kind: "agent", body: structuredClone(CFG_A) } },
+      { type: "VersionRegistered", payload: genesisVersion({ scopes, rulerHash: ev.payload.rulerHash, riskPolicyVersion: ev.payload.riskPolicyVersion, effectiveDate: ev.payload.effectiveDate }) },
+    ];
+  });
+  rmSync(path);
+  const writer = LedgerWriter.create(path);
+  for (const ev of events) writer.append(ev);
+  writer.commit();
+}
+
+function daily(e: Env, d: IsoDate, ...args: string[]): { status: number | null; stdout: string; stderr: string } {
+  writeDays(e.store, d);
+  return cli(e, "daily", "--date", d, ...args);
+}
+
+function runDays(e: Env, days: readonly IsoDate[], ...args: string[]): void {
+  for (const d of days) {
+    const r = daily(e, d, ...args);
+    assert.equal(r.status, 0, `${d}: ${r.stderr}`);
+  }
+}
+
+/** Records of each date: the main segment and the agent segment. */
+function segmentsOf(e: Env, date: IsoDate): { main: LedgerRecord[]; agent: LedgerRecord[] | null } {
+  const { records, segments } = readSegments(segDir(e));
+  const byPath = new Map<string, LedgerRecord[]>();
+  let from = 0;
+  for (const s of segments) {
+    const to = records.findIndex((r) => r.hash === s.head) + 1;
+    byPath.set(s.path, records.slice(from, to));
+    from = to;
+  }
+  return { main: byPath.get(join(segDir(e), `${date}.jsonl`)) ?? [], agent: byPath.get(join(segDir(e), `${date}.agent.jsonl`)) ?? null };
+}
+const notices = (recs: readonly LedgerRecord[], code: string): Notice[] => recs.flatMap((r) => (r.type === "Notice" && r.payload.code === code ? [r.payload] : []));
+const unavailable = (recs: readonly LedgerRecord[]) => recs.flatMap((r) => (r.type === "AgentUnavailable" ? [r.payload] : []));
+const detailOf = (recs: readonly LedgerRecord[]) => (JSON.parse(notices(recs, AGENT_UNAVAILABLE)[0]!.text) as { detail: string | null }).detail;
+const recordingDirs = (e: Env): string[] => (existsSync(join(nsDir(e), "llm", "agent", A)) ? readdirSync(join(nsDir(e), "llm", "agent", A)).filter((f) => /^[0-9a-f]{64}$/.test(f)) : []);
+
+test("Review Focus 2: --model never overrides the incumbent model", () => {
+  /* cli daily --live-agent --model deepseek-v4-pro（伪造的 reviewer cli 记录收到的参数）→ 收到的 config.requestedModel 为 "deepseek-flash" */
+  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY });
+  e.env["LUNHUI_MODEL"] = "deepseek-v4-pro";
+  initWithAgent(e);
+  runDays(e, TO_T, "--live-agent", "--model", "deepseek-v4-pro");
+  const calls = reviewerCalls(e.worker);
+  assert.equal(calls.length, TO_T.length); // the incumbent, once a day
+  for (const c of calls) {
+    assert.equal(c.requestedModel, "deepseek-flash");
+    assert.ok(!c.argv.includes("--model") && !c.argv.includes("deepseek-v4-pro"));
+    assert.ok(!c.env.includes("LUNHUI_MODEL"), "the reviewer's environment is a whitelist");
+    assert.deepEqual(c.env.filter((k) => k !== "PATH" && k !== "LANG" && k !== "DEEPSEEK_API_KEY" && k !== "__CF_USER_TEXT_ENCODING"), []);
+    assert.equal(c.key, c.items === 0 ? null : FAKE_KEY); // an empty batch never needs the key
+  }
+  // --model went to the proposer's pin only.
+  const pins = notices(readSegments(segDir(e)).records, PROPOSER_PIN).map((x) => JSON.parse(x.text) as { requestedModel: string });
+  assert.deepEqual(pins.map((p) => p.requestedModel), ["deepseek-v4-pro"]);
+  // Two segments a day; the ExecutionRef moved to the agent segment, which records the reviews of the configuration's model.
+  for (const d of TO_T) {
+    const s = segmentsOf(e, d);
+    assert.equal(s.main.some((r) => r.type === "ExecutionRef"), false);
+    assert.ok(s.agent !== null && s.agent.at(-1)!.type === "ExecutionRef");
+    assert.deepEqual(unavailable(s.agent), []);
+  }
+  const t = segmentsOf(e, T).agent!;
+  const reviewed = t.flatMap((r) => (r.type === "AgentReviewed" ? [r.payload] : []));
+  assert.ok(reviewed.length > 0 && reviewed.every((r) => r.requestedModel === "deepseek-flash" && r.agentConfigHash === A));
+  const runs = TO_T.map((d) => segmentsOf(e, d).agent!.flatMap((r) => (r.type === "LlmRunRecorded" ? [r.payload] : []))[0]!);
+  assert.ok(runs.every((r) => r.requestedModel === "deepseek-flash" && r.role === "AGENT"));
+  // Carry: an empty batch is priced 0; a priced run costs costOf(usage); recordings and snapshots live in the namespace.
+  assert.deepEqual(runs.slice(0, -1).map((r) => r.costCny), Array<number>(TO_T.length - 1).fill(0));
+  assert.ok(Math.abs(runs.at(-1)!.costCny! - (1000 * 2 + 100 * 8) / 1e6) < 1e-12);
+  assert.equal(recordingDirs(e).length, TO_T.length);
+  const snap = t.find((r) => r.type === "AgentSnapshotArchived");
+  assert.ok(snap?.type === "AgentSnapshotArchived" && existsSync(join(nsDir(e), snap.payload.path)));
+  // verify replays both segments from the recordings without a key and never starts the reviewer; a repeat is a no-op.
+  delete e.env["DEEPSEEK_API_KEY"];
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+  const again = cli(e, "daily", "--date", T, "--live-agent");
+  assert.equal(again.status, 0);
+  assert.match(again.stdout, /already processed/);
+  assert.equal(reviewerCalls(e.worker).length, TO_T.length);
+});
+
+test("a day that needs an agent phase is refused without r1-e5; a plain daily starts no reviewer and vetoes the day", () => {
+  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, e5: false });
+  initWithAgent(e);
+  const D = FORWARD[0]!;
+  const refused = daily(e, D);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /needs an agent phase, which needs the signed r1-e5/);
+  assert.equal(existsSync(join(segDir(e), `${D}.jsonl`)), false);
+  // r1-e5 written but not signed: still null (Task 12 writes it before the user signs).
+  w(e.rulers, "r1-e5.json", e5AddendumInitial(addendumHash(e.add4)));
+  assert.equal(daily(e, D).status, 1);
+  // A signature that does not cover the addendum is an error for every command, never a silent null.
+  w(e.rulers, "r1-e5.signature.json", { addendum: "r1-e5", addendumHash: "0".repeat(64), parentAddendumHash: addendumHash(e.add4), signedBy: "x", signedOn: "2027-01-01" });
+  const tampered = cli(e, "verify");
+  assert.equal(tampered.status, 1);
+  assert.match(tampered.stderr, /r1-e5 changed after signing/);
+  signE5(e);
+  runDays(e, TO_T); // no --live-agent
+  assert.deepEqual(reviewerCalls(e.worker), []); // no process at all
+  for (const d of TO_T) {
+    const a = segmentsOf(e, d).agent!;
+    assert.deepEqual(unavailable(a).map((u) => [u.role, u.reason]), [["INCUMBENT", "NO_RECORDING"]]);
+    assert.equal(notices(a, AGENT_UNAVAILABLE).length, 1);
+    assert.ok(a.at(-1)!.type === "ExecutionRef");
+  }
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+});
+
+test("--live-agent without a key or a price: empty batches are still recorded at 0, the priced day is refused and the day is written", () => {
+  const e = setup({ llm: { prices: {} } });
+  initWithAgent(e);
+  runDays(e, TO_T, "--live-agent");
+  const calls = reviewerCalls(e.worker);
+  assert.equal(calls.length, TO_T.length - 1); // every empty batch; T (one signal) has no key
+  assert.ok(calls.every((c) => c.items === 0 && c.key === null));
+  const t = segmentsOf(e, T).agent!;
+  assert.deepEqual(unavailable(t).map((u) => u.reason), ["NO_CREDENTIAL"]);
+  assert.ok(segmentsOf(e, FORWARD[0]!).agent!.some((r) => r.type === "LlmRunRecorded" && r.payload.costCny === 0));
+  // A crash between the two segments is resumed by running the same date again; with a key but no signed price the
+  // incumbent is refused (BUDGET, LLM_NO_PRICE) without a process.
+  rmSync(join(segDir(e), `${T}.agent.jsonl`));
+  const next = daily(e, FORWARD[11]!, "--live-agent");
+  assert.equal(next.status, 5);
+  assert.match(next.stderr, new RegExp(`agent phase of ${T} has not been written`));
+  assert.equal(cli(e, "repin", "--by", "tester").status, 5); // no manual segment while the agent phase is pending
+  e.env["DEEPSEEK_API_KEY"] = FAKE_KEY;
+  const resumed = cli(e, "daily", "--date", T, "--live-agent");
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.match(resumed.stdout, /"resumed":"agent"/);
+  const t2 = segmentsOf(e, T).agent!;
+  assert.deepEqual(unavailable(t2).map((u) => u.reason), ["BUDGET"]);
+  assert.equal(detailOf(t2), "LLM_NO_PRICE");
+  assert.equal(reviewerCalls(e.worker).length, TO_T.length - 1);
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+});
+
+test("a worker that crashes or leaves an unusable recording: AgentUnavailable ERROR, nothing stored, the day is written; no second attempt that day", () => {
+  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY });
+  initWithAgent(e);
+  runDays(e, TO_T.slice(0, -1), "--live-agent");
+  const before = recordingDirs(e).length;
+  // The recording names another preset: not stored (presetHash = reviewerPresetHashOf(configHash), computed in-process).
+  e.env["LUNHUI_REVIEWER_CLI"] = writeReviewerStub(e.worker, "wrong-preset");
+  runDays(e, [T], "--live-agent");
+  let t = segmentsOf(e, T).agent!;
+  assert.deepEqual(unavailable(t).map((u) => [u.role, u.reason]), [["INCUMBENT", "ERROR"]]);
+  assert.equal(detailOf(t), "UNUSABLE_RECORDING");
+  assert.equal(recordingDirs(e).length, before);
+  assert.ok(!t.some((r) => r.type === "AgentReviewed" || r.type === "LlmRunRecorded"));
+  // Its trace under llm-runs marks the day tried: a resumed agent phase does not run the reviewer again.
+  const callsSoFar = reviewerCalls(e.worker).length;
+  rmSync(join(segDir(e), `${T}.agent.jsonl`));
+  e.env["LUNHUI_REVIEWER_CLI"] = writeReviewerStub(e.worker, "ok");
+  assert.equal(cli(e, "daily", "--date", T, "--live-agent").status, 0);
+  t = segmentsOf(e, T).agent!;
+  assert.deepEqual([unavailable(t)[0]!.reason, detailOf(t)], ["ERROR", "ALREADY_TRIED"]);
+  assert.equal(reviewerCalls(e.worker).length, callsSoFar);
+  // A crash with no files at all (exit 1, nothing written): the next day is still written, with ERROR.
+  e.env["LUNHUI_REVIEWER_CLI"] = writeReviewerStub(e.worker, "crash");
+  const D = FORWARD[11]!;
+  runDays(e, [D], "--live-agent");
+  const d = segmentsOf(e, D).agent!;
+  assert.deepEqual([unavailable(d)[0]!.reason, detailOf(d)], ["ERROR", "UNUSABLE_RECORDING"]);
+  assert.ok(d.at(-1)!.type === "ExecutionRef");
+  // A worker that refuses before any run (exit 2): WORKER_REFUSED.
+  e.env["LUNHUI_REVIEWER_CLI"] = writeReviewerStub(e.worker, "refuse");
+  const D2 = FORWARD[12]!;
+  runDays(e, [D2], "--live-agent");
+  const d2 = segmentsOf(e, D2).agent!;
+  assert.deepEqual([unavailable(d2)[0]!.reason, detailOf(d2)], ["ERROR", "WORKER_REFUSED"]);
+  // Run directories stay under the store's namespace, never in a git tree.
+  assert.ok(readdirSync(join(nsDir(e), "llm-runs")).some((f) => f.startsWith(`${T}-agent-incumbent-`)));
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+});
+
+test("--live-agent refuses a store inside a git work tree; a plain daily runs there", () => {
+  const repo = join(root, `repo-${n++}`);
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, root: repo });
+  initWithAgent(e);
+  const r = daily(e, FORWARD[0]!, "--live-agent");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /--live-agent refused: the store .* is inside a git work tree/);
+  assert.equal(existsSync(join(segDir(e), `${FORWARD[0]!}.jsonl`)), false);
+  assert.equal(daily(e, FORWARD[0]!).status, 0);
+  assert.deepEqual(reviewerCalls(e.worker), []);
+});

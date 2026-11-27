@@ -145,11 +145,19 @@ function observation(ctx: MonitorContext): Result {
   return result(rollbacks > 0 ? "TRIGGERED" : observing > 0 ? "ARMED" : "UNARMED", { action: `scopes=${observing} rollbacks=${rollbacks}` });
 }
 
-/** E5 wires the agent layer; until then its scope is null. */
+/** The action of the interim AGENT_VS_RULE check (E5 Task 7 → Task 8). */
+export const AGENT_VS_RULE_PENDING = "AGENT_VS_RULE_PENDING";
+
+/**
+ * NOT_APPLICABLE while the agent layer is off. INTERIM HOLD — E5 Task 8 replaces this with the real monitor (runMonitor over
+ * agentValueAdd, switch-off on trigger): with the layer on it is UNARMED (action AGENT_VS_RULE_PENDING) and never triggers,
+ * so the agent phase (Task 7) can run end to end. The layer cannot be switched on by the runner before Task 9 (the gates
+ * hold agent-scope proposals at BACKLOG AGENT_GATES_NOT_AVAILABLE).
+ */
 function agentVsRule(ctx: MonitorContext): Result {
   const agent = ctx.versions.current().scopes.agent;
   if (agent === undefined || (agent.kind === "agent" && agent.configHash === null)) return result("NOT_APPLICABLE");
-  throw new Error("AGENT_VS_RULE: the agent layer is monitored from E5 on; an E3 version must keep agent.configHash null");
+  return result("UNARMED", { action: AGENT_VS_RULE_PENDING });
 }
 
 function adaptiveVsStatic(ctx: MonitorContext): Result {

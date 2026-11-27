@@ -38,3 +38,43 @@ This file covers the E4 additions (weekly report, proposer, human proposals). Th
 - Cost: only the proposer spends the daily budget (`llm.dailyBudgetCny`, suggested CNY 10 per day); a run is skipped when it would not fit, and `costOf` is null (run refused) while the price is empty.
 - Offline recompute: `verify` rebuilds every day from the recordings and the ledger's pins, never runs the worker, and passes without `DEEPSEEK_API_KEY`.
 - Weekly report location: `<store>/evolution/<ns>/reports/<isoWeek>.md` (`<isoWeek>.sensitivity.md` beside it).
+
+## Agent phase (E5 Task 7)
+
+- Two segments a day when the day needs an agent phase (the agent layer is on, or an agent-scope proposal is in G1/G2):
+  `<date>.jsonl` (the main segment, which then has no `ExecutionRef`) and `<date>.agent.jsonl` (snapshot archive, recorded
+  reviews, the final budget instruction and its `ExecutionRef`). On every other day nothing changes.
+- **r1-e5:** a day that needs an agent phase needs a signed `r1-e5` (`rulers/r1-e5.json` and `r1-e5.signature.json`); `daily`
+  refuses it before writing anything otherwise. Days without an agent phase run without `r1-e5`. A present but unsigned
+  `r1-e5.json` counts as unsigned; a signature that does not cover the file or its parent `r1-e4` stops every command.
+  The agent layer cannot be switched on before E5 Task 9 (the gates hold agent-scope proposals at
+  `AGENT_GATES_NOT_AVAILABLE`), and E5 Task 12 produces the `r1-e5` sign-off.
+- Plain `daily` starts no reviewer: an incumbent without a recording is `AgentUnavailable{NO_RECORDING}` with a WARN
+  `AGENT_UNAVAILABLE` notice, and the day's instruction vetoes every entry (`unavailablePolicy` `VETO_ALL`); such a day is
+  incomplete in the agent-versus-rule comparison.
+- `daily --live-agent` runs the reviewer (`apps/research-worker/reviewer/cli.mjs`) after the main segment and before the
+  agent segment, in the budget order of `r1-e5`: the incumbent first (the budget never stops it; it needs
+  `DEEPSEEK_API_KEY` and a signed price for its model unless the batch is empty), then each G2 agent challenger's forward
+  review, only while the day's spend plus the run's ceiling fits `llm.dailyBudgetCny`. The proposer ranks after them: a
+  `--live-proposer` run leaves room for the live agent work ahead of it. Archive replay reviews (`CHALLENGER_ARCHIVE`)
+  are not part of `daily` (E5 Task 9). An empty batch never starts the harness, needs no key and costs 0.
+- The model is the agent configuration's `requestedModel` only. `--model` and `LUNHUI_MODEL` never reach the reviewer
+  (its environment is PATH, LANG and the key); `--model` sets the proposer's pin, nothing else.
+- Refusals and failures are `AgentUnavailable` rows in the agent segment, with a fixed detail code in the notice:
+  `NO_CREDENTIAL`, `BUDGET` (`LLM_NO_PRICE` without a price), `ERROR` with `WORKER_REFUSED` (crash, timeout, exit 2),
+  `UNUSABLE_RECORDING` (missing files, wrong input, model or preset hash) or `ALREADY_TRIED` (an earlier attempt the same
+  day left a trace without a recording). The day is written either way.
+- Recordings: `<store>/evolution/<ns>/llm/agent/<configHash>/<snapshotHash>/{input,reviews,run}.json`; the reviewer's preset
+  hash must equal `reviewerPresetHashOf(configHash)`, computed in-process. Snapshots:
+  `<store>/evolution/<ns>/agent-snapshots/<snapshotHash>.json` (content-addressed; the ledger stores the path relative to
+  the namespace). Run directories and their input files stay in `<ns>/llm-runs/<date>-agent-…`; `--live-agent` refuses a
+  store inside a git work tree.
+- A crash between the two segments: run `daily --date <same date>` again; it writes only the missing agent segment. Until
+  then the next day, `propose`, `repin` and `freeze` refuse.
+- `verify` replays agent segments from the recordings and never runs the reviewer or needs a key. A recorded run whose
+  recording is now missing or unreadable is `AGENT_RECORDING` (exit 2); a missing or unexpected agent segment is `LOGIC`.
+- Interim (E5 Task 8 replaces it): with the agent layer on, the `AGENT_VS_RULE` monitor is `UNARMED`
+  (`AGENT_VS_RULE_PENDING`) and never switches the layer off.
+- `LUNHUI_REVIEWER_CLI` exists only so tests can point the runner at a stub reviewer script; never set it in real runs
+  (likewise `LUNHUI_PROPOSER_CLI`, `LUNHUI_PRESET_ROOT`, `LUNHUI_RULERS_DIR` and `LUNHUI_PLAYBOOK_DIR`).
+- No step creates a scheduled task.

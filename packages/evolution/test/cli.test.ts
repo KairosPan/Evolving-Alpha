@@ -307,16 +307,19 @@ function writeAgentSegment(e: Env, date: IsoDate): void {
   w.commit();
 }
 
-test("an agent segment is chain-read by verify, never replayed as a runner day", () => {
+test("an agent segment is never replayed as a runner day; since E5 Task 7 verify replays it, so a forged one is a mismatch", () => {
   const e = setup();
   assert.equal(cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS).status, 0);
   writeDays(e.store, D1);
   assert.equal(cli(e, "daily", "--date", D1).status, 0);
-  writeAgentSegment(e, D1);
-  assert.equal(cli(e, "verify").stdout.trim(), "ok"); // a replay would fail: it has no SegmentStarted
-  writeDays(e.store, D2);
-  assert.equal(cli(e, "daily", "--date", D2).status, 0); // the next daily chains after the agent segment
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
+  writeAgentSegment(e, D1);
+  // D1 needs no agent phase (its main segment wrote the ExecutionRef): the hand-written agent segment does not verify.
+  const v = cli(e, "verify");
+  assert.equal(v.status, 2, v.stderr);
+  assert.match(v.stderr, new RegExp(`mismatch ${D1} \\(LOGIC\\)`));
+  writeDays(e.store, D2);
+  assert.equal(cli(e, "daily", "--date", D2).status, 0); // the next daily still chains after the agent file
 });
 
 test("an agent file alone does not make its date a runner day (freeze) and repin ignores it", () => {

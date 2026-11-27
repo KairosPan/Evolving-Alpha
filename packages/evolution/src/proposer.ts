@@ -20,6 +20,7 @@ import type { Catalog } from "#evolution/catalog.ts";
 import type { E4Addendum } from "#evolution/config.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
 import { buildProposal } from "#evolution/proposals.ts";
+import type { AgentLaneContext } from "#evolution/proposals.ts";
 import { VersionError } from "#evolution/versions.ts";
 import { buildVisibleView, datesIn } from "#evolution/views.ts";
 import type { ArchiveHit, VisibleView } from "#evolution/views.ts";
@@ -45,6 +46,11 @@ export interface BuildContext {
   submittedOn: IsoDate; version: VersionRegistered; defs: DefinitionLibrary; ruler: RulerV1; stats: StatsConfig;
   /** Every date a draft names must have a visible role (Task 9 carry): see ingestDrafts. */
   split: Pick<Split, "roleOf">;
+  /**
+   * The lane context of agent-scope drafts (E5 decision 5; E5 Task 7 carry): the ledger, the split and the signed r1-e5.
+   * Without it an agent-scope draft is NO_REPLAY; stepDay passes it whenever r1-e5 is signed, and G0 judges the same way.
+   */
+  agent?: AgentLaneContext;
 }
 
 export class ProposerError extends Error {}
@@ -305,8 +311,8 @@ export function draftProblem(d: unknown, split: Pick<Split, "roleOf">): string |
 }
 
 /**
- * Drafts of a recording to proposals (source LLM, channel by channelOf: WITH_REPLAY, except agent-scope drafts, which are
- * NO_REPLAY here because no agent lane context is passed). Only the first `input.maxProposals`
+ * Drafts of a recording to proposals (source LLM, channel by channelOf: WITH_REPLAY, except agent-scope drafts, which take
+ * agentChannel's lane with `ctx.agent` and are NO_REPLAY without it). Only the first `input.maxProposals`
  * drafts are read (the rest: OVER_MAX_PROPOSALS). Each draft, in order: draftProblem (SCHEMA:<errors>, HIDDEN_DATE); a
  * passage it cites outside the input's `passageIds` (PASSAGE — the worker's tool refuses these too; E4 Task 13 checks it
  * again at intake, before G0); buildProposal (SCOPE for a scope the version lacks, BUILD for any other failure); a second
@@ -324,7 +330,9 @@ export function ingestDrafts(rec: Recording, ctx: BuildContext): { proposals: Pr
     if ((d as ProposalDraft).basis.passages.some((id) => !allowedPassages.has(id))) return void rejected.push({ index, reason: "PASSAGE" });
     let p: Proposal;
     try {
-      p = buildProposal(d as ProposalDraft, { source: "LLM", submittedOn: ctx.submittedOn, version: ctx.version, defs: ctx.defs, ruler: ctx.ruler, stats: ctx.stats });
+      p = buildProposal(d as ProposalDraft, {
+        source: "LLM", submittedOn: ctx.submittedOn, version: ctx.version, defs: ctx.defs, ruler: ctx.ruler, stats: ctx.stats, ...(ctx.agent === undefined ? {} : { agent: ctx.agent }),
+      });
     } catch (e) {
       return void rejected.push({ index, reason: e instanceof VersionError ? "SCOPE" : "BUILD" });
     }

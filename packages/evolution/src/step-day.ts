@@ -47,6 +47,7 @@ import { recomputeInFlight, relabelEvents } from "#evolution/recompute.ts";
 import type { VersionIndex } from "#evolution/versions.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
 import { buildWeeklyReport, isoWeekOf, renderWeeklyReport, reportPath } from "#evolution/weekly-report.ts";
+import { agentPhaseNeeded } from "#evolution/agent-phase.ts";
 import {
   PROPOSER_DRAFT_REJECTED, PROPOSER_NO_RECORDING, PROPOSER_REFUSALS, PROPOSER_TRIGGERED, checkRecording, ingestDrafts, llmRunEvent, proposerInputFor, triggerNoticeText,
 } from "#evolution/proposer.ts";
@@ -386,7 +387,9 @@ export function g0Lambda(q: Proposal, i: { version: VersionRegistered; defs: Def
  *    write PAUSED and neither the scans nor the proposer run.
  * 6. AllocationFrozen, effective nextTradingDay(date); then a ChallengerTableFrozen for each allocation_config_patch in
  *    G2 / OBSERVATION. On the last trading day of the ISO week, WeeklyReportWritten (the sha256 of weeklyReportText).
- * 7. ExecutionRef for the day's budget instruction.
+ * 7. ExecutionRef for the day's budget instruction — unless the day needs an agent phase (agentPhaseNeeded: the agent layer
+ *    is on today or an agent-scope proposal is in G1/G2; E5 decision 2): then the agent segment (stepAgentPhase) writes the
+ *    final instruction and its ExecutionRef.
  * Throws if `date` is not after the last runner day in `prior`.
  */
 export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: EvolutionConfig, ports: Ports): LedgerEvent[] {
@@ -405,6 +408,12 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   const stateScope = today.scopes.state_rules;
   if (stateScope === undefined || stateScope.kind !== "state_rules") throw new VersionError(`no state_rules scope in force on ${date}`);
   const chain = new DayChain(prior);
+  // The lane of agent-scope proposals (E5 decision 5): with a signed r1-e5, builders and G0 decide it on the ledger, the
+  // split and the addendum; without one it is NO_REPLAY on both sides.
+  const agentLane = (): { agent?: { split: Split; addendum5: NonNullable<EvolutionConfig["addendum5"]> } } =>
+    (config.addendum5 === null ? {} : { agent: { split: ports.split, addendum5: config.addendum5 } });
+  const agentContext = (): { agent?: { records: readonly LedgerRecord[]; split: Split; addendum5: NonNullable<EvolutionConfig["addendum5"]> } } =>
+    (config.addendum5 === null ? {} : { agent: { records: chain.records, split: ports.split, addendum5: config.addendum5 } });
 
   // 1.
   chain.push({
@@ -445,7 +454,8 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   const prevDay = ports.prevTradingDay(date);
   let prevEmitting: CompiledPlaybook[] = [];
   if (prevDay !== null && prior.some((r) => r.type === "MarketStateLabeled" && r.payload.date === prevDay)) {
-    const at = prior.findLastIndex((r) => r.type === "SegmentStarted" && r.payload.date === prevDay);
+    // The first SegmentStarted of prevDay: its main segment (an agent segment of the same date follows it, E5 Task 7).
+    const at = prior.findIndex((r) => r.type === "SegmentStarted" && r.payload.date === prevDay);
     const prevVersion = priorVersions.at(prevDay);
     prevEmitting = emittingDefinitions(prevVersion, foldInFlight(prior.slice(0, at)), defs, resolve, replaced, formerDefinitions(priorVersions, prevVersion));
   }
@@ -507,7 +517,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
       }
       const version = foldVersions(chain.records).current();
       const verdict = g0Decide(p, {
-        version, defs, records: chain.records, stats, ruler: config.ruler, addendum4: config.addendum4, decisionDayIndex: ports.decisionDayIndex,
+        version, defs, records: chain.records, stats, ruler: config.ruler, addendum4: config.addendum4, decisionDayIndex: ports.decisionDayIndex, ...agentLane(),
         testability: (q) => ({ expectedDays: expectedDaysOf(g0Lambda(q, { version, defs, ruler: config.ruler, records: chain.records, ports }), q.preregistration) }),
       });
       // INTERIM HOLD — E5 Task 9 removes this. G0 judges agent-scope proposals (agent_patch, ablate{prompt_section}), but
@@ -597,7 +607,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
     // 5a. The scans' drafts (E4 Task 13), each built against the version as of its submission and sent through G0.
     const submitDrafts = (drafts: readonly ProposalDraft[], source: ProposalSource): void => {
       for (const d of drafts) {
-        const p = buildProposal(d, { source, submittedOn: date, version: foldVersions(chain.records).current(), defs, ruler: config.ruler, stats });
+        const p = buildProposal(d, { source, submittedOn: date, version: foldVersions(chain.records).current(), defs, ruler: config.ruler, stats, ...agentContext() });
         chain.push({ type: "ProposalSubmitted", payload: { proposal: p } });
         g0(p);
       }
@@ -651,7 +661,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
         } else {
           checkRecording(rec, inputHash);
           chain.push({ type: "LlmRunRecorded", payload: llmRunEvent(rec, date, inputHash) });
-          const { proposals, rejected } = ingestDrafts(rec, { submittedOn: date, version, defs, ruler: config.ruler, stats, split: ports.split });
+          const { proposals, rejected } = ingestDrafts(rec, { submittedOn: date, version, defs, ruler: config.ruler, stats, split: ports.split, ...agentContext() });
           for (const x of rejected) chain.push({ type: "Notice", payload: { date, level: "WARN", code: PROPOSER_DRAFT_REJECTED, text: canonicalJson(x) } });
           for (const p of proposals) {
             chain.push({ type: "ProposalSubmitted", payload: { proposal: p } });
@@ -689,9 +699,11 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
     chain.push({ type: "WeeklyReportWritten", payload: { isoWeek, sha256: sha256Hex(weeklyReportText(chain.records, date, config, ports)), path: reportPath(isoWeek) } });
   }
 
-  // 7.
-  const instruction = buildInstruction(frozen, facts.signals, config.ruler.slotsPerPlaybook, facts.label.state, playbookHashes(next));
-  const receipt = ports.execution.submitDailyBudget(instruction);
-  chain.push({ type: "ExecutionRef", payload: { date, port: receipt.port, receipt: receipt.receipt, instructionHash: instructionHash(instruction) } });
+  // 7. With an agent phase the agent segment writes the final instruction and its ExecutionRef.
+  if (!agentPhaseNeeded(chain.records, date)) {
+    const instruction = buildInstruction(frozen, facts.signals, config.ruler.slotsPerPlaybook, facts.label.state, playbookHashes(next));
+    const receipt = ports.execution.submitDailyBudget(instruction);
+    chain.push({ type: "ExecutionRef", payload: { date, port: receipt.port, receipt: receipt.receipt, instructionHash: instructionHash(instruction) } });
+  }
   return chain.events;
 }

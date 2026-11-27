@@ -1,6 +1,8 @@
-// The only source of E3/E4 thresholds: the signed ruler r1, the signed E3 addendum (appendix C scan thresholds, risk policy)
-// and the signed E4 addendum (complexity budget, duplicate window, proposer and LLM limits).
-// Real runs refuse anything unsigned; testEvolutionConfig builds an unsigned candidate for tests only.
+// The only source of E3/E4/E5 thresholds: the signed ruler r1, the signed E3 addendum (appendix C scan thresholds, risk
+// policy), the signed E4 addendum (complexity budget, duplicate window, proposer and LLM limits) and the signed E5 addendum
+// (agent archive minimums, budget order, unavailable policy).
+// Real runs refuse anything unsigned; testEvolutionConfig builds an unsigned candidate for tests only. r1-e5 is optional
+// (E5 Task 7): without a signed r1-e5, addendum5 is null and every day whose agent phase is needed is refused (cli.ts).
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
@@ -78,6 +80,12 @@ export type ConfigMode = "live" | "test";
 export interface EvolutionConfig {
   mode: ConfigMode; ruler: RulerV1; rulerHash: string; addendum: E3Addendum; addendumHash: string;
   addendum4: E4Addendum; addendum4Hash: string;
+  /**
+   * The signed E5 addendum, or null while r1-e5 is missing or unsigned (E5 Task 12 writes it, the user signs it). Null is
+   * allowed for every day without an agent phase (agent layer off, no agent-scope proposal in G1/G2); the agent phase
+   * itself (stepAgentPhase) and the daily runner refuse a day that needs one without it.
+   */
+  addendum5: E5Addendum | null; addendum5Hash: string | null;
   allocation: AllocationConfig; profile: SlippageProfile; namespace: string; storeDir: string;
 }
 
@@ -92,7 +100,7 @@ function readJson(path: string): unknown {
 }
 
 /** Loads `<id>.json` and requires `<id>.signature.json` to cover its hash and bind it to `parentHash` under `parentKey`. */
-function loadSignedAddendum<T extends E3Addendum | E4Addendum>(dir: string, id: T["id"], parentKey: "parentRulerHash" | "parentAddendumHash",
+function loadSignedAddendum<T extends E3Addendum | E4Addendum | E5Addendum>(dir: string, id: T["id"], parentKey: "parentRulerHash" | "parentAddendumHash",
   parentHash: string): T {
   const aPath = join(dir, `${id}.json`), sPath = join(dir, `${id}.signature.json`);
   if (!existsSync(aPath)) throw new UnsignedAddendumError(`${aPath}: addendum file missing`);
@@ -114,10 +122,15 @@ export function loadEvolutionConfig(i: { rulersDir: string; storeDir: string; na
   const rulerHash = rulerV1Hash(ruler);
   const addendum = loadSignedAddendum<E3Addendum>(i.rulersDir, "r1-e3", "parentRulerHash", rulerHash);
   const addendum4 = loadSignedAddendum<E4Addendum>(i.rulersDir, "r1-e4", "parentAddendumHash", addendumHash(addendum));
+  // r1-e5 is optional: absent, or present without its signature file (written but not signed yet), is null. A signature
+  // file that does not cover the addendum or its parent is an error, never a silent null.
+  const e5Signed = existsSync(join(i.rulersDir, "r1-e5.json")) && existsSync(join(i.rulersDir, "r1-e5.signature.json"));
+  const addendum5 = e5Signed ? loadSignedAddendum<E5Addendum>(i.rulersDir, "r1-e5", "parentAddendumHash", addendumHash(addendum4)) : null;
   const cal = loadCalibratedOrInitial();
   if (!cal.calibrated) throw new UnsignedRulerError("allocation config is not calibrated (rulers/r1-stats.json missing)");
   return {
     mode: "live", ruler, rulerHash, addendum, addendumHash: addendumHash(addendum), addendum4, addendum4Hash: addendumHash(addendum4),
+    addendum5, addendum5Hash: addendum5 === null ? null : addendumHash(addendum5),
     allocation: cal.allocation,
     profile: "base", namespace: i.namespace, storeDir: i.storeDir,
   };
@@ -130,8 +143,10 @@ export function testEvolutionConfig(over: Partial<EvolutionConfig> = {}): Evolut
     certification: { certified: true, split_hash: splitHash(RULER_R0_DRAFT.split) }, calibrationReport: "test",
   });
   const rulerHash = rulerV1Hash(ruler), addendum = e3AddendumInitial(rulerHash), addendum4 = e4AddendumInitial(addendumHash(addendum));
+  const addendum5 = e5AddendumInitial(addendumHash(addendum4));
   return {
     mode: "test", ruler, rulerHash, addendum, addendumHash: addendumHash(addendum), addendum4, addendum4Hash: addendumHash(addendum4),
+    addendum5, addendum5Hash: addendumHash(addendum5),
     allocation: { ...ALLOCATION_CONFIG_INITIAL }, profile: "base", namespace: "test", storeDir: "test-store", ...over,
   };
 }
