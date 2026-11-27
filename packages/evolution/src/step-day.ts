@@ -42,7 +42,7 @@ import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.
 import { proposalLambda } from "#evolution/testability.ts";
 import { trialIndex } from "#evolution/trials.ts";
 import { LOCAL_PREFIX, VersionError, foldVersions, genesisVersion, isGlobalScope } from "#evolution/versions.ts";
-import { labelsFor } from "#evolution/labels.ts";
+import { labelsAsOfDay, labelsFor } from "#evolution/labels.ts";
 import { recomputeInFlight, relabelEvents } from "#evolution/recompute.ts";
 import type { VersionIndex } from "#evolution/versions.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
@@ -325,7 +325,8 @@ export function g0Lambda(q: Proposal, i: { version: VersionRegistered; defs: Def
  * 2. MarketStateLabeled (the rules in force label the day, through `ports.labelerFor` when given); SignalEmitted,
  *    SignalRejected; OutcomeSettled; PlaybookDayScored; ArmDayScored of the reference pool, cash and literal arms, then
  *    the three dynamic arms (only registered arms), then the challenger arm of each global proposal in G2 / OBSERVATION
- *    (challenger-arms.ts). Arms, the allocation tables and the challenger series read the labels of the rules in force.
+ *    (challenger-arms.ts). Arms read each signal day with the rules in force on it; the allocation tables and the
+ *    challenger series read the labels of the rules in force today.
  * 3. runMonitors (each action right after its MonitorChecked).
  * 4. advanceGates, with freeze flags from foldFreezes after step 3.
  * 5. Unless the slow loop is frozen: G0 for proposals in G0, G1 for proposals in G1 (a NO_REPLAY proposal never has one:
@@ -413,8 +414,8 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   const registered = new Set(prior.flatMap((r) => (r.type === "ArmRegistered" ? [r.payload.armId] : [])));
   // Reference days: only decision dates after the genesis (nothing before it is written, nothing after it ages out).
   if (registered.has(REFERENCE_ARM_ID)) chain.push(...facts.referenceDays.filter((d) => d.decisionDate > genesisDate).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
-  // Labels of the rules in force (relabelled above when they changed), without today's: every arm reads these.
-  const labels: Map<IsoDate, MarketState> = labelsFor(chain.records, inForce);
+  // Arms read each signal day t with the rules in force on t (what was executed); without today's.
+  const labels: Map<IsoDate, MarketState> = labelsAsOfDay(chain.records, foldVersions(chain.records));
   labels.delete(date);
   chain.push(...fixedArmScores(prior, facts.playbookDays, labels, date, ports, config.profile).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
   labels.set(date, facts.label.state);
@@ -543,15 +544,17 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   if (allocScope === undefined || allocScope.kind !== "allocation_config") throw new VersionError("no allocation_config scope");
   const after = foldFreezes(chain.records);
   const replayPriors = devReplayPriors(ports.devLedger);
+  // Allocation cells group signals by the labels of the rules in force today (relabelled when they changed).
+  const inForceLabels = labelsFor(chain.records, inForce);
   const frozen = freezeAllocation({
     records: chain.records, version: next, defs, config: defs.allocationConfig(allocScope.configHash), configHash: allocScope.configHash,
     mode: after.allocation ? "FROZEN" : foldAllocationMode(chain.records), effectiveDate, basis: { segment: date, head: chain.head },
-    replayPriors, labels,
+    replayPriors, labels: inForceLabels,
   });
   chain.push({ type: "AllocationFrozen", payload: frozen });
   // 6b. A challenger table per allocation_config_patch in G2 / OBSERVATION, after the live table.
   for (const f of foldInFlight(chain.records)) {
-    const table = challengerTables(chain.records, f, { version: next, defs, effectiveDate, replayPriors, labels });
+    const table = challengerTables(chain.records, f, { version: next, defs, effectiveDate, replayPriors, labels: inForceLabels });
     if (table !== null) chain.push({ type: "ChallengerTableFrozen", payload: table });
   }
 

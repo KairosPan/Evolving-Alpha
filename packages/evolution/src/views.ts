@@ -1,7 +1,7 @@
 // The proposer's only window on the ledger (design §11.5, E4 global constraints). Every number here comes from outcomes
 // that visibleFilled / visibleAggregate admitted (visible roles only: DEV, FORWARD_PUBLIC) or from non-data events
-// (versions, definitions, proposals, gate verdict outcomes and reason codes); the forward ledger's state labels of the rules
-// in force only re-key the state of an outcome already admitted (E4 Task 7). Gate statistics never pass (decision 8), and
+// (versions, definitions, proposals, gate verdict outcomes and reason codes); states come from visibleLabels (labels of the
+// rules in force on visible days, E4 Task 7). Gate statistics never pass (decision 8), and
 // archive entries carry an age in decision days instead of a date. Before returning, buildVisibleView scans its own
 // canonical JSON for dates and refuses (ViewLeakError) any date whose role is not visible.
 import type { IsoDate } from "#data/types.ts";
@@ -11,16 +11,15 @@ import type { DataRole, Split } from "#data/split.ts";
 import { cellPosteriors } from "#evaluation/allocation.ts";
 import type { AllocationConfig, CellEvidence, CellPosterior } from "#evaluation/allocation.ts";
 import type { StatsConfig } from "#evaluation/stats-config.ts";
-import { visibleAggregate, visibleFilled } from "#evaluation/visible-aggregate.ts";
+import { visibleAggregate, visibleFilled, visibleLabels } from "#evaluation/visible-aggregate.ts";
 import type {
-  GateName, GateOutcome, LedgerRecord, MarketState, Operator, Proposal, ProposalSource, ScopeDef, ScopeId, ScopeStatus, Signal,
+  GateName, GateOutcome, LedgerRecord, MarketState, Operator, Proposal, ProposalSource, ScopeDef, ScopeId, ScopeStatus,
   VersionRegistered,
 } from "#ledger/types.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
 import { CATALOG } from "#evolution/catalog.ts";
 import type { E4Addendum } from "#evolution/config.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
-import { labelsFor } from "#evolution/labels.ts";
 import { trialsThisQuarter } from "#evolution/trials.ts";
 
 export interface LossCluster { playbookId: string; state: MarketState; tag: string; count: number; meanR: number }
@@ -49,28 +48,26 @@ function playbookScopes(version: VersionRegistered): PlaybookScope[] {
 }
 
 /**
- * Visible FILLED outcomes of both ledgers, in time order. Admission is visibleFilled's (strictest role over touchedDates);
- * the signal record is read only to label an admitted outcome with its playbookId and state. `labels` (E4 Task 7: the
- * labels of the state rules in force) replace the state of an admitted outcome by its signal day's label, if any. The family comes from the
- * playbook definitions in either ledger (DefinitionStored, PlaybookRegistered); an outcome of a hash with no definition
+ * Visible FILLED outcomes of both ledgers, in time order. Admission and state are visibleFilled's (strictest role over
+ * the signal day and touchedDates; `labels` from visibleLabels give a forward outcome its signal day's label). The family
+ * comes from the playbook definitions in either ledger (DefinitionStored, PlaybookRegistered); an outcome of a hash with no definition
  * (e.g. the reference pool) is not a playbook result and is left out.
  */
 export function visibleOutcomes(records: readonly LedgerRecord[], devLedger: readonly LedgerRecord[], split: Split,
   labels?: ReadonlyMap<IsoDate, MarketState>): VisibleOutcome[] {
   const all = [...devLedger, ...records];
-  const family = new Map<string, string>(), signals = new Map<string, Signal>();
+  const family = new Map<string, string>();
   for (const r of all) {
     if (r.type === "DefinitionStored" && r.payload.kind === "playbook") family.set(r.payload.defHash, (r.payload.body as PlaybookDef).family);
     else if (r.type === "PlaybookRegistered") family.set(r.payload.playbookHash, r.payload.family);
-    else if (r.type === "SignalEmitted") signals.set(r.payload.signalId, r.payload);
   }
-  const rows = [...visibleFilled(all, split).values()].flat()
+  const rows = [...visibleFilled(all, split, labels).values()].flat()
     .sort((a, b) => cmp(a.signalDate, b.signalDate) || cmp(a.signalId, b.signalId));
   const out: VisibleOutcome[] = [];
   for (const f of rows) {
-    const fam = family.get(f.playbookHash), s = signals.get(f.signalId);
-    if (fam === undefined || s === undefined) continue;
-    out.push({ playbookId: s.playbookId, family: fam, state: labels?.get(s.signalDate) ?? s.state.state, tags: [...f.tags], r: f.r });
+    const fam = family.get(f.playbookHash);
+    if (fam === undefined) continue;
+    out.push({ playbookId: f.playbookId, family: fam, state: f.state, tags: [...f.tags], r: f.r });
   }
   return out;
 }
@@ -235,7 +232,7 @@ export function buildVisibleView(i: { records: readonly LedgerRecord[]; devLedge
   // States by the labels of the version's state rules (forward days relabelled after a state_rules change, E4 Task 7); a
   // version without a state_rules scope keeps the signals' own states.
   const rules = i.version.scopes.state_rules;
-  const labels = rules?.kind === "state_rules" ? labelsFor(i.records, rules.ruleVersion) : undefined;
+  const labels = rules?.kind === "state_rules" ? visibleLabels(i.records, i.split, rules.ruleVersion) : undefined;
   const outcomes = visibleOutcomes(i.records, i.devLedger, i.split, labels);
   const post = visiblePosteriors(outcomes, i.version, i.defs, i.allocation);
   const agg = visibleAggregate([...i.devLedger, ...i.records], i.split, labels).byPlaybookState;

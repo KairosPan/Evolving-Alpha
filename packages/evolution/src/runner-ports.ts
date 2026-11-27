@@ -3,7 +3,7 @@ import type { IsoDate } from "#data/types.ts";
 import type { DailyStore } from "#data/store.ts";
 import { VISIBLE_ROLES, buildSplit } from "#data/split.ts";
 import { loadStore } from "#data/store.ts";
-import { MarketFeatureCache } from "#features/market.ts";
+import { MARKET_FEATURE_LOOKBACK_DAYS, MarketFeatureCache } from "#features/market.ts";
 import { STATE_RULES_V1 } from "#features/state-rules.ts";
 import { createStateLabeler } from "#features/state-labeler.ts";
 import type { StateLabeler } from "#features/state-labeler.ts";
@@ -78,8 +78,9 @@ export function runnerPorts(i: {
     }
     return full;
   };
-  // The facts store starts LOOKBACK_DAYS before D: a day whose warm-up window reaches before it (an old runner day relabelled
-  // after a state_rules change) is labelled over the full history instead, so its label is the one it had on its own day.
+  // The facts store starts LOOKBACK_DAYS before D. A day is labelled over it only when its warm-up window and every window
+  // day's own feature lookback (MARKET_FEATURE_LOOKBACK_DAYS, e.g. a board streak) lie inside it; otherwise (an old runner
+  // day relabelled after a state_rules change) over the full history, so its label is the one it had on its own day.
   const firstFacts = calendar.findIndex((d) => d >= s.firstDate);
   let fullFeatures: MarketFeatureCache | null = null;
   const labelerFor = (rules: StateRules): StateLabeler => {
@@ -89,7 +90,7 @@ export function runnerPorts(i: {
       ruleVersion: near.ruleVersion,
       label(d) {
         const k = index.get(d);
-        if (k !== undefined && k - firstFacts >= rules.warmupDays) return near.label(d);
+        if (k !== undefined && k - firstFacts >= rules.warmupDays + MARKET_FEATURE_LOOKBACK_DAYS) return near.label(d);
         if (far === null) {
           const { store } = loadFull();
           far = createStateLabeler(store, rules, (fullFeatures ??= new MarketFeatureCache(store)));

@@ -150,3 +150,36 @@ test("E4 T7: labelerFor labels any runner day as on its own day — over the ful
   assert.throws(() => createStateLabeler(facts, rules).label(old), RangeError);
   assert.equal(got.label(edge).state, want.label(edge).state);
 });
+
+test("E4 T7 fix 1 (I1): a board streak straddling the facts window's start — a day whose window reads it is labelled over the full history", () => {
+  // C: four limit-up closes in a row, the last two the facts window's first two days; A and B as before (single boards).
+  const firstFacts = CALENDAR.findIndex((d) => d >= daysBefore(D, LOOKBACK_DAYS));
+  const streak = new Set(CALENDAR.slice(firstFacts - 2, firstFacts + 2));
+  const C = "sh600012";
+  let pc = 1000;
+  const cBars = CALENDAR.filter((d) => d <= D).map((d) => {
+    const up = streak.has(d);
+    const c = up ? Math.floor((pc * 110 + 50) / 100) : Math.round(pc * 1.001);
+    const b = bar(C, d, { o: pc, h: Math.max(pc, c) + 3, l: Math.min(pc, c) - 5, c, pc });
+    pc = c;
+    return b;
+  });
+  const dir = join(root, "streak-store");
+  const byDay: Record<IsoDate, DailyBar[]> = {};
+  for (const b of [...path(A, 9, 2), ...path(B, 11, 5), ...cBars]) (byDay[b.date] ??= []).push(b);
+  writeStoreDir(dir, { calendar: CALENDAR, securities: [sec(A), sec(B), sec(C)], days: byDay });
+  // Only a height of 3 or more is CLIMAX; every other day holds the state (UNKNOWN before the first CLIMAX).
+  const rules = { ...STATE_RULES_V1, minUniverse: 1, minWindowDays: 1, immediate: ["UNKNOWN", "RETREAT", "CLIMAX"],
+    climax: { limitUpMin: 1, heightMin: 3 }, ignition: { ...STATE_RULES_V1.ignition, limitUpMin: 1000 },
+    chaos: { heightMax: 3, limitUpMax: 40, strongMa3AbsMax: 0 } } as typeof STATE_RULES_V1;
+  const ports = runnerPorts({ storeDir: dir, date: D, config, lock, devLedger: [], workDir: join(root, "streak"), genesisDate: "2026-08-03" });
+  const full = createStateLabeler(loadStore(dir, { from: "2025-01-01", to: D }), rules);
+  const truncated = createStateLabeler(loadStore(dir, { from: daysBefore(D, LOOKBACK_DAYS), to: D }), rules);
+  // The day whose 60-day window starts at the window's first day: the old guard (warm-up only) labelled it over the facts store.
+  const t = CALENDAR[firstFacts + rules.warmupDays]!;
+  assert.equal(full.label(t).state, "CLIMAX", "over the full history the streak reaches height 3 inside the window");
+  assert.equal(truncated.label(t).state, "UNKNOWN", "over the facts store alone the streak is cut to two boards");
+  assert.equal(ports.labelerFor!(rules).label(t).state, "CLIMAX");
+  const got = ports.labelerFor!(rules);
+  for (const d of CALENDAR.slice(firstFacts, CALENDAR.indexOf(D) + 1)) assert.equal(got.label(d).state, full.label(d).state, d);
+});

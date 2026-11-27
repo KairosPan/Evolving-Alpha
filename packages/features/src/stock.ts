@@ -9,7 +9,8 @@ export interface Limits {
   down: number;
 }
 
-const BOARD_LOOKBACK = 60;
+/** Rows (ending at the day itself) consecutiveBoards walks back over. */
+export const BOARD_LOOKBACK = 60;
 const DEFAULT_INDEX: Code = "sh000001";
 
 /** The last `n` rows with date <= `date`, ascending. Throws FutureDataAccessError when `date` is after the view's as-of. */

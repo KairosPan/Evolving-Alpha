@@ -52,8 +52,8 @@ function filledRows(records: readonly LedgerRecord[]): FilledRow[] {
  * empty cell for each allowed state without results (nextAllocation needs a posterior for every allowed cell). Returns
  * are in signal order; `seqs` is the rank in that order across all cells, so upper-level pools merge in time order.
  * Cells are ordered by playbookId, then state. `replayPriors` is keyed `${playbookHash}|${state}`. `labels` (E4 Task 7:
- * the labels of the rule version in force) re-key a signal by its signal day's label; a signal day without one keeps the
- * state the signal was emitted with (which is that day's label while the state rules have not changed).
+ * the labels of the rule version in force, over a forward ledger) re-key a signal by its signal day's label, which must
+ * exist; without `labels` (a replay ledger) a signal keeps the state it was emitted with.
  */
 export function allocationEvidence(records: readonly LedgerRecord[], version: VersionRegistered, defs: DefinitionLibrary,
   replayPriors: ReadonlyMap<string, { mean: number; n: number }>, labels?: ReadonlyMap<IsoDate, MarketState>): CellEvidence[] {
@@ -72,7 +72,13 @@ export function allocationEvidence(records: readonly LedgerRecord[], version: Ve
   filledRows(records).forEach(({ signal, r }, seq) => {
     const scope = byHash.get(signal.playbookHash);
     if (scope === undefined || scope.playbookId !== signal.playbookId) return;
-    const c = cell(scope, labels?.get(signal.signalDate) ?? signal.state.state);
+    let state = signal.state.state;
+    if (labels !== undefined) {
+      const l = labels.get(signal.signalDate);
+      if (l === undefined) throw new Error(`allocation layer: signal ${signal.signalId} has no label of the rules in force on ${signal.signalDate}`);
+      state = l;
+    }
+    const c = cell(scope, state);
     c.returns.push(r);
     c.seqs.push(seq);
   });

@@ -4,7 +4,7 @@ import { asOf } from "#data/as-of-view.ts";
 import type { DailyStore } from "#data/store.ts";
 import { isEntryEligible } from "#data/rules.ts";
 import {
-  consecutiveBoards, isBrokenBoard, isLimitDownClose, isLimitUpClose, isOneWordLimitUp, pctChange,
+  BOARD_LOOKBACK, consecutiveBoards, isBrokenBoard, isLimitDownClose, isLimitUpClose, isOneWordLimitUp, pctChange,
 } from "#features/stock.ts";
 
 export interface MarketDayFeatures {
@@ -73,6 +73,14 @@ export function strongMembersOn(view: AsOfView, date: IsoDate): Code[] {
   const { delta } = dayPos(view, date);
   return view.universe().filter((code) => strongAt(view, code, date, delta)).sort();
 }
+
+/**
+ * Trading days before a day that its market features may read: consecutiveBoards walks back over BOARD_LOOKBACK rows
+ * ending at the day (BOARD_LOOKBACK − 1 earlier ones), and prevStrongReturn reads the strong members of the previous
+ * trading day (one earlier day, without a streak). A store must hold this many trading days before a day for its
+ * features to equal those over the full history (rows of a code are trading days; a code missing rows reads further back).
+ */
+export const MARKET_FEATURE_LOOKBACK_DAYS = Math.max(BOARD_LOOKBACK - 1, 1);
 
 export function marketDay(view: AsOfView, date: IsoDate = view.asOf): MarketDayFeatures {
   const { delta, prev } = dayPos(view, date);

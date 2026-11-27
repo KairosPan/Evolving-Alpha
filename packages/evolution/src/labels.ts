@@ -13,6 +13,23 @@ export function labelsFor(records: readonly LedgerRecord[], ruleVersion: string)
   return out;
 }
 
+/**
+ * Per labelled day t, the label of the rule version in force on t: what the runner executed with that day (arms read a
+ * signal day this way, so a day scored on a state_rules change's effective day mirrors the instruction built the day
+ * before). Days before the first version are absent.
+ */
+export function labelsAsOfDay(records: readonly LedgerRecord[], versions: VersionIndex = foldVersions(records)): Map<IsoDate, MarketState> {
+  const first = versions.versions[0]?.effectiveDate;
+  const out = new Map<IsoDate, MarketState>(), rule = new Map<IsoDate, string>();
+  for (const r of records) {
+    if (r.type !== "MarketStateLabeled" || first === undefined || r.payload.date < first) continue;
+    let v = rule.get(r.payload.date);
+    if (v === undefined) rule.set(r.payload.date, (v = ruleVersionOf(versions.at(r.payload.date))));
+    if (r.payload.ruleVersion === v) out.set(r.payload.date, r.payload.state);
+  }
+  return out;
+}
+
 /** The state rule version of a version's state_rules scope. */
 export function ruleVersionOf(version: VersionRegistered): string {
   const d = version.scopes.state_rules;

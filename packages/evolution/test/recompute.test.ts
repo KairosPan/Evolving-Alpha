@@ -22,7 +22,8 @@ import { playbookHash } from "#playbooks/compile.ts";
 import { makeLock } from "#playbooks/freeze.ts";
 import { buildRegistry } from "#playbooks/registry.ts";
 import type { PlaybookBatch, PlaybookDef } from "#playbooks/types.ts";
-import { visibleAggregate } from "#evaluation/visible-aggregate.ts";
+import { VisibleLabelError, visibleAggregate, visibleFilled, visibleLabels } from "#evaluation/visible-aggregate.ts";
+import { visibilityOf } from "#data/split.ts";
 import { allocationEvidence } from "#evolution/allocation-layer.ts";
 import { challengerSeries, challengerTables } from "#evolution/challenger-arms.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
@@ -256,11 +257,13 @@ test("after the relabel, allocation cells and the proposer's visible outcomes ta
   const signals = records.flatMap((r) => (r.type === "SignalEmitted" && r.payload.playbookHash === base ? [r.payload] : []));
   assert.ok(signals.some((x) => x.state.state === "UNKNOWN") && signals.every((x) => v2.get(x.signalDate) === "CLIMAX"));
   const split = buildSplit(SPLIT_DAYS, CONFIG.ruler.split);
-  const outs = visibleOutcomes(records, [], split, v2);
+  const vis = visibleLabels(records, split, V2);
+  assert.ok([...vis.keys()].every((d) => split.roleOf(d) === "FORWARD_PUBLIC") && vis.size < v2.size, "visible days only");
+  const outs = visibleOutcomes(records, [], split, vis);
   assert.ok(outs.length > 0 && outs.every((o) => o.state === "CLIMAX"));
   assert.ok(visibleOutcomes(records, [], split).some((o) => o.state === "UNKNOWN"), "without the labels the stale state shows");
   // The aggregate counts the challenger's every-day signals too: under V2 their days are CLIMAX or CHAOS, never UNKNOWN.
-  assert.deepEqual(Object.keys(visibleAggregate(records, split, v2).byPlaybookState).sort(), ["R05-D-a|CHAOS", "R05-D-a|CLIMAX"]);
+  assert.deepEqual(Object.keys(visibleAggregate(records, split, vis).byPlaybookState).sort(), ["R05-D-a|CHAOS", "R05-D-a|CLIMAX"]);
   assert.ok(Object.keys(visibleAggregate(records, split).byPlaybookState).includes("R05-D-a|UNKNOWN"));
   const cur = foldVersions(records).current(), was = cur.scopes[SCOPE]!;
   assert.ok(was.kind === "playbook");
@@ -268,6 +271,76 @@ test("after the relabel, allocation cells and the proposer's visible outcomes ta
   const cells = allocationEvidence(records, active, foldDefinitions(records, CONFIG.ruler), new Map(), v2);
   assert.deepEqual(cells.filter((c) => c.returns.length > 0).map((c) => c.state), ["CLIMAX"]);
   assert.equal(cells.find((c) => c.state === "UNKNOWN")!.returns.length, 0);
+});
+
+// ---- Fix round 1 ----
+
+test("fix 1 (I2): a signal emitted on a sealed day and decided in a public week is not admitted — nor its label, nor its state", () => {
+  const split = buildSplit(SPLIT_DAYS, CONFIG.ruler.split);
+  const k = SPLIT_DAYS.findIndex((d, i) => d > "2027-01-01" && split.roleOf(d) === "FORWARD_SEALED" && split.roleOf(SPLIT_DAYS[i + 1]!) === "FORWARD_PUBLIC");
+  const sealed = SPLIT_DAYS[k]!, publicDay = SPLIT_DAYS[k + 1]!, publicSignal = SPLIT_DAYS[k + 2]!;
+  const signal = (id: string, signalDate: IsoDate, decisionDate: IsoDate, state: MarketState): LedgerEvent[] => [
+    { type: "SignalEmitted", payload: {
+      signalId: id, playbookId: "R05-D-a", playbookHash: reg.entries[0]!.compiled!.playbookHash, code: A, signalDate, decisionDate, priority: 1,
+      entry: { mode: "OPEN_MARKETABLE", upperBoundCents: null }, exit: { maxHoldDays: 1, stopLossPct: null, takeProfitPct: null },
+      state: { state, ruleVersion: V2 }, snapshotId: "s", env: "shadow",
+    } },
+    { type: "OutcomeSettled", payload: {
+      signalId: id, rulerHash: "r", profile: "base", status: "FILLED", fillModel: null, entry: null, exit: null, blockedDays: 0,
+      corporateActionFactor: 1, r: 0.01, b: null, a: null, tags: ["T"], touchedDates: [decisionDate, decisionDate],
+    } },
+  ];
+  const records: LedgerRecord[] = [];
+  appendTo(records, [
+    ...genesis(STATE_RULES_V1),
+    { type: "MarketStateLabeled", payload: { date: sealed, state: "RETREAT", candidate: "RETREAT", ruleVersion: V2 } },
+    { type: "MarketStateLabeled", payload: { date: publicSignal, state: "CLIMAX", candidate: "CLIMAX", ruleVersion: V2 } },
+    ...signal("hidden", sealed, publicDay, "RETREAT"), ...signal("shown", publicSignal, SPLIT_DAYS[k + 3]!, "CLIMAX"),
+  ]);
+  // Its result touches only the public decision day: admission by touchedDates alone would have let it through.
+  assert.equal(visibilityOf(split, [publicDay]), "FORWARD_PUBLIC");
+  const labels = visibleLabels(records, split, V2);
+  assert.deepEqual([...labels], [[publicSignal, "CLIMAX"]], "the sealed day's label is not handed out");
+  assert.deepEqual([...visibleFilled(records, split, labels).values()].flat().map((f) => [f.signalId, f.state]), [["shown", "CLIMAX"]]);
+  assert.deepEqual(visibleAggregate(records, split, labels), { byPlaybookState: { "R05-D-a|CLIMAX": { signals: 1, filled: 1, sumR: 0.01, tags: { T: 1 } } }, days: 1 });
+  assert.deepEqual(visibleOutcomes(records, [], split, labels).map((o) => o.state), ["CLIMAX"]);
+  assert.ok(!JSON.stringify(visibleOutcomes(records, [], split)).includes("RETREAT"), "nor the state it was emitted with");
+});
+
+test("fix 1 (M2): with labels, a forward signal without a label of the rules in force throws; a development-ledger signal keeps its state", () => {
+  const { records } = promoted;
+  const split = buildSplit(SPLIT_DAYS, CONFIG.ruler.split);
+  const vis = visibleLabels(records, split, V2);
+  const missing = new Map([...vis].slice(1));
+  assert.throws(() => visibleAggregate(records, split, missing), VisibleLabelError);
+  const cur = foldVersions(records).current(), was = cur.scopes[SCOPE]!;
+  assert.ok(was.kind === "playbook");
+  const active = promoteScope(cur, SCOPE, { ...was, status: "active" }, { proposalId: "p-act", effectiveDate: FORWARD[LAST]! });
+  const all = labelsFor(records, V2);
+  const firstSignal = records.find((r) => r.type === "SignalEmitted" && r.payload.playbookHash === was.playbookHash)!;
+  assert.ok(firstSignal.type === "SignalEmitted");
+  const partial = new Map([...all].filter(([d]) => d !== firstSignal.payload.signalDate));
+  assert.throws(() => allocationEvidence(records, active, foldDefinitions(records, CONFIG.ruler), new Map(), partial), /no label of the rules in force/);
+  // A DEV signal (a development ledger) has no forward label and keeps its own state.
+  const devDay = SPLIT_DAYS.find((d) => split.roleOf(d) === "DEV" && split.roleOf(SPLIT_DAYS[SPLIT_DAYS.indexOf(d) + 1]!) === "DEV")!;
+  const dev: LedgerRecord[] = [];
+  appendTo(dev, [
+    { type: "SignalEmitted", payload: { ...firstSignal.payload, signalId: "dev-1", signalDate: devDay, decisionDate: SPLIT_DAYS[SPLIT_DAYS.indexOf(devDay) + 1]!, state: { state: "REPAIR", ruleVersion: V1 } } },
+    { type: "OutcomeSettled", payload: { signalId: "dev-1", rulerHash: "r", profile: "base", status: "FILLED", fillModel: null, entry: null, exit: null, blockedDays: 0, corporateActionFactor: 1, r: 0.02, b: null, a: null, tags: [], touchedDates: null } },
+  ]);
+  assert.deepEqual(Object.keys(visibleAggregate(dev, split, vis).byPlaybookState), ["R05-D-a|REPAIR"]);
+});
+
+test("fix 1 (M1): on the effective day the arms read the previous day with the rules in force on it, as its instruction was built", () => {
+  const { records, days } = promoted;
+  const P = FORWARD[EFFECTIVE - 1]!, E = FORWARD[EFFECTIVE]!;
+  assert.equal(labelsFor(records, V1).get(P), "UNKNOWN");
+  assert.notEqual(labelsFor(records, V2).get(P), "UNKNOWN", "the relabel changed day P's state");
+  const cashOn = (D: IsoDate) => days.flat().find((e) => e.type === "ArmDayScored" && e.payload.armId === "arm:cash" && e.payload.decisionDate === D);
+  const onE = cashOn(E);
+  assert.ok(onE?.type === "ArmDayScored" && onE.payload.state === "UNKNOWN", "decision day E: the V1 label of P, in force on P");
+  const onNext = cashOn(FORWARD[EFFECTIVE + 1]!);
+  assert.ok(onNext?.type === "ArmDayScored" && onNext.payload.state === labelsFor(records, V2).get(E), "from then on the V2 labels");
 });
 
 test("an allocation_config promotion leaves local statistics unchanged", () => {

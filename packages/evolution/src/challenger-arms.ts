@@ -18,7 +18,7 @@ import type {
 import type { PlaybookDef } from "#playbooks/types.ts";
 import { EMPTY_ALLOCATION, INCUMBENT_ARM_ID, allocationEvidence, sharesFor } from "#evolution/allocation-layer.ts";
 import { defHashOf } from "#evolution/definitions.ts";
-import { labelsFor, ruleVersionInForce } from "#evolution/labels.ts";
+import { labelsAsOfDay, labelsFor, ruleVersionInForce } from "#evolution/labels.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
 import type { InFlight } from "#evolution/gates.ts";
 import { LOCAL_PREFIX, foldVersions } from "#evolution/versions.ts";
@@ -389,9 +389,9 @@ export function challengerArmScores(records: readonly LedgerRecord[], f: InFligh
     }
     return (p.newDef as Extract<ScopeDef, { kind: "state_rules" }>).ruleVersion;
   };
-  /** The incumbent's label of t: the one of the rule version in force (as the live arms take it). */
-  const inForce = labelsFor(records, ruleVersionInForce(records, versions));
-  const incumbentLabel = (t: IsoDate): MarketState | undefined => inForce.get(t);
+  /** The incumbent's label of t: the one of the rule version in force on t (as the live arms take it). */
+  const asOfDay = labelsAsOfDay(records, versions);
+  const incumbentLabel = (t: IsoDate): MarketState | undefined => asOfDay.get(t);
 
   const out: ArmDayScore[] = [];
   for (const D of [...tables.keys()].sort(cmp)) {
