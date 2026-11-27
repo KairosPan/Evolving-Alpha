@@ -9,11 +9,12 @@ import { rulerHash } from "#evaluation/ruler.ts";
 import type { PlaybookDayResult } from "#evaluation/day-score.ts";
 import { armDayScore, playbookDayScore } from "#evaluation/day-score.ts";
 import { LedgerWriter } from "#ledger/ledger.ts";
-import type { ArmRegistered, Env, LedgerEvent, LedgerRecord, MarketState, MarketStateLabeled, Outcome, PlaybookRegistered, Signal, SlippageProfile } from "#ledger/types.ts";
+import type { ArmRegistered, Env, LedgerEvent, LedgerRecord, MarketState, MarketStateLabeled, Outcome, PlaybookRegistered, Signal, SignalRejected, SlippageProfile } from "#ledger/types.ts";
 import type { StateLabeler } from "#features/state-labeler.ts";
 import type { PlaybookLock } from "#playbooks/freeze.ts";
 import { REFERENCE_ARM_ID, REFERENCE_PLAYBOOK_ID, referenceArmRegistration } from "#replay/arms.ts";
 import { verifyFold, verifyReferenceArm } from "#replay/fold.ts";
+import type { Baseline } from "#replay/reference-pool.ts";
 import { baselineReturn, strongPortfolio } from "#replay/reference-pool.ts";
 import { exitPolicyProblem, settleSignal } from "#replay/settle.ts";
 import type { SettleContext } from "#replay/settle.ts";
@@ -54,6 +55,125 @@ export class UnfrozenPlaybooksError extends Error {}
 
 const TERMINAL: ReadonlySet<Outcome["status"]> = new Set(["FILLED", "UNFILLABLE", "MISSING"]);
 const byCode = (a: SignalDraft, b: SignalDraft): number => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0);
+
+export interface DayEmission {
+  signals: Signal[];
+  rejected: SignalRejected[];
+  events: LedgerEvent[]; // SignalEmitted / SignalRejected in the order the driver writes them
+}
+
+/** One signal day: every source proposes, each draft is checked and becomes a Signal or a SignalRejected (E0 driver step 4). */
+export function emitDay(i: {
+  store: DailyStore; ruler: Ruler; sources: readonly SignalSource[]; date: IsoDate;
+  tag: { state: MarketState; ruleVersion: string }; env: Env;
+}): DayEmission {
+  const { store, ruler, sources, date: t, tag, env } = i;
+  const out: DayEmission = { signals: [], rejected: [], events: [] };
+  const seen = new Set<string>(); // signalId carries the signal date, so duplicates can only occur within a day
+  for (const source of sources) {
+    const view = asOf(store, t);
+    let drafts: SignalDraft[];
+    try {
+      drafts = source.emit(view);
+    } catch (e) {
+      if (e instanceof FutureDataAccessError) {
+        throw new ReplayAbortedError(`source ${source.playbookId} read the future on ${t}: ${e.message}`);
+      }
+      throw e;
+    }
+    const decisionDate = store.nextTradingDay(t);
+    for (const d of [...drafts].sort(byCode)) {
+      const base = { playbookId: source.playbookId, playbookHash: source.playbookHash, code: d.code, signalDate: t };
+      const eligibility = isEntryEligible({
+        security: view.security(d.code),
+        bar: view.bar(d.code),
+        tradingDaysSinceListing: view.tradingDaysSinceListing(d.code),
+        date: t,
+      });
+      const signalId = sha256Hex(`${source.playbookHash}|${d.code}|${t}`).slice(0, 24);
+      const reason = !eligibility.ok ? eligibility.reason
+        : exitPolicyProblem(d.exit, ruler) !== null ? "INVALID_EXIT"
+        : !Number.isFinite(d.priority) ? "INVALID_PRIORITY"
+        : seen.has(signalId) ? "DUPLICATE_SIGNAL"
+        : null;
+      if (reason !== null) {
+        const r: SignalRejected = { ...base, reason };
+        out.rejected.push(r);
+        out.events.push({ type: "SignalRejected", payload: r });
+        continue;
+      }
+      const signal: Signal = {
+        signalId,
+        ...base,
+        decisionDate,
+        priority: d.priority,
+        entry: d.entry,
+        exit: d.exit,
+        state: tag,
+        snapshotId: view.snapshotId,
+        env,
+      };
+      seen.add(signalId);
+      out.signals.push(signal);
+      out.events.push({ type: "SignalEmitted", payload: signal });
+    }
+  }
+  return out;
+}
+
+/**
+ * Settles signals with E0's `settleSignal` and attaches the baseline `b` and `a = r - b` (E0 driver step 5).
+ * Only terminal outcomes are returned. With `requireBaseline` a terminal outcome whose baseline is still PENDING
+ * is held back too, because a ledger outcome is final and E0 settles it with the baseline that exists at the end.
+ */
+export function settlePending(
+  signals: readonly Signal[],
+  ctx: SettleContext,
+  opts: { requireBaseline?: boolean; baselines?: Map<string, Baseline> } = {},
+): { outcomes: Outcome[]; pending: number } {
+  const baselines = opts.baselines ?? new Map<string, Baseline>();
+  const outcomes: Outcome[] = [];
+  let pending = 0;
+  for (const signal of signals) {
+    const o = settleSignal(signal, ctx);
+    if (!TERMINAL.has(o.status)) {
+      pending++;
+      continue;
+    }
+    const key = `${signal.signalDate}|${signal.exit.maxHoldDays}`;
+    let base = baselines.get(key);
+    if (base === undefined) {
+      base = baselineReturn(strongPortfolio(asOf(ctx.store, signal.signalDate)), signal.signalDate, signal.exit.maxHoldDays, ctx);
+      baselines.set(key, base);
+    }
+    if (opts.requireBaseline === true && base.status === "PENDING") {
+      pending++;
+      continue;
+    }
+    const b = base.status === "SCORED" ? base.b : null;
+    outcomes.push({ ...o, b, a: o.r !== null && b !== null ? o.r - b : null });
+  }
+  return { outcomes, pending };
+}
+
+export interface PlaybookDayKey { playbookId: string; playbookHash: string; decisionDate: IsoDate }
+
+/** Day result for each requested (playbook, decision day) pair, in the order given (E0 driver step 6). Signals match by id, hash and decisionDate. */
+export function scoreDecisionDays(
+  pairs: readonly PlaybookDayKey[],
+  signals: readonly Signal[],
+  outcomes: ReadonlyMap<string, Outcome>,
+  slots: number,
+): (PlaybookDayKey & { day: PlaybookDayResult })[] {
+  const grouped = new Map<string, Signal[]>();
+  for (const s of signals) {
+    if (s.decisionDate === null) continue;
+    const key = `${s.playbookId}|${s.playbookHash}|${s.decisionDate}`;
+    const list = grouped.get(key);
+    if (list === undefined) grouped.set(key, [s]); else list.push(s);
+  }
+  return pairs.map((p) => ({ ...p, day: playbookDayScore(grouped.get(`${p.playbookId}|${p.playbookHash}|${p.decisionDate}`) ?? [], outcomes, slots) }));
+}
 
 /** Hidden roles may only be replayed for sources whose (id, hash) the freeze lock lists; there is no exemption (design 11.5). */
 function checkFrozen(opts: ReplayOptions): void {
@@ -148,7 +268,6 @@ export function runReplay(opts: ReplayOptions): ReplaySummary {
     const labels = new Map<IsoDate, MarketStateLabeled>();
     const emitted: Signal[] = [];
     let rejected = 0;
-    const seen = new Set<string>();
     for (const t of signalDays) {
       let tag: { state: MarketState; ruleVersion: string } = { state: "UNKNOWN", ruleVersion: "none" };
       if (labeler !== undefined) {
@@ -158,99 +277,35 @@ export function runReplay(opts: ReplayOptions): ReplaySummary {
         write({ type: "MarketStateLabeled", payload: labeled });
         tag = { state: l.state, ruleVersion: l.ruleVersion };
       }
-      for (const source of sources) {
-        const view = asOf(store, t);
-        let drafts: SignalDraft[];
-        try {
-          drafts = source.emit(view);
-        } catch (e) {
-          if (e instanceof FutureDataAccessError) {
-            throw new ReplayAbortedError(`source ${source.playbookId} read the future on ${t}: ${e.message}`);
-          }
-          throw e;
-        }
-        const decisionDate = store.nextTradingDay(t);
-        for (const d of [...drafts].sort(byCode)) {
-          const base = { playbookId: source.playbookId, playbookHash: source.playbookHash, code: d.code, signalDate: t };
-          const eligibility = isEntryEligible({
-            security: view.security(d.code),
-            bar: view.bar(d.code),
-            tradingDaysSinceListing: view.tradingDaysSinceListing(d.code),
-            date: t,
-          });
-          const signalId = sha256Hex(`${source.playbookHash}|${d.code}|${t}`).slice(0, 24);
-          const reason = !eligibility.ok ? eligibility.reason
-            : exitPolicyProblem(d.exit, ruler) !== null ? "INVALID_EXIT"
-            : !Number.isFinite(d.priority) ? "INVALID_PRIORITY"
-            : seen.has(signalId) ? "DUPLICATE_SIGNAL"
-            : null;
-          if (reason !== null) {
-            write({ type: "SignalRejected", payload: { ...base, reason } });
-            rejected++;
-            continue;
-          }
-          const signal: Signal = {
-            signalId,
-            ...base,
-            decisionDate,
-            priority: d.priority,
-            entry: d.entry,
-            exit: d.exit,
-            state: tag,
-            snapshotId: view.snapshotId,
-            env,
-          };
-          seen.add(signalId);
-          write({ type: "SignalEmitted", payload: signal });
-          emitted.push(signal);
-        }
-      }
+      const day = emitDay({ store, ruler, sources, date: t, tag, env });
+      for (const e of day.events) write(e);
+      emitted.push(...day.signals);
+      rejected += day.rejected.length;
     }
 
     // Outcomes.
     const ctx: SettleContext = { store, ruler, rulerHash: rHash, profile };
-    const baselines = new Map<string, number | null>();
+    const settledBatch = settlePending(emitted, ctx);
+    const pending = settledBatch.pending;
     const settled = new Map<string, Outcome>();
-    let pending = 0;
-    for (const signal of emitted) {
-      const o = settleSignal(signal, ctx);
-      if (!TERMINAL.has(o.status)) {
-        pending++;
-        continue;
-      }
-      const key = `${signal.signalDate}|${signal.exit.maxHoldDays}`;
-      if (!baselines.has(key)) {
-        const base = baselineReturn(strongPortfolio(asOf(store, signal.signalDate)), signal.signalDate, signal.exit.maxHoldDays, ctx);
-        baselines.set(key, base.status === "SCORED" ? base.b : null);
-      }
-      const b = baselines.get(key) ?? null;
-      const outcome: Outcome = { ...o, b, a: o.r !== null && b !== null ? o.r - b : null };
+    for (const outcome of settledBatch.outcomes) {
       write({ type: "OutcomeSettled", payload: outcome });
-      settled.set(signal.signalId, outcome);
+      settled.set(outcome.signalId, outcome);
     }
 
     // Playbook day scores.
     const decisionDays = [...new Set(signalDays.map((t) => store.nextTradingDay(t)).filter((d): d is IsoDate => d !== null && d <= store.lastDate))];
     const dayResults = new Map<string, PlaybookDayResult>(); // `${playbookId}|${D}`
     let dayScores = 0;
-    for (const source of sources) {
-      for (const D of decisionDays) {
-        const day = playbookDayScore(
-          emitted.filter((s) => s.playbookId === source.playbookId && s.decisionDate === D),
-          settled,
-          ruler.slotsPerPlaybook,
-        );
-        dayResults.set(`${source.playbookId}|${D}`, day);
-        if (day.status === "PENDING") continue;
-        write({
-          type: "PlaybookDayScored",
-          payload: {
-            playbookId: source.playbookId, playbookHash: source.playbookHash, decisionDate: D, profile,
-            status: day.status, score: day.score, selected: day.selected,
-          },
-        });
-        dayScores++;
-      }
+    const pairs = sources.flatMap((s) => decisionDays.map((D) => ({ playbookId: s.playbookId, playbookHash: s.playbookHash, decisionDate: D })));
+    for (const { playbookId, playbookHash, decisionDate: D, day } of scoreDecisionDays(pairs, emitted, settled, ruler.slotsPerPlaybook)) {
+      dayResults.set(`${playbookId}|${D}`, day);
+      if (day.status === "PENDING") continue;
+      write({
+        type: "PlaybookDayScored",
+        payload: { playbookId, playbookHash, decisionDate: D, profile, status: day.status, score: day.score, selected: day.selected },
+      });
+      dayScores++;
     }
 
     // Arm day scores.
