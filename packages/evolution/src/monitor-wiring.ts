@@ -3,6 +3,7 @@
 // runMonitor, supplies the reported window statistic); every threshold comes from the StatsConfig passed in. Monitors read
 // every role of the ledger (design 11.5). Freezes never stop signals, settlement or scoring.
 import type { IsoDate } from "#data/types.ts";
+import { canonicalJson } from "#data/hash.ts";
 import { nonInferiority } from "#evaluation/decide.ts";
 import type { DailyScore } from "#evaluation/paired.ts";
 import { divergenceAlarm, incompleteAlarm, monitorCheck, rollbackAlarm, runMonitor } from "#evaluation/monitors.ts";
@@ -10,9 +11,10 @@ import type { MonitorConfig } from "#evaluation/monitors.ts";
 import type { SeqStat } from "#evaluation/sequential.ts";
 import type { StatsConfig } from "#evaluation/stats-config.ts";
 import type {
-  EvolutionFrozen, FreezeKind, LedgerEvent, LedgerRecord, MonitorChecked, MonitorId, ScopeDef, ScopeId,
+  EvolutionFrozen, FreezeKind, LedgerEvent, LedgerRecord, MonitorChecked, MonitorId, ScopeDef, ScopeId, VersionRegistered,
 } from "#ledger/types.ts";
-import { ADAPTIVE_ARM_ID, INCUMBENT_ARM_ID, STATIC_ARM_ID } from "#evolution/allocation-layer.ts";
+import { ADAPTIVE_ARM_ID, INCUMBENT_ARM_ID, RULE_ARM_ID, STATIC_ARM_ID } from "#evolution/allocation-layer.ts";
+import { agentValueAdd } from "#evolution/agent-scoring.ts";
 import type { ExecutionPort } from "#evolution/execution-port.ts";
 import { foldInFlight } from "#evolution/gates.ts";
 import { LOCAL_PREFIX, monitorVersion } from "#evolution/versions.ts";
@@ -48,6 +50,8 @@ export function foldAllocationMode(records: readonly LedgerRecord[]): "ADAPTIVE"
 export interface MonitorContext {
   records: readonly LedgerRecord[]; versions: VersionIndex; stats: StatsConfig; date: IsoDate;
   nextTradingDay: (d: IsoDate) => IsoDate; port: ExecutionPort; decisionDayIndex: (d: IsoDate) => number;
+  /** The signal day of a decision day (AGENT_VS_RULE: which days had the agent layer on, as agentValueAdd reads them). */
+  prevTradingDay: (d: IsoDate) => IsoDate | null;
 }
 
 /** Emergency stop or its release by a person (cause MANUAL). Only a person can release a freeze, except GATES (INCOMPLETE_RATE). */
@@ -145,19 +149,52 @@ function observation(ctx: MonitorContext): Result {
   return result(rollbacks > 0 ? "TRIGGERED" : observing > 0 ? "ARMED" : "UNARMED", { action: `scopes=${observing} rollbacks=${rollbacks}` });
 }
 
-/** The action of the interim AGENT_VS_RULE check (E5 Task 7 → Task 8). */
-export const AGENT_VS_RULE_PENDING = "AGENT_VS_RULE_PENDING";
+/** The action and Notice code of an AGENT_VS_RULE trigger: the agent layer is switched off from the next trading day. */
+export const AGENT_LAYER_OFF = "AGENT_LAYER_OFF";
+
+/** Ledger index of the last base-profile ArmDayScored row of `armId` per decision date. */
+function armIndex(records: readonly LedgerRecord[], armId: string): Map<IsoDate, number> {
+  const out = new Map<IsoDate, number>();
+  records.forEach((r, at) => {
+    if (r.type === "ArmDayScored" && r.payload.armId === armId && r.payload.profile === "base") out.set(r.payload.decisionDate, at);
+  });
+  return out;
+}
 
 /**
- * NOT_APPLICABLE while the agent layer is off. INTERIM HOLD — E5 Task 8 replaces this with the real monitor (runMonitor over
- * agentValueAdd, switch-off on trigger): with the layer on it is UNARMED (action AGENT_VS_RULE_PENDING) and never triggers,
- * so the agent phase (Task 7) can run end to end. The layer cannot be switched on by the runner before Task 9 (the gates
- * hold agent-scope proposals at BACKLOG AGENT_GATES_NOT_AVAILABLE).
+ * NOT_APPLICABLE while the agent layer is off (no agent scope, or a null configuration in the current version). With it on,
+ * runMonitor over the agent value-add (agentValueAdd: arm:incumbent − arm:rule on the decision days whose signal day had the
+ * layer on; incomplete days are skipped, not armed). A new trigger writes a MONITOR version with agent.configHash null,
+ * effective nextTradingDay(date), and Notice{WARN, AGENT_LAYER_OFF}; if the agent in force came from an agent-scope
+ * proposal still in OBSERVATION, also Rollback{cause MONITOR} for that proposal (gates.ts's SCOPE_CHANGED guard then keeps
+ * an observation ROLLBACK from re-installing it). Only a new agent-scope proposal through the gates switches it back on.
  */
 function agentVsRule(ctx: MonitorContext): Result {
-  const agent = ctx.versions.current().scopes.agent;
-  if (agent === undefined || (agent.kind === "agent" && agent.configHash === null)) return result("NOT_APPLICABLE");
-  return result("UNARMED", { action: AGENT_VS_RULE_PENDING });
+  const { records, stats, date } = ctx;
+  const cur = ctx.versions.current();
+  const agent = cur.scopes.agent;
+  if (agent === undefined || agent.kind !== "agent" || agent.configHash === null) return result("NOT_APPLICABLE");
+  const inc = armIndex(records, INCUMBENT_ARM_ID), rule = armIndex(records, RULE_ARM_ID);
+  const points = agentValueAdd(records, ctx.prevTradingDay)
+    .map((d) => ({ value: d.complete ? d.score : null, at: Math.max(inc.get(d.date)!, rule.get(d.date)!) }))
+    .sort((x, y) => x.at - y.at);
+  const r = rolling(points, stats.monitor, lastCheck(records, "AGENT_VS_RULE"));
+  if (r.status !== "TRIGGERED") return result(r.status, { armedDays: r.armedDays, seq: r.stat });
+  const off: ScopeDef = { kind: "agent", configHash: null };
+  const v = monitorVersion(cur, { agent: off }, ctx.nextTradingDay(date));
+  const events: LedgerEvent[] = [{ type: "VersionRegistered", payload: v }];
+  const observing = foldInFlight(records).find((f) => f.phase === "OBSERVATION" && f.proposal.scope === "agent"
+    && canonicalJson(f.proposal.newDef) === canonicalJson(agent));
+  if (observing !== undefined) {
+    events.push({ type: "Rollback", payload: {
+      scope: "agent", fromVersionId: cur.versionId, toVersionId: v.versionId, effectiveDate: v.effectiveDate, cause: "MONITOR", proposalId: observing.proposal.proposalId,
+    } });
+  }
+  events.push({ type: "Notice", payload: {
+    date, level: "WARN", code: AGENT_LAYER_OFF,
+    text: `agent layer significantly worse than the rule arm: agent ${agent.configHash} switched off from ${v.effectiveDate}; only a new agent_patch through the gates switches it back on`,
+  } });
+  return result("TRIGGERED", { armedDays: r.armedDays, seq: r.stat, action: AGENT_LAYER_OFF, events });
 }
 
 function adaptiveVsStatic(ctx: MonitorContext): Result {
@@ -305,7 +342,8 @@ function incompleteRate(ctx: MonitorContext, freezes: FreezeState): Result {
  * One MonitorChecked per MonitorId in a fixed order, each followed by its action events. Version changes take effect on
  * nextTradingDay(date). Call after the day's scores are written and before the gates run.
  */
-export function runMonitors(ctx: MonitorContext): LedgerEvent[] {
+export function runMonitors(context: MonitorContext): LedgerEvent[] {
+  let ctx = context;
   const freezes = foldFreezes(ctx.records);
   const run: Record<MonitorId, () => Result> = {
     OBSERVATION: () => observation(ctx),
@@ -322,6 +360,23 @@ export function runMonitors(ctx: MonitorContext): LedgerEvent[] {
     const r = run[monitor]();
     out.push({ type: "MonitorChecked", payload: { monitor, date: ctx.date, status: r.status, armedDays: r.armedDays, stat: r.stat, action: r.action } });
     out.push(...r.events);
+    // A later monitor's version builds on one written earlier today (AGENT_VS_RULE and INCUMBENT_VS_CASH may both fire).
+    for (const e of r.events) if (e.type === "VersionRegistered") ctx = { ...ctx, versions: withVersion(ctx.versions, e.payload) };
   }
   return out;
+}
+
+/** `index` with `v` appended as its current version (v must be the child of index.current()). */
+function withVersion(index: VersionIndex, v: VersionRegistered): VersionIndex {
+  if (v.parentId !== index.current().versionId) throw new Error(`monitors: version ${v.versionId} does not extend ${index.current().versionId}`);
+  const versions = [...index.versions, v];
+  return {
+    versions,
+    at(date) {
+      const found = versions.findLast((x) => x.effectiveDate <= date);
+      return found ?? index.at(date);
+    },
+    current: () => v,
+    ordinalOf: (id) => (id === v.versionId ? v.ordinal : index.ordinalOf(id)),
+  };
 }

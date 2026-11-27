@@ -490,7 +490,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   // 3.
   chain.push(...runMonitors({
     records: chain.records, versions: foldVersions(chain.records), stats, date, nextTradingDay: ports.nextTradingDay,
-    port: ports.execution, decisionDayIndex: ports.decisionDayIndex,
+    prevTradingDay: ports.prevTradingDay, port: ports.execution, decisionDayIndex: ports.decisionDayIndex,
   }));
 
   // 4.

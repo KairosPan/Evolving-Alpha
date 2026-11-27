@@ -66,7 +66,7 @@ class World {
   run(day: number): LedgerEvent[] {
     const out = runMonitors({
       records: this.records, versions: foldVersions(this.records), stats: this.stats, date: CAL[day]!,
-      nextTradingDay: next, port: this.port, decisionDayIndex: dayIndex,
+      nextTradingDay: next, prevTradingDay: (d) => CAL[CAL.indexOf(d) - 1] ?? null, port: this.port, decisionDayIndex: dayIndex,
     });
     for (const e of out) this.add(e);
     return out;
