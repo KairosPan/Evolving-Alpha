@@ -14,7 +14,7 @@ import { e4AddendumInitial } from "#evolution/config.ts";
 import { defHashOf, foldDefinitions } from "#evolution/definitions.ts";
 import { genesisVersion } from "#evolution/versions.ts";
 import {
-  ViewLeakError, buildVisibleView, datesIn, lossClusters, stripForProposer, visibleNiche, visibleOutcomes,
+  ViewLeakError, buildVisibleView, datesIn, lossClusters, sanitizeReason, stripForProposer, visibleNiche, visibleOutcomes,
 } from "#evolution/views.ts";
 import type { ArchiveHit, VisibleOutcome } from "#evolution/views.ts";
 
@@ -239,4 +239,45 @@ test("stripForProposer keeps only the archive fields of decision 8", () => {
   });
   out.reasons.push("Z");
   assert.deepEqual(hit.reasons, ["VAL_NOT_SIGNIFICANT"]); // a copy, not an alias
+});
+
+test("dormant means off in every allowed state on visible evidence: no evidence and the hysteresis band are not dormant", () => {
+  const dormantOf = (allowed: MarketState[], rows: (d: PlaybookDef) => LedgerRecord[]): boolean => {
+    const q = def("q", "R09", allowed);
+    const Q = world([{ def: q, status: "active" }]);
+    const v = buildVisibleView({ ...input({ records: [...Q.defRecords, ...rows(q)] }), version: Q.version, defs: Q.defs });
+    return v.playbooks[0]!.dormant;
+  };
+  const series = (d: PlaybookDef, rs: number[], state: MarketState = "REPAIR") =>
+    rs.flatMap((r, k) => outcome(d, `q-${state}-${k}`, DEV[k]!, [DEV[k]!, DEV[k]!], r, ["X"], state));
+  assert.equal(dormantOf(["REPAIR"], () => []), false); // no evidence: p = 0.5
+  const band = (d: PlaybookDef) => series(d, [0.004, -0.002, 0.003]);
+  const bandView = (() => {
+    const q = def("q", "R09", ["REPAIR"]), Q = world([{ def: q, status: "active" }]);
+    return buildVisibleView({ ...input({ records: [...Q.defRecords, ...band(q)] }), version: Q.version, defs: Q.defs });
+  })();
+  const pBand = bandView.niche.find((c) => c.state === "REPAIR")!.pPositive!;
+  assert.ok(pBand > ALLOCATION_CONFIG_INITIAL.offThreshold && pBand < ALLOCATION_CONFIG_INITIAL.onThreshold, String(pBand));
+  assert.equal(dormantOf(["REPAIR"], band), false); // inside the hysteresis band
+  const bad = (d: PlaybookDef) => series(d, Array.from({ length: 20 }, (_, k) => (k % 2 === 0 ? -0.03 : -0.05)));
+  assert.equal(dormantOf(["REPAIR"], bad), true); // every allowed state at or below offThreshold
+  assert.equal(dormantOf(["REPAIR", "EXPANSION"], bad), false); // EXPANSION has no evidence: not off everywhere
+  assert.equal(dormantOf(["REPAIR", "EXPANSION"], (d) => [...bad(d), ...series(d, Array.from({ length: 20 }, () => -0.04), "EXPANSION")]), true);
+});
+
+test("reasons reach the proposer only in code shape", () => {
+  assert.equal(sanitizeReason("VAL_NOT_SIGNIFICANT"), "VAL_NOT_SIGNIFICANT");
+  assert.equal(sanitizeReason("STATE_HARM:CHAOS"), "STATE_HARM:CHAOS");
+  assert.equal(sanitizeReason("SCREEN:TAIL"), "SCREEN:TAIL");
+  assert.equal(sanitizeReason("OPERATOR:newDef does not match version 3"), "OPERATOR");
+  assert.equal(sanitizeReason("OPERATOR:X"), "OPERATOR");
+  assert.equal(sanitizeReason("SCREEN:tail 0.0777"), "SCREEN");
+  assert.equal(sanitizeReason("z=4.2"), "REDACTED");
+  assert.equal(sanitizeReason("VAL 777"), "REDACTED");
+  const p = proposal(FPUB[1]!, "h");
+  const recs = [...W.defRecords, rec({ type: "ProposalSubmitted", payload: { proposal: p } }),
+    verdict(p, "G1", FPUB[1]!, "VETO", ["OPERATOR:bad 777", "VAL_NOT_SIGNIFICANT", "valZ=4.2", "SEALED_DIRECTION:0.777"])];
+  const view = buildVisibleView(input({ records: recs }));
+  assert.deepEqual(view.recentProposals[0]!.reasons, ["OPERATOR", "VAL_NOT_SIGNIFICANT", "REDACTED", "SEALED_DIRECTION"]);
+  assert.doesNotMatch(canonicalJson(view), /777|valZ/);
 });

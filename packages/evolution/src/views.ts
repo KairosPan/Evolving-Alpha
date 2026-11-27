@@ -108,6 +108,7 @@ function visiblePosteriors(outcomes: readonly VisibleOutcome[], version: Version
     const d = defs.playbook(s.playbookHash).def;
     for (const state of d.allowedStates) cells.set(`${s.playbookId}|${state}`, { playbookId: s.playbookId, family: d.family, state, returns: [], seqs: [] });
   }
+  // Keyed by playbookId, not hash: outcomes of old hashes and of challenger hashes of the same playbook merge into one cell.
   outcomes.forEach((o, i) => {
     const c = cells.get(`${o.playbookId}|${o.state}`);
     if (c === undefined) return;
@@ -141,11 +142,27 @@ export function visibleNiche(outcomes: readonly VisibleOutcome[], version: Versi
   return out;
 }
 
-/** Decision 8: operator, diff, hypothesis, gate reached, outcome and reason codes only; statistics and anything else dropped. */
+const REASON_CODE = /^[A-Z_]+(:[A-Z0-9_]+)?$/, REASON_PREFIX = /^[A-Z_]+(?=:)/;
+
+/**
+ * Reason codes reach the proposer only in code shape (`CODE` or `CODE:QUALIFIER`, upper case, digits only in the
+ * qualifier), so no gate can slip a statistic in through a reason. `OPERATOR:<message>` carries free text and is cut to
+ * `OPERATOR`; any other non-conforming reason is cut to its code prefix if it has one, else `REDACTED`.
+ */
+export function sanitizeReason(reason: string): string {
+  if (reason.startsWith("OPERATOR:")) return "OPERATOR";
+  if (REASON_CODE.test(reason)) return reason;
+  return REASON_PREFIX.exec(reason)?.[0] ?? "REDACTED";
+}
+
+/**
+ * Decision 8: operator, diff, hypothesis, gate reached, outcome and reason codes (sanitized) only; statistics and anything
+ * else dropped.
+ */
 export function stripForProposer(hit: ArchiveHit & { stats?: unknown }): ArchiveHit {
   return {
     scope: hit.scope, operator: hit.operator, diff: structuredClone(hit.diff), hypothesis: hit.hypothesis, source: hit.source,
-    reached: hit.reached, outcome: hit.outcome, reasons: [...hit.reasons], ageDecisionDays: hit.ageDecisionDays,
+    reached: hit.reached, outcome: hit.outcome, reasons: hit.reasons.map(sanitizeReason), ageDecisionDays: hit.ageDecisionDays,
   };
 }
 
@@ -190,6 +207,7 @@ function recentProposals(records: readonly LedgerRecord[], today: IsoDate, windo
   for (const p of proposals) {
     const v = last.get(p.proposalId);
     if (v === undefined) continue; // not yet decided at any gate
+    // An age is not a date: ages of submissions made in FORWARD_SEALED weeks (or any hidden-role day) are deliberately allowed.
     const age = now - decisionDayIndex(p.submittedOn);
     if (age < 0 || age >= windowDays) continue;
     hits.push(stripForProposer({
@@ -201,9 +219,11 @@ function recentProposals(records: readonly LedgerRecord[], today: IsoDate, windo
 }
 
 /**
- * The proposer's view. `stats` supplies the quarterly trial budget (the same one G0 checks). `dormant` is judged on visible
- * evidence: an active playbook none of whose allowed states has a visible posterior at or above the allocation's
- * onThreshold. (The applied allocation table reads every role, so it is not consulted.)
+ * The proposer's view. `stats` supplies the quarterly trial budget (the same one G0 checks). `dormant` ("off in every
+ * state") is judged on visible evidence: an active playbook every allowed state of which has a visible posterior at or
+ * below the allocation's offThreshold. No evidence (p ≈ 0.5) or the hysteresis band is not dormant. (The applied
+ * allocation table reads every role, so it is not consulted.) byState is keyed by playbookId, so old-hash and challenger
+ * outcomes of the same playbook merge.
  */
 export function buildVisibleView(i: { records: readonly LedgerRecord[]; devLedger: readonly LedgerRecord[]; split: Split; version: VersionRegistered;
   defs: DefinitionLibrary; allocation: AllocationConfig; stats: StatsConfig; today: IsoDate; decisionDayIndex: (d: IsoDate) => number;
@@ -215,13 +235,14 @@ export function buildVisibleView(i: { records: readonly LedgerRecord[]; devLedge
     const def = structuredClone(i.defs.playbook(s.playbookHash).def);
     const byState: VisibleView["playbooks"][number]["byState"] = {};
     for (const state of CATALOG.marketStates) {
+      // visibleAggregate keys by playbookId: outcomes of old and challenger hashes of this playbook are counted here too.
       const c = agg[`${s.playbookId}|${state}`];
       if (c === undefined) continue;
       const topTags = Object.entries(c.tags).sort((a, b) => b[1] - a[1] || cmp(a[0], b[0])).slice(0, TOP_TAGS).map(([t]) => t);
       byState[state] = { signals: c.signals, filled: c.filled, meanR: c.filled > 0 ? c.sumR / c.filled : null, topTags };
     }
-    const dormant = s.status === "active"
-      && !def.allowedStates.some((st) => post.get(`${s.playbookId}|${st}`)!.pPositive >= i.allocation.onThreshold - P_TOL);
+    const dormant = s.status === "active" && def.allowedStates.length > 0
+      && def.allowedStates.every((st) => post.get(`${s.playbookId}|${st}`)!.pPositive <= i.allocation.offThreshold + P_TOL);
     return { playbookId: s.playbookId, family: def.family, status: s.status, dormant, allowedStates: [...def.allowedStates], def, byState };
   });
   const view: VisibleView = {
