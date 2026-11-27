@@ -35,7 +35,7 @@ export function challengerArmId(proposalId: string): string {
 type Kind = "ACTIVATION" | "LOCAL" | "GLOBAL";
 type PlaybookScope = Extract<ScopeDef, { kind: "playbook" }>;
 
-/** How a proposal's forward evidence is formed. agent_patch never reaches G2 (G0 backlogs it). */
+/** How a proposal's forward evidence is formed. Agent-scope proposals have none here (their G1 and G2 come with E5 Task 9). */
 export function seriesKind(p: Proposal): Kind {
   if (p.operator === "playbook_activate") return "ACTIVATION";
   if (p.operator === "state_rule_patch" || p.operator === "allocation_config_patch") return "GLOBAL";

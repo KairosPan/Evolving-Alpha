@@ -28,6 +28,15 @@ export interface E4Addendum {
   proposer: { maxProposals: number; minDaysBetweenRuns: number; lossCluster: { minCount: number; maxMean: number } };
 }
 
+/**
+ * E5 plan decisions 4 and 5 (signed with r1-e5): the archive an agent configuration needs before its G1 may trust a replay,
+ * the order in which LLM work is funded, and what an unavailable incumbent reviewer means for the day's instruction.
+ */
+export interface E5Addendum {
+  id: "r1-e5"; parentAddendumHash: string; archive: { minCleanSealedWeeks: number; minReviewedSignals: number };
+  budgetOrder: ("INCUMBENT" | "CHALLENGER_FORWARD" | "CHALLENGER_ARCHIVE" | "PROPOSER")[]; unavailablePolicy: "VETO_ALL";
+}
+
 export class UnsignedAddendumError extends Error {}
 
 export function e3AddendumInitial(parentRulerHash: string): E3Addendum {
@@ -38,7 +47,7 @@ export function e3AddendumInitial(parentRulerHash: string): E3Addendum {
   };
 }
 
-export function addendumHash(a: E3Addendum | E4Addendum): string {
+export function addendumHash(a: E3Addendum | E4Addendum | E5Addendum): string {
   return sha256Hex(canonicalJson(a));
 }
 
@@ -50,6 +59,16 @@ export function e4AddendumInitial(parentAddendumHash: string): E4Addendum {
     duplicateWindowDays: 120,
     llm: { dailyBudgetCny: 10, prices: {} },
     proposer: { maxProposals: 5, minDaysBetweenRuns: 3, lossCluster: { minCount: 5, maxMean: -0.02 } },
+  };
+}
+
+/** E5 plan decisions 4, 5 and 3 (VETO_ALL). */
+export function e5AddendumInitial(parentAddendumHash: string): E5Addendum {
+  return {
+    id: "r1-e5", parentAddendumHash,
+    archive: { minCleanSealedWeeks: 8, minReviewedSignals: 40 },
+    budgetOrder: ["INCUMBENT", "CHALLENGER_FORWARD", "CHALLENGER_ARCHIVE", "PROPOSER"],
+    unavailablePolicy: "VETO_ALL",
   };
 }
 

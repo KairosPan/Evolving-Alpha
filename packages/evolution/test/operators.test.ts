@@ -195,9 +195,11 @@ test("allocation_config_patch validates the merged configuration", () => {
   assert.equal(applyOperator({ scope: "allocation_config", operator: "allocation_config_patch", diff: { config: { shareCap: 1, maxDailyShareChange: 1 } } }, v, defs, RULER).newDef.kind, "allocation_config");
 });
 
-test("agent_patch is not available before E5", () => {
-  assert.throws(() => applyOperator({ scope: "agent", operator: "agent_patch", diff: { config: {} } }, v, defs, RULER), /^OperatorError: AGENT_LAYER_NOT_AVAILABLE$|AGENT_LAYER_NOT_AVAILABLE/);
-  assert.throws(() => applyOperator(pp("ablate", { target: { kind: "prompt_section", sectionId: "s" } }), v, defs, RULER), /AGENT_LAYER_NOT_AVAILABLE/);
+test("agent_patch from the null agent scope needs a full configuration; prompt sections live on the agent scope only", () => {
+  // E5 Task 2 replaced AGENT_LAYER_NOT_AVAILABLE; the agent operators are covered in agent-config.test.ts
+  assert.throws(() => applyOperator({ scope: "agent", operator: "agent_patch", diff: { config: {} } }, v, defs, RULER), OperatorError);
+  assert.throws(() => applyOperator(pp("ablate", { target: { kind: "prompt_section", sectionId: "s" } }), v, defs, RULER), /applies to scope agent/);
+  assert.throws(() => applyOperator({ scope: "agent", operator: "ablate", diff: { target: { kind: "prompt_section", sectionId: "s" } } }, v, defs, RULER), /agent layer is off/);
 });
 
 test("ablate turns into predicate_remove or playbook_retire", () => {

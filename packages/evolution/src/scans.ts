@@ -61,7 +61,9 @@ const topLevelCount = (d: PlaybookDef): number => ("all" in d.when ? d.when.all.
  * Decision 5 (run on the monthly day): one draft per `active` playbook scope not in flight, an `ablate` judged for
  * non-inferiority (decision 4). It removes top-level predicate `monthOrdinal mod count`; a playbook with a single top-level
  * predicate is retired instead (ablate's playbook target, i.e. playbook_retire). The preregistration is left to
- * buildProposal (the WITH_REPLAY lane). `ruler` and `stats` are part of the plan's signature and not needed here.
+ * buildProposal (the WITH_REPLAY lane). While the agent layer is on (the agent scope holds a configuration) and that scope
+ * is not in flight, one more draft ablates prompt section `monthOrdinal mod count` (E5 Task 2; none without sections); its
+ * lane is the agent lane. `ruler` and `stats` are part of the plan's signature and not needed here.
  */
 export function subtractionScan(i: { version: VersionRegistered; defs: DefinitionLibrary; inflight: readonly InFlight[]; date: IsoDate;
   monthOrdinal: number; ruler: RulerV1; stats: StatsConfig }): ProposalDraft[] {
@@ -82,6 +84,18 @@ export function subtractionScan(i: { version: VersionRegistered; defs: Definitio
       },
       basis: { ledgerRefs: [], tags: [], passages: [] },
     });
+  }
+  const agent = i.version.scopes.agent;
+  if (agent?.kind === "agent" && agent.configHash !== null && !busy.has("agent")) {
+    const sections = i.defs.agentConfig(agent.configHash).sections;
+    if (sections.length > 0) {
+      const sectionId = sections[i.monthOrdinal % sections.length]!.id;
+      out.push({
+        scope: "agent", operator: "ablate", diff: { target: { kind: "prompt_section", sectionId } },
+        hypothesis: { text: `removing prompt section ${sectionId} is not worse than keeping it`, direction: "NONINFERIOR", magnitude: null, states: [] },
+        basis: { ledgerRefs: [], tags: [], passages: [] },
+      });
+    }
   }
   return out;
 }

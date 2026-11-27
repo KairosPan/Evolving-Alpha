@@ -6,11 +6,12 @@ import type { AllocationConfig } from "#evaluation/allocation.ts";
 import type { Ruler } from "#evaluation/ruler.ts";
 import type { StateRules } from "#features/state-rules.ts";
 import { stateRulesVersion } from "#features/state-rules.ts";
-import type { DefinitionStored, MarketState, Operator, Proposal, ScopeDef, ScopeStatus, VersionRegistered } from "#ledger/types.ts";
+import type { AgentConfig, DefinitionStored, MarketState, Operator, Proposal, ScopeDef, ScopeStatus, VersionRegistered } from "#ledger/types.ts";
 import { compilePlaybook, playbookHash } from "#playbooks/compile.ts";
 import { PlaybookDefinitionError } from "#playbooks/types.ts";
 import type { Expr, PlaybookDef } from "#playbooks/types.ts";
 import { exitPolicyProblem } from "#replay/settle.ts";
+import { AgentConfigError, agentConfigHash, applyAgentPatch, assertAgentConfig, removeSection } from "#evolution/agent-config.ts";
 import { CATALOG } from "#evolution/catalog.ts";
 import { defHashOf } from "#evolution/definitions.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
@@ -202,9 +203,49 @@ function applyAllocation(cur: Extract<ScopeDef, { kind: "allocation_config" }>, 
   return { newDef: { kind: "allocation_config", configHash }, stored: { defHash: configHash, kind: "allocation_config", body } };
 }
 
+type AgentScope = Extract<ScopeDef, { kind: "agent" }>;
+
+function agentScope(scope: string, version: VersionRegistered, operator: Operator): AgentScope {
+  const s = version.scopes[scope];
+  if (scope !== "agent" || s === undefined || s.kind !== "agent") fail(`${operator} applies to scope agent, not ${scope}`);
+  return s as AgentScope;
+}
+
+function agentBody(make: () => AgentConfig): AgentConfig {
+  try {
+    return assertAgentConfig(make());
+  } catch (e) {
+    if (e instanceof AgentConfigError) throw new OperatorError(e.message);
+    throw e;
+  }
+}
+
+/** A new agent configuration: contract and bounds checked (the prompt budget is G0's COMPLEXITY_BUDGET), stored under its hash. */
+function storeAgent(cur: AgentScope, operator: Operator, make: () => AgentConfig): Applied {
+  const body = agentBody(make), configHash = agentConfigHash(body);
+  if (configHash === cur.configHash) fail(`${operator} leaves the agent configuration unchanged`);
+  return { newDef: { kind: "agent", configHash }, stored: { defHash: configHash, kind: "agent", body } };
+}
+
+function applyAgent(scope: string, version: VersionRegistered, diff: unknown, defs: DefinitionLibrary): Applied {
+  const cur = agentScope(scope, version, "agent_patch");
+  const d = obj(diff, "agent_patch diff", ["config"]);
+  if (!isObj(d.config)) fail("agent_patch: config must be an object");
+  const base = cur.configHash === null ? null : defs.agentConfig(cur.configHash);
+  return storeAgent(cur, "agent_patch", () => applyAgentPatch(base, { config: d.config as Partial<AgentConfig> }));
+}
+
+function ablateSection(scope: string, version: VersionRegistered, sectionId: unknown, defs: DefinitionLibrary): Applied {
+  const cur = agentScope(scope, version, "ablate");
+  if (cur.configHash === null) fail("ablate: the agent layer is off; there is no prompt section to remove");
+  if (typeof sectionId !== "string") fail("ablate: sectionId must be a string");
+  const base = defs.agentConfig(cur.configHash as string);
+  return storeAgent(cur, "ablate", () => removeSection(base, sectionId as string));
+}
+
 export function applyOperator(p: Pick<Proposal, "scope" | "operator" | "diff">, version: VersionRegistered, defs: DefinitionLibrary, ruler: Ruler): Applied {
   const { scope, operator, diff } = p;
-  if (operator === "agent_patch") fail("AGENT_LAYER_NOT_AVAILABLE");
+  if (operator === "agent_patch") return applyAgent(scope, version, diff, defs);
   if (PLAYBOOK_OPERATORS.has(operator)) return applyPlaybook(playbookScope(scope, version), operator, diff, defs, ruler);
   switch (operator) {
     case "playbook_activate":
@@ -215,7 +256,7 @@ export function applyOperator(p: Pick<Proposal, "scope" | "operator" | "diff">, 
       const target = obj(obj(diff, "ablate diff", ["target"]).target, "ablate target", ["kind", "index", "sectionId"]);
       if (target.kind === "predicate") return applyOperator({ scope, operator: "predicate_remove", diff: { index: target.index } }, version, defs, ruler);
       if (target.kind === "playbook") return applyOperator({ scope, operator: "playbook_retire", diff: {} }, version, defs, ruler);
-      if (target.kind === "prompt_section") fail("AGENT_LAYER_NOT_AVAILABLE");
+      if (target.kind === "prompt_section") return ablateSection(scope, version, target.sectionId, defs);
       return fail(`ablate: unknown target kind ${String(target.kind)}`);
     }
     case "state_rule_patch": {

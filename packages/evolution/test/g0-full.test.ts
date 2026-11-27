@@ -143,11 +143,14 @@ test("the same newDef rejected within 120 decision days is a duplicate unless th
   assert.equal(g0Decide(build(draft(), CAL[150]!), ctx({ records: g2("INSUFFICIENT") })).outcome, "PASS");
 });
 
-test("agent_patch waits in the backlog until the agent layer exists", () => {
+test("agent-scope proposals are judged by G0 like any other (E5 Task 2), in the NO_REPLAY lane without an archive", () => {
   const p = build(draft({ scope: "agent", operator: "agent_patch", diff: { config: {} } }));
-  assert.deepEqual(pick(g0Decide(p, ctx({ testability: () => ({ expectedDays: null }) }))), { outcome: "BACKLOG", reasons: ["AGENT_LAYER_NOT_AVAILABLE"] });
+  assert.equal(p.channel, "NO_REPLAY");
+  const v = g0Decide(p, ctx());
+  assert.equal(v.outcome, "VETO");
+  assert.match(v.reasons.join(), /^OPERATOR:invalid agent config/);
   const ablatePrompt = build(draft({ scope: "agent", operator: "ablate", diff: { target: { kind: "prompt_section", sectionId: "x" } } }));
-  assert.deepEqual(pick(g0Decide(ablatePrompt, ctx())), { outcome: "BACKLOG", reasons: ["AGENT_LAYER_NOT_AVAILABLE"] });
+  assert.deepEqual(pick(g0Decide(ablatePrompt, ctx())), { outcome: "VETO", reasons: ["OPERATOR:ablate: the agent layer is off; there is no prompt section to remove"] });
 });
 
 test("a ruler or risk key anywhere in the diff touches L0", () => {

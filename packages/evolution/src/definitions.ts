@@ -2,7 +2,7 @@ import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import type { AllocationConfig } from "#evaluation/allocation.ts";
 import type { StateRules } from "#features/state-rules.ts";
 import { stateRulesVersion } from "#features/state-rules.ts";
-import type { DefinitionStored, LedgerRecord } from "#ledger/types.ts";
+import type { AgentConfig, DefinitionStored, LedgerRecord } from "#ledger/types.ts";
 import { compilePlaybook, playbookHash } from "#playbooks/compile.ts";
 import type { CompiledPlaybook, PlaybookLimits } from "#playbooks/compile.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
@@ -16,6 +16,7 @@ export interface DefinitionLibrary {
   playbook(hash: string): CompiledPlaybook;
   stateRules(version: string): StateRules;
   allocationConfig(hash: string): AllocationConfig;
+  agentConfig(hash: string): AgentConfig;
   has(hash: string): boolean;
 }
 
@@ -55,6 +56,9 @@ export function foldDefinitions(records: readonly LedgerRecord[], limits?: Playb
     },
     allocationConfig(hash) {
       return need(hash, "allocation_config").body as AllocationConfig;
+    },
+    agentConfig(hash) {
+      return need(hash, "agent").body as AgentConfig;
     },
     has: (hash) => byHash.has(hash),
   };

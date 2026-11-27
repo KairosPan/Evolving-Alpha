@@ -1,16 +1,18 @@
 // Proposals and the static gate G0 (E4 plan Task 3): every operator of design §11.2 is checked statically here.
 import type { IsoDate } from "#data/types.ts";
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
+import type { Split } from "#data/split.ts";
 import type { RulerV1 } from "#evaluation/ruler-v1.ts";
 import type { StatsConfig } from "#evaluation/stats-config.ts";
 import { validateEvent } from "#ledger/ledger.ts";
 import type {
-  GateVerdict, LedgerRecord, Operator, Preregistration, Proposal, ProposalDraft, ProposalSource, ScopeDef, ScopeId, VersionRegistered,
+  AgentConfig, GateVerdict, LedgerRecord, Operator, Preregistration, Proposal, ProposalDraft, ProposalSource, ScopeDef, ScopeId, VersionRegistered,
 } from "#ledger/types.ts";
 import { AVAILABLE_TIERS } from "#playbooks/registry.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
+import { agentChannel, promptChars } from "#evolution/agent-config.ts";
 import { complexityOf, leafCount } from "#evolution/catalog.ts";
-import type { E4Addendum } from "#evolution/config.ts";
+import type { E4Addendum, E5Addendum } from "#evolution/config.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
 import { OperatorError, applyOperator } from "#evolution/operators.ts";
 import type { Applied } from "#evolution/operators.ts";
@@ -45,10 +47,33 @@ export function expectedDaysOf(lambda: number, prereg: Preregistration): number 
   return Math.max(prereg.minDays, Math.ceil(prereg.minDiffSignals / lambda));
 }
 
-/** `HUMAN` proposals are never replayed; `agent_patch` sits in NO_REPLAY until E5 decides its lane; the rest replay. */
-export function channelOf(source: ProposalSource, operator: Operator): Proposal["channel"] {
-  return source === "HUMAN" || operator === "agent_patch" ? "NO_REPLAY" : "WITH_REPLAY";
+/** What the lane of an agent-scope proposal is decided on (E5 decision 5): the ledger, the split and the signed E5 addendum. */
+export interface AgentLaneContext { records: readonly LedgerRecord[]; split: Split; addendum5: E5Addendum }
+
+/**
+ * The lane input of a proposal on the agent scope: the configuration it would put in force (null when the operator does not
+ * apply), the context (absent when the caller has none) and the submission day. Snapshots archived on or after that day are
+ * ignored, so the proposal's builder and a later G0 see the same archive.
+ */
+export interface AgentLane { cfg: AgentConfig | null; context: AgentLaneContext | undefined; submittedOn: IsoDate }
+
+/**
+ * `HUMAN` proposals are never replayed. An agent-scope proposal (`agent_patch`, or `ablate` of a prompt section; pass
+ * `agent` for every proposal on scope `agent`) takes agentChannel's lane, and NO_REPLAY when there is no configuration or no
+ * context to decide it on. The rest replay.
+ */
+export function channelOf(source: ProposalSource, operator: Operator, agent: AgentLane | null = null): Proposal["channel"] {
+  if (source === "HUMAN") return "NO_REPLAY";
+  if (operator !== "agent_patch" && agent === null) return "WITH_REPLAY";
+  if (agent === null || agent.cfg === null || agent.context === undefined) return "NO_REPLAY";
+  const { records, split, addendum5 } = agent.context, before = agent.submittedOn;
+  const archived = records.filter((r) => r.type !== "AgentSnapshotArchived" || r.payload.date < before);
+  return agentChannel(archived, agent.cfg, split, addendum5);
 }
+
+const agentLane = (scope: ScopeId, applied: Applied | null, context: AgentLaneContext | undefined, submittedOn: IsoDate): AgentLane | null =>
+  scope !== "agent" ? null
+    : { cfg: applied?.stored?.kind === "agent" ? (applied.stored.body as AgentConfig) : null, context, submittedOn };
 
 const laneOf = (stats: StatsConfig, channel: Proposal["channel"]) => (channel === "NO_REPLAY" ? stats.g2NoReplay : stats.g2WithReplay);
 
@@ -59,16 +84,18 @@ const laneOf = (stats: StatsConfig, channel: Proposal["channel"]) => (channel ==
  */
 export function buildProposal(d: ProposalDraft, i: {
   source: ProposalSource; submittedOn: IsoDate; version: VersionRegistered; defs: DefinitionLibrary; ruler: RulerV1; stats: StatsConfig;
+  agent?: AgentLaneContext;
 }): Proposal {
   const cur = i.version.scopes[d.scope];
   if (cur === undefined) throw new VersionError(`${d.scope} is not a scope of version ${i.version.versionId}`);
-  let newDef: ScopeDef = structuredClone(cur);
+  let newDef: ScopeDef = structuredClone(cur), applied: Applied | null = null;
   try {
-    newDef = applyOperator(d, i.version, i.defs, i.ruler).newDef;
+    applied = applyOperator(d, i.version, i.defs, i.ruler);
+    newDef = applied.newDef;
   } catch (e) {
     if (!(e instanceof OperatorError)) throw e;
   }
-  const channel = channelOf(i.source, d.operator), lane = laneOf(i.stats, channel);
+  const channel = channelOf(i.source, d.operator, agentLane(d.scope, applied, i.agent, i.submittedOn)), lane = laneOf(i.stats, channel);
   const preregistration: Preregistration = d.preregistration === undefined
     ? { minDays: lane.minDays, minDiffSignals: lane.minDiffSignals, maxDays: lane.maxDays }
     : { ...d.preregistration };
@@ -83,6 +110,8 @@ export function buildProposal(d: ProposalDraft, i: {
 export interface G0Context {
   version: VersionRegistered; defs: DefinitionLibrary; records: readonly LedgerRecord[]; stats: StatsConfig; ruler: RulerV1;
   decisionDayIndex: (d: IsoDate) => number; testability: (p: Proposal) => { expectedDays: number | null };
+  /** The split and the E5 addendum for the lane of agent-scope proposals (with `records`); without them that lane is NO_REPLAY. */
+  agent?: Omit<AgentLaneContext, "records">;
 }
 
 const TERMINAL = (gate: string, outcome: string): boolean =>
@@ -141,8 +170,6 @@ function touchesL0(x: unknown): boolean {
   return Object.entries(x).some(([k, v]) => L0_KEYS.has(k) || touchesL0(v));
 }
 
-const AGENT_LAYER = "AGENT_LAYER_NOT_AVAILABLE";
-
 /** The playbook body behind an applied playbook definition: the new body if the operator stored one, else the library's. */
 function bodyOf(a: Applied, nd: Extract<ScopeDef, { kind: "playbook" }>, defs: DefinitionLibrary): PlaybookDef {
   return a.stored !== null ? (a.stored.body as PlaybookDef) : defs.playbook(nd.playbookHash).def;
@@ -150,13 +177,14 @@ function bodyOf(a: Applied, nd: Extract<ScopeDef, { kind: "playbook" }>, defs: D
 
 /**
  * The static gate. VETO reasons, all collected in this order: CONTRACT; CHANNEL (channel is not channelOf(source,
- * operator)); OPERATOR:<message> (applyOperator fails, or the
+ * operator, agent lane)); OPERATOR:<message> (applyOperator fails, or the
  * proposal's newDef is not what the diff yields on the current version); TOUCHES_L0; DATA_TIER; COMPLEXITY_BUDGET;
  * PREREG_LOOSER; IN_FLIGHT; DUPLICATE; COOLDOWN. When CONTRACT fails, the checks that need a valid diff (OPERATOR,
  * DATA_TIER, COMPLEXITY_BUDGET, DUPLICATE) are skipped; TOUCHES_L0, PREREG_LOOSER, IN_FLIGHT and COOLDOWN still run if
- * the fields they read are well typed (CHANNEL too), otherwise the verdict is CONTRACT alone. Without a veto, BACKLOG for TRIAL_BUDGET,
- * then AGENT_LAYER_NOT_AVAILABLE (testability is not computed for the agent layer), then UNTESTABLE (expected days above
- * the preregistered maxDays, itself capped by the lane: 60 WITH_REPLAY, 120 NO_REPLAY); otherwise PASS.
+ * the fields they read are well typed (CHANNEL too), otherwise the verdict is CONTRACT alone. COMPLEXITY_BUDGET covers the
+ * playbook leaves and active count and, for a new agent configuration, promptChars above maxPromptChars. Without a veto,
+ * BACKLOG for TRIAL_BUDGET, then UNTESTABLE (expected days above the preregistered maxDays, itself capped by the lane: 60
+ * WITH_REPLAY, 120 NO_REPLAY); otherwise PASS.
  */
 export function g0Decide(p: Proposal, ctx: G0Context & { addendum4: E4Addendum }): GateVerdict {
   const make = (outcome: GateVerdict["outcome"], reasons: string[], expectedDays: number | null = null): GateVerdict => ({
@@ -169,17 +197,20 @@ export function g0Decide(p: Proposal, ctx: G0Context & { addendum4: E4Addendum }
     reasons.push("CONTRACT");
     if (!envelopeOk(p)) return make("VETO", reasons);
   }
-  if (p.channel !== channelOf(p.source, p.operator)) reasons.push("CHANNEL");
 
-  let applied: Applied | null = null, agentLayer = false;
+  let applied: Applied | null = null, operatorError: string | null = null;
   if (contract) {
     try {
       applied = applyOperator(p, ctx.version, ctx.defs, ctx.ruler);
     } catch (e) {
       if (!(e instanceof OperatorError)) throw e;
-      if (e.message === AGENT_LAYER) agentLayer = true;
-      else reasons.push(`OPERATOR:${e.message}`);
+      operatorError = e.message;
     }
+  }
+  const agentInput = agentLane(p.scope, applied, ctx.agent === undefined ? undefined : { ...ctx.agent, records: ctx.records }, p.submittedOn);
+  if (p.channel !== channelOf(p.source, p.operator, agentInput)) reasons.push("CHANNEL");
+  if (contract) {
+    if (operatorError !== null) reasons.push(`OPERATOR:${operatorError}`);
     if (applied !== null && canonicalJson(applied.newDef) !== canonicalJson(p.newDef)) {
       reasons.push(`OPERATOR:newDef does not match the diff applied to version ${ctx.version.versionId}`);
       applied = null;
@@ -197,6 +228,9 @@ export function g0Decide(p: Proposal, ctx: G0Context & { addendum4: E4Addendum }
       && complexityOf(ctx.version, ctx.defs).activePlaybooks + 1 > budget.maxActivePlaybooks;
     if (tooManyLeaves || tooManyActive) reasons.push("COMPLEXITY_BUDGET");
   }
+  if (applied !== null && applied.stored?.kind === "agent" && promptChars(applied.stored.body as AgentConfig) > ctx.addendum4.complexity.maxPromptChars) {
+    reasons.push("COMPLEXITY_BUDGET");
+  }
   const lane = laneOf(ctx.stats, p.channel), pre = p.preregistration;
   if (pre.minDays < lane.minDays || pre.minDiffSignals < lane.minDiffSignals || pre.maxDays > lane.maxDays) reasons.push("PREREG_LOOSER");
   if (inFlight(ctx.records, p)) reasons.push("IN_FLIGHT");
@@ -205,7 +239,6 @@ export function g0Decide(p: Proposal, ctx: G0Context & { addendum4: E4Addendum }
   if (reasons.length > 0) return make("VETO", reasons);
 
   if (trialsThisQuarter(ctx.records, p.scope, p.submittedOn) >= ctx.stats.trials.quarterlyBudget) return make("BACKLOG", ["TRIAL_BUDGET"]);
-  if (agentLayer) return make("BACKLOG", [AGENT_LAYER]);
   const { expectedDays } = ctx.testability(p);
   if (expectedDays === null || expectedDays > Math.min(pre.maxDays, lane.maxDays)) return make("BACKLOG", ["UNTESTABLE"], expectedDays);
   return make("PASS", [], expectedDays);
