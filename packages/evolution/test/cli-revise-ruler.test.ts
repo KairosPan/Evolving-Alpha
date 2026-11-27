@@ -14,23 +14,46 @@ import { buildR1Candidate, rulerV1Hash } from "#evaluation/ruler-v1.ts";
 import type { RulerV1 } from "#evaluation/ruler-v1.ts";
 import { STATS_R1_INITIAL } from "#evaluation/stats-config.ts";
 import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
-import { readSegments } from "#ledger/ledger.ts";
+import { readLedger, readSegments } from "#ledger/ledger.ts";
+import type { LedgerRecord } from "#ledger/types.ts";
+import { buildSplit } from "#data/split.ts";
+import { loadStore } from "#data/store.ts";
+import { canonicalJson } from "#data/hash.ts";
+import { createStateLabeler } from "#features/state-labeler.ts";
+import { runReplay } from "#replay/driver.ts";
+import { registrySources } from "#replay/playbook-source.ts";
+import { cashArm, literalArm } from "#replay/arms.ts";
+import { toRegistrations } from "#playbooks/registry.ts";
 import { makeLock } from "#playbooks/freeze.ts";
 import { buildRegistry } from "#playbooks/registry.ts";
 import { addendumHash, e3AddendumInitial, e4AddendumInitial } from "#evolution/config.ts";
 import { RULER_REVISION } from "#evolution/revision.ts";
-import { writeStoreDir } from "../../data/test/helpers.ts";
-import { BATCH, CALENDAR, FORWARD, GENESIS, ROWS, SECS } from "./runner-fixture.ts";
+import { bar, writeStoreDir } from "../../data/test/helpers.ts";
+import { A, B, BATCH, CALENDAR, FORWARD, GEM, GENESIS, ROWS, SECS, weekdays } from "./runner-fixture.ts";
 import { writeProposerStub } from "./proposer-stub.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "evo-revise-"));
 process.on("exit", () => rmSync(root, { recursive: true, force: true }));
 
-function writeDays(store: string, upTo: IsoDate): void {
+// A DEV stretch for the development-ledger cases: weekdays of the first half of 2019 (the only history days of these
+// stores, so the first 60% are DEV), with limit-up days so the playbooks signal.
+const DEV_CAL = weekdays("2019-01-02", "2019-06-28");
+const DEV_ROWS: DailyBar[] = [A, B, GEM].flatMap((code, j) => {
+  let pc = 1000;
+  return DEV_CAL.map((d, i) => {
+    const up = code !== GEM && (i + j) % 6 === 0;
+    const c = up ? Math.floor((pc * 110 + 50) / 100) : Math.round(pc * 1.004);
+    const b = bar(code, d, { o: up ? Math.round(pc * 1.05) : pc, h: c, l: Math.min(pc, c) - 5, c, pc });
+    pc = c;
+    return b;
+  });
+});
+
+function writeDays(store: string, upTo: IsoDate, dev = false): void {
   const days: Record<IsoDate, DailyBar[]> = {};
-  for (const r of ROWS) if (r.date <= upTo) (days[r.date] ??= []).push(r);
-  writeStoreDir(store, { calendar: CALENDAR, securities: SECS, days });
+  for (const r of [...(dev ? DEV_ROWS : []), ...ROWS]) if (r.date <= upTo) (days[r.date] ??= []).push(r);
+  writeStoreDir(store, { calendar: dev ? [...DEV_CAL, ...CALENDAR] : CALENDAR, securities: SECS, days });
 }
 
 const w = (d: string, name: string, v: unknown): void => writeFileSync(join(d, name), JSON.stringify(v));
@@ -48,12 +71,12 @@ function writeRulers(dir: string, r1: RulerV1, signR1: boolean): void {
 }
 
 /** A case directory: store up to the genesis, signed rulers (r1 returned) and the frozen batch. */
-function setup(name: string) {
+function setup(name: string, dev = false) {
   const dir = join(root, name);
   const store = join(dir, "store"), rulers = join(dir, "rulers"), pb = join(dir, "playbooks");
   mkdirSync(rulers, { recursive: true });
   mkdirSync(pb, { recursive: true });
-  writeDays(store, GENESIS);
+  writeDays(store, GENESIS, dev);
   const r1 = buildR1Candidate({
     base: RULER_R0_DRAFT, stats: STATS_R1_INITIAL, certification: { certified: true, split_hash: splitHash(RULER_R0_DRAFT.split) }, calibrationReport: "test",
   });
@@ -65,7 +88,7 @@ function setup(name: string) {
   const ns = join(store, "evolution", "main");
   const r1b = { ...structuredClone(r1), slippageBps: { base: 80, conservative: 120, extreme: 200 } } as RulerV1;
   const day = (D: IsoDate): void => {
-    writeDays(store, D);
+    writeDays(store, D, dev);
     const r = cli("daily", "--date", D);
     assert.equal(r.status, 0, r.stderr);
   };
@@ -180,4 +203,69 @@ test("§8.7 CLI fix I3: a pending revision is withdrawn by signing the chain in 
   assert.ok(!recs.some((r) => r.type === "OutcomeSettled" && r.payload.rulerHash !== (first.payload as { rulerHash: string }).rulerHash));
   const v = cli("verify");
   assert.equal(v.status, 0, v.stderr);
+});
+
+test("§8.7 CLI fix N1/N3: init replays a DEV ledger of another caliber; revise-ruler replays it under the new r1 with its tail settled", () => {
+  const { store, rulers, cli, ns, segs, r1, r1b, day } = setup("dev", true);
+  // The original DEV replay, made as `npm run replay` makes it (r0-draft ruler, the whole store, DEV range).
+  const split = buildSplit([...DEV_CAL, ...CALENDAR], RULER_R0_DRAFT.split);
+  const devDays = DEV_CAL.filter((d) => split.roleOf(d) === "DEV");
+  const range = { start: devDays[30]!, end: devDays[devDays.length - 1 - RULER_R0_DRAFT.maxHoldDays]! };
+  const reg = buildRegistry(BATCH);
+  const replayUnder = (ruler: typeof RULER_R0_DRAFT, path: string): LedgerRecord[] => {
+    const s = loadStore(store, { to: devDays.at(-1)! });
+    const cash = cashArm(), literal = literalArm(reg);
+    runReplay({
+      store: s, ruler, sources: registrySources(reg), start: range.start, end: range.end, profile: "base", env: "replay",
+      stateLabeler: createStateLabeler(s), arms: [cash.spec, literal.spec], armRegistrations: [cash.registration, literal.registration],
+      registrations: toRegistrations(reg), referenceArm: true, ledgerPath: path,
+    });
+    return readLedger(path);
+  };
+  const r0Path = join(store, "..", "dev-r0.jsonl");
+  const r0Dev = replayUnder(RULER_R0_DRAFT, r0Path);
+  assert.ok(r0Dev.some((r) => r.type === "OutcomeSettled"));
+
+  const init = cli("init", "--batch", BATCH.batchId, "--date", GENESIS, "--dev-ledger", r0Path);
+  assert.equal(init.status, 0, init.stderr);
+  assert.match(init.stderr, /replayed under the r1 in force/);
+  const pinned = (JSON.parse(init.stdout) as { devLedgerHead: string }).devLedgerHead;
+  assert.notEqual(pinned, r0Dev.at(-1)!.hash, "a DEV ledger of another caliber is never pinned as is");
+  const genesisDev = readLedger(join(ns, "dev-ledgers", `${pinned}.jsonl`));
+  assert.ok(genesisDev.filter((r) => r.type === "OutcomeSettled").every((r) => r.type === "OutcomeSettled" && r.payload.rulerHash === rulerV1Hash(r1)));
+  for (const D of FORWARD.slice(0, 2)) day(D);
+
+  writeRulers(rulers, r1b, true);
+  const rev = cli("revise-ruler", "--by", "tester");
+  assert.equal(rev.status, 0, rev.stderr);
+  const devHead = (JSON.parse(rev.stdout) as { devLedgerHead: string }).devLedgerHead;
+  assert.notEqual(devHead, pinned);
+  const revised = readLedger(join(ns, "dev-ledgers", `${devHead}.jsonl`));
+  const outcomes = revised.flatMap((r) => (r.type === "OutcomeSettled" ? [r.payload] : []));
+  assert.ok(outcomes.every((o) => o.rulerHash === rulerV1Hash(r1b)));
+  // Every signal settles, the tail included (the replay reads to the DEV settlement horizon).
+  const signals = revised.flatMap((r) => (r.type === "SignalEmitted" ? [r.payload] : []));
+  const settled = new Set(outcomes.map((o) => o.signalId));
+  const tail = signals.filter((s) => s.signalDate > devDays[devDays.indexOf(range.end) - RULER_R0_DRAFT.maxHoldDays - 1]!);
+  assert.ok(tail.length > 0, "the range ends with signals");
+  assert.ok(signals.every((s) => settled.has(s.signalId)), "every signal settled");
+  // The same settlements as a fresh DEV replay under the new r1 over the whole store.
+  const fresh = replayUnder(r1b, join(store, "..", "dev-fresh.jsonl"));
+  const key = (rs: readonly LedgerRecord[]) => {
+    const sig = new Map(rs.flatMap((r) => (r.type === "SignalEmitted" ? [[r.payload.signalId, `${r.payload.playbookHash}|${r.payload.code}|${r.payload.signalDate}`] as const] : [])));
+    return new Map(rs.flatMap((r) => (r.type === "OutcomeSettled" ? [[sig.get(r.payload.signalId)!, canonicalJson({ ...r.payload, signalId: null })] as const] : [])));
+  };
+  assert.deepEqual(key(revised), key(fresh));
+
+  day(FORWARD[2]!);
+  const v = cli("verify");
+  assert.equal(v.status, 0, v.stderr);
+  assert.equal(readSegments(segs).records.filter((r) => r.type === "Notice" && r.payload.code === RULER_REVISION).length, 1);
+  // A broken chain inside a DEV copy is a verify mismatch.
+  const copy = join(ns, "dev-ledgers", `${devHead}.jsonl`);
+  const text = readFileSync(copy, "utf8");
+  writeFileSync(copy, text.slice(0, -10));
+  const broken = cli("verify");
+  assert.equal(broken.status, 2, broken.stderr);
+  writeFileSync(copy, text);
 });

@@ -350,7 +350,7 @@ const DEV_LEDGER: LedgerRecord[] = (() => {
           entry: { mode: "OPEN_MARKETABLE", upperBoundCents: null }, exit: { maxHoldDays: 2, stopLossPct: null, takeProfitPct: null },
           state: { state: "UNKNOWN", ruleVersion: "none" }, snapshotId: "dev", env: "replay",
         },
-      }, { type: "OutcomeSettled", payload: { ...outcome(signalId, code === "sh600001" ? 0.05 : -0.01), fillModel: "D_OPEN_APPROX", touchedDates: [d, d] } });
+      }, { type: "OutcomeSettled", payload: { ...outcome(signalId, code === "sh600001" ? 0.05 : -0.01), rulerHash: CONFIG.rulerHash, fillModel: "D_OPEN_APPROX", touchedDates: [d, d] } });
     }
     out.push({ type: "PlaybookDayScored", payload: { playbookId: "R05-D-a", playbookHash: hashA, decisionDate: d, profile: "base", status: "SCORED", score: 0.02, selected } });
   });

@@ -550,3 +550,4 @@ test("§8.7 fix I4: an agent G2 challenger and the agent phase continue across a
   const ports = (D: IsoDate, _r: readonly LedgerRecord[], c: EvolutionConfig) => makePorts(c, D);
   assert.deepEqual(verifyEvolution(w.dir, NEW, ports, (D) => phasePorts(w, D), archive), { ok: true, firstMismatch: null, reason: null });
 });
+

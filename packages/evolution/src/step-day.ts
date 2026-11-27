@@ -436,10 +436,10 @@ export function stepDay(ledger: readonly LedgerRecord[], date: IsoDate, config: 
   }
   const genesisDate = (prior.find((r) => r.type === "SegmentStarted") as Extract<LedgerRecord, { type: "SegmentStarted" }>).payload.date;
   // The development ledger in force: the genesis pin, or the DEV replay a RulerRevised pinned (§8.7 fix I1); after an r1
-  // revision it must be of the day's caliber, since priors, scans and λ concatenate it with the forward view.
+  // revision it must be of the day's caliber (from the genesis on), since priors, scans and λ concatenate it with the forward view.
   const pinned = devLedgerHeadInForce(ledger, DEV_LEDGER_NOTICE), given = devLedgerHead(ports.devLedger);
   if (pinned !== given) throw new StepDayError(`the development ledger ends at ${given}, the ledger pins ${pinned}`);
-  assertDevCaliber(ledger, ports.devLedger, config.rulerHash);
+  assertDevCaliber(ports.devLedger, config.rulerHash);
   const stats = config.ruler.stats;
   let defs = foldDefinitions(prior, config.ruler);
   const priorVersions = foldVersions(prior);

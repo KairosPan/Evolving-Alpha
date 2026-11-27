@@ -20,7 +20,7 @@ import { foldInFlight } from "#evolution/gates.ts";
 import { activationProposal, buildProposal } from "#evolution/proposals.ts";
 import {
   CaliberError, RULER_REVISION, RulerArchiveError, RulerDriftError, RulerRevisionError, archiveRulerChain, assertSingleCaliber, calibrated, chainKey, chainOf,
-  loadArchivedChain, rulerArchivePath,
+  loadArchivedChain, rulerArchivePath, rulerInForce,
 } from "#evolution/revision.ts";
 import { pinStore } from "#evolution/runner-ports.ts";
 import { StepDayError, devLedgerHead, genesisEvents, stepDay, weeklyReportText } from "#evolution/step-day.ts";
@@ -500,4 +500,29 @@ test("fix I4: an in-flight local change continues on recomputed evidence with no
   appendTo(records, stepDay(records, FORWARD[K + 1]!, NEW, makePorts(NEW, FORWARD[K + 1]!)));
   assert.equal(f().phase, "G2");
   assertSingleCaliber(calibrated(records, NEW.rulerHash), NEW.rulerHash);
+});
+
+test("fix N2: r1-e5 X signed, then unsigned, then an r1 revision; a new r1-e5 Y is then a first signing; verify passes", () => {
+  const dir = join(tmp, `l-${dirs++}`);
+  mkdirSync(dir, { recursive: true });
+  const unsigned: EvolutionConfig = { ...CONFIG, addendum5: null, addendum5Hash: null };
+  const records = write(segmentPath(dir, GENESIS), genesis(), []);
+  const runDay = (D: IsoDate, c: EvolutionConfig): void => { records.push(...write(segmentPath(dir, D), stepDay(records, D, c, makePorts(c, D)), records)); };
+  for (const D of FORWARD.slice(0, 2)) runDay(D, CONFIG);
+  for (const D of FORWARD.slice(2, 4)) runDay(D, unsigned);
+  const newU = revisedConfig(unsigned, { slippageBps: { base: 80, conservative: 120, extreme: 200 } });
+  const from = rulerInForce(records).chain!;
+  assert.equal(from.addendum5Hash, CONFIG.addendum5Hash, "the last signed r1-e5 is in force");
+  records.push(...write(manualSegmentPath(dir, FORWARD[3]!, 1), [{ type: "RulerRevised", payload: {
+    date: FORWARD[3]!, from, to: chainOf(newU), signatureRef: rulerArchivePath(chainOf(newU)), effectiveFrom: FORWARD[4]!, by: "tester", devLedgerHead: "none",
+  } }], records));
+  runDay(FORWARD[4]!, newU);
+  // The revision set r1-e5 in force to its `to` (none): signing Y now is a first signing, no revision needed.
+  assert.equal(rulerInForce(records).chain!.addendum5Hash, null);
+  const y5 = { ...CONFIG.addendum5!, parentAddendumHash: newU.addendum4Hash, archive: { minCleanSealedWeeks: 9, minReviewedSignals: 40 } };
+  const newY: EvolutionConfig = { ...newU, addendum5: y5, addendum5Hash: addendumHash(y5) };
+  runDay(FORWARD[5]!, newY);
+  runDay(FORWARD[6]!, newY);
+  const arch = (c: ReturnType<typeof chainOf>): EvolutionConfig | null => (c.rulerHash === CONFIG.rulerHash && c.addendum5Hash === CONFIG.addendum5Hash ? CONFIG : null);
+  assert.deepEqual(verifyEvolution(dir, newY, ports, undefined, arch), { ok: true, firstMismatch: null, reason: null });
 });

@@ -35,7 +35,9 @@ import { storeFromBars } from "#data/store.ts";
 import { sec } from "../../data/test/helpers.ts";
 import type { Ports } from "#evolution/step-day.ts";
 import { encodeSegment, verifyEvolution } from "#evolution/verify.ts";
-import { BATCH, CALENDAR, FORWARD, GENESIS, NO_REPLAY, ROWS, SECS, appendTo, makePorts, storeUpTo } from "./runner-fixture.ts";
+import { BATCH, CALENDAR, FORWARD, GENESIS, NO_REPLAY, ROWS, SECS, appendTo, makePorts, revisedConfig, storeUpTo } from "./runner-fixture.ts";
+import { chainOf, rulerArchivePath } from "#evolution/revision.ts";
+import { MONITOR_HISTORICAL_TRIGGER } from "#evolution/monitor-wiring.ts";
 
 const reg = buildRegistry(BATCH);
 const lock = makeLock(reg, stateRulesVersion(STATE_RULES_V1), "t", GENESIS);
@@ -233,7 +235,7 @@ const DEV_LEDGER: LedgerRecord[] = (() => {
       };
       const r = code === "sh600001" ? 0.05 : -0.01;
       const o: Outcome = {
-        signalId, rulerHash: "r", profile: "base", status: "FILLED", fillModel: "D_OPEN_APPROX", entry: null, exit: null, blockedDays: 0,
+        signalId, rulerHash: CONFIG.rulerHash /* §8.7 N3: DEV of the r1 in force */, profile: "base", status: "FILLED", fillModel: "D_OPEN_APPROX", entry: null, exit: null, blockedDays: 0,
         corporateActionFactor: 1, r, b: 0, a: r, tags: [], touchedDates: [d, d],
       };
       out.push({ type: "SignalEmitted", payload: s }, { type: "OutcomeSettled", payload: o });
@@ -726,4 +728,35 @@ test("E5 T9 (hold removed): an agent_patch that G0 passes enters G2, its days ge
   const arm = segs.flat().flatMap((r) => (r.type === "ArmDayScored" && r.payload.armId === challengerArmId(p.proposalId) ? [r.payload] : []));
   assert.ok(arm.length >= 1 && arm.every((a) => a.status === "INCOMPLETE"));
   assert.deepEqual(verifyEvolution(dir, CONFIG, (D) => ports(D), (D) => ({ ...agentPorts(D), archive: undefined })), { ok: true, firstMismatch: null, reason: null });
+});
+
+test("§8.7 fix round 2: on a revision's effective day stepDay reports a historical monitor trigger and takes no action", () => {
+  // R05-D-a active from FORWARD[2] with development priors that give it a share, so arm:incumbent carries its day scores.
+  const records: LedgerRecord[] = [];
+  appendTo(records, genesis(CONFIG, DEV_HEAD));
+  appendTo(records, [manualFreeze("GATES", true, "tester", GENESIS)]); // no scan proposals: this test is about the monitors
+  const ports = (c: EvolutionConfig, d: IsoDate, dev: LedgerRecord[] = DEV_LEDGER) => makePorts(c, d, { devLedger: dev });
+  for (const D of FORWARD.slice(0, 2)) appendTo(records, stepDay(records, D, CONFIG, ports(CONFIG, D)));
+  const cur = foldVersions(records).current(), scope = "playbook:R05-D-a", was = cur.scopes[scope]!;
+  assert.ok(was.kind === "playbook");
+  appendTo(records, [{ type: "VersionRegistered", payload: promoteScope(cur, scope, { ...was, status: "active" }, { proposalId: "p-hand", effectiveDate: FORWARD[2]! }) }]);
+  const n = CONFIG.ruler.stats.monitor.minDays + 4;
+  for (const D of FORWARD.slice(2, n)) appendTo(records, stepDay(records, D, CONFIG, ports(CONFIG, D)));
+  assert.ok(records.some((r) => r.type === "ArmDayScored" && r.payload.armId === INCUMBENT_ARM_ID && (r.payload.score ?? 0) !== 0), "the incumbent carries scores");
+  assert.ok(!records.some((r) => r.type === "MonitorChecked" && r.payload.monitor === "INCUMBENT_VS_CASH" && r.payload.status === "TRIGGERED"));
+  // A revision to a ruler whose slippage makes every fill a loss, with the DEV ledger of its caliber.
+  const BIG = revisedConfig(CONFIG, { slippageBps: { base: 200, conservative: 300, extreme: 400 } });
+  const devBig = DEV_LEDGER.map((r) => (r.type === "OutcomeSettled" ? { ...r, payload: { ...r.payload, rulerHash: BIG.rulerHash } } : r)) as LedgerRecord[];
+  const last = FORWARD[n - 1]!, E = FORWARD[n]!;
+  appendTo(records, [{ type: "RulerRevised", payload: {
+    date: last, from: chainOf(CONFIG), to: chainOf(BIG), signatureRef: rulerArchivePath(chainOf(BIG)), effectiveFrom: E, by: "tester", devLedgerHead: devLedgerHead(devBig),
+  } }]);
+  const events = stepDay(records, E, BIG, ports(BIG, E, devBig));
+  const check = events.find((e) => e.type === "MonitorChecked" && e.payload.monitor === "INCUMBENT_VS_CASH");
+  assert.notEqual((check!.payload as { status: string }).status, "TRIGGERED");
+  const notes = events.flatMap((e) => (e.type === "Notice" && e.payload.code === MONITOR_HISTORICAL_TRIGGER ? [JSON.parse(e.payload.text) as { monitor: string; day: string }] : []));
+  assert.ok(notes.length > 0, "the revision reveals a trigger on an earlier decision day");
+  assert.ok(notes.some((x) => x.monitor === "INCUMBENT_VS_CASH") && notes.every((x) => x.day < E));
+  assert.ok(!events.some((e) => e.type === "VersionRegistered" || e.type === "EvolutionFrozen"), "no automatic action follows");
+  assert.ok(!events.some((e) => e.type === "MonitorChecked" && e.payload.status === "TRIGGERED"));
 });

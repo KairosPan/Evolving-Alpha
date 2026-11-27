@@ -3,7 +3,13 @@
 // so after an r1 revision the DEV ledger is replayed under the new r1 with the same run parameters (range, profile, env,
 // sources, arms, state rules), and its head is pinned by the RulerRevised. DEV is visible data: the replay never needs
 // hidden roles (runReplay refuses them without allowHiddenRoles, which is never passed here).
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { IsoDate } from "#data/types.ts";
 import type { DailyStore } from "#data/store.ts";
+import { loadStore } from "#data/store.ts";
+import { parseCalendarCsv } from "#data/format.ts";
+import { VISIBLE_ROLES, buildSplit } from "#data/split.ts";
 import { createStateLabeler } from "#features/state-labeler.ts";
 import { readLedger } from "#ledger/ledger.ts";
 import type { ArmRegistered, LedgerRecord, PlaybookRegistered } from "#ledger/types.ts";
@@ -49,4 +55,32 @@ export function replayDevLedger(i: { old: readonly LedgerRecord[]; store: DailyS
     registrations, referenceArm, lock: i.lock,
   });
   return readLedger(i.ledgerPath);
+}
+
+/**
+ * The last day a DEV replay of `[.., end]` may read (fix N1): the settlement horizon after `end` (maxHoldDays + 1 trading
+ * days, so tail signals settle as in the original replay, which loaded through the store's last day), stopping before
+ * the first day of a hidden role, so the replay stays on visible (DEV) data.
+ */
+export function devHorizon(calendar: readonly IsoDate[], ruler: EvolutionConfig["ruler"], end: IsoDate): IsoDate {
+  const split = buildSplit(calendar, ruler.split);
+  const at = calendar.indexOf(end);
+  if (at < 0) throw new DevReplayError(`the development ledger ends on ${end}, which is not in the calendar`);
+  let horizon = end;
+  for (let k = at + 1; k <= at + ruler.maxHoldDays + 1 && k < calendar.length; k++) {
+    if (!VISIBLE_ROLES.has(split.roleOf(calendar[k]!))) break;
+    horizon = calendar[k]!;
+  }
+  return horizon;
+}
+
+/** replayDevLedger over the store directory, loaded from the warm-up before the run to its settlement horizon (devHorizon). */
+export function replayDevLedgerFromStore(i: { storeDir: string; old: readonly LedgerRecord[]; ruler: EvolutionConfig["ruler"]; registry: Registry; lock: PlaybookLock | null;
+  ledgerPath: string; lookbackDays: number }): LedgerRecord[] {
+  const rs = i.old[0];
+  if (rs?.type !== "RunStarted") throw new DevReplayError("the development ledger does not start with RunStarted");
+  const calendar = parseCalendarCsv(readFileSync(join(i.storeDir, "d1/calendar.csv"), "utf8"), "d1/calendar.csv");
+  const from = new Date(Date.parse(`${rs.payload.start}T00:00:00Z`) - i.lookbackDays * 86_400_000).toISOString().slice(0, 10);
+  const store = loadStore(i.storeDir, { from, to: devHorizon(calendar, i.ruler, rs.payload.end) });
+  return replayDevLedger({ old: i.old, store, ruler: i.ruler, registry: i.registry, lock: i.lock, ledgerPath: i.ledgerPath });
 }

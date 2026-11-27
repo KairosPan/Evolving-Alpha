@@ -72,13 +72,16 @@ export function chainAdmits(inForce: RulerChain, c: RulerChain): boolean {
 
 /**
  * The chain in force after `records`: that of the last SegmentStarted, whose r1-e5 is the last non-null r1-e5 any segment
- * bound (so X → unsigned → Y is a change that needs a RulerRevised; final review M1). `pending`: the last RulerRevised
+ * bound since the last revision took effect (so X → unsigned → Y is a change that needs a RulerRevised; final review M1;
+ * a revision resets it to its `to`, fix N2). `pending`: the last RulerRevised
  * written after that segment (a later one supersedes an earlier one before it takes effect; the last one wins).
  */
 export function rulerInForce(records: readonly LedgerRecord[]): { chain: RulerChain | null; pending: RulerRevised | null } {
   let chain: RulerChain | null = null, pending: RulerRevised | null = null, lastE5: string | null = null;
   for (const r of records) {
     if (r.type === "SegmentStarted") {
+      // Fix N2: a revision that takes effect sets the r1-e5 in force to its `to` (null included).
+      if (pending !== null) lastE5 = pending.to.addendum5Hash;
       chain = chainOfSegment(r.payload);
       if (chain !== null) {
         if (chain.addendum5Hash !== null) lastE5 = chain.addendum5Hash;
@@ -149,13 +152,12 @@ export function epochStart(records: readonly LedgerRecord[]): number {
 }
 
 /**
- * After an r1 revision, the development ledger every reader concatenates with the forward records must be of the same
- * caliber (§8.7 fix I1): each OutcomeSettled in it must carry `rulerHash`. Before any r1 revision the genesis pin stands.
+ * The development ledger every reader concatenates with the forward records must be of the same caliber (§8.7 fix I1,
+ * N3): each OutcomeSettled in it must carry `rulerHash`, from the genesis on (init replays one of another caliber).
  */
-export function assertDevCaliber(records: readonly LedgerRecord[], devLedger: readonly LedgerRecord[], rulerHash: string): void {
-  if (epochStart(records) < 0) return;
+export function assertDevCaliber(devLedger: readonly LedgerRecord[], rulerHash: string): void {
   const bad = devLedger.find((r) => r.type === "OutcomeSettled" && r.payload.rulerHash !== rulerHash);
-  if (bad !== undefined) throw new CaliberError(`the development ledger holds outcomes of ruler ${(bad.payload as Outcome).rulerHash}; after the revision it must be replayed under ${rulerHash}`);
+  if (bad !== undefined) throw new CaliberError(`the development ledger holds outcomes of ruler ${(bad.payload as Outcome).rulerHash}; it must be replayed under ${rulerHash}`);
 }
 
 /** Throws RulerDriftError unless `config` may run a segment of `date` after `records`. */

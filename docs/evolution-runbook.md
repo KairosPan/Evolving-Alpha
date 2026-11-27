@@ -179,14 +179,22 @@ ledger; history is then recomputed as a revision, and no old settlement is rewri
    files' content. `signatureRef` names it.
 
    **The development ledger.** Allocation priors, the activation and revival scans, the proposer's view and the
-   testability λ concatenate the pinned development (DEV) replay ledger with the forward records. When `r1` changes,
-   `revise-ruler` replays that DEV ledger under the new `r1` with the same run parameters (range, profile, environment,
-   sources, arms, state rules). DEV is visible data, so this never needs hidden roles. The replay is stored as
-   `<ns>/dev-ledgers/<head>.jsonl` and its head is pinned in `devLedgerHead`. From `effectiveFrom` every reader gets that
-   ledger. `stepDay` refuses any other head, and after an `r1` revision it also refuses a DEV ledger whose outcomes are of
-   another ruler (`CaliberError`). `init` keeps a copy of the genesis DEV ledger under `<ns>/dev-ledgers/`. `daily`,
-   `verify` and `report` read the ledger the segment pins from there, so `--dev-ledger` may be omitted; given, it must end at
-   the pinned head. `verify` checks each day against the head in force on that day.
+   testability λ concatenate the pinned development (DEV) replay ledger with the forward records, so it must always be of
+   the `r1` in force. `stepDay` refuses a DEV ledger whose outcomes are of another ruler (`CaliberError`), from the genesis
+   on, with no exemption.
+   - **At `init`.** A DEV ledger of another caliber (`npm run replay` writes one under `r0-draft`) is replayed under the
+     `r1` in force before it is pinned. `init` reports this on stderr and prints the pinned `devLedgerHead`. One already
+     of that `r1` is pinned as given.
+   - **At `revise-ruler`.** When `r1` changes, the DEV ledger in force is replayed under the new `r1` with the same run
+     parameters (range, profile, environment, sources, arms, state rules), and its head is pinned in `devLedgerHead`.
+   - **How the replay reads the store.** It loads from the warm-up before the range up to the settlement horizon: up to
+     `maxHoldDays + 1` trading days after the range's last signal day, stopping before the first day of a hidden role. Tail
+     signals therefore settle as in the original replay, and DEV is visible data, so no hidden role is ever read.
+   - **Where it is kept.** Every DEV ledger is stored as `<ns>/dev-ledgers/<head>.jsonl`. `daily`, `verify` and `report`
+     read from there the ledger the segment pins, so `--dev-ledger` may be omitted. If it is given, it must end at the
+     pinned head.
+   - **verify.** It checks each day against the head in force on that day. An altered or broken copy is a mismatch
+     (exit 2).
 
    **A pending revision can be superseded.** Run `revise-ruler` again with other signed files before `effectiveFrom`, and
    the last `RulerRevised` wins. Signing the chain in force again withdraws the pending change: the output shows
@@ -237,8 +245,10 @@ in `rulers/`, or, for history that a `RulerRevised` revised from, the archived c
 day's revision records are recomputed by `stepDay` from the ledger and the store like any other event. A missing or altered
 archive of a revised chain is `RULER_ARCHIVE` (exit 2). A segment that does not run the chain the ledger has in force (a
 change without `RulerRevised`, or a `RulerRevised` not honoured) is `RULER_DRIFT`. A `RulerRevised` whose `from` is not the
-chain in force is `CHAIN`. `r1-e5` is compared against the last non-null `r1-e5` the ledger bound, so signed X, then
-unsigned, then another signed Y needs a `RulerRevised`. `init` and `daily` archive the chain they run (write-once, checked
+chain in force is `CHAIN`. `r1-e5` is compared against the last non-null `r1-e5` the ledger bound since the last revision
+took effect, so signed X, then unsigned, then another signed Y needs a `RulerRevised`. An effective revision sets the
+`r1-e5` in force to its `to`, including none. After that, signing an `r1-e5` is a first signing: `revise-ruler` prints
+`revisionNeeded: false`, and the next `daily` binds it. `init` and `daily` archive the chain they run (write-once, checked
 on reuse). `report --week` regenerates a pre-revision week under its archived chain.
 
 **A corrupt ruler archive.** If the archive of the chain in force (the one the signed files define) fails its hash check,
