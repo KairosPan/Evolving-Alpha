@@ -63,7 +63,7 @@ test("a fresh writer still starts at genesis", () => {
 const pb: ScopeDef = { kind: "playbook", playbookId: "X-D", playbookHash: "h", status: "shadow" };
 const alloc = { on: { "X-D": { REPAIR: true } }, shares: { "X-D": { REPAIR: 0.5 } } };
 const proposal: Proposal = {
-  proposalId: "p1", scope: "playbook:X-D", operator: "playbook_activate", diff: { to: "active" },
+  proposalId: "p1", scope: "playbook:X-D", operator: "playbook_activate", diff: { status: { from: "shadow", to: "active" } },
   hypothesis: { text: "h", direction: "UP", magnitude: 0.001, states: ["REPAIR"] },
   basis: { ledgerRefs: [], tags: ["t"], passages: ["P0001"] },
   preregistration: { minDays: 10, minDiffSignals: 15, maxDays: 60 }, source: "ACTIVATION_SCAN", submittedOn: "2026-12-01",

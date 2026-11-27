@@ -45,6 +45,12 @@ test("malformed E4 events are rejected", () => {
   bad({ type: "WeeklyReportWritten", payload: { isoWeek: "2026-W49", sha256: "short", path: "x" } });
 });
 
+test("HiddenReplayGranted roles must be non-empty and unique", () => {
+  const p = { grantId: "g", proposalId: "p", playbookHashes: [], date: "2026-12-01" };
+  assert.throws(() => validateEvent({ type: "HiddenReplayGranted", payload: { ...p, roles: [] } } as LedgerEvent), LedgerValidationError);
+  assert.throws(() => validateEvent({ type: "HiddenReplayGranted", payload: { ...p, roles: ["VAL", "VAL"] } } as LedgerEvent), LedgerValidationError);
+});
+
 test("ArmKind CHALLENGER registers", () => {
   const arm: ArmRegistered = { armId: "challenger:p-1", kind: "CHALLENGER", shares: [], holdDays: null };
   validateEvent({ type: "ArmRegistered", payload: arm });
@@ -68,7 +74,6 @@ const GOOD: [string, unknown][] = [
   ["allowed_states_patch", { add: ["EXPANSION"], remove: [] }],
   ["exit_policy_patch", { exit: { maxHoldDays: 3, stopLossPct: null } }],
   ["playbook_activate", {}],
-  ["playbook_activate", { to: "active" }],
   ["playbook_activate", { status: { from: "shadow", to: "active" } }],
   ["playbook_retire", {}],
   ["state_rule_patch", { rules: { confirmDays: 3, climax: { heightMin: 7 } } }],
@@ -94,6 +99,9 @@ const BAD: [string, unknown, string][] = [
   ["ablate", { target: { kind: "prompt_section" } }, "missing sectionId"],
   ["playbook_activate", { status: { from: "shadow", to: "paused" } }, "activate status outside the lifecycle"],
   ["playbook_retire", [], "retire array diff"],
+  ["playbook_activate", { to: "active" }, "activate unknown key"],
+  ["playbook_activate", { status: { from: "shadow", to: "active" }, extra: 1 }, "activate extra key beside status"],
+  ["playbook_retire", { status: { from: "active", to: "retired", extra: 1 } }, "retire extra key inside status"],
 ];
 for (const [op, diff, why] of BAD) test(`proposal ${op} rejects ${why}`, () => assert.throws(() => validateEvent(submit(op, diff)), LedgerValidationError));
 

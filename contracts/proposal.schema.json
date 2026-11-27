@@ -926,7 +926,7 @@
                 }
               },
               "required": [],
-              "additionalProperties": true
+              "additionalProperties": false
             }
           },
           "required": [
@@ -969,7 +969,7 @@
                 }
               },
               "required": [],
-              "additionalProperties": true
+              "additionalProperties": false
             }
           },
           "required": [
