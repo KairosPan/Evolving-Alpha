@@ -13,11 +13,15 @@ export function quarterOf(date: IsoDate): string {
   return `${date.slice(0, 4)}Q${Math.ceil(Number(date.slice(5, 7)) / 3)}`;
 }
 
-/** Date of the first G1 verdict of every proposal that reached G1 in `scope`. */
+/**
+ * Date of the first real G1 trial of every proposal of `scope`: a G1 verdict with a trialIndex, i.e. one that judged replay
+ * evidence. A PAUSED or BASE_MOVED verdict (trialIndex null) revealed no data and is not a trial: it neither raises later
+ * proposals' trial index nor uses the quarterly budget, and a proposal paused before its real G1 still counts once.
+ */
 function g1Entries(records: readonly LedgerRecord[], scope: ScopeId): Map<string, IsoDate> {
   const filed = submitted(records), out = new Map<string, IsoDate>();
   for (const r of records) {
-    if (r.type !== "GateVerdict" || r.payload.gate !== "G1" || out.has(r.payload.proposalId)) continue;
+    if (r.type !== "GateVerdict" || r.payload.gate !== "G1" || r.payload.trialIndex === null || out.has(r.payload.proposalId)) continue;
     if (filed.get(r.payload.proposalId)?.scope === scope) out.set(r.payload.proposalId, r.payload.date);
   }
   return out;

@@ -48,7 +48,8 @@ const prop = (over: Partial<Proposal> = {}, scope = "playbook:a", on: IsoDate = 
 const submit = (p: Proposal): LedgerRecord => rec({ type: "ProposalSubmitted", payload: { proposal: p } });
 const verdict = (p: Proposal, gate: GateName, outcome: GateOutcome, date: IsoDate): LedgerRecord => rec({
   type: "GateVerdict",
-  payload: { proposalId: p.proposalId, gate, date, outcome, reasons: [], stats: {}, alphaUsed: null, trialIndex: null, prediction: null },
+  // A G1 verdict that judged evidence carries its trial index; PAUSED does not (as stepDay writes them).
+  payload: { proposalId: p.proposalId, gate, date, outcome, reasons: [], stats: {}, alphaUsed: null, trialIndex: gate === "G1" && outcome !== "PAUSED" ? 1 : null, prediction: null },
 });
 const RULER = testEvolutionConfig().ruler;
 const ctx = (over: Partial<G0Context & { addendum4: E4Addendum }> = {}): G0Context & { addendum4: E4Addendum } => ({
@@ -148,4 +149,24 @@ test("other operators are enabled in E4", () => {
   const p = buildProposal({ scope: "playbook:a", operator: "param_patch", diff: { params: { minBoards: 2 } }, hypothesis: prop().hypothesis, basis: basis() },
     { source: "LLM", submittedOn: CAL[110]!, version, defs, ruler: RULER, stats: STATS_R1_INITIAL });
   assert.deepEqual(pick(g0Decide(p, ctx())), { outcome: "PASS", reasons: [] });
+});
+
+test("E4 T5 fix 2: only G1 verdicts that judged evidence are trials (BASE_MOVED and PAUSED are not)", () => {
+  const g1 = (p: Proposal, outcome: GateOutcome, date: IsoDate, reasons: string[], trialIdx: number | null): LedgerRecord => rec({
+    type: "GateVerdict", payload: { proposalId: p.proposalId, gate: "G1", date, outcome, reasons, stats: {}, alphaUsed: null, trialIndex: trialIdx, prediction: null },
+  });
+  // (a) A BASE_MOVED veto reveals nothing: the next proposal's trial index and the quarter count are unchanged.
+  const moved = prop({}, "playbook:a", CAL[100]!);
+  const a = [submit(moved), verdict(moved, "G0", "PASS", CAL[100]!), g1(moved, "VETO", CAL[101]!, ["BASE_MOVED"], null)];
+  assert.equal(trialIndex(a, "playbook:a"), 1);
+  assert.equal(trialsThisQuarter(a, "playbook:a", CAL[101]!), 0);
+  // (b) Paused in G1, then really run: it is the first trial of its scope, so its own index is 1, and it counts once after.
+  const paused = prop({ hypothesis: { text: "paused", direction: "UP", magnitude: null, states: [] } }, "playbook:a", CAL[100]!);
+  const b = [submit(paused), verdict(paused, "G0", "PASS", CAL[100]!), g1(paused, "PAUSED", CAL[101]!, ["GATES_PAUSED"], null)];
+  assert.equal(trialIndex(b, "playbook:a"), 1);
+  const ran = [...b, g1(paused, "VETO", CAL[102]!, ["VAL_NOT_SIGNIFICANT"], 1)];
+  assert.equal(trialIndex(ran, "playbook:a"), 2);
+  assert.equal(trialsThisQuarter(ran, "playbook:a", CAL[102]!), 1);
+  // The BASE_MOVED veto still starts the same-scope, same-operator cooldown (E3 semantics of a G1 VETO, unchanged).
+  assert.equal(inCooldown(a, prop({ hypothesis: { text: "later", direction: "UP", magnitude: null, states: [] } }, "playbook:a", CAL[105]!), CAL[105]!, 20, idx), true);
 });
