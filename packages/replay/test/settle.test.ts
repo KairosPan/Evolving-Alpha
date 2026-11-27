@@ -203,3 +203,58 @@ test("settlement is deterministic", () => {
   const s = scenario([bar(C, D0, { o: 1000, h: 1030, l: 995, c: 1020, pc: 1000 }), bar(C, D1, { o: 1050, h: 1060, l: 1040, c: 1055, pc: 1020 })]);
   assert.deepEqual(settleSignal(sig({}), ctx(s)), settleSignal(sig({}), ctx(s)));
 });
+
+test("fix1: stop fires exactly on the <= boundary despite float error", () => {
+  // entry 1000 via passive limit; 1000 * (1 - 0.07) = 929.9999999999999 in floating point
+  const s = scenario([bar(C, D0, { o: 1000, h: 1005, l: 925, c: 930, pc: 1000 }),
+    bar(C, D1, { o: 920, h: 925, l: 915, c: 920, pc: 930 })]);
+  const o = settleSignal(sig({ entry: { mode: "PASSIVE_LIMIT", limitCents: 1000 }, exit: H(5, -0.07) }), ctx(s));
+  assert.equal(o.entry?.priceCents, 1000);
+  assert.equal(o.exit?.reason, "STOP");
+  assert.equal(o.exit?.date, D1);
+  assert.equal(o.exit?.priceCents, 917);
+});
+
+test("fix2: take-profit target is adjusted for corporate actions", () => {
+  const s = scenario([bar(C, D0, { o: 1000, h: 1005, l: 995, c: 1000, pc: 1000 }),
+    bar(C, D1, { o: 960, h: 1003, l: 950, c: 960, pc: 950 })]);
+  const o = settleSignal(sig({ exit: H(5, null, 0.05) }), ctx(s));
+  assert.deepEqual(o.exit, { date: D1, priceCents: 1002, basis: "PASSIVE_LIMIT", reason: "TAKE_PROFIT" });
+  near(o.r, (1002 * (1000 / 950) * (1 - SELL)) / (1003 * (1 + BUY)) - 1);
+});
+
+test("fix3: gap-down compares the exit open with that day's preclose", () => {
+  const s = scenario([bar(C, D0, { o: 1000, h: 1005, l: 995, c: 1000, pc: 1000 }),
+    bar(C, D1, { o: 940, h: 945, l: 935, c: 940, pc: 950 })]); // ex-dividend; 940 > 950 * 0.95
+  const o = settleSignal(sig({}), ctx(s));
+  assert.equal(o.status, "FILLED");
+  assert.ok(o.tags.includes("CORPORATE_ACTION"));
+  assert.ok(!o.tags.includes("GAP_DOWN_AT_EXIT"));
+});
+
+test("fix4: blocked stop keeps its reason and ends EXIT_BLOCKED when data ends", () => {
+  const d0 = bar(C, D0, { o: 1000, h: 1005, l: 940, c: 950, pc: 1000 });
+  const blocked = settleSignal(sig({ exit: H(5, -0.05) }), ctx(scenario([d0, susp(D1, 950)])));
+  assert.equal(blocked.status, "EXIT_BLOCKED");
+  assert.equal(blocked.blockedDays, 1);
+  assert.deepEqual(blocked.touchedDates, [D0, D1]);
+  const filled = settleSignal(sig({ exit: H(5, -0.05) }), ctx(scenario([d0, susp(D1, 950),
+    bar(C, D2, { o: 940, h: 945, l: 930, c: 935, pc: 950 })])));
+  assert.equal(filled.status, "FILLED");
+  assert.equal(filled.exit?.reason, "STOP");
+  assert.equal(filled.blockedDays, 1);
+});
+
+test("fix4: take-profit is not attempted on day H", () => {
+  const s = scenario([bar(C, D0, { o: 1000, h: 1005, l: 995, c: 1000, pc: 1000 }),
+    bar(C, D1, { o: 1010, h: 1020, l: 1000, c: 1010, pc: 1000 }),
+    bar(C, D2, { o: 1010, h: 1100, l: 1005, c: 1050, pc: 1010 })]);
+  const o = settleSignal(sig({ exit: H(2, null, 0.05) }), ctx(s));
+  assert.equal(o.exit?.reason, "TIME");
+  assert.equal(o.exit?.priceCents, 1006);
+});
+
+test("fix4: touchedDates for UNFILLABLE", () => {
+  const o = settleSignal(sig({}), ctx(scenario([susp(D0, 1000)])));
+  assert.deepEqual(o.touchedDates, [D0, D0]);
+});

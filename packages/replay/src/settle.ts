@@ -16,6 +16,8 @@ export interface SettleContext {
 
 export class InvalidSignalError extends Error {}
 
+const round6 = (x: number): number => Number(x.toFixed(6));
+
 type ExitReason = "TIME" | "STOP" | "TAKE_PROFIT";
 
 function validate(signal: Signal, ruler: Ruler): void {
@@ -106,12 +108,12 @@ export function settleSignal(signal: Signal, ctx: SettleContext): Outcome {
   const { maxHoldDays: H, stopLossPct, takeProfitPct } = signal.exit;
   let pending: "TIME" | "STOP" | null = null;
   const stopHit = (bar: DailyBar): boolean =>
-    stopLossPct !== null && bar.status === "TRADED" && bar.close * factor <= buy.priceCents * (1 + stopLossPct);
+    stopLossPct !== null && bar.status === "TRADED" && round6(bar.close * factor) <= round6(buy.priceCents * (1 + stopLossPct));
   if (stopHit(entryBar)) {
     pending = "STOP";
     tags.add("STOP_HIT");
   }
-  const targetCents = takeProfitPct === null ? null : Math.ceil(Number((buy.priceCents * (1 + takeProfitPct)).toFixed(6)));
+  const targetCents = takeProfitPct === null ? null : Math.ceil(round6(buy.priceCents * (1 + takeProfitPct)));
 
   let day: IsoDate = D;
   for (let k = 1; ; k++) {
@@ -155,7 +157,7 @@ export function settleSignal(signal: Signal, ctx: SettleContext): Outcome {
         tags.add(sold.reason);
       }
     } else if (targetCents !== null && k < H) {
-      sold = sellPassiveLimit(bar, limits, targetCents);
+      sold = sellPassiveLimit(bar, limits, Math.ceil(round6(targetCents / factor)));
       if (sold.filled) {
         reason = "TAKE_PROFIT";
         tags.add("TAKE_PROFIT_HIT");
@@ -166,7 +168,7 @@ export function settleSignal(signal: Signal, ctx: SettleContext): Outcome {
       exit = { date: day, priceCents: sold.priceCents, basis: sold.basis, reason };
       const notional = ruler.orderNotionalCny;
       r = (sold.priceCents * factor * (1 - sellCostRate(day, notional))) / (buy.priceCents * (1 + buyCostRate(D, notional))) - 1;
-      if (prev !== undefined && bar.open * 100 <= prev.close * 95) tags.add("GAP_DOWN_AT_EXIT");
+      if (bar.open * 100 <= bar.preclose * 95) tags.add("GAP_DOWN_AT_EXIT");
       status = "FILLED";
       return result();
     }
