@@ -29,7 +29,8 @@
     "freeze-ruler": "node packages/evaluation/scripts/freeze-ruler.ts",
     "freeze-addendum": "node packages/evolution/scripts/freeze-addendum.ts",
     "freeze-addendum-e4": "node packages/evolution/scripts/freeze-addendum-e4.ts",
-    "drill:e4:sweep": "node packages/evolution/sim/sweep-e4.ts"
+    "drill:e4:sweep": "node packages/evolution/sim/sweep-e4.ts",
+    "drill:e5:sweep": "node packages/evolution/sim/sweep-e5.ts"
   },
   "dependencies": {
     "ajv": "8.20.0"
