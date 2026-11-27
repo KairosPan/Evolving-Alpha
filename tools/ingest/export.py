@@ -13,15 +13,22 @@ Real runs need baostock: `uv run --with baostock python tools/ingest/export.py .
 """
 import argparse
 import sys
+import time as clock
 from datetime import date as Date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Protocol
 
+from retry import RequestFailed
 from d1_format import day_paths, in_scope, normalize_k_row, write_calendar, write_day, write_securities
 
 SOURCE = "baostock"
 BEIJING = timezone(timedelta(hours=8))
 LOOKBACK_DAYS = 30  # longer than any exchange holiday gap
+PROGRESS_EVERY = 100  # codes
+
+
+def stderr_log(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
 
 
 class Client(Protocol):
@@ -56,18 +63,21 @@ def _previous_trade_day(client: Client, first: str):
     return max(earlier) if earlier else None
 
 
-def _collect(client: Client, secs: list, dates: list) -> tuple:
+def _collect(client: Client, secs: list, dates: list, log=None) -> tuple:
     """Fetches `dates` (ascending, one calendar chunk) for every security alive in it.
 
     Returns (rows_by_date, first_error_by_date). Each code is queried once, from the trading day before the
-    chunk so that a suspended first day can borrow the previous close.
+    chunk so that a suspended first day can borrow the previous close. `log` gets a line every PROGRESS_EVERY codes.
     """
     first, last = dates[0], dates[-1]
     query_start = _previous_trade_day(client, first) or first
     wanted = set(dates)
     by_date = {d: [] for d in dates}
     errors = {}
-    for sec in secs:
+    started = clock.monotonic()
+    for done, sec in enumerate(secs, 1):
+        if log and done % PROGRESS_EVERY == 0:
+            log(f"chunk {first}..{last}: {done}/{len(secs)} codes, {clock.monotonic() - started:.0f}s elapsed")
         listed, delisted = sec["list_date"], sec["delist_date"]
         if listed > last or (delisted != "" and delisted < query_start):
             continue
@@ -90,7 +100,7 @@ def _collect(client: Client, secs: list, dates: list) -> tuple:
 
 
 def _write_chunk(store: Path, dates: list, todo: set, by_date: dict, errors: dict, *, source_version: str,
-                 fetched_at: str, basis: str) -> list:
+                 fetched_at: str, basis: str, log=None) -> list:
     written = []
     for date in dates:
         if date not in todo:
@@ -103,11 +113,14 @@ def _write_chunk(store: Path, dates: list, todo: set, by_date: dict, errors: dic
                   fetched_at=fetched_at, basis=basis)
         write_calendar(store, [date])
         written.append(date)
+        if log:
+            log(f"wrote {date} ({len(by_date[date])} rows)")
     return written
 
 
-def backfill(client: Client, store: Path, start: str, end: str, *, force: bool = False, now=None) -> dict:
-    """Writes every trading day in [start, end], one calendar year at a time; days with a manifest are skipped."""
+def backfill(client: Client, store: Path, start: str, end: str, *, force: bool = False, now=None,
+             log=None) -> dict:
+    """Writes every trading day in [start, end], one calendar month at a time (each month is durable on its own); days with a manifest are skipped."""
     if Date.fromisoformat(start) > Date.fromisoformat(end):
         raise ValueError(f"start {start} is after end {end}")
     now = now or datetime.now(timezone.utc)
@@ -116,15 +129,17 @@ def backfill(client: Client, store: Path, start: str, end: str, *, force: bool =
     write_securities(store, secs)
     write_calendar(store, [d for d in dates if _has_manifest(store, d)])
     written, skipped = [], []
-    for year in sorted({d[:4] for d in dates}):
-        chunk = [d for d in dates if d[:4] == year]
+    for month in sorted({d[:7] for d in dates}):
+        chunk = [d for d in dates if d[:7] == month]
         todo = {d for d in chunk if force or not _has_manifest(store, d)}
         skipped.extend(d for d in chunk if d not in todo)
         if not todo:
             continue
-        by_date, errors = _collect(client, secs, chunk)
+        if log:
+            log(f"month {month}: {len(todo)} of {len(chunk)} days to fetch")
+        by_date, errors = _collect(client, secs, chunk, log)
         written.extend(_write_chunk(store, chunk, todo, by_date, errors, source_version=client.source_version,
-                                    fetched_at=_fetched_at(now), basis="BACKFILL"))
+                                    fetched_at=_fetched_at(now), basis="BACKFILL", log=log))
     _merge_future_tail(store, dates)
     return {"written": written, "skipped": skipped}
 
@@ -145,7 +160,7 @@ def _basis_for(date: str, now: datetime) -> str:
     return "LIVE_RECEIPT" if opens <= now.astimezone(BEIJING) < opens + timedelta(hours=15) else "BACKFILL"
 
 
-def capture(client: Client, store: Path, date: str, *, now: datetime, force: bool = False) -> dict:
+def capture(client: Client, store: Path, date: str, *, now: datetime, force: bool = False, log=None) -> dict:
     """Captures one trading day. LIVE_RECEIPT only when run in [date 18:00, next day 09:00) Beijing time."""
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
@@ -157,9 +172,9 @@ def capture(client: Client, store: Path, date: str, *, now: datetime, force: boo
     if _has_manifest(store, date) and not force:
         write_calendar(store, [date])
         return {"written": [], "skipped": [date], "basis": basis}
-    by_date, errors = _collect(client, secs, [date])
+    by_date, errors = _collect(client, secs, [date], log)
     written = _write_chunk(store, [date], {date}, by_date, errors, source_version=client.source_version,
-                           fetched_at=_fetched_at(now), basis=basis)
+                           fetched_at=_fetched_at(now), basis=basis, log=log)
     return {"written": written, "skipped": [], "basis": basis}
 
 
@@ -182,10 +197,11 @@ def main(argv=None) -> int:
     try:
         with BaostockClient() as client:
             if args.cmd == "backfill":
-                result = backfill(client, args.store, args.start, args.end, force=args.force)
+                result = backfill(client, args.store, args.start, args.end, force=args.force, log=stderr_log)
             else:
-                result = capture(client, args.store, args.date, now=datetime.now(timezone.utc), force=args.force)
-    except (DayWriteError, ValueError) as e:
+                result = capture(client, args.store, args.date, now=datetime.now(timezone.utc), force=args.force,
+                                 log=stderr_log)
+    except (DayWriteError, RequestFailed, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     print(result)

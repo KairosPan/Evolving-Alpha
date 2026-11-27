@@ -37,6 +37,40 @@ class BackfillTests(unittest.TestCase):
             assert_calendar_invariant(self, store)
             self.assertEqual((store / "d1/calendar.csv").read_text(), "date\n2026-02-12\n2026-02-24\n")
 
+    def test_each_month_is_persisted_before_the_next_is_fetched(self):
+        class FailsInMarch(FakeClient):
+            def k_daily(self, code, start, end):
+                if end >= "2026-03-01":
+                    raise TimeoutError("stalled")
+                return super().k_daily(code, start, end)
+
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            cal = ["2026-01-05", "2026-02-12", "2026-03-02"]
+            with self.assertRaises(TimeoutError):
+                backfill(FailsInMarch(calendar=cal), store, "2026-01-05", "2026-03-02")
+            self.assertTrue(day_csv(store, "2026-01-05").exists())
+            self.assertTrue(day_csv(store, "2026-02-12").exists())
+            self.assertFalse(day_csv(store, "2026-03-02").exists())
+            assert_calendar_invariant(self, store)
+            again = backfill(FakeClient(calendar=cal), store, "2026-01-05", "2026-03-02")  # restart skips done days
+            self.assertEqual(again["written"], ["2026-03-02"])
+            self.assertEqual(again["skipped"], ["2026-01-05", "2026-02-12"])
+
+    def test_progress_lines_for_months_codes_and_days(self):
+        import export
+        lines = []
+        old = export.PROGRESS_EVERY
+        export.PROGRESS_EVERY = 2
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                backfill(FakeClient(), Path(d), "2026-02-12", "2026-02-24", log=lines.append)
+        finally:
+            export.PROGRESS_EVERY = old
+        self.assertTrue(any(l.startswith("month 2026-02") for l in lines))
+        self.assertTrue(any("2/4 codes" in l and "elapsed" in l for l in lines))
+        self.assertEqual([l for l in lines if l.startswith("wrote ")].__len__(), 3)
+
     def test_start_after_end_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(ValueError):
