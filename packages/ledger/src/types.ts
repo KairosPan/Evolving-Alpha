@@ -99,6 +99,18 @@ export interface RunCompleted {
   dayScores: number;
 }
 
+export type Lifecycle = "research" | "shadow" | "active" | "dormant" | "retired";
+export type DataTier = "D" | "M" | "E" | "T";
+export type StateCandidate = MarketState | "HOLD";
+export interface MarketStateLabeled { date: IsoDate; state: MarketState; candidate: StateCandidate; ruleVersion: string }
+export interface PlaybookRegistered {
+  playbookId: string; playbookHash: string; family: string; title: string; sources: string[];
+  dataTier: DataTier; allowedStates: MarketState[]; lifecycle: Lifecycle; batchId: string; batchHash: string;
+}
+export type ArmKind = "CASH" | "REFERENCE_POOL" | "LITERAL";
+export interface ArmShareRow { state: MarketState; playbookId: string; share: number }
+export interface ArmRegistered { armId: string; kind: ArmKind; shares: ArmShareRow[]; holdDays: number | null }
+
 export type LedgerEvent =
   | { type: "RunStarted"; payload: RunStarted }
   | { type: "SignalEmitted"; payload: Signal }
@@ -106,5 +118,8 @@ export type LedgerEvent =
   | { type: "OutcomeSettled"; payload: Outcome }
   | { type: "PlaybookDayScored"; payload: PlaybookDayScore }
   | { type: "ArmDayScored"; payload: ArmDayScore }
-  | { type: "RunCompleted"; payload: RunCompleted };
+  | { type: "RunCompleted"; payload: RunCompleted }
+  | { type: "MarketStateLabeled"; payload: MarketStateLabeled }
+  | { type: "PlaybookRegistered"; payload: PlaybookRegistered }
+  | { type: "ArmRegistered"; payload: ArmRegistered };
 export type LedgerRecord = LedgerEvent & { seq: number; prevHash: string; hash: string };

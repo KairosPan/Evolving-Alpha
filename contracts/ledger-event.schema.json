@@ -114,6 +114,54 @@
         "payload"
       ],
       "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "MarketStateLabeled"
+        },
+        "payload": {
+          "$ref": "#/$defs/MarketStateLabeled"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "PlaybookRegistered"
+        },
+        "payload": {
+          "$ref": "#/$defs/PlaybookRegistered"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ArmRegistered"
+        },
+        "payload": {
+          "$ref": "#/$defs/ArmRegistered"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
     }
   ],
   "$defs": {
@@ -392,6 +440,193 @@
         "settled",
         "pending",
         "dayScores"
+      ],
+      "additionalProperties": false
+    },
+    "MarketStateLabeled": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "state": {
+          "enum": [
+            "UNKNOWN",
+            "CHAOS",
+            "IGNITION",
+            "EXPANSION",
+            "CLIMAX",
+            "RETREAT",
+            "REPAIR"
+          ]
+        },
+        "candidate": {
+          "enum": [
+            "UNKNOWN",
+            "CHAOS",
+            "IGNITION",
+            "EXPANSION",
+            "CLIMAX",
+            "RETREAT",
+            "REPAIR",
+            "HOLD"
+          ]
+        },
+        "ruleVersion": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "date",
+        "state",
+        "candidate",
+        "ruleVersion"
+      ],
+      "additionalProperties": false
+    },
+    "PlaybookRegistered": {
+      "type": "object",
+      "properties": {
+        "playbookId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "playbookHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "family": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^P\\d{4}$"
+          }
+        },
+        "dataTier": {
+          "enum": [
+            "D",
+            "M",
+            "E",
+            "T"
+          ]
+        },
+        "allowedStates": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "UNKNOWN",
+              "CHAOS",
+              "IGNITION",
+              "EXPANSION",
+              "CLIMAX",
+              "RETREAT",
+              "REPAIR"
+            ]
+          }
+        },
+        "lifecycle": {
+          "enum": [
+            "research",
+            "shadow",
+            "active",
+            "dormant",
+            "retired"
+          ]
+        },
+        "batchId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "batchHash": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "playbookId",
+        "playbookHash",
+        "family",
+        "title",
+        "sources",
+        "dataTier",
+        "allowedStates",
+        "lifecycle",
+        "batchId",
+        "batchHash"
+      ],
+      "additionalProperties": false
+    },
+    "ArmRegistered": {
+      "type": "object",
+      "properties": {
+        "armId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "CASH",
+            "REFERENCE_POOL",
+            "LITERAL"
+          ]
+        },
+        "shares": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "enum": [
+                  "UNKNOWN",
+                  "CHAOS",
+                  "IGNITION",
+                  "EXPANSION",
+                  "CLIMAX",
+                  "RETREAT",
+                  "REPAIR"
+                ]
+              },
+              "playbookId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "share": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "required": [
+              "state",
+              "playbookId",
+              "share"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "holdDays": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      },
+      "required": [
+        "armId",
+        "kind",
+        "shares",
+        "holdDays"
       ],
       "additionalProperties": false
     }

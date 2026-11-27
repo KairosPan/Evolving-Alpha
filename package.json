@@ -9,7 +9,9 @@
     "#data/*": "./packages/data/src/*",
     "#ledger/*": "./packages/ledger/src/*",
     "#evaluation/*": "./packages/evaluation/src/*",
-    "#replay/*": "./packages/replay/src/*"
+    "#replay/*": "./packages/replay/src/*",
+    "#features/*": "./packages/features/src/*",
+    "#playbooks/*": "./packages/playbooks/src/*"
   },
   "scripts": {
     "test": "node --test \"packages/**/test/*.test.ts\"",
@@ -18,7 +20,9 @@
     "replay": "node packages/replay/src/cli.ts replay",
     "report": "node packages/replay/src/cli.ts report",
     "validate-store": "node packages/data/scripts/validate-store.ts",
-    "cross-check": "node packages/data/scripts/cross-check.ts"
+    "cross-check": "node packages/data/scripts/cross-check.ts",
+    "shadow": "node packages/replay/src/cli.ts shadow",
+    "freeze-playbooks": "node packages/replay/src/cli.ts freeze-playbooks"
   },
   "dependencies": {
     "ajv": "8.20.0"
