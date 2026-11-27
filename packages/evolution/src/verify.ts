@@ -1,13 +1,14 @@
 // Full recomputation check (design §12): every runner segment is recomputed with stepDay from the records before it and
 // the ports of its date, encoded as the ledger writer encodes it, and compared byte for byte with the file. The genesis
-// segment and manual freeze segments are not recomputed; they are checked as links of the hash chain.
+// segment and manual segments (freezes, human proposals) are not recomputed; they are checked as links of the hash chain.
 import { readFileSync } from "node:fs";
 import type { IsoDate } from "#data/types.ts";
 import { canonicalJson } from "#data/hash.ts";
 import { GENESIS_HASH, LedgerIntegrityError, chainHash, readChain, segmentFiles } from "#ledger/ledger.ts";
 import type { LedgerEvent, LedgerRecord } from "#ledger/types.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
-import { stepDay } from "#evolution/step-day.ts";
+import { HUMAN_PROPOSAL, stepDay } from "#evolution/step-day.ts";
+import { PROPOSER_REFUSALS } from "#evolution/proposer.ts";
 import type { Ports } from "#evolution/step-day.ts";
 
 /** The records and file text the ledger writer produces for `events` continuing from `prevHash` at `firstSeq`. */
@@ -43,6 +44,28 @@ function llmRunsIn(text: string): { hashes: Set<string>; any: boolean } {
     }
   }
   return { hashes, any };
+}
+
+/** The runner's refusal notices (PROPOSER_REFUSALS) the segment text records, by input hash. */
+function refusalsIn(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const line of text.split("\n")) {
+    if (!line.includes(`"type":"Notice"`)) continue;
+    const r = JSON.parse(line) as LedgerRecord;
+    if (r.type === "Notice" && PROPOSER_REFUSALS.has(r.payload.code)) out.set(r.payload.text, r.payload.code);
+  }
+  return out;
+}
+
+/**
+ * A manual segment holds only what a person wrote between two runner days: manual freezes of its date, or a human proposal
+ * (a HUMAN_PROPOSAL notice naming who, then its ProposalSubmitted with source HUMAN, submitted for a later day).
+ */
+function manualOk(recs: readonly LedgerRecord[], date: IsoDate): boolean {
+  if (recs.every((r) => r.type === "EvolutionFrozen" && r.payload.cause === "MANUAL" && r.payload.date === date)) return true;
+  const [n, sub, ...rest] = recs;
+  return rest.length === 0 && n?.type === "Notice" && n.payload.code === HUMAN_PROPOSAL && n.payload.date === date
+    && sub?.type === "ProposalSubmitted" && sub.payload.proposal.source === "HUMAN" && sub.payload.proposal.submittedOn > date;
 }
 
 /** Proposals whose sealed access the segment text records. */
@@ -81,9 +104,7 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
       }
       if (recs.length === 0) return bad(seg.date, "CHAIN");
       if (k === 0 && !recs.some((r) => r.type === "VersionRegistered" && r.payload.reason === "GENESIS")) return bad(seg.date, "CHAIN");
-      if (seg.manual !== null && recs.some((r) => r.type !== "EvolutionFrozen" || r.payload.cause !== "MANUAL" || r.payload.date !== seg.date)) {
-        return bad(seg.date, "CHAIN");
-      }
+      if (seg.manual !== null && !manualOk(recs, seg.date)) return bad(seg.date, "CHAIN");
       records.push(...recs);
     } else {
       const text = readFileSync(seg.path, "utf8");
@@ -112,8 +133,12 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
       const runs = llmRunsIn(text);
       if (runs.any && p.proposer === undefined) return bad(seg.date, "LLM_RECORDING");
       const proposerSetup = p.proposer;
+      // A refusal is the runner's circumstance on the day (no key, no price, budget, worker refusal), not data: it is read
+      // back from the segment, and stepDay accepts only the known codes, after a lookup that found nothing.
+      const refused = refusalsIn(text);
       const proposer: Ports["proposer"] = proposerSetup === undefined ? undefined : {
         ...proposerSetup,
+        refusal: (inputHash) => refused.get(inputHash) ?? null,
         port: {
           lookup(inputHash, input) {
             if (!runs.hashes.has(inputHash)) return null;

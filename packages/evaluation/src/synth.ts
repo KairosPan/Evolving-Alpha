@@ -150,8 +150,13 @@ export function dayScores(world: SynthWorld, playbookId: string, k: number): Dai
 
 export interface VariantSpec { diffSlotShare: number; deltaPerSignal: number; seed: number }
 
+/**
+ * The incumbent's day scores and a paired challenger's: each selected signal is swapped with probability diffSlotShare for
+ * a new draw (same day factor, own idiosyncratic term and fill status, true mean + deltaPerSignal; id `<id>:chg`).
+ * `challengerSignals` (E4 drill) are the challenger's signals, from which `challenger` is scored.
+ */
 export function pairedVariant(world: SynthWorld, playbookId: string, cfg: SynthConfig, v: VariantSpec):
-  { incumbent: DailyScore[]; challenger: DailyScore[]; diffSignals: number } {
+  { incumbent: DailyScore[]; challenger: DailyScore[]; diffSignals: number; challengerSignals: SynthSignal[] } {
   const pb = cfg.playbooks.find((p) => p.id === playbookId);
   if (pb === undefined) throw new Error(`unknown playbook ${playbookId}`);
   const rng = mulberry32(v.seed);
@@ -183,5 +188,5 @@ export function pairedVariant(world: SynthWorld, playbookId: string, cfg: SynthC
     }
   }
   const challenger = scoreDays(world.dates, challengerSignals, playbookId, cfg.k);
-  return { incumbent, challenger, diffSignals: 2 * swapped };
+  return { incumbent, challenger, diffSignals: 2 * swapped, challengerSignals };
 }

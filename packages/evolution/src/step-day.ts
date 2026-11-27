@@ -12,7 +12,7 @@ import type { StateLabeler } from "#features/state-labeler.ts";
 import { GENESIS_HASH, chainHash, validateEvent } from "#ledger/ledger.ts";
 import type {
   ArmDayScore, ArmRegistered, DefinitionStored, GateVerdict, HiddenReplayGranted, LedgerEvent, LedgerRecord, MarketState, Operator, PlaybookDayScore, Proposal,
-  ScopeDef, Signal, VersionRegistered,
+  ProposalDraft, ProposalSource, ScopeDef, Signal, VersionRegistered,
 } from "#ledger/types.ts";
 import { compilePlaybook } from "#playbooks/compile.ts";
 import type { CompiledPlaybook } from "#playbooks/compile.ts";
@@ -35,7 +35,7 @@ import { foldPending } from "#evolution/facts.ts";
 import { advanceGates, foldInFlight } from "#evolution/gates.ts";
 import type { InFlight } from "#evolution/gates.ts";
 import { foldAllocationMode, foldFreezes, runMonitors } from "#evolution/monitor-wiring.ts";
-import { expectedDaysOf, g0Decide } from "#evolution/proposals.ts";
+import { buildProposal, expectedDaysOf, g0Decide } from "#evolution/proposals.ts";
 import { applyOperator } from "#evolution/operators.ts";
 import { grantFor, runG1, runG1Ablate } from "#evolution/replay-evidence.ts";
 import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
@@ -48,10 +48,11 @@ import type { VersionIndex } from "#evolution/versions.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
 import { buildWeeklyReport, isoWeekOf, renderWeeklyReport, reportPath } from "#evolution/weekly-report.ts";
 import {
-  PROPOSER_DRAFT_REJECTED, PROPOSER_NO_RECORDING, PROPOSER_TRIGGERED, checkRecording, ingestDrafts, llmRunEvent, proposerInputFor, triggerNoticeText,
+  PROPOSER_DRAFT_REJECTED, PROPOSER_NO_RECORDING, PROPOSER_REFUSALS, PROPOSER_TRIGGERED, checkRecording, ingestDrafts, llmRunEvent, proposerInputFor, triggerNoticeText,
 } from "#evolution/proposer.ts";
 import type { ProposerSetup } from "#evolution/proposer.ts";
 import { buildArchive, searchArchive } from "#evolution/archive.ts";
+import { REVIVAL_NOT_EXPRESSIBLE, SCAN_SOURCE, isMonthlyDay, revivalScan, subtractionScan } from "#evolution/scans.ts";
 
 export interface Ports {
   facts: FactsSource; replay: ReplayEvidencePort; execution: ExecutionPort; split: Split;
@@ -85,6 +86,8 @@ export function weeklyReportText(records: readonly LedgerRecord[], date: IsoDate
 }
 
 export const DEV_LEDGER_NOTICE = "DEV_LEDGER", G1_EVIDENCE_NOTICE = "G1_EVIDENCE";
+/** The notice that opens a human proposal's manual segment (`propose`, E4 Task 13); text: canonicalJson({ by, proposalId }). */
+export const HUMAN_PROPOSAL = "HUMAN_PROPOSAL";
 
 /** G1 routes by operator (E4 Task 5): a playbook-scope change is local evidence, a state-rule or allocation change global. */
 const LOCAL_G1: ReadonlySet<Operator> = new Set<Operator>([
@@ -107,6 +110,12 @@ export function pinnedDevLedgerHead(records: readonly LedgerRecord[]): string {
 export class StepDayError extends Error {}
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Calendar months from the genesis month to the month of `date` (0 in the genesis month): the subtraction scan's turn. */
+export function monthOrdinal(genesisDate: IsoDate, date: IsoDate): number {
+  const m = (d: IsoDate): number => Number(d.slice(0, 4)) * 12 + Number(d.slice(5, 7)) - 1;
+  return m(date) - m(genesisDate);
+}
 
 /** State rules a genesis can store by version (the body is needed for DefinitionStored). */
 const KNOWN_STATE_RULES: readonly StateRules[] = [STATE_RULES_V1];
@@ -192,7 +201,7 @@ export function proposalPlaybook(p: Proposal, versions: VersionIndex, defs: Defi
  */
 export function emittingDefinitions(version: VersionRegistered, inflight: readonly InFlight[], defs: DefinitionLibrary,
   resolve: (p: Proposal) => CompiledPlaybook = (p) => defs.playbook((p.newDef as Extract<ScopeDef, { kind: "playbook" }>).playbookHash),
-  replaced?: (p: Proposal) => string | null): CompiledPlaybook[] {
+  replaced?: (p: Proposal) => string | null, former: readonly string[] = []): CompiledPlaybook[] {
   const out = new Map<string, () => CompiledPlaybook>();
   for (const d of Object.values(version.scopes)) if (d.kind === "playbook") out.set(d.playbookHash, () => defs.playbook(d.playbookHash));
   for (const f of inflight) {
@@ -201,7 +210,22 @@ export function emittingDefinitions(version: VersionRegistered, inflight: readon
     const old = f.phase === "OBSERVATION" && replaced !== undefined ? replaced(f.proposal) : null;
     if (old !== null && !out.has(old)) out.set(old, () => defs.playbook(old));
   }
+  // Decision 13 (E4 Task 13): a definition a scope held earlier keeps settling in shadow after its proposal is DONE, so
+  // the revival scan can see it recover. Every such definition is stored (genesis or promotion).
+  for (const h of former) if (!out.has(h)) out.set(h, () => defs.playbook(h));
   return [...out.keys()].sort(cmp).map((h) => out.get(h)!());
+}
+
+/**
+ * Playbook hashes held by any scope in a version registered up to `inForce` (ledger order) that `inForce` no longer holds:
+ * replaced or rolled-back definitions, which keep shadow-emitting (decision 13). Sorted.
+ */
+export function formerDefinitions(versions: VersionIndex, inForce: VersionRegistered): string[] {
+  const at = versions.versions.findIndex((v) => v.versionId === inForce.versionId);
+  const held = new Set<string>();
+  for (const v of at < 0 ? [] : versions.versions.slice(0, at + 1)) for (const d of Object.values(v.scopes)) if (d.kind === "playbook") held.add(d.playbookHash);
+  for (const d of Object.values(inForce.scopes)) if (d.kind === "playbook") held.delete(d.playbookHash);
+  return [...held].sort(cmp);
 }
 
 /** Records as the writer will chain them after `prior` (same seq, prevHash and hash), so in-day folds see real hashes. */
@@ -353,8 +377,11 @@ export function g0Lambda(q: Proposal, i: { version: VersionRegistered; defs: Def
  *    global change, SealedAccessed, GateVerdict — runG1Ablate for an ablate, runG1 otherwise — then a G1_EVIDENCE Notice
  *    with the replay-ledger heads; a local change whose scope definition moved since p.baseVersionId gets G1 VETO
  *    BASE_MOVED instead), and
- *    on the weekly day the activation scan (ProposalSubmitted, then its G0); then the LLM proposer step (5b, only with
- *    `ports.proposer`). With GATES frozen, G0/G1 write PAUSED and neither the scan nor the proposer runs.
+ *    on the weekly day the activation scan (ProposalSubmitted, then its G0); then (5a, E4 Task 13) on the weekly day the
+ *    revival scan (its REVIVAL_NOT_EXPRESSIBLE notices, each text once per ledger, then its drafts) and on the last trading
+ *    day of the month the subtraction scan (monthOrdinal: months since the genesis month), each draft built with its
+ *    SCAN_SOURCE and sent through G0; then the LLM proposer step (5b, only with `ports.proposer`). With GATES frozen, G0/G1
+ *    write PAUSED and neither the scans nor the proposer run.
  * 6. AllocationFrozen, effective nextTradingDay(date); then a ChallengerTableFrozen for each allocation_config_patch in
  *    G2 / OBSERVATION. On the last trading day of the ISO week, WeeklyReportWritten (the sha256 of weeklyReportText).
  * 7. ExecutionRef for the day's budget instruction.
@@ -412,12 +439,13 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
     const b = priorVersions.versions.find((v) => v.versionId === p.baseVersionId)?.scopes[p.scope];
     return b?.kind === "playbook" ? b.playbookHash : null;
   };
-  const emitting = emittingDefinitions(today, inflightBefore, defs, resolve, replaced);
+  const emitting = emittingDefinitions(today, inflightBefore, defs, resolve, replaced, formerDefinitions(priorVersions, today));
   const prevDay = ports.prevTradingDay(date);
   let prevEmitting: CompiledPlaybook[] = [];
   if (prevDay !== null && prior.some((r) => r.type === "MarketStateLabeled" && r.payload.date === prevDay)) {
     const at = prior.findLastIndex((r) => r.type === "SegmentStarted" && r.payload.date === prevDay);
-    prevEmitting = emittingDefinitions(priorVersions.at(prevDay), foldInFlight(prior.slice(0, at)), defs, resolve, replaced);
+    const prevVersion = priorVersions.at(prevDay);
+    prevEmitting = emittingDefinitions(prevVersion, foldInFlight(prior.slice(0, at)), defs, resolve, replaced, formerDefinitions(priorVersions, prevVersion));
   }
   // The rules in force label the day (the facts source's own labeler when no labelerFor port is given).
   const facts = ports.facts.factsFor(date, emitting, foldPending(prior, ports.nextTradingDay), prevEmitting, ports.labelerFor === undefined ? undefined : labelerFor(inForce));
@@ -554,10 +582,39 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
         g0(p);
       }
     }
-    // (Task 13 wires the subtraction and revival scans here, before the proposer.)
+    // 5a. The scans' drafts (E4 Task 13), each built against the version as of its submission and sent through G0.
+    const submitDrafts = (drafts: readonly ProposalDraft[], source: ProposalSource): void => {
+      for (const d of drafts) {
+        const p = buildProposal(d, { source, submittedOn: date, version: foldVersions(chain.records).current(), defs, ruler: config.ruler, stats });
+        chain.push({ type: "ProposalSubmitted", payload: { proposal: p } });
+        g0(p);
+      }
+    };
+    if (!freezes.gates && isWeeklyDay(date, ports.nextTradingDay(date))) {
+      const version = foldVersions(chain.records).current();
+      const revival = revivalScan({
+        records: chain.records, devLedger: ports.devLedger, split: ports.split, version, defs, inflight: foldInFlight(chain.records),
+        addendum: config.addendum, allocation: defs.allocationConfig(allocHashOf(version)), date,
+      });
+      // A REVIVAL_NOT_EXPRESSIBLE notice is written once per text (scope and hashes), not every week.
+      const noted = new Set(chain.records.flatMap((r) => (r.type === "Notice" && r.payload.code === REVIVAL_NOT_EXPRESSIBLE ? [r.payload.text] : [])));
+      for (const n of revival.notices) {
+        if (n.code === REVIVAL_NOT_EXPRESSIBLE && noted.has(n.text)) continue;
+        noted.add(n.text);
+        chain.push({ type: "Notice", payload: n });
+      }
+      submitDrafts(revival.drafts, SCAN_SOURCE.revival);
+    }
+    if (!freezes.gates && isMonthlyDay(date, ports.nextTradingDay(date))) {
+      submitDrafts(subtractionScan({
+        version: foldVersions(chain.records).current(), defs, inflight: foldInFlight(chain.records), date, monthOrdinal: monthOrdinal(genesisDate, date),
+        ruler: config.ruler, stats,
+      }), SCAN_SOURCE.subtraction);
+    }
     // 5b. The LLM proposer, after the scans: on the weekly day or an event trigger (proposer.ts, decision 9), look the
     // input's recording up. Found: LlmRunRecorded, a PROPOSER_DRAFT_REJECTED notice per rejected draft, then each proposal
-    // as ProposalSubmitted + its G0. Not found: PROPOSER_NO_RECORDING (text: the input hash). Not while gates are paused.
+    // as ProposalSubmitted + its G0. Not found: PROPOSER_NO_RECORDING (text: the input hash), then the runner's refusal
+    // notice if `ports.proposer.refusal` names one (same text). Not while gates are paused.
     if (!freezes.gates && ports.proposer !== undefined) {
       const version = foldVersions(chain.records).current();
       const found = proposerInputFor({
@@ -573,6 +630,12 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
         const rec = ports.proposer.port.lookup(inputHash, input);
         if (rec === null) {
           chain.push({ type: "Notice", payload: { date, level: "INFO", code: PROPOSER_NO_RECORDING, text: inputHash } });
+          // Why the runner made no run (E4 Task 13): a refusal the CLI met before any model call.
+          const why = ports.proposer.refusal?.(inputHash) ?? null;
+          if (why !== null) {
+            if (!PROPOSER_REFUSALS.has(why)) throw new StepDayError(`unknown proposer refusal ${why}`);
+            chain.push({ type: "Notice", payload: { date, level: "WARN", code: why, text: inputHash } });
+          }
         } else {
           checkRecording(rec, inputHash);
           chain.push({ type: "LlmRunRecorded", payload: llmRunEvent(rec, date, inputHash) });

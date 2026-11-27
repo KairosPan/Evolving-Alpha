@@ -29,7 +29,7 @@ import type { Ports } from "#evolution/step-day.ts";
 import { trialIndex } from "#evolution/trials.ts";
 import { encodeSegment } from "#evolution/verify.ts";
 import { foldVersions, genesisVersion, promoteScope } from "#evolution/versions.ts";
-import { BATCH, FORWARD, GENESIS, appendTo, makePorts, storeUpTo } from "./runner-fixture.ts";
+import { BATCH, EMPTY_LOCAL_REPLAY, FORWARD, GENESIS, appendTo, makePorts, storeUpTo } from "./runner-fixture.ts";
 
 const CONFIG = testEvolutionConfig();
 const STATS: StatsConfig = CONFIG.ruler.stats;
@@ -420,9 +420,11 @@ test("allocation_config_patch in stepDay: a ChallengerTableFrozen every day betw
   const p = submitted(withC, { scope: "allocation_config", operator: "allocation_config_patch", diff: { config: { onThreshold: 0.55, maxDailyShareChange: 0.2 } } }, "LLM", FORWARD[3]!);
   const armId = challengerArmId(p.proposalId);
   let challengerDays = 0;
+  // The days cross a month end: the subtraction scan (E4 Task 13) ablates the active playbook, vetoed at G1 here.
+  const portsD = (D: IsoDate): Ports => ports(D, { replay: EMPTY_LOCAL_REPLAY });
   for (const D of FORWARD.slice(4, 12)) {
-    const a = stepDay(plain, D, CONFIG, ports(D));
-    const b = stepDay(withC, D, CONFIG, ports(D));
+    const a = stepDay(plain, D, CONFIG, portsD(D));
+    const b = stepDay(withC, D, CONFIG, portsD(D));
     assert.deepEqual(live(b), live(a), `live outputs on ${D}`);
     const types = b.map((e) => e.type);
     const i = types.indexOf("ChallengerTableFrozen");
@@ -433,7 +435,7 @@ test("allocation_config_patch in stepDay: a ChallengerTableFrozen every day betw
     assert.deepEqual([table.payload.proposalId, table.payload.effectiveDate], [p.proposalId, storeUpTo(D).nextTradingDay(D)]);
     challengerDays += b.filter((e) => e.type === "ArmDayScored" && e.payload.armId === armId).length;
     // Same prior, same day: the same events (what verify recomputes byte for byte).
-    assert.equal(encodeSegment(stepDay(withC, D, CONFIG, ports(D)), withC.at(-1)!.hash, withC.at(-1)!.seq + 1).text,
+    assert.equal(encodeSegment(stepDay(withC, D, CONFIG, portsD(D)), withC.at(-1)!.hash, withC.at(-1)!.seq + 1).text,
       encodeSegment(b, withC.at(-1)!.hash, withC.at(-1)!.seq + 1).text);
     appendTo(plain, a);
     appendTo(withC, b);

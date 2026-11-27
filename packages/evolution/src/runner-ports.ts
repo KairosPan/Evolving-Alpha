@@ -20,6 +20,7 @@ import { sensitivityDiagnostics } from "#evolution/scans.ts";
 import type { SensitivityRow } from "#evolution/scans.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
 import type { Ports } from "#evolution/step-day.ts";
+import type { ProposerSetup } from "#evolution/proposer.ts";
 
 /** Calendar days of history loaded before the run day (state-label warm-up and pending settlements). */
 export const LOOKBACK_DAYS = 400;
@@ -60,6 +61,8 @@ export function pinStore(store: DailyStore, date: IsoDate): DailyStore {
  */
 export function runnerPorts(i: {
   storeDir: string; date: IsoDate; config: EvolutionConfig; lock: PlaybookLock; devLedger: readonly LedgerRecord[]; workDir: string; genesisDate: IsoDate;
+  /** The namespace's proposer recordings and pinned preset/model (E4 Task 13); without it stepDay runs no proposer step. */
+  proposer?: ProposerSetup;
 }): Ports {
   const { storeDir, date: D, config } = i;
   const s = pinStore(loadStore(storeDir, { from: daysBefore(D, LOOKBACK_DAYS), to: D }), D);
@@ -136,6 +139,7 @@ export function runnerPorts(i: {
       return k;
     },
     devLedger: i.devLedger, datasetHash: s.datasetHash,
+    ...(i.proposer === undefined ? {} : { proposer: i.proposer }),
   };
 }
 

@@ -18,6 +18,7 @@ import { addendumHash, e3AddendumInitial, e4AddendumInitial } from "#evolution/c
 import { LedgerWriter } from "#ledger/ledger.ts";
 import { sec, writeStoreDir } from "../../data/test/helpers.ts";
 import { BATCH, CALENDAR, FORWARD, GEM, GENESIS, ROWS, SECS } from "./runner-fixture.ts";
+import { writeProposerStub } from "./proposer-stub.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "evo-cli-"));
@@ -53,7 +54,8 @@ function setup(signed = true): Env {
   if (signed) w(rulers, "r1.signature.json", { ruler: "r1", rulerHash: h, signedBy: "test-signer", signedOn: "2027-01-01" });
   w(pb, `${BATCH.batchId}.json`, BATCH);
   w(pb, `${BATCH.batchId}.lock.json`, makeLock(buildRegistry(BATCH), stateRulesVersion(STATE_RULES_V1), "tester", GENESIS));
-  return { store, env: { ...process.env, LUNHUI_RULERS_DIR: rulers, LUNHUI_PLAYBOOK_DIR: pb } };
+  // Every daily pins the proposer preset (E4 Task 13): a stub worker answers --preset-hash without dsh or a model.
+  return { store, env: { ...process.env, LUNHUI_RULERS_DIR: rulers, LUNHUI_PLAYBOOK_DIR: pb, LUNHUI_PROPOSER_CLI: writeProposerStub(join(dir, "worker"), "ok") } };
 }
 
 function cli(e: Env, ...args: string[]): { status: number | null; stdout: string; stderr: string } {

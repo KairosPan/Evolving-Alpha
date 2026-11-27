@@ -74,6 +74,23 @@ export function storeUpTo(D: IsoDate): DailyStore {
 const noG1 = (): never => { throw new Error("no G1 expected in this test"); };
 export const NO_REPLAY: ReplayEvidencePort = { activationEvidence: noG1, localEvidence: noG1, globalEvidence: noG1 };
 
+/**
+ * NO_REPLAY, except that a local change (e.g. the monthly subtraction scan's ablate, E4 Task 13) gets empty evidence and
+ * is vetoed at G1: for runner tests that cross a month end but are not about the subtraction scan.
+ */
+export const EMPTY_LOCAL_REPLAY: ReplayEvidencePort = {
+  ...NO_REPLAY,
+  localEvidence(p, _old, _new, records, trialIndex) {
+    const started = records.findLast((r) => r.type === "SegmentStarted");
+    if (started?.type !== "SegmentStarted") throw new Error("G1 needs the runner day's SegmentStarted");
+    const none = { challenger: [], incumbent: [] };
+    return {
+      input: { val: none, valConservative: none, sealed: [], trialIndex, neighborMeans: [], byState: [], screens: { pass: true }, valCounts: { days: 0, signals: 0, filled: 0, unfillable: 0 } },
+      sealedAccess: { proposalId: p.proposalId, scope: p.scope, roles: ["SEALED"], ranges: [], date: started.payload.date }, ledgers: [], heads: {},
+    };
+  },
+};
+
 export function makePorts(config: EvolutionConfig, D: IsoDate, over: Partial<Ports> = {}): Ports {
   const store = pinStore(storeUpTo(D), D);
   const next = (d: IsoDate): IsoDate => {

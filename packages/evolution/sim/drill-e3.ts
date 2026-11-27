@@ -174,13 +174,15 @@ function run(seed: number, options: DrillOptions): Drill {
   const facts = synthFactsSource(world, cfg, { rulerHash: config.rulerHash, profile: config.profile, env: "shadow" });
   const synthG1 = synthReplayEvidence(world, cfg, [VAL_FIRST, SEALED_FIRST - 1], [SEALED_FIRST, HISTORY_DAYS - 1], config.ruler.stats.screens);
   const archive = new Map<string, G1Evidence>();
+  // Every G1 evidence is archived (the subtraction scan's ablations included, E4 Task 13), so verify never replays.
+  const kept = (p: { proposalId: string }, ev: G1Evidence): G1Evidence => {
+    archive.set(p.proposalId, structuredClone(ev));
+    return ev;
+  };
   const replay: ReplayEvidencePort = {
-    ...synthG1,
-    activationEvidence(p, def, records, trialIndex) {
-      const ev = synthG1.activationEvidence(p, def, records, trialIndex);
-      archive.set(p.proposalId, structuredClone(ev));
-      return ev;
-    },
+    activationEvidence: (p, def, records, trialIndex) => kept(p, synthG1.activationEvidence(p, def, records, trialIndex)),
+    localEvidence: (p, o, n, records, trialIndex, grant) => kept(p, synthG1.localEvidence(p, o, n, records, trialIndex, grant)),
+    globalEvidence: (p, v, defs, records, trialIndex, grant) => kept(p, synthG1.globalEvidence(p, v, defs, records, trialIndex, grant)),
   };
   const ports = (D: IsoDate): Ports => ({
     facts, replay, execution: SHADOW_EXECUTION, split,

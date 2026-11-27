@@ -35,8 +35,12 @@ export interface Recording { input: ProposerInput; drafts: unknown; run: Omit<Ll
  * that collects the inputs it would have to record); a lookup must not depend on it.
  */
 export interface ProposerPort { lookup(inputHash: string, input: ProposerInput): Recording | null }
-/** What stepDay needs to run the proposer step: the recordings and the two input fields that name the worker. */
-export interface ProposerSetup { port: ProposerPort; presetHash: string; requestedModel: string }
+/**
+ * What stepDay needs to run the proposer step: the recordings and the two input fields that name the worker. `refusal`
+ * (E4 Task 13) names why the runner made no run for an input it has no recording of (one of PROPOSER_REFUSALS: no key,
+ * no price, over budget, the worker refused), or null; verify reads it back from the segment it recomputes.
+ */
+export interface ProposerSetup { port: ProposerPort; presetHash: string; requestedModel: string; refusal?: (inputHash: string) => string | null }
 export interface BuildContext {
   submittedOn: IsoDate; version: VersionRegistered; defs: DefinitionLibrary; ruler: RulerV1; stats: StatsConfig;
   /** Every date a draft names must have a visible role (Task 9 carry): see ingestDrafts. */
@@ -48,6 +52,14 @@ export class ProposerError extends Error {}
 /** Notice codes of the proposer step. */
 export const PROPOSER_TRIGGERED = "PROPOSER_TRIGGERED", PROPOSER_NO_RECORDING = "PROPOSER_NO_RECORDING",
   PROPOSER_DRAFT_REJECTED = "PROPOSER_DRAFT_REJECTED";
+/**
+ * Why `daily --live-proposer` made no run (E4 Task 13), written after PROPOSER_NO_RECORDING with the input hash as text:
+ * no DEEPSEEK_API_KEY; the signed price table has no price for the model; the day's spend plus the run's upper-bound cost
+ * exceeds the daily budget; the worker refused the input before launching (exit 2).
+ */
+export const PROPOSER_NO_CREDENTIAL = "PROPOSER_NO_CREDENTIAL", LLM_NO_PRICE = "LLM_NO_PRICE", LLM_BUDGET = "LLM_BUDGET",
+  PROPOSER_WORKER_REFUSED = "PROPOSER_WORKER_REFUSED";
+export const PROPOSER_REFUSALS: ReadonlySet<string> = new Set([PROPOSER_NO_CREDENTIAL, LLM_NO_PRICE, LLM_BUDGET, PROPOSER_WORKER_REFUSED]);
 
 const TRIGGER_ORDER: readonly ProposerTrigger[] = ["WEEKLY", "LOSS_CLUSTER", "DRIFT_ALARM", "NICHE_GAP"];
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -237,21 +249,33 @@ function namesHiddenDate(draft: unknown, split: Pick<Split, "roleOf">): boolean 
 }
 
 /**
+ * Why one draft cannot enter the ledger, or null: the proposal-draft contract (SCHEMA:<errors>), then HIDDEN_DATE (a date
+ * it names, anywhere, has no visible role: such a draft in the ledger would make every later proposer view and archive
+ * search refuse to run). Shared by the LLM intake and the human `propose` command.
+ */
+export function draftProblem(d: unknown, split: Pick<Split, "roleOf">): string | null {
+  if (!validateDraft(d)) return `SCHEMA:${ajv.errorsText(validateDraft.errors, { dataVar: "draft" })}`;
+  if (namesHiddenDate(d, split)) return "HIDDEN_DATE";
+  return null;
+}
+
+/**
  * Drafts of a recording to proposals (source LLM, channel by channelOf: WITH_REPLAY). Only the first `input.maxProposals`
- * drafts are read (the rest: OVER_MAX_PROPOSALS). Each draft, in order: the proposal-draft contract (SCHEMA:<errors>);
- * every date it names, anywhere, must have a visible role (HIDDEN_DATE — such a draft in the ledger would make every later
- * proposer view and archive search refuse to run); buildProposal (SCOPE for a scope the version lacks, BUILD for any other
- * failure); a second draft with the same proposal id (DUPLICATE_DRAFT). Drafts that are not a list: one SCHEMA rejection
- * at index 0. Rejection reasons never quote the draft.
+ * drafts are read (the rest: OVER_MAX_PROPOSALS). Each draft, in order: draftProblem (SCHEMA:<errors>, HIDDEN_DATE); a
+ * passage it cites outside the input's `passageIds` (PASSAGE — the worker's tool refuses these too; E4 Task 13 checks it
+ * again at intake, before G0); buildProposal (SCOPE for a scope the version lacks, BUILD for any other failure); a second
+ * draft with the same proposal id (DUPLICATE_DRAFT). Drafts that are not a list: one SCHEMA rejection at index 0.
+ * Rejection reasons never quote the draft.
  */
 export function ingestDrafts(rec: Recording, ctx: BuildContext): { proposals: Proposal[]; rejected: { index: number; reason: string }[] } {
   const proposals: Proposal[] = [], rejected: { index: number; reason: string }[] = [];
   if (!Array.isArray(rec.drafts)) return { proposals, rejected: [{ index: 0, reason: "SCHEMA:drafts is not a list" }] };
-  const seen = new Set<string>();
+  const seen = new Set<string>(), allowedPassages = new Set(rec.input.passageIds);
   rec.drafts.forEach((d: unknown, index) => {
     if (index >= rec.input.maxProposals) return void rejected.push({ index, reason: "OVER_MAX_PROPOSALS" });
-    if (!validateDraft(d)) return void rejected.push({ index, reason: `SCHEMA:${ajv.errorsText(validateDraft.errors, { dataVar: "draft" })}` });
-    if (namesHiddenDate(d, ctx.split)) return void rejected.push({ index, reason: "HIDDEN_DATE" });
+    const problem = draftProblem(d, ctx.split);
+    if (problem !== null) return void rejected.push({ index, reason: problem });
+    if ((d as ProposalDraft).basis.passages.some((id) => !allowedPassages.has(id))) return void rejected.push({ index, reason: "PASSAGE" });
     let p: Proposal;
     try {
       p = buildProposal(d as ProposalDraft, { source: "LLM", submittedOn: ctx.submittedOn, version: ctx.version, defs: ctx.defs, ruler: ctx.ruler, stats: ctx.stats });
