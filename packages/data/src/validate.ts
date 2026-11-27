@@ -98,9 +98,13 @@ export function parseTencentDayKline(text: string, code: Code): ThirdPartyBar[] 
   if (!r.data || Array.isArray(r.data) || typeof r.data !== "object") throw new Error(`tencent ${code}: no data object`);
   const node = r.data[code];
   if (!node || !Array.isArray(node.day)) throw new Error(`tencent ${code}: no unadjusted "day" rows`);
+  // Exact: digits beyond the 2nd decimal must all be zero; no float arithmetic.
   const cents = (v: unknown): number => {
-    const n = Math.round(Number(v) * 100);
-    if (!Number.isInteger(n) || n <= 0) throw new Error(`tencent ${code}: bad price ${String(v)}`);
+    const m = /^(\d+)(?:\.(\d+))?$/.exec(String(v));
+    const frac = m?.[2] ?? "";
+    if (!m || !/^0*$/.test(frac.slice(2))) throw new Error(`tencent ${code}: bad price ${String(v)}`);
+    const n = Number(m[1]) * 100 + Number(frac.slice(0, 2).padEnd(2, "0"));
+    if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`tencent ${code}: bad price ${String(v)}`);
     return n;
   };
   return node.day.map((row: unknown) => {

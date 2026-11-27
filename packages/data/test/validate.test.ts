@@ -53,3 +53,22 @@ test("parseTencentDayKline reads [date, open, close, high, low, vol] into cents"
   assert.deepEqual(parseTencentDayKline(body, "sh600000"), [{ date: "2025-03-03", open: 1019, close: 1015, high: 1022, low: 1008 }]);
   assert.throws(() => parseTencentDayKline(JSON.stringify({ code: 0, data: { sh600000: { qfqday: [] } } }), "sh600000"), /no unadjusted/);
 });
+
+test("parseTencentDayKline parses prices exactly from the decimal string", () => {
+  const one = (v: string) => parseTencentDayKline(JSON.stringify({ code: 0, data: { sh600000: { day: [["2025-03-03", v, v, v, v, "1"]] } } }), "sh600000")[0]?.open;
+  assert.equal(one("10.190"), 1019);
+  assert.equal(one("10.1900"), 1019);
+  assert.equal(one("10"), 1000);
+  assert.equal(one("0.01"), 1);
+  assert.throws(() => one("10.195"), /bad price/);
+  assert.throws(() => one("1e2"), /bad price/);
+  assert.throws(() => one("-1.00"), /bad price/);
+  assert.throws(() => one("0.00"), /bad price/);
+});
+
+test("parseTencentDayKline rejects error status and malformed rows", () => {
+  assert.throws(() => parseTencentDayKline(JSON.stringify({ code: 1, data: {} }), "sh600000"), /error status/);
+  assert.throws(() => parseTencentDayKline(JSON.stringify({ code: 0, data: { sh600000: { day: [["03/03/2025", "1", "1", "1", "1", "1"]] } } }), "sh600000"), /bad row/);
+  assert.throws(() => parseTencentDayKline(JSON.stringify({ code: 0, data: { sh600000: { day: ["x"] } } }), "sh600000"), /bad row/);
+  assert.throws(() => parseTencentDayKline("not json", "sh600000"), /not JSON/);
+});

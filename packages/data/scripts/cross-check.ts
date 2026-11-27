@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { mulberry32 } from "#evaluation/prng.ts";
 import { loadStore } from "#data/store.ts";
 import { boardOf } from "#data/rules.ts";
@@ -119,9 +120,14 @@ const lines = [
     : ["none"]),
   "",
 ];
-const outDir = join("docs", "data-certification");
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const outDir = join(repoRoot, "docs", "data-certification");
 mkdirSync(outDir, { recursive: true });
 const out = join(outDir, `${today}-d1-crosscheck.md`);
 writeFileSync(out, lines.join("\n"));
 console.log(`compared ${compared}, matched ${matched}, mismatches ${mismatches.length}, failed stocks ${failures.length}`);
 console.log(`report: ${out}`);
+if (compared === 0) {
+  console.error("UNVERIFIED: no bars were compared (every request failed or the sample was empty)");
+  process.exitCode = 1;
+}
