@@ -8,12 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DailyBar, IsoDate } from "#data/types.ts";
+import { canonicalJson } from "#data/hash.ts";
 import { buildSplit, splitHash } from "#data/split.ts";
 import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
 import { buildR1Candidate, rulerV1Hash } from "#evaluation/ruler-v1.ts";
 import { STATS_R1_INITIAL } from "#evaluation/stats-config.ts";
 import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
-import { readSegments } from "#ledger/ledger.ts";
+import { LedgerWriter, readSegments } from "#ledger/ledger.ts";
 import type { LedgerRecord, Notice } from "#ledger/types.ts";
 import { makeLock } from "#playbooks/freeze.ts";
 import { buildRegistry } from "#playbooks/registry.ts";
@@ -76,11 +77,10 @@ function setup(i: { llm?: Partial<E4Addendum["llm"]>; mode?: StubMode; drafts?: 
   return { store, worker, env };
 }
 
-/** Everything any CLI process printed in this file (checked for the key). */
-const printed: string[] = [];
+/** Every CLI invocation in this file: the key's value must never appear in what it prints. */
 function cli(e: Env, ...args: string[]): { status: number | null; stdout: string; stderr: string } {
   const r = spawnSync(process.execPath, [CLI, args[0]!, "--store", e.store, ...args.slice(1)], { env: e.env, encoding: "utf8" });
-  printed.push(r.stdout, r.stderr);
+  assert.ok(!r.stdout.includes(FAKE_KEY) && !r.stderr.includes(FAKE_KEY), `the key was printed by ${args.join(" ")}`);
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -274,11 +274,6 @@ test("propose: a human draft becomes a manual segment before the next day's segm
   assert.match(h.stderr, /HIDDEN_DATE/);
 });
 
-test("the key never appears in anything the CLI prints", () => {
-  assert.ok(printed.length > 0);
-  for (const text of printed) assert.ok(!text.includes(FAKE_KEY));
-});
-
 test("a worker that crashes with no files: the day is still written with PROPOSER_WORKER_REFUSED; a retry that day is LLM_BUDGET without a spawn", () => {
   const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, mode: "crash" });
   const segs = runDays(e, TO_FRIDAY, "--live-proposer");
@@ -364,4 +359,23 @@ test("--live-proposer refuses a store inside a git work tree (llm-runs keeps mod
   assert.equal(existsSync(join(segDir(e), `${FORWARD[0]!}.jsonl`)), false);
   assert.equal(cli(e, "daily", "--date", FORWARD[0]!).status, 0);
   assert.deepEqual(runCalls(e), []);
+});
+
+test("verify rejects a forged PROPOSER_PIN manual segment whose effectiveFrom is not after its date", () => {
+  const e = setup();
+  runDays(e, FORWARD.slice(0, 2));
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+  const { records } = readSegments(segDir(e));
+  const last = records.at(-1)!, day = FORWARD[1]!;
+  for (const effectiveFrom of [day, FORWARD[0]!]) {
+    const forged = join(segDir(e), `${day}.manual-1.jsonl`);
+    const w = LedgerWriter.create(forged, { prevHash: last.hash, firstSeq: last.seq + 1 });
+    w.append({ type: "Notice", payload: { date: day, level: "INFO", code: PROPOSER_PIN, text: canonicalJson({ by: "forger", effectiveFrom, presetHash: "a".repeat(64), requestedModel: "deepseek-flash" }) } });
+    w.commit();
+    const v = cli(e, "verify");
+    assert.equal(v.status, 2, `effectiveFrom ${effectiveFrom}`);
+    assert.match(v.stderr, new RegExp(`mismatch ${day} \\(CHAIN\\)`));
+    rmSync(forged);
+  }
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
 });
