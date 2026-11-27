@@ -1,4 +1,5 @@
-// The only source of E3 thresholds: the signed ruler r1 plus the signed E3 addendum (appendix C scan thresholds, risk policy).
+// The only source of E3/E4 thresholds: the signed ruler r1, the signed E3 addendum (appendix C scan thresholds, risk policy)
+// and the signed E4 addendum (complexity budget, duplicate window, proposer and LLM limits).
 // Real runs refuse anything unsigned; testEvolutionConfig builds an unsigned candidate for tests only.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ import { STATS_R1_INITIAL, loadCalibratedOrInitial } from "#evaluation/stats-con
 import { UnsignedRulerError, buildR1Candidate, loadSignedRuler, rulerV1Hash } from "#evaluation/ruler-v1.ts";
 import type { RulerV1 } from "#evaluation/ruler-v1.ts";
 import type { SlippageProfile } from "#ledger/types.ts";
+import type { ComplexityBudget } from "#evolution/catalog.ts";
 
 export const RISK_POLICY_PAPER_V0 = { id: "risk-paper-v0", dailyLossGate: 0.01, drawdownGate: 0.05, grossExposureCap: 0.30 } as const;
 
@@ -18,6 +20,12 @@ export interface E3Addendum {
   id: "r1-e3"; parentRulerHash: string; riskPolicyVersion: string;
   scans: { activation: { minFilled: number; pMin: number }; revival: { lastN: number; pMin: number } };
   forwardSealedMinDays: number; minPriorDaysForObservation: number;
+}
+
+export interface E4Addendum {
+  id: "r1-e4"; parentAddendumHash: string; complexity: ComplexityBudget; duplicateWindowDays: number;
+  llm: { dailyBudgetCny: number; prices: Record<string, { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok: number }> };
+  proposer: { maxProposals: number; minDaysBetweenRuns: number; lossCluster: { minCount: number; maxMean: number } };
 }
 
 export class UnsignedAddendumError extends Error {}
@@ -30,8 +38,19 @@ export function e3AddendumInitial(parentRulerHash: string): E3Addendum {
   };
 }
 
-export function addendumHash(a: E3Addendum): string {
+export function addendumHash(a: E3Addendum | E4Addendum): string {
   return sha256Hex(canonicalJson(a));
+}
+
+/** E4 plan decisions 1, 7, 9, 10 and 11. `prices` stays empty until the user fills it in at signing. */
+export function e4AddendumInitial(parentAddendumHash: string): E4Addendum {
+  return {
+    id: "r1-e4", parentAddendumHash,
+    complexity: { maxActivePlaybooks: 8, maxLeavesPerPlaybook: 10, maxPromptChars: 8_000 },
+    duplicateWindowDays: 120,
+    llm: { dailyBudgetCny: 10, prices: {} },
+    proposer: { maxProposals: 5, minDaysBetweenRuns: 3, lossCluster: { minCount: 5, maxMean: -0.02 } },
+  };
 }
 
 /** `live`: loaded from the signed files (loadEvolutionConfig); `test`: built by testEvolutionConfig. Runners refuse `test`. */
@@ -39,6 +58,7 @@ export type ConfigMode = "live" | "test";
 
 export interface EvolutionConfig {
   mode: ConfigMode; ruler: RulerV1; rulerHash: string; addendum: E3Addendum; addendumHash: string;
+  addendum4: E4Addendum; addendum4Hash: string;
   allocation: AllocationConfig; profile: SlippageProfile; namespace: string; storeDir: string;
 }
 
@@ -52,18 +72,20 @@ function readJson(path: string): unknown {
   }
 }
 
-function loadSignedAddendum(dir: string, parentRulerHash: string): E3Addendum {
-  const aPath = join(dir, "r1-e3.json"), sPath = join(dir, "r1-e3.signature.json");
+/** Loads `<id>.json` and requires `<id>.signature.json` to cover its hash and bind it to `parentHash` under `parentKey`. */
+function loadSignedAddendum<T extends E3Addendum | E4Addendum>(dir: string, id: T["id"], parentKey: "parentRulerHash" | "parentAddendumHash",
+  parentHash: string): T {
+  const aPath = join(dir, `${id}.json`), sPath = join(dir, `${id}.signature.json`);
   if (!existsSync(aPath)) throw new UnsignedAddendumError(`${aPath}: addendum file missing`);
-  if (!existsSync(sPath)) throw new UnsignedAddendumError(`r1-e3 is not signed: ${sPath} missing`);
+  if (!existsSync(sPath)) throw new UnsignedAddendumError(`${id} is not signed: ${sPath} missing`);
   const a = readJson(aPath), sig = readJson(sPath);
-  if (!isObject(a) || a.id !== "r1-e3") throw new UnsignedAddendumError(`${aPath}: not an r1-e3 addendum`);
+  if (!isObject(a) || a.id !== id) throw new UnsignedAddendumError(`${aPath}: not an ${id} addendum`);
   if (!isObject(sig)) throw new UnsignedAddendumError(`${sPath}: expected an object`);
   if (typeof sig.signedBy !== "string" || sig.signedBy.trim() === "") throw new UnsignedAddendumError(`${sPath}: signedBy is empty`);
-  const add = a as unknown as E3Addendum, hash = addendumHash(add);
-  if (sig.addendumHash !== hash) throw new UnsignedAddendumError(`r1-e3 changed after signing: signature covers ${String(sig.addendumHash)}, file hashes to ${hash}`);
-  if (sig.parentRulerHash !== parentRulerHash || add.parentRulerHash !== parentRulerHash) {
-    throw new UnsignedAddendumError(`r1-e3 is bound to another ruler: expected ${parentRulerHash}`);
+  const add = a as unknown as T, hash = addendumHash(add);
+  if (sig.addendumHash !== hash) throw new UnsignedAddendumError(`${id} changed after signing: signature covers ${String(sig.addendumHash)}, file hashes to ${hash}`);
+  if (sig[parentKey] !== parentHash || (add as unknown as Record<string, unknown>)[parentKey] !== parentHash) {
+    throw new UnsignedAddendumError(`${id} is bound to another parent: expected ${parentKey} ${parentHash}`);
   }
   return add;
 }
@@ -71,11 +93,13 @@ function loadSignedAddendum(dir: string, parentRulerHash: string): E3Addendum {
 export function loadEvolutionConfig(i: { rulersDir: string; storeDir: string; namespace: string }): EvolutionConfig {
   const ruler = loadSignedRuler(i.rulersDir, "r1");
   const rulerHash = rulerV1Hash(ruler);
-  const addendum = loadSignedAddendum(i.rulersDir, rulerHash);
+  const addendum = loadSignedAddendum<E3Addendum>(i.rulersDir, "r1-e3", "parentRulerHash", rulerHash);
+  const addendum4 = loadSignedAddendum<E4Addendum>(i.rulersDir, "r1-e4", "parentAddendumHash", addendumHash(addendum));
   const cal = loadCalibratedOrInitial();
   if (!cal.calibrated) throw new UnsignedRulerError("allocation config is not calibrated (rulers/r1-stats.json missing)");
   return {
-    mode: "live", ruler, rulerHash, addendum, addendumHash: addendumHash(addendum), allocation: cal.allocation,
+    mode: "live", ruler, rulerHash, addendum, addendumHash: addendumHash(addendum), addendum4, addendum4Hash: addendumHash(addendum4),
+    allocation: cal.allocation,
     profile: "base", namespace: i.namespace, storeDir: i.storeDir,
   };
 }
@@ -86,9 +110,9 @@ export function testEvolutionConfig(over: Partial<EvolutionConfig> = {}): Evolut
     base: RULER_R0_DRAFT, stats: STATS_R1_INITIAL,
     certification: { certified: true, split_hash: splitHash(RULER_R0_DRAFT.split) }, calibrationReport: "test",
   });
-  const rulerHash = rulerV1Hash(ruler), addendum = e3AddendumInitial(rulerHash);
+  const rulerHash = rulerV1Hash(ruler), addendum = e3AddendumInitial(rulerHash), addendum4 = e4AddendumInitial(addendumHash(addendum));
   return {
-    mode: "test", ruler, rulerHash, addendum, addendumHash: addendumHash(addendum),
+    mode: "test", ruler, rulerHash, addendum, addendumHash: addendumHash(addendum), addendum4, addendum4Hash: addendumHash(addendum4),
     allocation: { ...ALLOCATION_CONFIG_INITIAL }, profile: "base", namespace: "test", storeDir: "test-store", ...over,
   };
 }
@@ -97,6 +121,6 @@ export class TestConfigError extends Error {}
 
 /** The daily runner and the other writing commands accept only a config loaded from the signed files. */
 export function requireLiveConfig(c: EvolutionConfig): EvolutionConfig {
-  if (c.mode !== "live") throw new TestConfigError(`refusing a ${String(c.mode)} config: real runs need the signed r1 and r1-e3 (loadEvolutionConfig)`);
+  if (c.mode !== "live") throw new TestConfigError(`refusing a ${String(c.mode)} config: real runs need the signed r1, r1-e3 and r1-e4 (loadEvolutionConfig)`);
   return c;
 }

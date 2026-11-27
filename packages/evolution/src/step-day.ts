@@ -320,7 +320,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
       chain.push({
         type: "GateVerdict",
         payload: g0Decide(p, {
-          version, defs, records: chain.records, stats, decisionDayIndex: ports.decisionDayIndex,
+          version, defs, records: chain.records, stats, ruler: config.ruler, addendum4: config.addendum4, decisionDayIndex: ports.decisionDayIndex,
           testability: (q) => {
             const def = q.newDef;
             if (def.kind !== "playbook") return { expectedDays: null };

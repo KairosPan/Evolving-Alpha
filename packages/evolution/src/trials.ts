@@ -1,12 +1,11 @@
 // Trial counting and cooldown. Pure folds over the ledger records; thresholds come from the caller (EvolutionConfig).
+import { canonicalJson } from "#data/hash.ts";
 import type { IsoDate } from "#data/types.ts";
-import type { LedgerRecord, Operator, Proposal, ScopeId } from "#ledger/types.ts";
+import type { LedgerRecord, Proposal, ScopeId } from "#ledger/types.ts";
 
-interface Filed { scope: ScopeId; operator: Operator }
-
-function submitted(records: readonly LedgerRecord[]): Map<string, Filed> {
-  const out = new Map<string, Filed>();
-  for (const r of records) if (r.type === "ProposalSubmitted") out.set(r.payload.proposal.proposalId, { scope: r.payload.proposal.scope, operator: r.payload.proposal.operator });
+function submitted(records: readonly LedgerRecord[]): Map<string, Proposal> {
+  const out = new Map<string, Proposal>();
+  for (const r of records) if (r.type === "ProposalSubmitted") out.set(r.payload.proposal.proposalId, r.payload.proposal);
   return out;
 }
 
@@ -52,21 +51,40 @@ function refDates(records: readonly LedgerRecord[], refs: readonly string[]): Is
 }
 
 /**
+ * Date of the latest G1 VETO / G2 REJECT of another proposal that `same` matches, if it is fewer than `windowDays` decision
+ * days before `today` and `p` cites no ledger record newer than it; otherwise null.
+ */
+function recentRejection(records: readonly LedgerRecord[], p: Proposal, today: IsoDate, windowDays: number,
+  decisionDayIndex: (d: IsoDate) => number, same: (q: Proposal) => boolean): IsoDate | null {
+  const filed = submitted(records);
+  let failedOn: IsoDate | null = null;
+  for (const r of records) {
+    if (r.type !== "GateVerdict" || r.payload.proposalId === p.proposalId) continue;
+    const v = r.payload, q = filed.get(v.proposalId);
+    if (q === undefined || !same(q)) continue;
+    if ((v.gate === "G1" && v.outcome === "VETO") || (v.gate === "G2" && v.outcome === "REJECT")) {
+      if (failedOn === null || v.date > failedOn) failedOn = v.date;
+    }
+  }
+  if (failedOn === null || decisionDayIndex(today) - decisionDayIndex(failedOn) >= windowDays) return null;
+  return refDates(records, p.basis.ledgerRefs).some((d) => d > failedOn!) ? null : failedOn;
+}
+
+/**
  * True while the latest G1 VETO / G2 REJECT of the same scope and operator is fewer than `cooldownDays` decision days old,
  * unless the proposal cites a ledger record newer than that failure.
  */
 export function inCooldown(records: readonly LedgerRecord[], p: Proposal, today: IsoDate, cooldownDays: number,
   decisionDayIndex: (d: IsoDate) => number): boolean {
-  const filed = submitted(records);
-  let failedOn: IsoDate | null = null;
-  for (const r of records) {
-    if (r.type !== "GateVerdict" || r.payload.proposalId === p.proposalId) continue;
-    const v = r.payload, f = filed.get(v.proposalId);
-    if (f === undefined || f.scope !== p.scope || f.operator !== p.operator) continue;
-    if ((v.gate === "G1" && v.outcome === "VETO") || (v.gate === "G2" && v.outcome === "REJECT")) {
-      if (failedOn === null || v.date > failedOn) failedOn = v.date;
-    }
-  }
-  if (failedOn === null || decisionDayIndex(today) - decisionDayIndex(failedOn) >= cooldownDays) return false;
-  return !refDates(records, p.basis.ledgerRefs).some((d) => d > failedOn!);
+  return recentRejection(records, p, today, cooldownDays, decisionDayIndex, (q) => q.scope === p.scope && q.operator === p.operator) !== null;
+}
+
+/**
+ * E4 decision 7: the same scope and `newDef` was rejected (G1 VETO / G2 REJECT) fewer than `windowDays` decision days ago,
+ * and the proposal cites no ledger record newer than that rejection.
+ */
+export function isDuplicate(records: readonly LedgerRecord[], p: Proposal, today: IsoDate, windowDays: number,
+  decisionDayIndex: (d: IsoDate) => number): boolean {
+  const want = canonicalJson(p.newDef);
+  return recentRejection(records, p, today, windowDays, decisionDayIndex, (q) => q.scope === p.scope && canonicalJson(q.newDef) === want) !== null;
 }

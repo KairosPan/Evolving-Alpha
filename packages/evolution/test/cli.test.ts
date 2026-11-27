@@ -14,7 +14,7 @@ import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
 import { readSegments } from "#ledger/ledger.ts";
 import { makeLock } from "#playbooks/freeze.ts";
 import { buildRegistry } from "#playbooks/registry.ts";
-import { addendumHash, e3AddendumInitial } from "#evolution/config.ts";
+import { addendumHash, e3AddendumInitial, e4AddendumInitial } from "#evolution/config.ts";
 import { LedgerWriter } from "#ledger/ledger.ts";
 import { sec, writeStoreDir } from "../../data/test/helpers.ts";
 import { BATCH, CALENDAR, FORWARD, GEM, GENESIS, ROWS, SECS } from "./runner-fixture.ts";
@@ -47,6 +47,9 @@ function setup(signed = true): Env {
   w(rulers, "r1.json", r1);
   w(rulers, "r1-e3.json", add);
   w(rulers, "r1-e3.signature.json", { addendum: "r1-e3", addendumHash: addendumHash(add), parentRulerHash: h, signedBy: "test-signer", signedOn: "2027-01-01" });
+  const add4 = e4AddendumInitial(addendumHash(add));
+  w(rulers, "r1-e4.json", add4);
+  w(rulers, "r1-e4.signature.json", { addendum: "r1-e4", addendumHash: addendumHash(add4), parentAddendumHash: addendumHash(add), signedBy: "test-signer", signedOn: "2027-01-01" });
   if (signed) w(rulers, "r1.signature.json", { ruler: "r1", rulerHash: h, signedBy: "test-signer", signedOn: "2027-01-01" });
   w(pb, `${BATCH.batchId}.json`, BATCH);
   w(pb, `${BATCH.batchId}.lock.json`, makeLock(buildRegistry(BATCH), stateRulesVersion(STATE_RULES_V1), "tester", GENESIS));

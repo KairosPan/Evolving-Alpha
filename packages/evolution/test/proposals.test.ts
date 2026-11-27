@@ -2,11 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { IsoDate } from "#data/types.ts";
 import { STATS_R1_INITIAL } from "#evaluation/stats-config.ts";
-import type { GateName, GateOutcome, LedgerEvent, LedgerRecord, Operator, Proposal, ScopeDef, ScopeStatus } from "#ledger/types.ts";
+import type { GateName, GateOutcome, LedgerEvent, LedgerRecord, Proposal, ScopeDef, ScopeStatus } from "#ledger/types.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
+import { e4AddendumInitial, testEvolutionConfig } from "#evolution/config.ts";
+import type { E4Addendum } from "#evolution/config.ts";
 import { defHashOf, foldDefinitions } from "#evolution/definitions.ts";
 import { genesisVersion } from "#evolution/versions.ts";
-import { activationProposal, expectedDaysOf, g0Decide, proposalIdOf } from "#evolution/proposals.ts";
+import { activationProposal, buildProposal, expectedDaysOf, g0Decide, proposalIdOf } from "#evolution/proposals.ts";
 import type { G0Context } from "#evolution/proposals.ts";
 import { inCooldown, trialIndex, trialsThisQuarter } from "#evolution/trials.ts";
 
@@ -48,8 +50,10 @@ const verdict = (p: Proposal, gate: GateName, outcome: GateOutcome, date: IsoDat
   type: "GateVerdict",
   payload: { proposalId: p.proposalId, gate, date, outcome, reasons: [], stats: {}, alphaUsed: null, trialIndex: null, prediction: null },
 });
-const ctx = (over: Partial<G0Context> = {}): G0Context => ({
-  version, defs, records: [], stats: STATS_R1_INITIAL, decisionDayIndex: idx, testability: () => ({ expectedDays: 30 }), ...over,
+const RULER = testEvolutionConfig().ruler;
+const ctx = (over: Partial<G0Context & { addendum4: E4Addendum }> = {}): G0Context & { addendum4: E4Addendum } => ({
+  version, defs, records: [], stats: STATS_R1_INITIAL, ruler: RULER, addendum4: e4AddendumInitial("e3"), decisionDayIndex: idx,
+  testability: () => ({ expectedDays: 30 }), ...over,
 });
 const pick = (v: { outcome: string; reasons: string[] }) => ({ outcome: v.outcome, reasons: v.reasons });
 
@@ -64,7 +68,8 @@ test("an activation proposal for a shadow playbook passes G0", () => {
 
 test("G0 lists every failed check", () => {
   const p = prop({ preregistration: { minDays: 10, minDiffSignals: 15, maxDays: 90 } }, "playbook:b");
-  assert.deepEqual(pick(g0Decide(p, ctx())), { outcome: "VETO", reasons: ["NOT_SHADOW", "PREREG_LOOSER"] });
+  // E4: activating an active playbook is an operator failure (was NOT_SHADOW in E3)
+  assert.deepEqual(pick(g0Decide(p, ctx())), { outcome: "VETO", reasons: ["OPERATOR:playbook_activate: b is active", "PREREG_LOOSER"] });
   assert.deepEqual(pick(g0Decide(prop({ preregistration: { minDays: 5, minDiffSignals: 15, maxDays: 60 } }), ctx())).reasons, ["PREREG_LOOSER"]);
   assert.deepEqual(pick(g0Decide(prop({ preregistration: { minDays: 10, minDiffSignals: 3, maxDays: 60 } }), ctx())).reasons, ["PREREG_LOOSER"]);
   assert.deepEqual(pick(g0Decide(prop({}, "playbook:m"), ctx())), { outcome: "VETO", reasons: ["DATA_TIER"] });
@@ -91,7 +96,10 @@ test("cooldown blocks a repeat within 20 decision days unless the basis is newer
     state: { state: "UNKNOWN", ruleVersion: "none" }, snapshotId: "s", env: "shadow",
   } });
   const records = [submit(failed), verdict(failed, "G0", "PASS", CAL[99]!), verdict(failed, "G1", "VETO", CAL[100]!), signal("s105", CAL[105]!), signal("s95", CAL[95]!)];
-  const at = (day: number, refs: string[] = []) => g0Decide(prop({}, "playbook:a", CAL[day]!, refs), ctx({ records }));
+  // E4: re-proposing the same activation is also a DUPLICATE (decision 7); a zero duplicate window isolates the cooldown here.
+  assert.deepEqual(pick(g0Decide(prop({}, "playbook:a", CAL[110]!), ctx({ records }))), { outcome: "VETO", reasons: ["DUPLICATE", "COOLDOWN"] });
+  const noDup = { ...e4AddendumInitial("e3"), duplicateWindowDays: 0 };
+  const at = (day: number, refs: string[] = []) => g0Decide(prop({}, "playbook:a", CAL[day]!, refs), ctx({ records, addendum4: noDup }));
   assert.deepEqual(pick(at(110)), { outcome: "VETO", reasons: ["COOLDOWN"] });
   assert.equal(at(119).outcome, "VETO");
   assert.equal(at(120).outcome, "PASS");
@@ -136,7 +144,8 @@ test("trial index counts prior G1 entries of the same scope", () => {
   assert.equal(trialIndex([], "playbook:a"), 1);
 });
 
-test("other operators are not enabled in E3", () => {
-  const p = prop({ operator: "param_patch" as Operator, diff: { params: { minBoards: 2 } } });
-  assert.deepEqual(pick(g0Decide(p, ctx())), { outcome: "VETO", reasons: ["OPERATOR_NOT_ENABLED"] });
+test("other operators are enabled in E4", () => {
+  const p = buildProposal({ scope: "playbook:a", operator: "param_patch", diff: { params: { minBoards: 2 } }, hypothesis: prop().hypothesis, basis: basis() },
+    { source: "LLM", submittedOn: CAL[110]!, version, defs, ruler: RULER, stats: STATS_R1_INITIAL });
+  assert.deepEqual(pick(g0Decide(p, ctx())), { outcome: "PASS", reasons: [] });
 });
