@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import type { LedgerEvent } from "#ledger/types.ts";
+import type { AgentConfig, LedgerEvent } from "#ledger/types.ts";
 
 export class LedgerValidationError extends Error {}
 
@@ -24,4 +24,18 @@ export function validateEvent(event: LedgerEvent): void {
   if (branch === undefined) throw new LedgerValidationError(`invalid ledger event: unknown type ${String((event as { type: unknown }).type)}`);
   branch(event);
   throw new LedgerValidationError(`invalid ${(event as { type: string }).type}: ${ajv.errorsText(branch.errors, { dataVar: "event" })}`);
+}
+
+const configAjv = new Ajv2020({ allErrors: true });
+// JSON Schema cannot say "unique by property": `uniqueBy: "id"` on an array of objects.
+configAjv.addKeyword({
+  keyword: "uniqueBy", type: "array", schemaType: "string", errors: false,
+  validate: (prop: string, data: unknown[]) => new Set(data.map((x) => (x as Record<string, unknown>)[prop])).size === data.length,
+});
+const validateAgentConfigSchema = configAjv.compile(load("agent-config"));
+
+/** Throws LedgerValidationError unless `config` satisfies contracts/agent-config.schema.json. */
+export function validateAgentConfig(config: unknown): asserts config is AgentConfig {
+  if (validateAgentConfigSchema(config)) return;
+  throw new LedgerValidationError(`invalid agent config: ${configAjv.errorsText(validateAgentConfigSchema.errors, { dataVar: "config" })}`);
 }

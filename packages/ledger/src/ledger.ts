@@ -3,9 +3,9 @@ import { join } from "node:path";
 import type { IsoDate } from "#data/types.ts";
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import type { LedgerEvent, LedgerRecord } from "#ledger/types.ts";
-import { LedgerValidationError, validateEvent } from "#ledger/schemas.ts";
+import { LedgerValidationError, validateAgentConfig, validateEvent } from "#ledger/schemas.ts";
 
-export { LedgerValidationError, validateEvent };
+export { LedgerValidationError, validateAgentConfig, validateEvent };
 export class LedgerIntegrityError extends Error {}
 export class LedgerExistsError extends Error {}
 
@@ -116,10 +116,15 @@ export function readChain(path: string, startHash: string, firstSeq: number): Le
   return records;
 }
 
-const SEGMENT_FILE = /^(\d{4}-\d{2}-\d{2})(?:\.manual-([1-9]\d*))?\.jsonl$/;
+const SEGMENT_FILE = /^(\d{4}-\d{2}-\d{2})(?:\.(agent)|\.manual-([1-9]\d*))?\.jsonl$/;
 
-export function segmentPath(dir: string, date: IsoDate): string {
-  return join(dir, `${date}.jsonl`);
+/** Which of a date's segments: the runner's `main`, the agent layer's `agent`, or the n-th (1-based) `manual` one. */
+export type SegmentKind = "main" | "agent" | { manual: number };
+
+export function segmentPath(dir: string, date: IsoDate, kind: SegmentKind = "main"): string {
+  if (kind === "main") return join(dir, `${date}.jsonl`);
+  if (kind === "agent") return join(dir, `${date}.agent.jsonl`);
+  return manualSegmentPath(dir, date, kind.manual);
 }
 
 /** Path of the n-th (1-based) manual segment appended after the segment of `date`. */
@@ -128,14 +133,17 @@ export function manualSegmentPath(dir: string, date: IsoDate, n: number): string
 }
 
 /**
- * Segment files of `dir` in chain order: by date, the `<date>.jsonl` segment first, then its `<date>.manual-<n>.jsonl`
- * segments by n. `manual` is n, or null for the date's own segment. A missing directory has no segments.
+ * Segment files of `dir` in chain order: by date, then by rank: `<date>.jsonl` 0, `<date>.agent.jsonl` 1,
+ * `<date>.manual-<n>.jsonl` 1 + n. `kind` names the file; `manual` is n for manual segments and null otherwise
+ * (so an agent segment also has manual null: filter on `kind`, not `manual`, to find a date's runner segment).
+ * A missing directory has no segments.
  */
-export function segmentFiles(dir: string): { date: IsoDate; path: string; manual: number | null }[] {
+export function segmentFiles(dir: string): { date: IsoDate; path: string; manual: number | null; kind: "main" | "agent" | "manual" }[] {
   if (!existsSync(dir)) return [];
+  const rank = (f: { manual: number | null; kind: string }): number => (f.kind === "main" ? 0 : f.kind === "agent" ? 1 : 1 + (f.manual ?? 0));
   return readdirSync(dir).map((f) => SEGMENT_FILE.exec(f)).filter((m): m is RegExpExecArray => m !== null)
-    .map((m) => ({ date: m[1]!, path: join(dir, m[0]), manual: m[2] === undefined ? null : Number(m[2]) }))
-    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.manual ?? 0) - (b.manual ?? 0)));
+    .map((m) => ({ date: m[1]!, path: join(dir, m[0]), manual: m[3] === undefined ? null : Number(m[3]), kind: (m[2] !== undefined ? "agent" : m[3] !== undefined ? "manual" : "main") as "main" | "agent" | "manual" }))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : rank(a) - rank(b)));
 }
 
 /** Reads every segment of `dir` (see segmentFiles) in order as one chain; a broken link names the offending file. A missing directory reads as an empty ledger. */

@@ -450,6 +450,70 @@
         "payload"
       ],
       "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "AgentReviewed"
+        },
+        "payload": {
+          "$ref": "#/$defs/AgentReviewed"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "AgentSnapshotArchived"
+        },
+        "payload": {
+          "$ref": "#/$defs/AgentSnapshotArchived"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "AgentUnavailable"
+        },
+        "payload": {
+          "$ref": "#/$defs/AgentUnavailable"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ModelIdentityObserved"
+        },
+        "payload": {
+          "$ref": "#/$defs/ModelIdentityObserved"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
     }
   ],
   "$defs": {
@@ -869,7 +933,8 @@
             "INCUMBENT",
             "ADAPTIVE",
             "STATIC",
-            "CHALLENGER"
+            "CHALLENGER",
+            "RULE"
           ]
         },
         "shares": {
@@ -1878,6 +1943,193 @@
         "isoWeek",
         "sha256",
         "path"
+      ],
+      "additionalProperties": false
+    },
+    "AgentReviewed": {
+      "type": "object",
+      "properties": {
+        "signalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "decisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "enum": [
+            "CONFIRM",
+            "VETO"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "agentConfigHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "enum": [
+            "INCUMBENT",
+            "CHALLENGER"
+          ]
+        },
+        "proposalId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "snapshotHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestedModel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "responseModel": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      },
+      "required": [
+        "signalId",
+        "decisionId",
+        "action",
+        "reason",
+        "agentConfigHash",
+        "role",
+        "proposalId",
+        "snapshotHash",
+        "runId",
+        "requestedModel",
+        "responseModel"
+      ],
+      "additionalProperties": false
+    },
+    "AgentSnapshotArchived": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "decisionDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "snapshotHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signalIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "date",
+        "decisionDate",
+        "snapshotHash",
+        "path",
+        "signalIds"
+      ],
+      "additionalProperties": false
+    },
+    "AgentUnavailable": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "agentConfigHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "enum": [
+            "INCUMBENT",
+            "CHALLENGER"
+          ]
+        },
+        "proposalId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "reason": {
+          "enum": [
+            "NO_CREDENTIAL",
+            "NO_RECORDING",
+            "BUDGET",
+            "NO_SUBMISSION",
+            "ERROR"
+          ]
+        }
+      },
+      "required": [
+        "date",
+        "agentConfigHash",
+        "role",
+        "proposalId",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "ModelIdentityObserved": {
+      "type": "object",
+      "properties": {
+        "agentConfigHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestedModel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "responseModel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "previous": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      },
+      "required": [
+        "agentConfigHash",
+        "requestedModel",
+        "responseModel",
+        "date",
+        "previous"
       ],
       "additionalProperties": false
     }

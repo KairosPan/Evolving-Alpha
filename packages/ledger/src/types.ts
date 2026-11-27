@@ -110,7 +110,7 @@ export interface PlaybookRegistered {
   playbookId: string; playbookHash: string; family: string; title: string; sources: string[];
   dataTier: DataTier; allowedStates: MarketState[]; lifecycle: Lifecycle; batchId: string; batchHash: string;
 }
-export type ArmKind = "CASH" | "REFERENCE_POOL" | "LITERAL" | "INCUMBENT" | "ADAPTIVE" | "STATIC" | "CHALLENGER";
+export type ArmKind = "CASH" | "REFERENCE_POOL" | "LITERAL" | "INCUMBENT" | "ADAPTIVE" | "STATIC" | "CHALLENGER" | "RULE";
 export interface ArmShareRow { state: MarketState; playbookId: string; share: number }
 export interface ArmRegistered { armId: string; kind: ArmKind; shares: ArmShareRow[]; holdDays: number | null }
 
@@ -179,6 +179,22 @@ export interface ChallengerTableFrozen { proposalId: string; effectiveDate: IsoD
 export interface EvidenceRecomputed {
   proposalId: string; date: IsoDate; reason: "GLOBAL_PROMOTION" | "GLOBAL_ROLLBACK"; baseVersionId: string; ruleVersion: string; days: number;
 }
+export interface AgentConfig {
+  schema: "agent-config/1"; systemPrompt: string; sections: { id: string; text: string }[];
+  tools: string[]; requestedModel: string; modelCutoff: IsoDate | null; reasoningEffort: "low" | "medium" | "high";
+  maxSteps: number; maxToolCalls: number;
+}
+export type AgentAction = "CONFIRM" | "VETO";
+export interface AgentReviewed {
+  signalId: string; decisionId: string; action: AgentAction; reason: string; agentConfigHash: string;
+  role: "INCUMBENT" | "CHALLENGER"; proposalId: string | null; snapshotHash: string; runId: string; requestedModel: string; responseModel: string | null;
+}
+export interface AgentSnapshotArchived { date: IsoDate; decisionDate: IsoDate; snapshotHash: string; path: string; signalIds: string[] }
+export interface AgentUnavailable {
+  date: IsoDate; agentConfigHash: string; role: "INCUMBENT" | "CHALLENGER"; proposalId: string | null;
+  reason: "NO_CREDENTIAL" | "NO_RECORDING" | "BUDGET" | "NO_SUBMISSION" | "ERROR";
+}
+export interface ModelIdentityObserved { agentConfigHash: string; requestedModel: string; responseModel: string; date: IsoDate; previous: string | null }
 export interface WeeklyReportWritten { isoWeek: string; sha256: string; path: string }
 /** What the LLM proposer submits: the system fills in the rest of Proposal. */
 export type ProposalDraft = Pick<Proposal, "scope" | "operator" | "diff" | "hypothesis" | "basis"> & { preregistration?: Preregistration };
@@ -211,5 +227,9 @@ export type LedgerEvent =
   | { type: "HiddenReplayGranted"; payload: HiddenReplayGranted }
   | { type: "ChallengerTableFrozen"; payload: ChallengerTableFrozen }
   | { type: "EvidenceRecomputed"; payload: EvidenceRecomputed }
-  | { type: "WeeklyReportWritten"; payload: WeeklyReportWritten };
+  | { type: "WeeklyReportWritten"; payload: WeeklyReportWritten }
+  | { type: "AgentReviewed"; payload: AgentReviewed }
+  | { type: "AgentSnapshotArchived"; payload: AgentSnapshotArchived }
+  | { type: "AgentUnavailable"; payload: AgentUnavailable }
+  | { type: "ModelIdentityObserved"; payload: ModelIdentityObserved };
 export type LedgerRecord = LedgerEvent & { seq: number; prevHash: string; hash: string };
