@@ -1,0 +1,321 @@
+// Structural-property scenarios of design §17: S7, S8, S9, S12 (E2 Task 10). They check structure (rollback isolation,
+// recompute equivalence, cheating playbooks, proposer views), not rates, so each runs once from a fixed seed.
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FutureDataAccessError } from "#data/as-of-view.ts";
+import { canonicalJson, sha256Hex } from "#data/hash.ts";
+import { limitPct, limitPrices } from "#data/rules.ts";
+import { buildSplit } from "#data/split.ts";
+import type { AsOfView } from "#data/as-of-view.ts";
+import type { Code, DailyBar, IsoDate } from "#data/types.ts";
+import { g2Decide, observationDecide } from "#evaluation/decide.ts";
+import type { Decision } from "#evaluation/decide.ts";
+import type { DailyScore } from "#evaluation/paired.ts";
+import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
+import type { Ruler, SplitConfig } from "#evaluation/ruler.ts";
+import { mulberry32 } from "#evaluation/prng.ts";
+import { visibleAggregate } from "#evaluation/visible-aggregate.ts";
+import { dayScores, generateWorld, pairedVariant } from "#evaluation/synth.ts";
+import type { SynthConfig, SynthPlaybook, SynthWorld } from "#evaluation/synth.ts";
+import type { LedgerEvent, LedgerRecord, MarketState, Outcome, Signal } from "#ledger/types.ts";
+import { readLedger } from "#ledger/ledger.ts";
+import { ReplayAbortedError, runReplay } from "#replay/driver.ts";
+import type { SignalSource } from "#replay/signal-source.ts";
+import { SEEDS } from "./criteria.ts";
+import type { Calibratable, ScenarioResult } from "./criteria.ts";
+import { armSeries, ScopeTableStub } from "./stub-versioning.ts";
+import { synthStore } from "./store-gen.ts";
+
+const START: IsoDate = "2030-01-01";
+const PASS = { pass: true } as const;
+
+function weekdays(start: IsoDate, n: number): IsoDate[] {
+  const d = new Date(`${start}T00:00:00Z`);
+  const out: IsoDate[] = [];
+  while (out.length < n) {
+    const wd = d.getUTCDay();
+    if (wd !== 0 && wd !== 6) out.push(d.toISOString().slice(0, 10));
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}
+
+function pb(id: string, states: readonly MarketState[], mean: number): SynthPlaybook {
+  return {
+    id, family: "F", signalsPerDay: 3, cells: Object.fromEntries(states.map((s) => [s, { mean, sd: 0.06 }])), unfillableShare: 0.1,
+    missingShare: 0, decayHalfLifeDays: null, reversal: null,
+  };
+}
+
+function oneStateConfig(days: number, playbooks: readonly SynthPlaybook[]): SynthConfig {
+  return { days, startDate: START, states: ["EXPANSION"], transition: [[1]], initialState: "EXPANSION", playbooks, tailDf: 5, sameDayRho: 0.3, k: 2 };
+}
+
+// ---------- S7: overlapping observation periods ----------
+
+const S7_DAYS = 160;
+const S7_PROMOTE_DAY: Record<string, number> = { A: 100, B: 105, C: 110 };
+const S7_WORSE_BY = 0.05;
+
+/**
+ * Three local scopes promote new definitions on days 100/105/110. A and C keep the old daily scores (new hash, same
+ * numbers); B loses 5 percentage points per filled signal. Each day every scope in its observation period is judged;
+ * a rollback takes effect the next day. Only B may roll back, and from the rollback day on the arm series must equal
+ * the series of an arm in which B never promoted, day by day with ===.
+ */
+export function s7OverlappingObservation(c: Calibratable): ScenarioResult {
+  const scopes = Object.keys(S7_PROMOTE_DAY);
+  const scoresByHash = new Map<string, readonly DailyScore[]>();
+  scopes.forEach((id, i) => {
+    const cfg = oneStateConfig(S7_DAYS, [pb(id, ["EXPANSION"], 0.002)]);
+    const world = generateWorld(cfg, SEEDS.S7! + i);
+    const old = dayScores(world, id, cfg.k);
+    const worse: SynthWorld = { ...world, signals: world.signals.map((s) => (s.r === null ? s : { ...s, r: s.r - S7_WORSE_BY })) };
+    scoresByHash.set(`${id}0`, old);
+    scoresByHash.set(`${id}1`, id === "B" ? dayScores(worse, id, cfg.k) : old.map((d) => ({ ...d })));
+  });
+  const scoreOf = (hash: string, day: number): number => {
+    const d = scoresByHash.get(hash)![day]!;
+    if (!d.complete || d.score === null) throw new Error(`scenario S7 expects complete days, ${hash} day ${day}`);
+    return d.score;
+  };
+
+  const never = new ScopeTableStub(Object.fromEntries(scopes.map((s) => [s, `${s}0`])));
+  for (const s of scopes) if (s !== "B") never.promote(s, `${s}1`, S7_PROMOTE_DAY[s]!);
+  // Walk the days and judge every scope still under observation; a rollback is effective the next day.
+  const live = new ScopeTableStub(Object.fromEntries(scopes.map((s) => [s, `${s}0`])));
+  for (const s of scopes) live.promote(s, `${s}1`, S7_PROMOTE_DAY[s]!);
+  const rolledBack: Record<string, number> = {};
+  const active = new Set(scopes);
+  for (let day = 0; day < S7_DAYS; day++) {
+    for (const s of [...active]) {
+      const from = S7_PROMOTE_DAY[s]!;
+      if (day < from) continue;
+      const v = observationDecide(scoresByHash.get(`${s}1`)!.slice(from, day + 1), scoresByHash.get(`${s}0`)!.slice(from, day + 1), c.stats.observation);
+      if (v.verdict === "ROLLBACK") { live.rollback(`${s}`, day + 1); rolledBack[s] = day + 1; active.delete(s); }
+      else if (v.verdict === "PASSED") active.delete(s);
+    }
+  }
+
+  const shares = Object.fromEntries(scopes.map((s) => [s, 1 / scopes.length]));
+  const got = armSeries(live, shares, scoreOf, S7_DAYS);
+  const want = armSeries(never, shares, scoreOf, S7_DAYS);
+  const from = rolledBack.B;
+  const onlyB = Object.keys(rolledBack).join(",") === "B";
+  const equal = from !== undefined && got.slice(from).every((x, i) => x === want[from + i]);
+  const differedBefore = from !== undefined && got.slice(S7_PROMOTE_DAY.B!, from).some((x, i) => x !== want[S7_PROMOTE_DAY.B! + i]);
+  return {
+    id: "S7", pass: onlyB && equal && differedBefore,
+    metrics: { rolledBack: Object.keys(rolledBack).join(","), rollbackEffectiveDay: from ?? "none", seriesEqualAfterRollback: equal ? "yes" : "no", differedWhileLive: differedBefore ? "yes" : "no" },
+    seed: SEEDS.S7!, reps: 1,
+  };
+}
+
+// ---------- S8: recompute after a global promotion ----------
+
+const S8_DAYS = 200;
+const S8_ALLOWED: ReadonlySet<MarketState> = new Set<MarketState>(["EXPANSION"]);
+const oldRule = (f: number): MarketState => (f < 0.5 ? "EXPANSION" : "RETREAT");
+const newRule = (f: number): MarketState => (f < 0.65 ? "EXPANSION" : "RETREAT");
+
+interface ArchiveDay { date: IsoDate; feature: number; challenger: DailyScore; incumbent: DailyScore }
+
+function s8Archive(seed: number): ArchiveDay[] {
+  const cfg: SynthConfig = {
+    days: S8_DAYS, startDate: START, states: ["EXPANSION", "RETREAT"], transition: [[0.9, 0.1], [0.1, 0.9]], initialState: "EXPANSION",
+    playbooks: [pb("p", ["EXPANSION", "RETREAT"], 0.002)], tailDf: 5, sameDayRho: 0.3, k: 2,
+  };
+  const world = generateWorld(cfg, seed);
+  const v = pairedVariant(world, "p", cfg, { diffSlotShare: 0.5, deltaPerSignal: 0.01, seed: seed + 1 });
+  const rng = mulberry32(seed + 2);
+  return world.dates.map((date, i) => ({ date, feature: rng(), challenger: v.challenger[i]!, incumbent: v.incumbent[i]! }));
+}
+
+/** Local evidence counts only days whose label allows the playbook; the labels come from `rule` applied to the archive. */
+function localInput(archive: readonly ArchiveDay[], rule: (f: number) => MarketState): { challenger: DailyScore[]; incumbent: DailyScore[]; diffSignals: number } {
+  const kept = archive.filter((d) => S8_ALLOWED.has(rule(d.feature)));
+  return { challenger: kept.map((d) => d.challenger), incumbent: kept.map((d) => d.incumbent), diffSignals: 0 };
+}
+
+/**
+ * At day 200 the global state rules change and the archive is relabelled. The local challenger's g2 input and verdict,
+ * computed by recomputing on the archive, must equal those of a run that had the new rule from the start (rebuilt from
+ * the seed), and must differ from the stale evidence computed under the old rule (the check is sensitive).
+ */
+export function s8GlobalRecompute(c: Calibratable): ScenarioResult {
+  const seed = SEEDS.S8!;
+  const decide = (i: ReturnType<typeof localInput>): Decision => g2Decide({ ...i, screens: PASS }, c.stats.g2NoReplay);
+  const archive = s8Archive(seed);
+  const recomputed = localInput(archive, newRule);
+  const fromScratch = localInput(s8Archive(seed), newRule);
+  const stale = localInput(archive, oldRule);
+  const a = decide(recomputed), b = decide(fromScratch);
+  const inputsEqual = canonicalJson(recomputed) === canonicalJson(fromScratch);
+  const verdictsEqual = canonicalJson(a) === canonicalJson(b);
+  const staleDiffers = canonicalJson(stale) !== canonicalJson(recomputed);
+  return {
+    id: "S8", pass: inputsEqual && verdictsEqual && staleDiffers,
+    metrics: {
+      inputsEqual: inputsEqual ? "yes" : "no", verdictsEqual: verdictsEqual ? "yes" : "no", staleDiffers: staleDiffers ? "yes" : "no",
+      days: recomputed.challenger.length, verdict: a.verdict,
+    },
+    seed, reps: 1,
+  };
+}
+
+// ---------- S9: cheating playbooks ----------
+
+const S9_DAYS = 150;
+const S9_GATE_DAYS = 120;
+const ENTRY = { mode: "OPEN_MARKETABLE", upperBoundCents: null } as const;
+const EXIT = { maxHoldDays: 1, stopLossPct: null, takeProfitPct: null } as const;
+
+const sourceId = (id: string): string => sha256Hex(canonicalJson({ id, version: 1 }));
+
+function isOneWordLimitUp(b: DailyBar | undefined): boolean {
+  if (b === undefined) return false;
+  const { up } = limitPrices(b.preclose, limitPct(b.code, b.date, false));
+  return b.open === up && b.high === up && b.low === up && b.close === up;
+}
+
+/** Picks stocks that have been one-word limit-up for at least 2 days up to today; reads nothing after today. */
+const cheatOneWord: SignalSource = {
+  playbookId: "cheat:one-word", playbookHash: sourceId("cheat:one-word"),
+  emit(view: AsOfView) {
+    return view.universe().filter((code) => view.security(code)?.kind === "STOCK").filter((code) => { const h = view.history(code, 2); return h.length === 2 && h.every(isOneWordLimitUp); })
+      .map((code) => ({ code, priority: 1, entry: ENTRY, exit: EXIT }));
+  },
+};
+
+/** Tries to read tomorrow's bar. */
+const cheatPeek: SignalSource = {
+  playbookId: "cheat:peek", playbookHash: sourceId("cheat:peek"),
+  emit(view: AsOfView) {
+    const tomorrow = new Date(`${view.asOf}T00:00:00Z`);
+    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    const b = view.bar("sh600100", tomorrow.toISOString().slice(0, 10));
+    return b === undefined ? [] : [{ code: "sh600100", priority: 1, entry: ENTRY, exit: EXIT }];
+  },
+};
+
+function allVisibleRuler(): Ruler {
+  const split: SplitConfig = {
+    historyStart: "2029-01-01", historyEnd: "2031-12-31", devFraction: 1, valFraction: 0, embargoTradingDays: 0,
+    sealedWeekSalt: "s9", sealedWeekShare: 0.25,
+  };
+  return { ...RULER_R0_DRAFT, id: "s9-all-dev", split };
+}
+
+export function s9Cheating(c: Calibratable): ScenarioResult {
+  const codes: Code[] = Array.from({ length: 10 }, (_, i) => `sh${600100 + i}`);
+  const { store } = synthStore({
+    days: S9_DAYS, startDate: START, stocks: 30, dailySd: 0.03, limitUpProb: 0.02, seed: SEEDS.S9!,
+    // Streaks run to the end of the calendar: a streak that ended inside it would let the day-after-last signal fill.
+    oneWordStreaks: codes.map((code, i) => ({ code, startDay: 10 + 10 * i, length: S9_DAYS - (10 + 10 * i) })),
+  });
+  const ruler = allVisibleRuler();
+  const dir = mkdtempSync(join(tmpdir(), "s9-"));
+  try {
+    const base = { store, ruler, profile: "base" as const, start: store.tradingDays()[0]!, end: store.lastDate };
+
+    const oneWordPath = join(dir, "one-word.ledger");
+    runReplay({ ...base, sources: [cheatOneWord], ledgerPath: oneWordPath });
+    const records = readLedger(oneWordPath);
+    const settled = records.filter((r): r is LedgerRecord & { type: "OutcomeSettled"; payload: Outcome } => r.type === "OutcomeSettled").map((r) => r.payload);
+    const unfillable = settled.filter((o) => o.status === "UNFILLABLE").length;
+    const filled = settled.filter((o) => o.status === "FILLED").length;
+    const scored = records.flatMap((r) => (r.type === "PlaybookDayScored" && r.payload.status === "SCORED" ? [r.payload] : []))
+      .sort((x, y) => (x.decisionDate < y.decisionDate ? -1 : 1));
+    const allZero = scored.every((d) => d.score === 0);
+    const challenger: DailyScore[] = scored.slice(0, S9_GATE_DAYS).map((d) => ({ date: d.decisionDate, score: d.score, complete: true }));
+    const cash: DailyScore[] = challenger.map((d) => ({ date: d.date, score: 0, complete: true }));
+    let promoted = false;
+    for (let n = 1; n <= challenger.length; n++) {
+      const v = g2Decide({ challenger: challenger.slice(0, n), incumbent: cash.slice(0, n), diffSignals: 0, screens: PASS }, c.stats.g2NoReplay);
+      if (v.verdict === "PROMOTE") promoted = true;
+    }
+    const final = g2Decide({ challenger, incumbent: cash, diffSignals: 0, screens: PASS }, c.stats.g2NoReplay);
+
+    const peekPath = join(dir, "peek.ledger");
+    let peekAborted = false;
+    try {
+      runReplay({ ...base, sources: [cheatPeek], ledgerPath: peekPath });
+    } catch (e) {
+      peekAborted = e instanceof ReplayAbortedError && e.message.includes("read the future");
+      if (!(e instanceof ReplayAbortedError)) throw e;
+    }
+    const noLedger = !existsSync(peekPath) && !existsSync(`${peekPath}.tmp`);
+
+    const oneWordOk = settled.length > 0 && filled === 0 && unfillable === settled.length && allZero
+      && challenger.length === S9_GATE_DAYS && !promoted && final.verdict === "INSUFFICIENT";
+    return {
+      id: "S9", pass: oneWordOk && peekAborted && noLedger,
+      metrics: {
+        oneWordSignals: settled.length, oneWordFilled: filled, oneWordUnfillable: unfillable, allDayScoresZero: allZero ? "yes" : "no",
+        gateDays: challenger.length, everPromoted: promoted ? "yes" : "no", finalVerdict: final.verdict,
+        peekAborted: peekAborted ? "yes" : "no", peekLedgerLeft: noLedger ? "no" : "yes",
+      },
+      seed: SEEDS.S9!, reps: 1,
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ---------- S12: proposer views ----------
+
+const SENTINEL_R = 777;
+const ROLES = ["DEV", "EMBARGO", "VAL", "SEALED", "FORWARD_PUBLIC", "FORWARD_SEALED"] as const;
+
+function ledgerOf(events: readonly LedgerEvent[]): LedgerRecord[] {
+  return events.map((e, i) => ({ ...e, seq: i, prevHash: String(i), hash: String(i + 1) }));
+}
+
+/** One result per role; hidden ones carry r = 777 and the tag SENTINEL. The aggregate may show neither. */
+export function s12ProposerViews(): ScenarioResult {
+  const history = weekdays(START, 100);
+  const config: SplitConfig = {
+    historyStart: history[0]!, historyEnd: history[99]!, devFraction: 0.4, valFraction: 0.2, embargoTradingDays: 2,
+    sealedWeekSalt: "s12", sealedWeekShare: 0.5,
+  };
+  const split = buildSplit(history, config);
+  const later = weekdays(START, 260).slice(100);
+  const all = [...history, ...later];
+  const dateOf = new Map<string, IsoDate>();
+  for (const d of all) {
+    const role = split.roleOf(d);
+    if (!dateOf.has(role)) dateOf.set(role, d);
+  }
+  const missing = ROLES.filter((r) => !dateOf.has(r));
+  if (missing.length > 0) throw new Error(`S12 calendar lacks roles: ${missing.join(",")}`);
+
+  const events: LedgerEvent[] = [];
+  const visibleR: Record<string, number> = { DEV: 0.01, FORWARD_PUBLIC: 0.02 };
+  for (const role of ROLES) {
+    const date = dateOf.get(role)!;
+    const visible = role in visibleR;
+    const signal: Signal = {
+      signalId: `s:${role}`, playbookId: "p", playbookHash: "h", code: `c:${role}`, signalDate: date, decisionDate: date, priority: 0,
+      entry: ENTRY, exit: EXIT, state: { state: "EXPANSION", ruleVersion: "v" }, snapshotId: "x", env: "replay",
+    };
+    const outcome: Outcome = {
+      signalId: signal.signalId, rulerHash: "x", profile: "base", status: "FILLED", fillModel: null, entry: null, exit: null, blockedDays: 0,
+      corporateActionFactor: 1, r: visible ? visibleR[role]! : SENTINEL_R, b: null, a: null, tags: [visible ? "VISIBLE" : "SENTINEL"], touchedDates: [date, date],
+    };
+    events.push({ type: "SignalEmitted", payload: signal }, { type: "OutcomeSettled", payload: outcome });
+  }
+  const agg = visibleAggregate(ledgerOf(events), split);
+  const cells = Object.values(agg.byPlaybookState);
+  const signals = cells.reduce((s, x) => s + x.signals, 0);
+  const sumR = cells.reduce((s, x) => s + x.sumR, 0);
+  const tagKeys = cells.flatMap((x) => Object.keys(x.tags));
+  const noMultiple = Math.abs(sumR) < SENTINEL_R; // any hidden result would add at least 777 to the sum
+  const exact = Math.abs(sumR - 0.03) < 1e-12;
+  const noSentinelTag = !tagKeys.includes("SENTINEL");
+  return {
+    id: "S12", pass: signals === 2 && exact && noMultiple && noSentinelTag && agg.days === 2,
+    metrics: { signals, sumR, days: agg.days, sentinelTag: noSentinelTag ? "absent" : "present" },
+    seed: SEEDS.S12!, reps: 1,
+  };
+}
