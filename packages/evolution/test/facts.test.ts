@@ -218,6 +218,13 @@ test("a reference day left unscored far back is still scored, never dropped", ()
   assert.deepEqual(f.referenceDays.map((r) => r.decisionDate), [old]);
 });
 
+test("an earlier unscored reference day is scored although a later one is already scored", () => {
+  const decisionDays = DATA_DAYS.filter((d) => d > FIRST && d <= LAST);
+  const scoredDays = new Set(decisionDays.filter((d) => d > "2025-03-05").map((d) => `arm:reference-pool|${d}`));
+  const f = source(fullStore).factsFor(LAST, compiled, { signals: [], outcomes: new Map(), scoredDays }, compiled);
+  assert.deepEqual(f.referenceDays.map((r) => r.decisionDate), decisionDays.filter((d) => d <= "2025-03-05"));
+});
+
 test("outcomes held back at the tail are emitted later with the same b as a longer replay", () => {
   const longReplay = replayLedger(LONG, "replay-long");
   const outsOf = (rs: readonly LedgerRecord[]) => new Map(rs.flatMap((r) => (r.type === "OutcomeSettled" ? [[r.payload.signalId, r.payload] as const] : [])));

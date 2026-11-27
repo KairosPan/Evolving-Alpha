@@ -116,17 +116,9 @@ export function storeFactsSource(i: { store: DailyStore; ruler: Ruler; rulerHash
       const referenceDays: ArmDayScore[] = [];
       const calendar = store.tradingDays();
       const end = calendar.lastIndexOf(date);
-      // Scan from the first scored reference day (or the first possible one), so a day that stays PENDING is retried
-      // every day and never ages out of a window.
-      const refPrefix = `${REFERENCE_ARM_ID}|`;
-      let firstScored: string | null = null;
-      for (const key of pending.scoredDays) {
-        if (key.startsWith(refPrefix)) {
-          const d = key.slice(refPrefix.length);
-          if (firstScored === null || d < firstScored) firstScored = d;
-        }
-      }
-      const startIdx = firstScored === null ? Math.max(0, calendar.findIndex((d) => d >= store.firstDate)) : calendar.indexOf(firstScored as IsoDate);
+      // Scan every day since the first data day (a Set lookup per scored day), so a day that stays PENDING is retried
+      // every day even when a later day is already scored, and never ages out.
+      const startIdx = Math.max(0, calendar.findIndex((d) => d >= store.firstDate));
       for (let k = Math.max(0, startIdx); k <= end; k++) {
         const D = calendar[k] as IsoDate;
         const t = store.prevTradingDay(D);
