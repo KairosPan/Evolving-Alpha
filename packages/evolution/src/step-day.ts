@@ -22,7 +22,7 @@ import { toRegistrations } from "#playbooks/registry.ts";
 import { CASH_ARM_ID, LITERAL_ARM_ID, REFERENCE_ARM_ID, cashArm, literalArm, referenceArmRegistration } from "#replay/arms.ts";
 import { activationScan, isWeeklyDay } from "#evolution/activation-scan.ts";
 import {
-  ADAPTIVE_ARM_ID, INCUMBENT_ARM_ID, STATIC_ARM_ID, devReplayPriors, dynamicArmScores, freezeAllocation,
+  ADAPTIVE_ARM_ID, INCUMBENT_ARM_ID, RULE_ARM_ID, STATIC_ARM_ID, devReplayPriors, dynamicArmScores, freezeAllocation,
 } from "#evolution/allocation-layer.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { defHashOf, foldDefinitions } from "#evolution/definitions.ts";
@@ -468,8 +468,10 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   labels.delete(date);
   chain.push(...fixedArmScores(prior, facts.playbookDays, labels, date, ports, config.profile).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
   labels.set(date, facts.label.state);
-  const dynamic = dynamicArmScores(prior, facts.playbookDays, labels, priorVersions, ports.prevTradingDay, config.profile);
-  chain.push(...dynamic.filter((a) => registered.has(a.armId)).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
+  const dynamic = dynamicArmScores(prior, facts.playbookDays, labels, priorVersions, ports.prevTradingDay, config.profile,
+    { k: config.ruler.slotsPerPlaybook, newOutcomes: facts.outcomes });
+  // arm:rule (E5 Task 6) needs no registration: dynamicArmScores writes it only on agent-on days unless it is registered.
+  chain.push(...dynamic.filter((a) => registered.has(a.armId) || a.armId === RULE_ARM_ID).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
   // Challenger arms of global proposals in G2 / OBSERVATION (own arm ids; nothing live reads them).
   for (const f of inflightBefore) {
     chain.push(...challengerArmScores(chain.records, f, [], labelerFor, ports.prevTradingDay, config.profile).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));

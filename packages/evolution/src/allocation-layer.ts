@@ -5,14 +5,21 @@ import type { IsoDate } from "#data/types.ts";
 import { cellPosteriors, nextAllocation } from "#evaluation/allocation.ts";
 import type { AllocationConfig, AllocationState, CellEvidence } from "#evaluation/allocation.ts";
 import { armDayScore } from "#evaluation/day-score.ts";
+import type { PlaybookDayResult } from "#evaluation/day-score.ts";
 import type {
-  AllocationFrozen, ArmDayScore, LedgerRecord, MarketState, PlaybookDayScore, ScopeDef, Signal, SlippageProfile, VersionRegistered,
+  AllocationFrozen, ArmDayScore, LedgerRecord, MarketState, Outcome, PlaybookDayScore, ScopeDef, Signal, SlippageProfile, VersionRegistered,
 } from "#ledger/types.ts";
+import { agentPlaybookDayScore, approvalsFor } from "#evolution/agent-scoring.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
 import { LOCAL_PREFIX } from "#evolution/versions.ts";
 import type { VersionIndex } from "#evolution/versions.ts";
 
 export const INCUMBENT_ARM_ID = "arm:incumbent", ADAPTIVE_ARM_ID = "arm:adaptive", STATIC_ARM_ID = "arm:static";
+/**
+ * E5 Task 6: the applied table scored on every rule signal (no agent filter), the comparison arm of arm:incumbent. Defined
+ * here with its peers (agent-scoring.ts re-exports it) so this module's top level reads only its own constants.
+ */
+export const RULE_ARM_ID = "arm:rule";
 
 export const EMPTY_ALLOCATION: AllocationState = Object.freeze({ on: Object.freeze({}), shares: Object.freeze({}) });
 
@@ -166,40 +173,71 @@ export function sharesFor(state: AllocationState, playbookId: string, s: MarketS
   return state.shares[playbookId]?.[s] ?? 0;
 }
 
-const ARMS: readonly [string, (f: AllocationFrozen) => AllocationState][] = [
-  [INCUMBENT_ARM_ID, (f) => f.applied], [ADAPTIVE_ARM_ID, (f) => f.adaptive], [STATIC_ARM_ID, (f) => f.static],
-];
+/** The agent configuration in force in `v` (null = the agent layer is off; an E3/E4 version has no agent scope). */
+export function agentConfigHashOf(v: VersionRegistered): string | null {
+  const s = v.scopes.agent;
+  return s?.kind === "agent" ? s.configHash : null;
+}
+
+/** What agent-filtered arm days need beyond the ledger: the run's k and the outcomes settled today (not yet in `records`). */
+export interface AgentScoring { k: number; newOutcomes: readonly Outcome[] }
 
 /**
- * Day scores of the three dynamic arms for every decision day D with a frozen table (effectiveDate = D) that the arm has
- * not been scored for. The state is the label of prevTradingDay(D). A component is a playbook with share > 0 in that
- * state; its day score is the one of the hash in force on prevTradingDay(D) (the version that emitted D's signals). An arm
- * day is written only once every component has a SCORED or INCOMPLETE day score (from the ledger or `newDays`); with no
- * component it scores 0. Call before today's table is frozen, so no table lies in the future.
- * `profile` (not in the plan's signature) is the evolution run's profile; component day scores must match it.
+ * One arm scored from allocation tables. `approvals(D, emitting)` filters each component by the agent's confirmed signals
+ * (agentPlaybookDayScore): null = no filter (the component's recorded day score), "UNAVAILABLE" = an INCOMPLETE arm day.
  */
-export function dynamicArmScores(records: readonly LedgerRecord[], newDays: readonly PlaybookDayScore[], labels: ReadonlyMap<IsoDate, MarketState>,
-  version: VersionIndex, prevTradingDay: (d: IsoDate) => IsoDate | null, profile: SlippageProfile = "base"): ArmDayScore[] {
-  const tables = new Map<IsoDate, AllocationFrozen>();
+export interface TableArm {
+  armId: string; tables: ReadonlyMap<IsoDate, AllocationState>;
+  approvals: (D: IsoDate, emitting: VersionRegistered) => ReadonlySet<string> | "UNAVAILABLE" | null;
+  /** Whether the arm is scored on a decision day, by the version in force on its signal day (default: always). */
+  scoredOn?: (emitting: VersionRegistered) => boolean;
+}
+
+/**
+ * Day scores of `arms` for every decision day D with a table the arm has not been scored for. The state is the label of
+ * prevTradingDay(D). A component is a playbook with share > 0 in that state; its day score is the one of the hash in force
+ * on prevTradingDay(D) (the version that emitted D's signals). An arm day is written only once every component has a
+ * SCORED or INCOMPLETE day score (from the ledger or `newDays`); with no component it scores 0. An agent-filtered
+ * component is rescored from the emitted signals and settled outcomes (`agent` required); its selection must be the
+ * recorded one. An "UNAVAILABLE" day is INCOMPLETE with null component scores, written when the unfiltered day would be.
+ */
+export function tableArmScores(records: readonly LedgerRecord[], newDays: readonly PlaybookDayScore[], labels: ReadonlyMap<IsoDate, MarketState>,
+  version: VersionIndex, prevTradingDay: (d: IsoDate) => IsoDate | null, profile: SlippageProfile, arms: readonly TableArm[],
+  agent?: AgentScoring): ArmDayScore[] {
   const done = new Set<string>();
   const days = new Map<string, PlaybookDayScore>();
   for (const r of records) {
-    if (r.type === "AllocationFrozen") tables.set(r.payload.effectiveDate, r.payload);
-    else if (r.type === "ArmDayScored") done.add(`${r.payload.armId}|${r.payload.decisionDate}`);
+    if (r.type === "ArmDayScored") done.add(`${r.payload.armId}|${r.payload.decisionDate}`);
     else if (r.type === "PlaybookDayScored") days.set(`${r.payload.playbookHash}|${r.payload.decisionDate}`, r.payload);
   }
   for (const d of newDays) days.set(`${d.playbookHash}|${d.decisionDate}`, d);
+  let index: { signals: Map<string, Signal[]>; outcomes: Map<string, Outcome> } | null = null;
+  const signalIndex = () => {
+    if (index !== null) return index;
+    const signals = new Map<string, Signal[]>(), outcomes = new Map<string, Outcome>();
+    for (const r of records) {
+      if (r.type === "SignalEmitted") {
+        const key = `${r.payload.playbookHash}|${r.payload.signalDate}`;
+        signals.set(key, [...(signals.get(key) ?? []), r.payload]);
+      } else if (r.type === "OutcomeSettled" && r.payload.profile === profile) outcomes.set(r.payload.signalId, r.payload);
+    }
+    for (const o of agent?.newOutcomes ?? []) if (o.profile === profile) outcomes.set(o.signalId, o);
+    return (index = { signals, outcomes });
+  };
   const out: ArmDayScore[] = [];
-  for (const D of [...tables.keys()].sort(cmp)) {
-    const pending = ARMS.filter(([armId]) => !done.has(`${armId}|${D}`));
+  const dates = [...new Set(arms.flatMap((a) => [...a.tables.keys()]))].sort(cmp);
+  for (const D of dates) {
+    let pending = arms.filter((a) => a.tables.has(D) && !done.has(`${a.armId}|${D}`));
     if (pending.length === 0) continue;
     const t = prevTradingDay(D);
     if (t === null) throw new Error(`dynamicArmScores: no trading day before ${D}`);
+    const emitting = version.at(t);
+    pending = pending.filter((a) => a.scoredOn === undefined || a.scoredOn(emitting));
+    if (pending.length === 0) continue;
     const state = labels.get(t);
     if (state === undefined) throw new Error(`dynamicArmScores: no market state label for ${t}`);
-    const emitting = version.at(t);
-    for (const [armId, pick] of pending) {
-      const table = pick(tables.get(D)!);
+    for (const arm of pending) {
+      const table = arm.tables.get(D)!;
       const components: { playbookId: string; share: number; day: PlaybookDayScore }[] = [];
       let ready = true;
       for (const playbookId of Object.keys(table.shares).sort(cmp)) {
@@ -216,15 +254,70 @@ export function dynamicArmScores(records: readonly LedgerRecord[], newDays: read
         components.push({ playbookId, share, day });
       }
       if (!ready) continue;
-      const result = armDayScore(components.map((c) => ({ playbookId: c.playbookId, share: c.share, day: c.day })));
-      if (result.status === "PENDING") throw new Error(`dynamicArmScores: ${armId} on ${D} is pending although every component is scored`);
+      const approvals = arm.approvals(D, emitting);
+      if (approvals === "UNAVAILABLE") {
+        out.push({
+          armId: arm.armId, decisionDate: D, profile, state, status: "INCOMPLETE", score: null,
+          components: components.map((c) => ({ playbookId: c.playbookId, share: c.share, score: null })),
+        });
+        continue;
+      }
+      let scored: { playbookId: string; share: number; day: PlaybookDayResult }[] = components;
+      if (approvals !== null) {
+        if (agent === undefined) throw new Error(`dynamicArmScores: ${arm.armId} on ${D} is agent-filtered but no agent scoring inputs were given`);
+        const { signals, outcomes } = signalIndex();
+        scored = components.map((c) => {
+          const res = agentPlaybookDayScore(signals.get(`${c.day.playbookHash}|${t}`) ?? [], outcomes, agent.k, approvals);
+          if (res.selected.join("\u0000") !== c.day.selected.join("\u0000")) {
+            throw new Error(`dynamicArmScores: the signals of ${c.playbookId} on ${t} do not reproduce the selection of its day score of ${D}`);
+          }
+          return { playbookId: c.playbookId, share: c.share, day: res };
+        });
+      }
+      const result = armDayScore(scored);
+      if (result.status === "PENDING") throw new Error(`dynamicArmScores: ${arm.armId} on ${D} is pending although every component is scored`);
       out.push({
-        armId, decisionDate: D, profile, state, status: result.status, score: result.score,
-        components: components.map((c) => ({ playbookId: c.playbookId, share: c.share, score: c.day.score })),
+        armId: arm.armId, decisionDate: D, profile, state, status: result.status, score: result.score,
+        components: scored.map((c) => ({ playbookId: c.playbookId, share: c.share, score: c.day.score })),
       });
     }
   }
   return out;
+}
+
+/**
+ * Day scores of the dynamic arms for every decision day D with a frozen table (effectiveDate = D) that the arm has not been
+ * scored for (tableArmScores). Call before today's table is frozen, so no table lies in the future.
+ * `profile` (not in the plan's signature) is the evolution run's profile; component day scores must match it.
+ * E5 Task 6: arm:rule scores the applied table on every rule signal: on every day once registered (kind RULE), else only on
+ * the days the agent layer is on (the days the agent value-add compares), so a ledger whose agent layer was never on (every
+ * E3/E4 ledger) has no arm:rule rows. arm:incumbent scores
+ * it on the signals the incumbent agent confirmed — the agent of the version in force on prevTradingDay(D), the day its
+ * batch was reviewed — when that version's agent configuration is not null; an UNAVAILABLE day, or one without any trace
+ * of the incumbent, is INCOMPLETE (decision 3). With the agent layer off both arms are the same. `agent` (k and today's
+ * settled outcomes) is required only for agent-filtered days.
+ */
+export function dynamicArmScores(records: readonly LedgerRecord[], newDays: readonly PlaybookDayScore[], labels: ReadonlyMap<IsoDate, MarketState>,
+  version: VersionIndex, prevTradingDay: (d: IsoDate) => IsoDate | null, profile: SlippageProfile = "base", agent?: AgentScoring): ArmDayScore[] {
+  const frozen = new Map<IsoDate, AllocationFrozen>();
+  let rule = false;
+  for (const r of records) {
+    if (r.type === "AllocationFrozen") frozen.set(r.payload.effectiveDate, r.payload);
+    else if (r.type === "ArmRegistered" && r.payload.armId === RULE_ARM_ID && r.payload.kind === "RULE") rule = true;
+  }
+  const tables = (pick: (f: AllocationFrozen) => AllocationState) => new Map([...frozen].map(([D, f]) => [D, pick(f)]));
+  const unfiltered = () => null;
+  const incumbent = (D: IsoDate, emitting: VersionRegistered) => {
+    const hash = agentConfigHashOf(emitting);
+    return hash === null ? null : approvalsFor(records, D, hash, "INCUMBENT", null) ?? "UNAVAILABLE";
+  };
+  const arms: TableArm[] = [
+    { armId: INCUMBENT_ARM_ID, tables: tables((f) => f.applied), approvals: incumbent },
+    { armId: ADAPTIVE_ARM_ID, tables: tables((f) => f.adaptive), approvals: unfiltered },
+    { armId: STATIC_ARM_ID, tables: tables((f) => f.static), approvals: unfiltered },
+    { armId: RULE_ARM_ID, tables: tables((f) => f.applied), approvals: unfiltered, scoredOn: rule ? undefined : (v: VersionRegistered) => agentConfigHashOf(v) !== null },
+  ];
+  return tableArmScores(records, newDays, labels, version, prevTradingDay, profile, arms, agent);
 }
 
 /**
