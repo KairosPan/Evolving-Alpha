@@ -4,12 +4,13 @@
 import type { IsoDate } from "#data/types.ts";
 import { cellPosteriors, nextAllocation } from "#evaluation/allocation.ts";
 import type { AllocationConfig, AllocationState, CellEvidence } from "#evaluation/allocation.ts";
-import { armDayScore } from "#evaluation/day-score.ts";
+import { armDayScore, playbookDayScore } from "#evaluation/day-score.ts";
 import type { PlaybookDayResult } from "#evaluation/day-score.ts";
 import type {
   AllocationFrozen, ArmDayScore, LedgerRecord, MarketState, Outcome, PlaybookDayScore, ScopeDef, Signal, SlippageProfile, VersionRegistered,
 } from "#ledger/types.ts";
-import { agentPlaybookDayScore, approvalsFor } from "#evolution/agent-scoring.ts";
+import { agentStance } from "#evolution/agent-approvals.ts";
+import type { AgentStance } from "#evolution/agent-approvals.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
 import { LOCAL_PREFIX } from "#evolution/versions.ts";
 import type { VersionIndex } from "#evolution/versions.ts";
@@ -17,7 +18,7 @@ import type { VersionIndex } from "#evolution/versions.ts";
 export const INCUMBENT_ARM_ID = "arm:incumbent", ADAPTIVE_ARM_ID = "arm:adaptive", STATIC_ARM_ID = "arm:static";
 /**
  * E5 Task 6: the applied table scored on every rule signal (no agent filter), the comparison arm of arm:incumbent. Defined
- * here with its peers (agent-scoring.ts re-exports it) so this module's top level reads only its own constants.
+ * here with its peers; agent-scoring.ts re-exports it.
  */
 export const RULE_ARM_ID = "arm:rule";
 
@@ -183,12 +184,13 @@ export function agentConfigHashOf(v: VersionRegistered): string | null {
 export interface AgentScoring { k: number; newOutcomes: readonly Outcome[] }
 
 /**
- * One arm scored from allocation tables. `approvals(D, emitting)` filters each component by the agent's confirmed signals
- * (agentPlaybookDayScore): null = no filter (the component's recorded day score), "UNAVAILABLE" = an INCOMPLETE arm day.
+ * One arm scored from allocation tables. `approvals(D, emitting)` filters each component by the agent's stance
+ * (playbookDayScore with the confirmed signals): null = no filter (the component's recorded day score), "UNAVAILABLE" = an
+ * INCOMPLETE arm day.
  */
 export interface TableArm {
   armId: string; tables: ReadonlyMap<IsoDate, AllocationState>;
-  approvals: (D: IsoDate, emitting: VersionRegistered) => ReadonlySet<string> | "UNAVAILABLE" | null;
+  approvals: (D: IsoDate, emitting: VersionRegistered) => AgentStance | "UNAVAILABLE" | null;
   /** Whether the arm is scored on a decision day, by the version in force on its signal day (default: always). */
   scoredOn?: (emitting: VersionRegistered) => boolean;
 }
@@ -199,7 +201,10 @@ export interface TableArm {
  * on prevTradingDay(D) (the version that emitted D's signals). An arm day is written only once every component has a
  * SCORED or INCOMPLETE day score (from the ledger or `newDays`); with no component it scores 0. An agent-filtered
  * component is rescored from the emitted signals and settled outcomes (`agent` required); its selection must be the
- * recorded one. An "UNAVAILABLE" day is INCOMPLETE with null component scores, written when the unfiltered day would be.
+ * recorded one. An "UNAVAILABLE" day is INCOMPLETE with null component scores, written when the unfiltered day would be;
+ * so is a day where a scored pick lies outside the agent's review batch (fix round 1: on the day a playbook promotion takes
+ * effect the batch holds the new hash's signals while the arm scores the old hash's picks — the agent never judged them,
+ * so the day is excluded rather than scored as vetoes).
  */
 export function tableArmScores(records: readonly LedgerRecord[], newDays: readonly PlaybookDayScore[], labels: ReadonlyMap<IsoDate, MarketState>,
   version: VersionIndex, prevTradingDay: (d: IsoDate) => IsoDate | null, profile: SlippageProfile, arms: readonly TableArm[],
@@ -254,20 +259,27 @@ export function tableArmScores(records: readonly LedgerRecord[], newDays: readon
         components.push({ playbookId, share, day });
       }
       if (!ready) continue;
-      const approvals = arm.approvals(D, emitting);
-      if (approvals === "UNAVAILABLE") {
+      const stance = arm.approvals(D, emitting);
+      const incomplete = (): void => {
         out.push({
           armId: arm.armId, decisionDate: D, profile, state, status: "INCOMPLETE", score: null,
           components: components.map((c) => ({ playbookId: c.playbookId, share: c.share, score: null })),
         });
+      };
+      if (stance === "UNAVAILABLE") {
+        incomplete();
         continue;
       }
       let scored: { playbookId: string; share: number; day: PlaybookDayResult }[] = components;
-      if (approvals !== null) {
+      if (stance !== null) {
         if (agent === undefined) throw new Error(`dynamicArmScores: ${arm.armId} on ${D} is agent-filtered but no agent scoring inputs were given`);
+        if (components.some((c) => c.day.selected.some((id) => !stance.batch.has(id)))) {
+          incomplete();
+          continue;
+        }
         const { signals, outcomes } = signalIndex();
         scored = components.map((c) => {
-          const res = agentPlaybookDayScore(signals.get(`${c.day.playbookHash}|${t}`) ?? [], outcomes, agent.k, approvals);
+          const res = playbookDayScore(signals.get(`${c.day.playbookHash}|${t}`) ?? [], outcomes, agent.k, stance.approved);
           if (res.selected.join("\u0000") !== c.day.selected.join("\u0000")) {
             throw new Error(`dynamicArmScores: the signals of ${c.playbookId} on ${t} do not reproduce the selection of its day score of ${D}`);
           }
@@ -293,8 +305,8 @@ export function tableArmScores(records: readonly LedgerRecord[], newDays: readon
  * the days the agent layer is on (the days the agent value-add compares), so a ledger whose agent layer was never on (every
  * E3/E4 ledger) has no arm:rule rows. arm:incumbent scores
  * it on the signals the incumbent agent confirmed — the agent of the version in force on prevTradingDay(D), the day its
- * batch was reviewed — when that version's agent configuration is not null; an UNAVAILABLE day, or one without any trace
- * of the incumbent, is INCOMPLETE (decision 3). With the agent layer off both arms are the same. `agent` (k and today's
+ * batch was reviewed — when that version's agent configuration is not null; an UNAVAILABLE day, one without any trace
+ * of the incumbent, or one whose picks lie outside the review batch, is INCOMPLETE (decision 3, fix round 1). With the agent layer off both arms are the same. `agent` (k and today's
  * settled outcomes) is required only for agent-filtered days.
  */
 export function dynamicArmScores(records: readonly LedgerRecord[], newDays: readonly PlaybookDayScore[], labels: ReadonlyMap<IsoDate, MarketState>,
@@ -309,7 +321,7 @@ export function dynamicArmScores(records: readonly LedgerRecord[], newDays: read
   const unfiltered = () => null;
   const incumbent = (D: IsoDate, emitting: VersionRegistered) => {
     const hash = agentConfigHashOf(emitting);
-    return hash === null ? null : approvalsFor(records, D, hash, "INCUMBENT", null) ?? "UNAVAILABLE";
+    return hash === null ? null : agentStance(records, D, hash, "INCUMBENT", null) ?? "UNAVAILABLE";
   };
   const arms: TableArm[] = [
     { armId: INCUMBENT_ARM_ID, tables: tables((f) => f.applied), approvals: incumbent },

@@ -9,7 +9,7 @@ import type {
 import { ADAPTIVE_ARM_ID, INCUMBENT_ARM_ID, STATIC_ARM_ID, dynamicArmScores } from "#evolution/allocation-layer.ts";
 import type { AgentScoring } from "#evolution/allocation-layer.ts";
 import { challengerArmId } from "#evolution/challenger-arms.ts";
-import { foldVersions, genesisVersion } from "#evolution/versions.ts";
+import { foldVersions, genesisVersion, promoteScope } from "#evolution/versions.ts";
 import {
   RULE_ARM_ID, agentChallengerArmScores, agentPair, agentPlaybookDayScore, agentValueAdd, approvalsFor,
 } from "#evolution/agent-scoring.ts";
@@ -111,7 +111,7 @@ test("Review Focus 1: value-add equals the approved-only arm minus the all-signa
   // The adaptive and static arms are not agent-filtered.
   assert.ok(Math.abs(byArm(scores, ADAPTIVE_ARM_ID)[0]!.score! - 0.005) < 1e-15);
   assert.ok(Math.abs(byArm(scores, STATIC_ARM_ID)[0]!.score! - 0.005) < 1e-15);
-  const va = agentValueAdd(withArms(recs, scores));
+  const va = agentValueAdd(withArms(recs, scores), prev);
   assert.equal(va.length, 1);
   assert.deepEqual([va[0]!.date, va[0]!.complete], [D, true]);
   assert.ok(Math.abs(va[0]!.score! - 0.005) < 1e-15);
@@ -169,7 +169,7 @@ test("an unavailable incumbent day is incomplete for comparisons", () => {
   const inc = byArm(scores, INCUMBENT_ARM_ID)[0]!;
   assert.deepEqual([inc.status, inc.score, inc.components], ["INCOMPLETE", null, [{ playbookId: "p", share: 0.5, score: null }]]);
   assert.equal(byArm(scores, RULE_ARM_ID)[0]!.status, "SCORED");
-  assert.deepEqual(agentValueAdd(withArms(recs, scores)), [{ date: D, score: null, complete: false }]);
+  assert.deepEqual(agentValueAdd(withArms(recs, scores), prev), [{ date: D, score: null, complete: false }]);
   // An agent-on day without any trace of the incumbent (no agent segment, or a batch it left unanswered) is incomplete too.
   for (const extra of [[], [snap(t, ["a", "b"])]] as LedgerEvent[][]) {
     const bare = records([...header(A), ...day(t, AB), ...extra]);
@@ -196,7 +196,7 @@ test("with the agent layer off, incumbent and rule arms are identical", () => {
     assert.equal(inc.length, 5);
     assert.deepEqual(rule.map((a) => ({ ...a, armId: INCUMBENT_ARM_ID })), inc);
     assert.equal(inc[2]!.status, "INCOMPLETE");
-    assert.deepEqual(agentValueAdd(withArms(recs, scores)), []); // no agent-on day
+    assert.deepEqual(agentValueAdd(withArms(recs, scores), prev), []); // no agent-on day
   }
   // Without the rule arm's registration it is scored only on agent-on days: an agent-off ledger (every E3/E4 one) has none.
   const unregistered = records([...header(null, false), ...day(DAYS[1]!, AB)]);
@@ -262,4 +262,30 @@ test("an agent-on ledger needs the scoring inputs", () => {
   const t = DAYS[1]!;
   const recs = records([...header(A), ...day(t, AB), snap(t, ["a", "b"]), review(t, "a", "CONFIRM", A), review(t, "b", "VETO", A)]);
   assert.throws(() => arms(recs, "none"), /agent/);
+});
+
+test("fix round 1: on the day a playbook promotion takes effect, picks outside the review batch make the agent arm incomplete", () => {
+  /* p 的新哈希在 D 生效：复核批次（reviewBatch 按冻结表版本）是新哈希的信号 a2、b2，而臂按 version.at(t) 计旧哈希的入选 a、b →
+     arm:incumbent 当日 INCOMPLETE（不是 0），arm:rule 照常计分，agentValueAdd 不把 D 计入比较 */
+  const t = DAYS[1]!, D = DAYS[2]!, HP2 = "hash-p2";
+  const promoted = promoteScope(version(A), "playbook:p", { kind: "playbook", playbookId: "p", playbookHash: HP2, status: "active" }, { proposalId: "x1", effectiveDate: D });
+  const fresh = [sig("a2", t, 2), sig("b2", t, 1)].map((s): LedgerEvent => ({ type: "SignalEmitted", payload: { ...s, playbookHash: HP2 } }));
+  const recs = records([...header(A), { type: "VersionRegistered", payload: promoted }, ...day(t, AB), ...fresh,
+    snap(t, ["a2", "b2"]), review(t, "a2", "CONFIRM", A), review(t, "b2", "VETO", A)]);
+  const scores = arms(recs);
+  const inc = byArm(scores, INCUMBENT_ARM_ID)[0]!, rule = byArm(scores, RULE_ARM_ID)[0]!;
+  assert.deepEqual([inc.decisionDate, inc.status, inc.score, inc.components], [D, "INCOMPLETE", null, [{ playbookId: "p", share: 0.5, score: null }]]);
+  assert.equal(rule.status, "SCORED");
+  assert.ok(Math.abs(rule.score! - 0.005) < 1e-15);
+  const va = agentValueAdd(withArms(recs, scores), prev);
+  assert.deepEqual(va, [{ date: D, score: null, complete: false }]);
+  assert.ok(!va.some((d) => d.complete)); // nothing on D enters a comparison
+  // The challenger arm likewise.
+  const proposal = { proposalId: PID, scope: "agent", operator: "agent_patch", diff: {}, newDef: { kind: "agent", configHash: B }, channel: "NO_REPLAY" } as unknown as Proposal;
+  const withChallenger = records([...recs.map(({ seq: _s, prevHash: _p, hash: _h, ...e }) => e as LedgerEvent),
+    { type: "ProposalSubmitted", payload: { proposal } },
+    { type: "GateVerdict", payload: { proposalId: PID, gate: "G0", date: DAYS[0]!, outcome: "PASS", reasons: [], stats: {}, alphaUsed: null, trialIndex: null, prediction: null } },
+    review(t, "a2", "CONFIRM", B, "CHALLENGER", PID)]);
+  const ch = agentChallengerArmScores(withChallenger, PID, [], labelsOf(withChallenger), foldVersions(withChallenger), prev, "base", AGENT);
+  assert.deepEqual(ch.map((a) => [a.armId, a.status, a.score]), [[challengerArmId(PID), "INCOMPLETE", null]]);
 });
