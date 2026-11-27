@@ -72,3 +72,22 @@ adapter before any HTTP request.
    - The profile tree has no `dsh-base`. As a result, `dsh-session-log-deepseek`, `dsh-plugin-package-inventory-deepseek`,
      the shell, fs, web and MCP plugins, and the plugin manager are never loaded, so no upload toggles are needed.
      The launcher test asserts that none of them is in the patch.
+
+## Preset hash (`presetHash`)
+
+`cli.mjs --preset-hash` prints the hash. It is `SHA-256(JSON.stringify([[name, text], …]))` over the files below, in
+this fixed order (`PRESET_FILES` in `cli.mjs`). Each one changes what the model sees or what is accepted.
+
+1. `proposer/cordis.patch.yml`: the profile tree and the persona.
+2. `proposer/plugin.mjs`: the guard and the budgets.
+3. `proposer/tools.mjs`: the tool bodies, the tool descriptions and the stdin task text.
+4. `lib/harness-run.mjs`: the env whitelist, the timeout and the event projection.
+5. `references/lunhui/extracted.txt`: the passages that `read_passages` returns.
+6. `contracts/proposal-draft.schema.json`: the submission contract.
+7. `contracts/proposal.schema.json`: the contract that the draft contract references.
+
+A change to any of these files changes the hash. Inputs built for the old hash are then refused (`PRESET_MISMATCH`),
+and a recorded run can never be attributed to a different preset. `launcher.test.mjs` checks every file in this list.
+
+The hash does not include the installed `node_modules`. Those are pinned by `package-lock.json` and by the version
+check in `resolveHarnessRuntime`.

@@ -2,14 +2,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalJson, sha256Hex } from "../../../packages/data/src/hash.ts";
-import { HARNESS_VERSION, SUPPORTED_MODELS, prepareRun, resolveHarnessRuntime, safeEvent } from "../lib/harness-run.mjs";
+import { HARNESS_VERSION, SUPPORTED_MODELS, classifyStderrLine, prepareRun, resolveHarnessRuntime, safeEvent } from "../lib/harness-run.mjs";
 import { PROPOSER_TOOLS } from "./tools.mjs";
-import { proposerPresetHash, PATCH_PATH, PLUGIN_PATH } from "./cli.mjs";
+import { proposerPresetHash, PATCH_PATH, PLUGIN_PATH, PRESET_FILES } from "./cli.mjs";
 import { apply } from "./plugin.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -156,9 +156,11 @@ test("only an untampered rc.2 launcher is accepted", async (t) => {
 test("safeEvent projects metadata only: no prose, reasoning, tool input or result", () => {
   assert.equal(safeEvent({ type: "thinking", text: "private" }), null);
   assert.equal(safeEvent({ type: "text", text: "prose" }), null);
-  assert.deepEqual(safeEvent({ type: "tool_call", callId: "c1", tool: "submit_proposals", input: { proposals: "[...]" } }),
+  assert.deepEqual(safeEvent({ type: "tool_call", callId: "c1", tool: "submit_proposals", input: { proposals: "[...]" } }, PROPOSER_TOOLS),
     { type: "tool_call", tool: "submit_proposals" });
-  assert.equal(safeEvent({ type: "tool_call", tool: "Bash; rm -rf /" }), null);
+  assert.deepEqual(safeEvent({ type: "tool_call", tool: "Bash; rm -rf /" }, PROPOSER_TOOLS), { type: "tool_call", tool: "OTHER" });
+  assert.deepEqual(safeEvent({ type: "tool_call", tool: "bash" }, PROPOSER_TOOLS), { type: "tool_call", tool: "OTHER" });
+  assert.deepEqual(safeEvent({ type: "tool_call", tool: "submit_proposals" }), { type: "tool_call", tool: "OTHER" });
   assert.deepEqual(safeEvent({ type: "tool_result", status: "error", result: "secret" }), { type: "tool_result", status: "error" });
   assert.deepEqual(safeEvent({ type: "status", phase: "turn_end", turn: 1, reason: { kind: "error", error: { message: "key sk-x" } } }),
     { type: "status", phase: "turn_end", turn: 1, reason: "error" });
@@ -204,4 +206,41 @@ test("the plugin guards the allowlist, the tool budget, the step budget and anyt
   assert.equal(m.submitted, true);
   assert.equal(m.rejections.at(-1), "AFTER_SUBMIT");
   assert.equal(JSON.stringify(m).includes("P0001"), false);
+});
+
+test("the preset hash covers every file that changes what the model sees or what is accepted", async (t) => {
+  const dir = await temporary(t);
+  assert.deepEqual(PRESET_FILES.map(([name]) => name), ["cordis.patch.yml", "plugin.mjs", "tools.mjs", "lib/harness-run.mjs",
+    "references/lunhui/extracted.txt", "contracts/proposal-draft.schema.json", "contracts/proposal.schema.json"]);
+  const copies = [];
+  for (const [i, [name, path]] of PRESET_FILES.entries()) {
+    const copy = join(dir, `${i}-${name.replaceAll("/", "_")}`);
+    await copyFile(path, copy);
+    copies.push([name, copy]);
+  }
+  const base = await proposerPresetHash(copies);
+  assert.equal(base, await proposerPresetHash());
+  const seen = new Set([base]);
+  for (const [, copy] of copies) {
+    const original = await readFile(copy, "utf8");
+    await appendFile(copy, " ");
+    const changed = await proposerPresetHash(copies);
+    assert.equal(seen.has(changed), false, copy);
+    seen.add(changed);
+    await writeFile(copy, original);
+    assert.equal(await proposerPresetHash(copies), base);
+  }
+});
+
+test("stderr diagnostics read only the launcher's own failure line", () => {
+  assert.equal(classifyStderrLine("dsh: MISSING_CREDENTIAL: llm-deepseek: no API key"), "MISSING_CREDENTIAL");
+  assert.equal(classifyStderrLine("dsh: AUTH: DeepSeek rejected the key"), "AUTH_FAILED");
+  assert.equal(classifyStderrLine("dsh: QUOTA: insufficient balance"), "BALANCE_REQUIRED");
+  assert.equal(classifyStderrLine("dsh: RATE_LIMIT: slow down"), "RATE_LIMITED");
+  assert.equal(classifyStderrLine("dsh: Error: LUNHUI_STEP_BUDGET: maximum 8 model steps."), null);
+  assert.equal(classifyStderrLine("dsh: AGENT_ERROR: LUNHUI_STEP_BUDGET: maximum 8 model steps."), "BUDGET_EXCEEDED");
+  // Numbers or words inside other output are not diagnostics.
+  assert.equal(classifyStderrLine("warning: 401 tokens cached, 429 entries, RATE_LIMIT note"), null);
+  assert.equal(classifyStderrLine("  dsh: AUTH: indented"), null);
+  assert.equal(classifyStderrLine("dsh: SERVER: upstream 429 reported"), null);
 });

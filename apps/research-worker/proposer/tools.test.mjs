@@ -50,7 +50,7 @@ test.after(() => rm(tmpRoot, { recursive: true, force: true }));
 let n = 0;
 function fx(over = {}) {
   const i = input(over);
-  return { input: i, passagesText: PASSAGES, runDirectory: join(tmpRoot, `run-${n++}`), validateDrafts: createDraftValidator({ maxProposals: i.maxProposals }) };
+  return { input: i, passagesText: PASSAGES, runDirectory: join(tmpRoot, `run-${n++}`), validateDrafts: createDraftValidator({ maxProposals: i.maxProposals, passageIds: i.passageIds }) };
 }
 async function freshDir(f) {
   const { mkdir } = await import("node:fs/promises");
@@ -131,6 +131,20 @@ test("an empty submission is allowed (the persona's answer when unsure) and maxP
   await assert.rejects(tools.get("submit_proposals").execute({ proposals: JSON.stringify([draft(), draft()]) }, e), { code: "INVALID_DRAFTS" });
   assert.deepEqual(JSON.parse(await tools.get("submit_proposals").execute({ proposals: "[]" }, e)), { accepted: true, count: 0 });
   assert.equal(e.calls, 1);
+});
+
+test("the whole list contract binds even when maxProposals is larger, and cited passages must belong to the run", async () => {
+  const f = await freshDir(fx({ maxProposals: 10 })), tools = byName(buildProposerTools(f)), e = exec();
+  const submit = tools.get("submit_proposals");
+  // Six drafts pass the per-run limit (10) but break the contract's maxItems (5): only list-level validation catches it.
+  await assert.rejects(submit.execute({ proposals: JSON.stringify(Array.from({ length: 6 }, () => draft())) }, e),
+    (err) => err.code === "INVALID_DRAFTS" && /5/.test(err.message));
+  await assert.rejects(submit.execute({ proposals: JSON.stringify([draft(), draft({ basis: { ledgerRefs: [], tags: [], passages: ["P0980", "P0999"] } })]) }, e),
+    (err) => err.code === "INVALID_DRAFTS" && /proposals\[1\]/.test(err.message) && /P0999/.test(err.message) && !/P0980/.test(err.message));
+  await assert.rejects(stat(join(f.runDirectory, "drafts.json")), { code: "ENOENT" });
+  assert.equal(e.calls, 0);
+  assert.deepEqual(JSON.parse(await submit.execute({ proposals: JSON.stringify([draft({ basis: { ledgerRefs: [], tags: [], passages: ["P0001", "P0982"] } })]) }, e)),
+    { accepted: true, count: 1 });
 });
 
 test("search_archive never returns statistics", async () => {

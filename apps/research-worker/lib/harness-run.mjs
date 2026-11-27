@@ -23,6 +23,9 @@ const MAX_TIMEOUT_MS = 600_000;
 const ROLE = /^[a-z][a-z-]{0,30}$/;
 const INPUT_FILE = /^[a-z][a-z0-9-]{0,40}\.json$/;
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+/** dsh's launcher prints a failed turn as `dsh: <CODE>: <message>`; only the code is read, and only these codes. */
+const LAUNCHER_CODES = Object.freeze({ MISSING_CREDENTIAL: "MISSING_CREDENTIAL", AUTH: "AUTH_FAILED", QUOTA: "BALANCE_REQUIRED",
+  RATE_LIMIT: "RATE_LIMITED" });
 const USAGE_KEYS = ["inputTokens", "outputTokens", "totalTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens"];
 
 function fail(code, message) {
@@ -51,8 +54,11 @@ export async function resolveHarnessRuntime({ dshCliPath } = {}) {
   return { cliPath, packagePath, version: manifest.version };
 }
 
-/** Whitelisted metadata of one `--json` line: never model prose, reasoning, tool inputs or results, paths or error text. */
-export function safeEvent(raw) {
+/**
+ * Whitelisted metadata of one `--json` line: never model prose, reasoning, tool inputs or results, paths or error text.
+ * A tool call keeps its name only when it is one of the preset's `toolNames`; any other name becomes "OTHER".
+ */
+export function safeEvent(raw, toolNames = []) {
   if (!raw || typeof raw !== "object") return null;
   if (raw.type === "session" && typeof raw.sessionId === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(raw.sessionId))
     return { type: "session", sessionId: raw.sessionId };
@@ -68,7 +74,7 @@ export function safeEvent(raw) {
     if (raw.phase === "turn_end" && typeof reason === "string" && /^[a-z_-]{1,40}$/.test(reason)) event.reason = reason;
     return event;
   }
-  if (raw.type === "tool_call" && typeof raw.tool === "string" && TOOL_NAME.test(raw.tool)) return { type: "tool_call", tool: raw.tool };
+  if (raw.type === "tool_call") return { type: "tool_call", tool: toolNames.includes(raw.tool) ? raw.tool : "OTHER" };
   if (raw.type === "tool_result" && ["error", "completed"].includes(raw.status)) return { type: "tool_result", status: raw.status };
   if (raw.type === "final") return { type: "final" };
   return null;
@@ -79,7 +85,10 @@ export function safeEvent(raw) {
  * profile (empty bundles, the preset's complete patch with its plugin path filled in), and writes `inputs` (file name →
  * JSON value) into the run directory, 0600, exclusive. Returns the runtime, paths and the whitelisted child environment.
  */
-export async function prepareRun({ role, inputs, runDirectory, model = DEFAULT_MODEL, patchPath, pluginPath, task, dshCliPath }) {
+export async function prepareRun({ role, inputs, runDirectory, model = DEFAULT_MODEL, patchPath, pluginPath, task, toolNames = [],
+  dshCliPath }) {
+  if (!Array.isArray(toolNames) || !toolNames.every((t) => typeof t === "string" && TOOL_NAME.test(t)))
+    throw fail("INVALID_PRESET", "Tool names must be plain lowercase identifiers.");
   if (typeof role !== "string" || !ROLE.test(role)) throw fail("INVALID_ROLE", "A lowercase preset role is required.");
   if (!SUPPORTED_MODELS.includes(model)) throw fail("INVALID_MODEL", "Unsupported DeepSeek model selection.");
   if (!runDirectory || typeof runDirectory !== "string") throw fail("INVALID_RUN_DIRECTORY", "A new private run directory is required.");
@@ -120,16 +129,20 @@ export async function prepareRun({ role, inputs, runDirectory, model = DEFAULT_M
     LUNHUI_RUN_DIRECTORY: directory,
     LUNHUI_MODEL: model,
   };
-  return { runtime, directory, profile, profileName, dshHome, env, model, task: typeof task === "string" ? task : "" };
+  return { runtime, directory, profile, profileName, dshHome, env, model, task: typeof task === "string" ? task : "",
+    toolNames: Object.freeze([...toolNames]) };
 }
 
-/** Fixed classifications of the launcher's stderr; raw provider text is never kept. */
-function classify(chunk) {
-  if (/MISSING_CREDENTIAL/.test(chunk)) return "MISSING_CREDENTIAL";
-  if (/401|UNAUTHENTICATED|AUTHENTICATION|invalid api.?key/i.test(chunk)) return "AUTH_FAILED";
-  if (/402|insufficient balance|insufficient credit/i.test(chunk)) return "BALANCE_REQUIRED";
-  if (/429|RATE_LIMIT/i.test(chunk)) return "RATE_LIMITED";
-  if (/LUNHUI_STEP_BUDGET|LUNHUI_TOOL_BUDGET/.test(chunk)) return "BUDGET_EXCEEDED";
+/**
+ * Fixed classification of one complete stderr line; raw provider text is never kept. Only the launcher's own failure line
+ * (`dsh: <CODE>: …`, where the DeepSeek adapter maps HTTP 401/403 to AUTH, 402 to QUOTA and 429 to RATE_LIMIT) counts,
+ * plus this preset's budget sentinels on such a line. Numbers elsewhere in a message never match.
+ */
+export function classifyStderrLine(line) {
+  const m = /^dsh: ([A-Z][A-Z_]{1,40}): /.exec(line);
+  if (!m) return null;
+  if (Object.hasOwn(LAUNCHER_CODES, m[1])) return LAUNCHER_CODES[m[1]];
+  if (/\bLUNHUI_(?:STEP|TOOL)_BUDGET: /.test(line)) return "BUDGET_EXCEEDED";
   return null;
 }
 
@@ -149,7 +162,7 @@ export async function runHeadless({ prepared, apiKey, timeoutMs = DEFAULT_TIMEOU
   const events = [];
   const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 };
   let usageComplete = true, stepsEnded = 0, sessionId = null, turnEnd = null, failure = null, diagnostic = null;
-  let outputBytes = 0, buffer = "";
+  let outputBytes = 0, buffer = "", errBuffer = "";
   const childEnv = apiKey === undefined ? { ...env } : { ...env, DEEPSEEK_API_KEY: apiKey };
   const exitCode = await new Promise((resolveExit, reject) => {
     const child = spawn(process.execPath, [runtime.cliPath, "--profile", profileName, "--json", "-"],
@@ -172,7 +185,7 @@ export async function runHeadless({ prepared, apiKey, timeoutMs = DEFAULT_TIMEOU
       } catch {
         return;
       }
-      const event = safeEvent(raw);
+      const event = safeEvent(raw, prepared.toolNames ?? []);
       if (!event) return;
       if (event.type === "session") sessionId = event.sessionId;
       if (event.type === "status" && event.phase === "step_end") {
@@ -198,7 +211,10 @@ export async function runHeadless({ prepared, apiKey, timeoutMs = DEFAULT_TIMEOU
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
       outputBytes += Buffer.byteLength(chunk);
-      diagnostic = classify(chunk) ?? diagnostic;
+      errBuffer += chunk;
+      const lines = errBuffer.split("\n");
+      errBuffer = lines.pop().slice(-4096);
+      for (const line of lines) diagnostic = classifyStderrLine(line) ?? diagnostic;
       if (outputBytes > MAX_OUTPUT_BYTES) stop("HARNESS_OUTPUT_LIMIT", "Harness output exceeded its byte budget.");
     });
     const cleanup = () => {
@@ -213,6 +229,7 @@ export async function runHeadless({ prepared, apiKey, timeoutMs = DEFAULT_TIMEOU
     child.once("close", (code) => {
       cleanup();
       if (buffer) consume(buffer);
+      if (errBuffer) diagnostic = classifyStderrLine(errBuffer) ?? diagnostic;
       resolveExit(code);
     });
     child.stdin.on("error", () => {});

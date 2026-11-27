@@ -1,6 +1,7 @@
 // The proposer preset's only business plugin: wraps the six tools of tools.mjs with the pinned harness's defineTool and
 // guards them. A tool outside the allowlist, any tool after the submission and the 17th tool call are refused; a 9th
 // model step aborts the turn. metrics.json keeps counts and fixed rejection classes only (never model text).
+import { renameSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -24,7 +25,13 @@ export async function apply(ctx) {
   const passagesText = await readFile(PASSAGES_URL, "utf8");
   let steps = 0, toolCalls = 0, submitted = false;
   const rejections = [];
-  const metrics = () => writeFile(join(directory, "metrics.json"), JSON.stringify({ steps, toolCalls, submitted, rejections }), { mode: 0o600 });
+  // Synchronous and atomic (temp file + rename): the guard (a sync callback) records its refusal before returning, and a
+  // reader never sees a half-written metrics.json.
+  const metrics = async () => {
+    const tmp = join(directory, "metrics.json.tmp");
+    writeFileSync(tmp, JSON.stringify({ steps, toolCalls, submitted, rejections }), { mode: 0o600 });
+    renameSync(tmp, join(directory, "metrics.json"));
+  };
   const reject = (category) => {
     rejections.push(category);
     if (rejections.length > MAX_REJECTIONS) rejections.shift();
@@ -43,12 +50,12 @@ export async function apply(ctx) {
     else if (++toolCalls > MAX_TOOL_CALLS) refusal = ["TOOL_BUDGET", `LUNHUI_TOOL_BUDGET: maximum ${MAX_TOOL_CALLS} tool calls.`];
     if (!refusal) return undefined;
     reject(refusal[0]);
-    void metrics().catch(() => {});
+    metrics().catch(() => {});
     return refusal[1];
   });
 
   const output = { schema: { type: "string" }, render: (_args, value) => [{ type: "text", text: value }] };
-  const tools = buildProposerTools({ input, passagesText, runDirectory: directory, validateDrafts: createDraftValidator({ maxProposals: input.maxProposals }) });
+  const tools = buildProposerTools({ input, passagesText, runDirectory: directory, validateDrafts: createDraftValidator({ maxProposals: input.maxProposals, passageIds: input.passageIds }) });
   for (const tool of tools) {
     ctx.tools.register(defineTool({
       name: tool.name,

@@ -11,17 +11,31 @@ import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { canonicalJson, sha256Hex } from "../../../packages/data/src/hash.ts";
 import { DEFAULT_MODEL, HARNESS_VERSION, SUPPORTED_MODELS, prepareRun, runHeadless } from "../lib/harness-run.mjs";
-import { PROPOSER_TASK } from "./tools.mjs";
+import { PROPOSER_TASK, PROPOSER_TOOLS } from "./tools.mjs";
 
 export const PATCH_PATH = fileURLToPath(new URL("./cordis.patch.yml", import.meta.url));
 export const PLUGIN_PATH = fileURLToPath(new URL("./plugin.mjs", import.meta.url));
-const TOOLS_PATH = fileURLToPath(new URL("./tools.mjs", import.meta.url));
+const file = (rel) => fileURLToPath(new URL(rel, import.meta.url));
 
-/** SHA-256 of the preset: the patch text, plugin.mjs and tools.mjs (which holds the task text), in that order. */
-export async function proposerPresetHash() {
+/**
+ * Every file that changes what the model sees or what is accepted, in hash order (documented in SPIKE.md): the profile
+ * patch, the plugin, the tools (which hold the task text), the run library (env, timeout, event projection), the rulebook
+ * passages, and the two contracts the submission is validated against.
+ */
+export const PRESET_FILES = Object.freeze([
+  ["cordis.patch.yml", PATCH_PATH],
+  ["plugin.mjs", PLUGIN_PATH],
+  ["tools.mjs", file("./tools.mjs")],
+  ["lib/harness-run.mjs", file("../lib/harness-run.mjs")],
+  ["references/lunhui/extracted.txt", file("../../../references/lunhui/extracted.txt")],
+  ["contracts/proposal-draft.schema.json", file("../../../contracts/proposal-draft.schema.json")],
+  ["contracts/proposal.schema.json", file("../../../contracts/proposal.schema.json")],
+].map((entry) => Object.freeze(entry)));
+
+/** SHA-256 of JSON.stringify([[name, text], …]) over PRESET_FILES (or `files`, same names, for tests), in that order. */
+export async function proposerPresetHash(files = PRESET_FILES) {
   const parts = [];
-  for (const [name, path] of [["cordis.patch.yml", PATCH_PATH], ["plugin.mjs", PLUGIN_PATH], ["tools.mjs", TOOLS_PATH]])
-    parts.push([name, await readFile(path, "utf8")]);
+  for (const [name, path] of files) parts.push([name, await readFile(path, "utf8")]);
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 
@@ -90,7 +104,7 @@ async function main(argv) {
   let prepared;
   try {
     prepared = await prepareRun({ role: "proposer", inputs: { "input.json": input }, runDirectory: resolve(args.runDir), model: args.model,
-      patchPath: PATCH_PATH, pluginPath: PLUGIN_PATH, task: PROPOSER_TASK });
+      patchPath: PATCH_PATH, pluginPath: PLUGIN_PATH, task: PROPOSER_TASK, toolNames: PROPOSER_TOOLS });
   } catch (e) {
     throw new Refusal(e.code ?? "PREPARE_FAILED", e.message);
   }

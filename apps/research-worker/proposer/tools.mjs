@@ -34,23 +34,29 @@ function fail(code, message) {
 const loadContract = (name) => JSON.parse(readFileSync(new URL(`../../../contracts/${name}.schema.json`, import.meta.url), "utf8"));
 
 /**
- * The submit_proposals check: a JSON array of at most `maxProposals` (and the contract's maxItems) drafts, each valid
- * against the items of contracts/proposal-draft.schema.json. An empty array is valid (the proposer's "nothing to propose").
- * Returns the drafts or throws INVALID_DRAFTS with the schema errors (never quoting the draft).
+ * The submit_proposals check. A non-empty submission must satisfy the whole list contract
+ * (contracts/proposal-draft.schema.json: item shape, operator/diff pairing, list size), be no longer than `maxProposals`,
+ * and cite in `basis.passages` only passages of this run (`passageIds`). The empty array is the one exception to the
+ * contract's minItems: it is the proposer's "nothing to propose" (the persona's answer when unsure) and is recorded as such.
+ * Returns the drafts or throws INVALID_DRAFTS (messages name paths and ids, never quote draft text).
  */
-export function createDraftValidator({ maxProposals }) {
+export function createDraftValidator({ maxProposals, passageIds }) {
   if (!Number.isSafeInteger(maxProposals) || maxProposals < 0) throw fail("INVALID_INPUT", "maxProposals must be a non-negative integer.");
+  if (!Array.isArray(passageIds)) throw fail("INVALID_INPUT", "passageIds must be a list.");
+  const allowedPassages = new Set(passageIds);
   const listSchema = loadContract("proposal-draft");
   const ajv = new Ajv2020({ allErrors: true });
   ajv.addSchema(loadContract("proposal"));
   ajv.addSchema(listSchema);
-  const validateItem = ajv.getSchema(`${listSchema.$id}#/items`);
-  const max = Math.min(maxProposals, listSchema.maxItems);
+  const validateList = ajv.getSchema(listSchema.$id);
   return (drafts) => {
     if (!Array.isArray(drafts)) throw fail("INVALID_DRAFTS", "proposals must be a JSON array.");
-    if (drafts.length > max) throw fail("INVALID_DRAFTS", `at most ${max} proposals may be submitted.`);
+    if (drafts.length === 0) return drafts;
+    if (drafts.length > maxProposals) throw fail("INVALID_DRAFTS", `at most ${maxProposals} proposals may be submitted.`);
+    if (!validateList(drafts)) throw fail("INVALID_DRAFTS", ajv.errorsText(validateList.errors, { dataVar: "proposals" }));
     drafts.forEach((d, i) => {
-      if (!validateItem(d)) throw fail("INVALID_DRAFTS", `proposals[${i}]: ${ajv.errorsText(validateItem.errors, { dataVar: "draft" })}`);
+      const outside = [...new Set(d.basis.passages.filter((p) => !allowedPassages.has(p)))];
+      if (outside.length) throw fail("INVALID_DRAFTS", `proposals[${i}].basis.passages cites passages outside this run: ${outside.join(",")}`);
     });
     return drafts;
   };
