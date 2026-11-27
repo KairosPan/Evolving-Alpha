@@ -231,17 +231,28 @@ test("a manual GATES freeze is recorded, is never auto-released, and a manual un
 
 test("report --week: the runner writes the file on the last trading day, verify and report check it, a missing file is regenerated", () => {
   const e = setup();
-  assert.equal(cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS).status, 0);
+  // The store holds an old, DEV-era day (outside the facts window); the test later revises its bars, as a backfill would.
+  const old = "2024-06-03";
+  const writeAll = (upTo: IsoDate, backfill: boolean): void => {
+    const days: Record<IsoDate, DailyBar[]> = {};
+    for (const r of ROWS) if (r.date <= upTo) (days[r.date] ??= []).push(r);
+    days[old] = ROWS.filter((r) => r.date === GENESIS).map((r) => ({ ...r, date: old, volume: r.volume + (backfill ? 1 : 0) }));
+    writeStoreDir(e.store, { calendar: [old, ...CALENDAR], securities: SECS, days });
+  };
+  writeAll(GENESIS, false);
+  const init0 = cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS);
+  assert.equal(init0.status, 0, init0.stderr);
   const reports = join(e.store, "evolution", "main", "reports");
   assert.equal(cli(e, "report", "--week", "2027-W03").status, 1, "no report before the week ends");
   assert.equal(cli(e, "report", "--week", "2027-3").status, 1, "a malformed week is a usage error");
   for (const d of FORWARD.slice(0, 3)) {
-    writeDays(e.store, d);
-    assert.equal(cli(e, "daily", "--date", d).status, 0);
+    writeAll(d, false);
+    const dr = cli(e, "daily", "--date", d);
+    assert.equal(dr.status, 0, dr.stderr);
     assert.equal(existsSync(reports), false, `${d} is not the last day of its week`);
   }
   const friday = FORWARD[3]!;
-  writeDays(e.store, friday);
+  writeAll(friday, false);
   assert.equal(cli(e, "daily", "--date", friday).status, 0);
   const file = join(reports, "2027-W03.md");
   const text = readFileSync(file, "utf8");
@@ -257,7 +268,20 @@ test("report --week: the runner writes the file on the last trading day, verify 
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
   const printed = cli(e, "report", "--week", "2027-W03");
   assert.equal(printed.status, 0, printed.stderr);
-  assert.equal(printed.stdout, text);
+  assert.ok(printed.stdout.startsWith(text));
+  assert.match(printed.stdout.slice(text.length), /^\n诊断，不入账（不在账本哈希内）\n参数敏感性（开发段，诊断，不入账）\n/);
+  const sens = join(reports, "2027-W03.sensitivity.md");
+  assert.ok(existsSync(sens), "the diagnostic is written best effort (here as a note: the test store has no DEV history)");
+
+  // verify ignores the diagnostic file; a changed one is not an error.
+  writeFileSync(sens, "anything\n");
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+
+  // A DEV-era backfill that predates the facts window changes neither the recorded sha nor verify.
+  writeAll(friday, true);
+  const afterBackfill = cli(e, "verify");
+  assert.equal(afterBackfill.stdout.trim(), "ok", afterBackfill.stderr);
+  assert.ok(cli(e, "report", "--week", "2027-W03").stdout.startsWith(text));
 
   // A changed file is caught by both commands; a missing one is rebuilt from the ledger, byte for byte.
   writeFileSync(file, `${text}tampered\n`);
@@ -266,7 +290,7 @@ test("report --week: the runner writes the file on the last trading day, verify 
   rmSync(file);
   const rebuilt = cli(e, "report", "--week", "2027-W03");
   assert.equal(rebuilt.status, 0, rebuilt.stderr);
-  assert.equal(rebuilt.stdout, text);
+  assert.ok(rebuilt.stdout.startsWith(text));
   assert.equal(readFileSync(file, "utf8"), text);
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
 });

@@ -46,7 +46,6 @@ import { labelsAsOfDay, labelsFor } from "#evolution/labels.ts";
 import { recomputeInFlight, relabelEvents } from "#evolution/recompute.ts";
 import type { VersionIndex } from "#evolution/versions.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
-import type { SensitivityRow } from "#evolution/scans.ts";
 import { buildWeeklyReport, isoWeekOf, renderWeeklyReport, reportPath } from "#evolution/weekly-report.ts";
 
 export interface Ports {
@@ -65,11 +64,6 @@ export interface Ports {
    * Optional: stepDay throws if such a proposal needs a label without it.
    */
   labelerFor?: (rules: StateRules) => StateLabeler;
-  /**
-   * DEV-only parameter sensitivity rows for the weekly report (E4 Task 8's sensitivityDiagnostics), asked for only on the
-   * last trading day of an ISO week. Optional: without it the report's sensitivity table is empty.
-   */
-  sensitivity?: (version: VersionRegistered, defs: DefinitionLibrary) => SensitivityRow[];
 }
 
 /**
@@ -77,9 +71,7 @@ export interface Ports {
  * record before that event. The runner writes this text to `<namespace>/reports/<isoWeek>.md`; stepDay records its sha256.
  */
 export function weeklyReportText(records: readonly LedgerRecord[], date: IsoDate, config: EvolutionConfig, ports: Ports): string {
-  const version = foldVersions(records).current();
-  const sensitivity = ports.sensitivity?.(version, foldDefinitions(records, config.ruler)) ?? [];
-  return renderWeeklyReport(buildWeeklyReport(records, isoWeekOf(date), { ruler: config.ruler, stats: config.ruler.stats, split: ports.split, sensitivity }));
+  return renderWeeklyReport(buildWeeklyReport(records, isoWeekOf(date), { ruler: config.ruler, stats: config.ruler.stats, split: ports.split }));
 }
 
 export const DEV_LEDGER_NOTICE = "DEV_LEDGER", G1_EVIDENCE_NOTICE = "G1_EVIDENCE";

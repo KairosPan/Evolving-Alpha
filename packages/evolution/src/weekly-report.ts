@@ -1,5 +1,5 @@
 // The weekly evolution report (E4 Task 10, design §15). A pure function of the ledger records up to the end of the ISO week,
-// the signed configuration and the DEV-only sensitivity rows: no clock, no absolute path, no environment, so the file can be
+// the signed configuration: no clock, no absolute path, no environment, so the file can be
 // recomputed byte for byte (stepDay hashes it into WeeklyReportWritten; verify recomputes that).
 //
 // HUMANS ONLY. The report is human-facing and includes sealed weeks (design §11.5): its niche gaps come from `fullNiche`,
@@ -33,11 +33,10 @@ export interface WeeklyReport {
   inFlight: { proposalId: string; scope: ScopeId; operator: string; phase: string; day: number; maxDays: number; diffSignals: number | null; estimate: number | null; verdict: string }[];
   observation: { scope: ScopeId; day: number; days: number }[]; nicheGaps: MarketState[];
   trialBudget: { scope: ScopeId; used: number; budget: number }[]; incomplete: { days: number; total: number }; llmCostCny: number | null;
-  sensitivity: SensitivityRow[];
 }
 
 /** `split` is accepted for the caller's convenience but unused: the report counts sealed weeks too (§11.5). */
-export interface WeeklyReportContext { ruler: RulerV1; stats: StatsConfig; split: Split; sensitivity: SensitivityRow[] }
+export interface WeeklyReportContext { ruler: RulerV1; stats: StatsConfig; split: Split }
 
 /**
  * The report's own bootstrap settings. They only shape a human-facing interval (never a gate), so they are fixed here rather
@@ -203,10 +202,10 @@ export function buildWeeklyReport(records: readonly LedgerRecord[], isoWeek: str
     isoWeek, versionOrdinal: version.ordinal, rulerLabel: RULER_LABEL, counts,
     vsLiteral: paired(incumbent, armSeries(upto, LITERAL_ARM_ID), stats), vsCash: paired(incumbent, armSeries(upto, CASH_ARM_ID), stats),
     allocationChanges: allocationChanges(upto, week.start), inFlight: rows, observation, nicheGaps,
-    trialBudget: Object.keys(version.scopes).sort().map((scope) => ({ scope, used: trialsThisQuarter(upto, scope, week.end), budget: stats.trials.quarterlyBudget }))
+    trialBudget: [...new Set([...Object.keys(version.scopes), ...upto.flatMap((r) => (r.type === "ProposalSubmitted" ? [r.payload.proposal.scope] : []))])].sort().map((scope) => ({ scope, used: trialsThisQuarter(upto, scope, week.end), budget: stats.trials.quarterlyBudget }))
       .filter((t) => t.used > 0),
     incomplete: { days: new Set(incumbent.filter((d) => !d.complete).map((d) => d.date)).size, total: total.size },
-    llmCostCny: cost, sensitivity: ctx.sensitivity.map((s) => ({ ...s })),
+    llmCostCny: cost,
   };
 }
 
@@ -254,8 +253,29 @@ export function renderWeeklyReport(r: WeeklyReport): string {
   lines.push(`生态位空缺：${r.nicheGaps.length === 0 ? "无" : r.nicheGaps.map((s) => `${s} 整行无正后验`).join("；")}`);
   lines.push(`试验预算：${r.trialBudget.length === 0 ? "本季无试验" : r.trialBudget.map((t) => `${t.scope} 本季已用 ${t.used}/${t.budget}`).join("；")}`);
   lines.push(`数据：不完整决策日 ${r.incomplete.days}/${r.incomplete.total}        LLM 花费：本周 ¥${r.llmCostCny === null ? "—" : r.llmCostCny.toFixed(2)}`);
-  lines.push("", "参数敏感性（开发段，诊断）");
-  if (r.sensitivity.length === 0) lines.push("  无");
-  for (const s of r.sensitivity) lines.push(`  ${s.playbookId}  ${s.param}=${Number(s.value.toPrecision(6))}  开发段日均 ${pct(s.devMeanDayScore)}`);
+  lines.push("注：淘汰 = G1 VETO + G2 REJECT，不含 G0 筛查否决");
   return `${lines.join("\n")}\n`;
 }
+
+/**
+ * The sensitivity appendix (DEV-only diagnostic). It is NOT part of the hashed report: it depends on store coverage outside
+ * the dataset hash, so it lives in `reports/<isoWeek>.sensitivity.md`, written best-effort after the segment commit.
+ */
+export function renderSensitivity(rows: readonly SensitivityRow[]): string {
+  const lines = ["参数敏感性（开发段，诊断，不入账）"];
+  if (rows.length === 0) lines.push("  无");
+  for (const s of rows) lines.push(`  ${s.playbookId}  ${s.param}=${Number(s.value.toPrecision(6))}  开发段日均 ${pct(s.devMeanDayScore)}`);
+  return `${lines.join("\n")}\n`;
+}
+
+/** Runs the diagnostic; any error becomes a one-line note. Never throws. */
+export function bestEffortSensitivity(compute: () => readonly SensitivityRow[]): string {
+  try {
+    return renderSensitivity(compute());
+  } catch (e) {
+    const msg = (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);
+    return `参数敏感性（开发段，诊断，不入账）\n  未生成：${msg}\n`;
+  }
+}
+
+export const sensitivityPath = (isoWeek: string): string => `reports/${isoWeek}.sensitivity.md`;

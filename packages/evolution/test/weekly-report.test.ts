@@ -15,13 +15,13 @@ import { INCUMBENT_ARM_ID } from "#evolution/allocation-layer.ts";
 import { testEvolutionConfig } from "#evolution/config.ts";
 import { genesisEvents, stepDay, weeklyReportText } from "#evolution/step-day.ts";
 import { pinStore } from "#evolution/runner-ports.ts";
-import { buildWeeklyReport, isoWeekOf, isoWeekRange, renderWeeklyReport, reportPath } from "#evolution/weekly-report.ts";
+import { bestEffortSensitivity, buildWeeklyReport, isoWeekOf, isoWeekRange, renderWeeklyReport, reportPath } from "#evolution/weekly-report.ts";
 import type { WeeklyReport } from "#evolution/weekly-report.ts";
 import { BATCH, FORWARD, GENESIS, SPLIT_DAYS, appendTo, makePorts, storeUpTo } from "./runner-fixture.ts";
 
 const CONFIG = testEvolutionConfig();
 const ctx = (over: Partial<Parameters<typeof buildWeeklyReport>[2]> = {}) =>
-  ({ ruler: CONFIG.ruler, stats: CONFIG.ruler.stats, split: buildSplit(SPLIT_DAYS, CONFIG.ruler.split), sensitivity: [], ...over });
+  ({ ruler: CONFIG.ruler, stats: CONFIG.ruler.stats, split: buildSplit(SPLIT_DAYS, CONFIG.ruler.split), ...over });
 
 function genesisChain(): LedgerRecord[] {
   const reg = buildRegistry(BATCH);
@@ -45,7 +45,6 @@ function fixtureReport(): WeeklyReport {
     inFlight: [{ proposalId: "c-031", scope: "playbook:S01-D", operator: "param_patch", phase: "G2", day: 12, maxDays: 60, diffSignals: 9, estimate: 0.0018, verdict: "继续" }],
     observation: [{ scope: "playbook:R06-D", day: 6, days: 20 }], nicheGaps: ["CHAOS"],
     trialBudget: [{ scope: "playbook:R05-D", used: 3, budget: 8 }], incomplete: { days: 1, total: 46 }, llmCostCny: null,
-    sensitivity: [{ playbookId: "R05-D", param: "minBoards", value: 2, devMeanDayScore: 0.0004 }],
   };
 }
 
@@ -64,9 +63,8 @@ test("the report follows the section 15 layout", () => {
   assert.ok(lines.includes("试验预算：playbook:R05-D 本季已用 3/8"));
   assert.match(text, /LLM 花费：本周 ¥—/);
   assert.ok(lines.includes("数据：不完整决策日 1/46        LLM 花费：本周 ¥—"));
-  // The sensitivity table follows, labelled as a development-segment diagnostic.
-  assert.ok(lines.includes("参数敏感性（开发段，诊断）"));
-  assert.ok(lines.includes("  R05-D  minBoards=2  开发段日均 +0.04%"));
+  assert.ok(lines.includes("注：淘汰 = G1 VETO + G2 REJECT，不含 G0 筛查否决"));
+  assert.doesNotMatch(text, /敏感性/, "the diagnostic is not part of the hashed report");
   assert.ok(text.endsWith("\n"));
   assert.equal(renderWeeklyReport(fixtureReport()), text);
 });
@@ -167,28 +165,25 @@ function runTo(last: IsoDate, over: Parameters<typeof makePorts>[2] = {}): Ledge
 test("stepDay writes WeeklyReportWritten on the last trading day of the week only, and the hash is reproducible", () => {
   const friday = FORWARD[3]!; // 2027-01-22; the next trading day is in the next ISO week
   assert.equal(friday, "2027-01-22");
-  const asked: string[] = [];
-  const over = { sensitivity: () => { asked.push("asked"); return [{ playbookId: "R05-D", param: "minBoards", value: 2, devMeanDayScore: null }]; } };
-  const records = runTo(friday, over);
+  const records = runTo(friday);
   const written = records.filter((r) => r.type === "WeeklyReportWritten");
   assert.equal(written.length, 1);
   const w = written[0]!;
   assert.equal(w.type === "WeeklyReportWritten" && w.payload.isoWeek, "2027-W03");
   assert.equal(w.type === "WeeklyReportWritten" && w.payload.path, reportPath("2027-W03"));
-  assert.equal(asked.length, 1, "asked once, on the weekly day only");
   // The segment of a non-weekly day carries none.
   const before = records.slice(0, records.indexOf(w));
   assert.equal(before.filter((r) => r.type === "WeeklyReportWritten").length, 0);
   assert.equal(records.filter((r) => r.type === "SegmentStarted").length, 5);
 
   // Recomputing the text from the records before the event reproduces the recorded sha256, byte for byte, every time.
-  const ports = makePorts(CONFIG, friday, over);
+  const ports = makePorts(CONFIG, friday);
   const text = weeklyReportText(before, friday, CONFIG, ports);
   assert.equal(w.type === "WeeklyReportWritten" && w.payload.sha256, sha256Hex(text));
   assert.equal(weeklyReportText(before, friday, CONFIG, ports), text);
   // stepDay itself is deterministic with the report in it.
   const prior = records.slice(0, records.findLastIndex((r) => r.type === "SegmentStarted"));
-  const again = stepDay(prior, friday, CONFIG, makePorts(CONFIG, friday, over));
+  const again = stepDay(prior, friday, CONFIG, makePorts(CONFIG, friday));
   assert.deepEqual(again.map((e) => e.type), records.slice(prior.length).map((r) => r.type));
 
   // Nothing nondeterministic or machine-bound in the file: no clock, no absolute path, no home directory.
@@ -196,24 +191,56 @@ test("stepDay writes WeeklyReportWritten on the last trading day of the week onl
   assert.doesNotMatch(text, /(^|\s)\/(Users|home|tmp|var|private)\b/);
   assert.doesNotMatch(text, /[A-Za-z]:\\/);
   assert.match(text, /^进化周报  2027-W03    现役 v0    尺子 r1\n/);
-  assert.ok(text.includes("  R05-D  minBoards=2  开发段日均 —"));
 });
 
-test("a weekly day without a sensitivity port still reports, with an empty table", () => {
-  const records = runTo(FORWARD[3]!);
-  const w = records.find((r) => r.type === "WeeklyReportWritten")!;
-  const text = weeklyReportText(records.slice(0, records.indexOf(w)), FORWARD[3]!, CONFIG, makePorts(CONFIG, FORWARD[3]!));
-  assert.ok(text.endsWith("参数敏感性（开发段，诊断）\n  无\n"));
-  assert.equal(w.type === "WeeklyReportWritten" && w.payload.sha256, sha256Hex(text));
+test("the sensitivity diagnostic is best effort: rows are rendered, an error becomes a one-line note", () => {
+  const ok = bestEffortSensitivity(() => [{ playbookId: "R05-D", param: "minBoards", value: 2, devMeanDayScore: 0.0004 }]);
+  assert.equal(ok, "参数敏感性（开发段，诊断，不入账）\n  R05-D  minBoards=2  开发段日均 +0.04%\n");
+  assert.equal(bestEffortSensitivity(() => []), "参数敏感性（开发段，诊断，不入账）\n  无\n");
+  const bad = bestEffortSensitivity(() => { throw new Error("boom\nsecond line"); });
+  assert.equal(bad, "参数敏感性（开发段，诊断，不入账）\n  未生成：boom\n");
 });
 
-test("the all-roles report is not reachable from the proposer's path", () => {
-  const src = fileURLToPath(new URL("../src/", import.meta.url));
+test("trial budget also lists scopes with trials this quarter that are no longer in the current version", () => {
+  const records = genesisChain();
+  const p = { proposalId: "gone", scope: "playbook:GONE-X", operator: "param_patch", diff: {}, hypothesis: { text: "h", direction: "UP", magnitude: null, states: [] },
+    basis: { ledgerRefs: [], tags: [], passages: [] }, preregistration: { minDays: 20, minDiffSignals: 0, maxDays: 120 }, source: "HUMAN", submittedOn: "2027-01-19",
+    baseVersionId: "v", newDef: { kind: "playbook", playbookId: "GONE-X", playbookHash: "h", status: "shadow" }, channel: "WITH_REPLAY" } as const satisfies Proposal;
+  appendTo(records, [
+    { type: "ProposalSubmitted", payload: { proposal: p } },
+    { type: "GateVerdict", payload: { proposalId: "gone", gate: "G0", date: "2027-01-19", outcome: "PASS", reasons: [], stats: {}, alphaUsed: null, trialIndex: null, prediction: null } },
+    { type: "GateVerdict", payload: { proposalId: "gone", gate: "G1", date: "2027-01-19", outcome: "VETO", reasons: [], stats: {}, alphaUsed: 0.05, trialIndex: 1, prediction: null } },
+  ]);
+  assert.deepEqual(buildWeeklyReport(records, "2027-W03", ctx()).trialBudget, [{ scope: "playbook:GONE-X", used: 1, budget: CONFIG.ruler.stats.trials.quarterlyBudget }]);
+});
+
+test("the all-roles report is not reachable, even transitively, from the proposer's path", () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url)); // packages/
+  const resolve = (spec: string): string | null => {
+    const m = /^#([a-z]+)\/(.+)$/.exec(spec);
+    return m === null ? null : join(root, m[1]!, "src", m[2]!);
+  };
+  const reach = (starts: string[]): Set<string> => {
+    const seen = new Set<string>(), todo = [...starts];
+    while (todo.length > 0) {
+      const f = todo.pop()!;
+      if (seen.has(f)) continue;
+      seen.add(f);
+      for (const m of readFileSync(f, "utf8").matchAll(/(?:from|import)\s*\(?\s*"(#[^"]+)"/g)) {
+        const t = resolve(m[1]!);
+        if (t !== null) todo.push(t);
+      }
+    }
+    return seen;
+  };
+  const src = join(root, "evolution", "src");
+  const proposerFiles = readdirSync(src).filter((f) => /^(views|proposer|llm)/.test(f) && f.endsWith(".ts")).map((f) => join(src, f));
+  assert.ok(proposerFiles.some((f) => f.endsWith("views.ts")));
+  const reachable = [...reach(proposerFiles)].map((f) => f.slice(root.length));
+  assert.ok(reachable.length > 1);
+  for (const forbidden of ["evolution/src/archive.ts", "evolution/src/weekly-report.ts"]) assert.ok(!reachable.includes(forbidden), `${forbidden} is reachable: ${reachable.join(",")}`);
   const importers = (needle: RegExp): string[] =>
     readdirSync(src).filter((f) => f.endsWith(".ts") && needle.test(readFileSync(join(src, f), "utf8"))).sort();
   assert.deepEqual(importers(/from "#evolution\/weekly-report\.ts"/), ["cli.ts", "step-day.ts"]);
-  assert.deepEqual(importers(/from "#evolution\/archive\.ts"/), ["weekly-report.ts"]);
-  const views = readFileSync(join(src, "views.ts"), "utf8");
-  assert.doesNotMatch(views, /archive\.ts|weekly-report\.ts/);
   assert.match(readFileSync(join(src, "weekly-report.ts"), "utf8"), /HUMANS ONLY/);
 });

@@ -8,15 +8,17 @@ import { STATE_RULES_V1 } from "#features/state-rules.ts";
 import { createStateLabeler } from "#features/state-labeler.ts";
 import type { StateLabeler } from "#features/state-labeler.ts";
 import type { StateRules } from "#features/state-rules.ts";
-import type { LedgerRecord } from "#ledger/types.ts";
+import type { LedgerRecord, VersionRegistered } from "#ledger/types.ts";
 import { emitDay } from "#replay/driver.ts";
 import { toSignalSource } from "#replay/playbook-source.ts";
 import type { PlaybookLock } from "#playbooks/freeze.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { SHADOW_EXECUTION } from "#evolution/execution-port.ts";
 import { storeFactsSource } from "#evolution/facts.ts";
-import { StoreCoverageError, readG1Archive, storeReplayEvidence } from "#evolution/replay-evidence.ts";
+import { readG1Archive, roleRange, storeReplayEvidence } from "#evolution/replay-evidence.ts";
 import { sensitivityDiagnostics } from "#evolution/scans.ts";
+import type { SensitivityRow } from "#evolution/scans.ts";
+import type { DefinitionLibrary } from "#evolution/definitions.ts";
 import type { Ports } from "#evolution/step-day.ts";
 
 /** Calendar days of history loaded before the run day (state-label warm-up and pending settlements). */
@@ -118,16 +120,6 @@ export function runnerPorts(i: {
       });
     },
     g1Archive: (proposalId) => readG1Archive(i.workDir, proposalId),
-    // Weekly report only: neighbour definitions replayed on the DEV segment (cached under <workDir>/sensitivity). A store
-    // that does not reach back to the DEV segment gives an empty table: the table is a diagnostic and must not stop the day.
-    sensitivity: (version, defs) => {
-      try {
-        return sensitivityDiagnostics({ store: loadFull().store, ruler: config.ruler, version, defs, workDir: i.workDir });
-      } catch (e) {
-        if (e instanceof StoreCoverageError) return [];
-        throw e;
-      }
-    },
     // The rules in force label the day and, after a state_rules change, relabel earlier runner days; a state_rule_patch's
     // challenger arm labels recent days with other rules. All over the facts store (LOOKBACK_DAYS covers the warm-up).
     labelerFor,
@@ -145,4 +137,21 @@ export function runnerPorts(i: {
     },
     devLedger: i.devLedger, datasetHash: s.datasetHash,
   };
+}
+
+/**
+ * The DEV-only sensitivity rows for the weekly diagnostic file (never hashed, never in the ledger). The full-history store
+ * is stamped with its dataset hash as of the last DEV replay day instead of the run day, so the replay cache (keyed on the
+ * dataset hash, definition and DEV range) is reused from week to week and changes only if DEV data is backfilled. Throws
+ * on any problem; the caller (bestEffortSensitivity) turns that into a note.
+ */
+export function sensitivityRows(i: { storeDir: string; date: IsoDate; config: EvolutionConfig; workDir: string; version: VersionRegistered; defs: DefinitionLibrary }): SensitivityRow[] {
+  const { ruler } = i.config;
+  const store = loadStore(i.storeDir, { from: ruler.split.historyStart, to: i.date });
+  if (store.datasetHashAsOf === undefined) throw new RunnerPortsError("the store cannot hash itself as of a date");
+  const calendar = store.tradingDays();
+  const range = roleRange(calendar, buildSplit(calendar, ruler.split), "DEV", ruler.maxHoldDays);
+  if (range === null) return [];
+  const stable: DailyStore = { ...store, datasetHash: store.datasetHashAsOf(range.end) };
+  return sensitivityDiagnostics({ store: stable, ruler, version: i.version, defs: i.defs, workDir: i.workDir });
 }

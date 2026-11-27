@@ -2,6 +2,8 @@
 // <store>/evolution/<namespace>/: segments/ holds the segmented evolution ledger, g1/ the G1 replay ledgers.
 // Exit codes: 1 usage or refused input, 2 verify mismatch, 3 playbook lock missing or stale, 4 already initialised,
 // 5 segments out of order (run the missing days first), 6 verify found the store's data changed (not the logic).
+// `daily` can exit 2 AFTER its segment is committed (the weekly report file failed its sha check): the ledger is then
+// correct and the day is done; recover with `report --week <YYYY-Www>`, which regenerates the missing file.
 // `report --week` prints a weekly report after checking it against the ledger (2 on a mismatch).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -24,10 +26,11 @@ import type { EvolutionConfig } from "#evolution/config.ts";
 import { foldInFlight } from "#evolution/gates.ts";
 import { foldFreezes, manualFreeze } from "#evolution/monitor-wiring.ts";
 import { devLedgerHead, genesisEvents, pinnedDevLedgerHead, stepDay, weeklyReportText } from "#evolution/step-day.ts";
-import { daysBefore, LOOKBACK_DAYS, pinStore, runnerPorts } from "#evolution/runner-ports.ts";
+import { daysBefore, LOOKBACK_DAYS, pinStore, runnerPorts, sensitivityRows } from "#evolution/runner-ports.ts";
 import { verifyEvolution } from "#evolution/verify.ts";
 import { foldVersions } from "#evolution/versions.ts";
-import { isoWeekRange } from "#evolution/weekly-report.ts";
+import { bestEffortSensitivity, isoWeekRange, sensitivityPath } from "#evolution/weekly-report.ts";
+import { foldDefinitions } from "#evolution/definitions.ts";
 
 const EXIT_MISMATCH = 2, EXIT_LOCK = 3, EXIT_EXISTS = 4, EXIT_ORDER = 5, EXIT_DRIFT = 6;
 
@@ -165,6 +168,14 @@ function daily(argv: string[]): void {
     const text = weeklyReportText(before.slice(0, before.findLastIndex((r) => r.type === "WeeklyReportWritten")), date, cfg, ports);
     if (sha256Hex(text) !== wr.payload.sha256) fail(`weekly report ${wr.payload.isoWeek} does not match the sha256 the ledger recorded`, EXIT_MISMATCH);
     writeReportFile(baseDir(store, namespace), wr.payload.path, text);
+    // The sensitivity diagnostic: best effort, after the commit, outside the hash and the ledger; any error is a note in the file.
+    const upto = before.slice(0, before.findLastIndex((r) => r.type === "WeeklyReportWritten"));
+    const appendix = bestEffortSensitivity(() => sensitivityRows({
+      storeDir: store, date, config: cfg, workDir: baseDir(store, namespace), version: foldVersions(upto).current(), defs: foldDefinitions(upto, cfg.ruler),
+    }));
+    try {
+      writeReportFile(baseDir(store, namespace), sensitivityPath(wr.payload.isoWeek), appendix);
+    } catch { /* a diagnostic never stops the day */ }
   }
 
   const all = readSegments(dir).records;
@@ -284,6 +295,8 @@ function report(argv: string[]): void {
     writeReportFile(baseDir(store, namespace), rec.payload.path, text);
   }
   process.stdout.write(text);
+  const sens = join(baseDir(store, namespace), sensitivityPath(week));
+  if (existsSync(sens)) process.stdout.write(`\n诊断，不入账（不在账本哈希内）\n${readFileSync(sens, "utf8")}`);
 }
 
 const COMMANDS: Record<string, (argv: string[]) => void> = {
