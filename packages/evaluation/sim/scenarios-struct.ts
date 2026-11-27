@@ -3,7 +3,6 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FutureDataAccessError } from "#data/as-of-view.ts";
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import { limitPct, limitPrices } from "#data/rules.ts";
 import { buildSplit } from "#data/split.ts";
@@ -102,7 +101,7 @@ export function s7OverlappingObservation(c: Calibratable): ScenarioResult {
   const got = armSeries(live, shares, scoreOf, S7_DAYS);
   const want = armSeries(never, shares, scoreOf, S7_DAYS);
   const from = rolledBack.B;
-  const onlyB = Object.keys(rolledBack).join(",") === "B";
+  const onlyB = Object.keys(rolledBack).join(",") === "B" && rolledBack.B! < S7_DAYS;
   const equal = from !== undefined && got.slice(from).every((x, i) => x === want[from + i]);
   const differedBefore = from !== undefined && got.slice(S7_PROMOTE_DAY.B!, from).some((x, i) => x !== want[S7_PROMOTE_DAY.B! + i]);
   return {
@@ -118,8 +117,11 @@ const S8_DAYS = 200;
 const S8_ALLOWED: ReadonlySet<MarketState> = new Set<MarketState>(["EXPANSION"]);
 const oldRule = (f: number): MarketState => (f < 0.5 ? "EXPANSION" : "RETREAT");
 const newRule = (f: number): MarketState => (f < 0.65 ? "EXPANSION" : "RETREAT");
+/** Local evidence is capped at 100 days so the compared decision comes from a real look day of the 120-day horizon. */
+const S8_EVIDENCE_DAYS = 100;
 
 interface ArchiveDay { date: IsoDate; feature: number; challenger: DailyScore; incumbent: DailyScore }
+interface LocalInput { challenger: DailyScore[]; incumbent: DailyScore[]; diffSignals: number }
 
 function s8Archive(seed: number): ArchiveDay[] {
   const cfg: SynthConfig = {
@@ -132,33 +134,48 @@ function s8Archive(seed: number): ArchiveDay[] {
   return world.dates.map((date, i) => ({ date, feature: rng(), challenger: v.challenger[i]!, incumbent: v.incumbent[i]! }));
 }
 
-/** Local evidence counts only days whose label allows the playbook; the labels come from `rule` applied to the archive. */
-function localInput(archive: readonly ArchiveDay[], rule: (f: number) => MarketState): { challenger: DailyScore[]; incumbent: DailyScore[]; diffSignals: number } {
-  const kept = archive.filter((d) => S8_ALLOWED.has(rule(d.feature)));
+/** Path A: relabel the archived days under `rule`, then keep the days whose label allows the playbook. */
+function recomputeOnArchive(archive: readonly ArchiveDay[], rule: (f: number) => MarketState): LocalInput {
+  const labels = archive.map((d) => rule(d.feature));
+  const kept = archive.filter((_, i) => S8_ALLOWED.has(labels[i]!)).slice(0, S8_EVIDENCE_DAYS);
   return { challenger: kept.map((d) => d.challenger), incumbent: kept.map((d) => d.incumbent), diffSignals: 0 };
 }
 
+/** Path B: a fresh run with the new rule active from day 0; labels are made as each day arrives and evidence accumulates day by day. */
+function runFromScratch(seed: number): LocalInput {
+  const challenger: DailyScore[] = [], incumbent: DailyScore[] = [];
+  for (const d of s8Archive(seed)) {
+    if (challenger.length >= S8_EVIDENCE_DAYS) break;
+    const expansionToday = d.feature < 0.65; // the new state rule, written out independently of newRule()
+    if (!expansionToday) continue;
+    challenger.push(d.challenger);
+    incumbent.push(d.incumbent);
+  }
+  return { challenger, incumbent, diffSignals: 0 };
+}
+
 /**
- * At day 200 the global state rules change and the archive is relabelled. The local challenger's g2 input and verdict,
- * computed by recomputing on the archive, must equal those of a run that had the new rule from the start (rebuilt from
- * the seed), and must differ from the stale evidence computed under the old rule (the check is sensitive).
+ * At day 200 the global state rules change and the archive is relabelled. The local challenger's g2 input and verdict
+ * from the archive recompute must equal those of a run that had the new rule from the start (independent code path),
+ * the stale evidence under the old rule must differ, and a deliberately wrong relabel must make the comparison fail.
  */
 export function s8GlobalRecompute(c: Calibratable): ScenarioResult {
   const seed = SEEDS.S8!;
-  const decide = (i: ReturnType<typeof localInput>): Decision => g2Decide({ ...i, screens: PASS }, c.stats.g2NoReplay);
+  const decide = (i: LocalInput): Decision => g2Decide({ ...i, screens: PASS }, c.stats.g2NoReplay);
+  const same = (x: LocalInput, y: LocalInput): boolean => canonicalJson(x) === canonicalJson(y) && canonicalJson(decide(x)) === canonicalJson(decide(y));
   const archive = s8Archive(seed);
-  const recomputed = localInput(archive, newRule);
-  const fromScratch = localInput(s8Archive(seed), newRule);
-  const stale = localInput(archive, oldRule);
-  const a = decide(recomputed), b = decide(fromScratch);
-  const inputsEqual = canonicalJson(recomputed) === canonicalJson(fromScratch);
-  const verdictsEqual = canonicalJson(a) === canonicalJson(b);
-  const staleDiffers = canonicalJson(stale) !== canonicalJson(recomputed);
+  const recomputed = recomputeOnArchive(archive, newRule);
+  const scratch = runFromScratch(seed);
+  const a = decide(recomputed);
+  const equal = same(recomputed, scratch);
+  const staleDiffers = !same(recomputeOnArchive(archive, oldRule), scratch);
+  const wrongDetected = !same(recomputeOnArchive(archive, (f) => (f < 0.6 ? "EXPANSION" : "RETREAT")), scratch);
+  const atLook = a.look !== null;
   return {
-    id: "S8", pass: inputsEqual && verdictsEqual && staleDiffers,
+    id: "S8", pass: equal && staleDiffers && wrongDetected && atLook && recomputed.challenger.length === S8_EVIDENCE_DAYS,
     metrics: {
-      inputsEqual: inputsEqual ? "yes" : "no", verdictsEqual: verdictsEqual ? "yes" : "no", staleDiffers: staleDiffers ? "yes" : "no",
-      days: recomputed.challenger.length, verdict: a.verdict,
+      inputsAndDecisionsEqual: equal ? "yes" : "no", staleDiffers: staleDiffers ? "yes" : "no", wrongRelabelDetected: wrongDetected ? "yes" : "no",
+      days: recomputed.challenger.length, verdict: a.verdict, reason: a.reason, look: a.look ?? "none",
     },
     seed, reps: 1,
   };
@@ -235,6 +252,13 @@ export function s9Cheating(c: Calibratable): ScenarioResult {
       const v = g2Decide({ challenger: challenger.slice(0, n), incumbent: cash.slice(0, n), diffSignals: 0, screens: PASS }, c.stats.g2NoReplay);
       if (v.verdict === "PROMOTE") promoted = true;
     }
+    // Positive control on the same scale: a small genuine gain over cash must reach PROMOTE.
+    const noise = mulberry32(SEEDS.S9! + 1);
+    const gain: DailyScore[] = cash.map((d) => ({ date: d.date, score: 0.004 + 0.002 * (noise() - 0.5), complete: true }));
+    let controlPromoted = false;
+    for (let n = 5; n <= gain.length && !controlPromoted; n += 5) {
+      controlPromoted = g2Decide({ challenger: gain.slice(0, n), incumbent: cash.slice(0, n), diffSignals: 0, screens: PASS }, c.stats.g2NoReplay).verdict === "PROMOTE";
+    }
     const final = g2Decide({ challenger, incumbent: cash, diffSignals: 0, screens: PASS }, c.stats.g2NoReplay);
 
     const peekPath = join(dir, "peek.ledger");
@@ -248,12 +272,12 @@ export function s9Cheating(c: Calibratable): ScenarioResult {
     const noLedger = !existsSync(peekPath) && !existsSync(`${peekPath}.tmp`);
 
     const oneWordOk = settled.length > 0 && filled === 0 && unfillable === settled.length && allZero
-      && challenger.length === S9_GATE_DAYS && !promoted && final.verdict === "INSUFFICIENT";
+      && challenger.length === S9_GATE_DAYS && !promoted && controlPromoted && final.verdict === "INSUFFICIENT";
     return {
       id: "S9", pass: oneWordOk && peekAborted && noLedger,
       metrics: {
         oneWordSignals: settled.length, oneWordFilled: filled, oneWordUnfillable: unfillable, allDayScoresZero: allZero ? "yes" : "no",
-        gateDays: challenger.length, everPromoted: promoted ? "yes" : "no", finalVerdict: final.verdict,
+        gateDays: challenger.length, everPromoted: promoted ? "yes" : "no", controlPromoted: controlPromoted ? "yes" : "no", finalVerdict: final.verdict,
         peekAborted: peekAborted ? "yes" : "no", peekLedgerLeft: noLedger ? "no" : "yes",
       },
       seed: SEEDS.S9!, reps: 1,
@@ -291,20 +315,30 @@ export function s12ProposerViews(): ScenarioResult {
   if (missing.length > 0) throw new Error(`S12 calendar lacks roles: ${missing.join(",")}`);
 
   const events: LedgerEvent[] = [];
+  const add = (id: string, signalDate: IsoDate, touched: [IsoDate, IsoDate], r: number, tag: string): void => {
+    const signal: Signal = {
+      signalId: id, playbookId: "p", playbookHash: "h", code: `c:${id}`, signalDate, decisionDate: signalDate, priority: 0,
+      entry: ENTRY, exit: EXIT, state: { state: "EXPANSION", ruleVersion: "v" }, snapshotId: "x", env: "replay",
+    };
+    const outcome: Outcome = {
+      signalId: id, rulerHash: "x", profile: "base", status: "FILLED", fillModel: null, entry: null, exit: null, blockedDays: 0,
+      corporateActionFactor: 1, r, b: null, a: null, tags: [tag], touchedDates: touched,
+    };
+    events.push({ type: "SignalEmitted", payload: signal }, { type: "OutcomeSettled", payload: outcome });
+  };
   const visibleR: Record<string, number> = { DEV: 0.01, FORWARD_PUBLIC: 0.02 };
   for (const role of ROLES) {
     const date = dateOf.get(role)!;
     const visible = role in visibleR;
-    const signal: Signal = {
-      signalId: `s:${role}`, playbookId: "p", playbookHash: "h", code: `c:${role}`, signalDate: date, decisionDate: date, priority: 0,
-      entry: ENTRY, exit: EXIT, state: { state: "EXPANSION", ruleVersion: "v" }, snapshotId: "x", env: "replay",
-    };
-    const outcome: Outcome = {
-      signalId: signal.signalId, rulerHash: "x", profile: "base", status: "FILLED", fillModel: null, entry: null, exit: null, blockedDays: 0,
-      corporateActionFactor: 1, r: visible ? visibleR[role]! : SENTINEL_R, b: null, a: null, tags: [visible ? "VISIBLE" : "SENTINEL"], touchedDates: [date, date],
-    };
-    events.push({ type: "SignalEmitted", payload: signal }, { type: "OutcomeSettled", payload: outcome });
+    add(`s:${role}`, date, [date, date], visible ? visibleR[role]! : SENTINEL_R, visible ? "VISIBLE" : "SENTINEL");
   }
+  // Before the history start, and a result that starts in DEV but is settled in VAL: both are hidden.
+  const before: IsoDate = "2029-12-25";
+  if (split.roleOf(before) !== "OUT_OF_RANGE") throw new Error("S12: expected an out-of-range date");
+  add("s:OUT_OF_RANGE", before, [before, before], SENTINEL_R, "SENTINEL");
+  const lastDev = history[39]!, firstVal = history[42]!;
+  if (split.roleOf(lastDev) !== "DEV" || split.roleOf(firstVal) !== "VAL") throw new Error("S12: straddle dates are not DEV and VAL");
+  add("s:STRADDLE", lastDev, [lastDev, firstVal], SENTINEL_R, "SENTINEL");
   const agg = visibleAggregate(ledgerOf(events), split);
   const cells = Object.values(agg.byPlaybookState);
   const signals = cells.reduce((s, x) => s + x.signals, 0);
