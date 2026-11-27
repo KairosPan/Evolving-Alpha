@@ -45,3 +45,25 @@ test("relative blocked share allows five points more than the opponent", () => {
   assert.equal(screenRelative({ ...base, challengerExposure: zero, incumbentExposure: zero }, SCREEN_R1_INITIAL).pass, true);
   assert.equal(screenAbsolute({ violations: 0, scores: mild, exposure: zero }, SCREEN_R1_INITIAL).pass, true);
 });
+
+test("boundaries pass on exactly representable limits", () => {
+  const ok = { filled: 100, unfillable: 0, exitBlocked: 0 };
+  const loose = { ...SCREEN_R1_INITIAL, absCvarMin: -1 };
+  assert.equal(screenAbsolute({ violations: 0, scores: [-0.15], exposure: ok }, loose).pass, true);
+  const s = [-0.03, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01];
+  assert.equal(screenAbsolute({ violations: 0, scores: s, exposure: ok }, SCREEN_R1_INITIAL).pass, true);
+  assert.equal(screenAbsolute({ violations: 0, scores: mild, exposure: { filled: 100, unfillable: 0, exitBlocked: 5 } }, SCREEN_R1_INITIAL).pass, true);
+  const inc = { filled: 65, unfillable: 35, exitBlocked: 0 };
+  const rel = (ch: { filled: number; unfillable: number; exitBlocked: number }) =>
+    screenRelative({ violations: 0, challenger: xs, incumbent: xs, challengerExposure: ch, incumbentExposure: inc }, SCREEN_R1_INITIAL).pass;
+  assert.equal(rel({ filled: 60, unfillable: 40, exitBlocked: 0 }), true);
+  assert.equal(rel({ filled: 599, unfillable: 401, exitBlocked: 0 }), false);
+});
+
+test("relative drawdown limit is exactly factor times the opponent", () => {
+  const e = { filled: 10, unfillable: 0, exitBlocked: 0 };
+  const r = (ch: number[], inc: number[]) =>
+    screenRelative({ violations: 0, challenger: ch, incumbent: inc, challengerExposure: e, incumbentExposure: e }, { ...SCREEN_R1_INITIAL, relativeTailFactor: 1.5 }).pass;
+  assert.equal(r([-0.15], [-0.1]), true);
+  assert.equal(r([-0.16], [-0.1]), false);
+});

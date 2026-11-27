@@ -30,6 +30,11 @@ export const SCREEN_R1_INITIAL: ScreenConfig = {
 };
 export type ScreenResult = { pass: true } | { pass: false; failed: "VIOLATIONS" | "TAIL" | "BLOCKED"; detail: string };
 
+/** Boundary comparisons tolerate float noise in the passing direction. */
+const EPS = 1e-12;
+const above = (x: number, limit: number): boolean => x > limit + EPS;
+const below = (x: number, limit: number): boolean => x < limit - EPS;
+
 const fail = (failed: "VIOLATIONS" | "TAIL" | "BLOCKED", detail: string): ScreenResult => ({ pass: false, failed, detail });
 
 function blockedShare(e: ExposureCounts): number {
@@ -37,6 +42,7 @@ function blockedShare(e: ExposureCounts): number {
   return denom === 0 ? 0 : (e.unfillable + e.exitBlocked) / denom;
 }
 
+/** Empty series pass the tail screens (cvar is null); minimum-days enforcement belongs to the gate. */
 export function screenRelative(i: {
   violations: number; challenger: readonly number[]; incumbent: readonly number[];
   challengerExposure: ExposureCounts; incumbentExposure: ExposureCounts;
@@ -45,22 +51,23 @@ export function screenRelative(i: {
   const cc = cvar(i.challenger, cfg.tailQ), ci = cvar(i.incumbent, cfg.tailQ);
   const mc = maxDrawdown(i.challenger), mi = maxDrawdown(i.incumbent);
   if (cc !== null && ci !== null) {
-    const floor = ci - (cfg.relativeTailFactor - 1) * Math.abs(ci);
-    if (cc < floor) return fail("TAIL", `cvar ${cc} below ${floor}`);
+    const slack = Math.round((cfg.relativeTailFactor - 1) * 1e9) / 1e9;
+    const floor = ci - slack * Math.abs(ci);
+    if (below(cc, floor)) return fail("TAIL", `cvar ${cc} below ${floor}`);
   }
-  if (mc > cfg.relativeTailFactor * mi) return fail("TAIL", `max drawdown ${mc} above ${cfg.relativeTailFactor * mi}`);
+  if (above(mc, cfg.relativeTailFactor * mi)) return fail("TAIL", `max drawdown ${mc} above ${cfg.relativeTailFactor * mi}`);
   const bc = blockedShare(i.challengerExposure), bi = blockedShare(i.incumbentExposure);
-  if (bc > bi + cfg.relativeBlockedPp) return fail("BLOCKED", `blocked share ${bc} above ${bi + cfg.relativeBlockedPp}`);
+  if (above(bc, bi + cfg.relativeBlockedPp)) return fail("BLOCKED", `blocked share ${bc} above ${bi + cfg.relativeBlockedPp}`);
   return { pass: true };
 }
 
 export function screenAbsolute(i: { violations: number; scores: readonly number[]; exposure: ExposureCounts }, cfg: ScreenConfig): ScreenResult {
   if (i.violations > 0) return fail("VIOLATIONS", `${i.violations} violations`);
   const c = cvar(i.scores, cfg.tailQ);
-  if (c !== null && c < cfg.absCvarMin) return fail("TAIL", `cvar ${c} below ${cfg.absCvarMin}`);
+  if (c !== null && below(c, cfg.absCvarMin)) return fail("TAIL", `cvar ${c} below ${cfg.absCvarMin}`);
   const m = maxDrawdown(i.scores);
-  if (m > cfg.absMaxDrawdown) return fail("TAIL", `max drawdown ${m} above ${cfg.absMaxDrawdown}`);
-  if (i.exposure.filled > 0 && i.exposure.exitBlocked / i.exposure.filled > cfg.absExitBlockedMax) {
+  if (above(m, cfg.absMaxDrawdown)) return fail("TAIL", `max drawdown ${m} above ${cfg.absMaxDrawdown}`);
+  if (i.exposure.filled > 0 && above(i.exposure.exitBlocked / i.exposure.filled, cfg.absExitBlockedMax)) {
     return fail("BLOCKED", `exit blocked ${i.exposure.exitBlocked}/${i.exposure.filled} above ${cfg.absExitBlockedMax}`);
   }
   return { pass: true };
