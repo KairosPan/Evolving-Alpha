@@ -95,6 +95,9 @@ test("incumbent versus cash: twenty losing days send every active playbook back 
       continue;
     }
     assert.equal(c.status, "TRIGGERED");
+    // A constant −0.01 window has zero variance (z = −∞): stat is null and the action carries n, mean and the sign of z.
+    assert.equal(c.stat, null);
+    assert.match(c.action ?? "", new RegExp(`^ALL_ACTIVE_TO_SHADOW n=${STATS.monitor.minDays} mean=-0\\.01\\d* z=-inf$`));
     const [v] = ofType(out, "VersionRegistered");
     assert.ok(v);
     assert.equal(v.reason, "MONITOR");
@@ -250,6 +253,17 @@ test("a paper port arms divergence and the risk gate; divergence freezes promoti
   assert.equal(foldFreezes(w.records).slowLoop, false);
   w.add(manualFreeze("PROMOTIONS", false, "user", CAL[22]!));
   assert.equal(foldFreezes(w.records).promotions, false);
+  // The divergence persists, but only days scored after the manual release count: no re-freeze until a full new window.
+  tripped = false;
+  const window = stats.divergence!.window;
+  for (let day = 23; day <= 22 + window; day++) {
+    w.arm("arm:incumbent", day, 0.005);
+    const out = w.run(day);
+    const full = day - 22 >= window;
+    assert.equal(ofType(out, "EvolutionFrozen").some((f) => f.kind === "PROMOTIONS" && f.on), full, `day ${day}`);
+    assert.equal(check(out, "DIVERGENCE").status, full ? "TRIGGERED" : "UNARMED", `day ${day}`);
+  }
+  assert.equal(foldFreezes(w.records).promotions, true);
 });
 
 test("manual freezes: the allocation emergency stop and an empty operator name", () => {

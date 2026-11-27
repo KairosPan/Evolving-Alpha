@@ -62,13 +62,21 @@ const MONITORS: readonly MonitorId[] = [
 
 type Status = MonitorChecked["status"];
 interface Result { status: Status; armedDays: number; stat: MonitorChecked["stat"]; action: string | null; events: LedgerEvent[] }
+interface ResultInput { armedDays?: number; seq?: SeqStat | null; action?: string | null; events?: LedgerEvent[] }
 
-const result = (status: Status, o: Partial<Omit<Result, "status">> = {}): Result =>
-  ({ status, armedDays: o.armedDays ?? 0, stat: o.stat ?? null, action: o.action ?? null, events: o.events ?? [] });
-
-/** The ledger cannot hold a non-finite number: a zero-variance window (z = ±∞) is reported without a statistic. */
-function toStat(s: SeqStat | null): MonitorChecked["stat"] {
-  return s !== null && Number.isFinite(s.mean) && Number.isFinite(s.z) ? { n: s.n, mean: s.mean, z: s.z } : null;
+/**
+ * The ledger cannot hold a non-finite number. A zero-variance window (z = ±∞) is written with stat null, and its n, mean and
+ * the sign of z are appended to `action` so the record still shows why the monitor fired.
+ */
+function result(status: Status, o: ResultInput = {}): Result {
+  const s = o.seq ?? null;
+  const finite = s !== null && Number.isFinite(s.mean) && Number.isFinite(s.z);
+  let action = o.action ?? null;
+  if (s !== null && !finite) {
+    const note = `n=${s.n} mean=${Number.isFinite(s.mean) ? s.mean : "non-finite"} z=${s.z > 0 ? "+inf" : s.z < 0 ? "-inf" : "nan"}`;
+    action = action === null ? note : `${action} ${note}`;
+  }
+  return { status, armedDays: o.armedDays ?? 0, stat: finite ? { n: s.n, mean: s.mean, z: s.z } : null, action, events: o.events ?? [] };
 }
 
 /** Index of this monitor's last MonitorChecked (optionally of one status) in `records`; -1 if none. */
@@ -154,6 +162,8 @@ function adaptiveVsStatic(ctx: MonitorContext): Result {
   }
   pairs.sort((x, y) => x.at - y.at);
   const points = pairs.map((p) => ({ value: p.a.score !== null && p.s.score !== null ? p.a.score - p.s.score : null, at: p.at }));
+  // runMonitor's window restarts after its last trigger, so after RECOVERED the rolling check resumes on the days since
+  // that trigger (the static period included); triggers that fell while STATIC were consumed by those checks.
   const r = rolling(points, stats.monitor, lastCheck(records, "ADAPTIVE_VS_STATIC"));
   if (foldAllocationMode(records) === "STATIC") {
     // Decision 9: after the switch, nonInferiority(static, adaptive) on the days scored since; NONINFERIOR switches back.
@@ -161,13 +171,13 @@ function adaptiveVsStatic(ctx: MonitorContext): Result {
     const after = pairs.filter((p) => p.at > switchedAt);
     const daily = (p: ArmPoint): DailyScore => ({ date: p.date, score: p.score, complete: p.score !== null });
     const ni = nonInferiority(after.map((p) => daily(p.s)), after.map((p) => daily(p.a)), stats.nonInferiority);
-    const stat = toStat(ni.stat);
-    if (ni.verdict === "NONINFERIOR") return result("RECOVERED", { armedDays: r.armedDays, stat, action: "ALLOCATION_ADAPTIVE" });
-    return result(ni.verdict === "NOT_SHOWN" ? "ARMED" : "UNARMED", { armedDays: r.armedDays, stat, action: "ALLOCATION_STATIC_HELD" });
+    const seq = ni.stat;
+    if (ni.verdict === "NONINFERIOR") return result("RECOVERED", { armedDays: r.armedDays, seq, action: "ALLOCATION_ADAPTIVE" });
+    return result(ni.verdict === "NOT_SHOWN" ? "ARMED" : "UNARMED", { armedDays: r.armedDays, seq, action: "ALLOCATION_STATIC_HELD" });
   }
-  if (r.status !== "TRIGGERED") return result(r.status, { armedDays: r.armedDays, stat: toStat(r.stat) });
+  if (r.status !== "TRIGGERED") return result(r.status, { armedDays: r.armedDays, seq: r.stat });
   return result("TRIGGERED", {
-    armedDays: r.armedDays, stat: toStat(r.stat), action: "ALLOCATION_STATIC",
+    armedDays: r.armedDays, seq: r.stat, action: "ALLOCATION_STATIC",
     events: [notice(date, "ADAPTIVE_VS_STATIC", "adaptive allocation significantly worse than static: applied table switches to static; adaptive keeps running in shadow")],
   });
 }
@@ -176,7 +186,7 @@ function incumbentVsCash(ctx: MonitorContext): Result {
   const { records, stats, date } = ctx;
   const points = armSeries(records, INCUMBENT_ARM_ID).map((p) => ({ value: p.score, at: p.at }));
   const r = rolling(points, stats.monitor, lastCheck(records, "INCUMBENT_VS_CASH"));
-  if (r.status !== "TRIGGERED") return result(r.status, { armedDays: r.armedDays, stat: toStat(r.stat) });
+  if (r.status !== "TRIGGERED") return result(r.status, { armedDays: r.armedDays, seq: r.stat });
   // Decision 10: one MONITOR version moves every active playbook scope to shadow; `previous` keeps the active definitions.
   const cur = ctx.versions.current();
   const changes: Record<ScopeId, ScopeDef> = {};
@@ -185,7 +195,7 @@ function incumbentVsCash(ctx: MonitorContext): Result {
   if (Object.keys(changes).length > 0) events.push({ type: "VersionRegistered", payload: monitorVersion(cur, changes, ctx.nextTradingDay(date)) });
   events.push(notice(date, "INCUMBENT_VS_CASH", "incumbent significantly worse than cash: every active playbook returns to shadow; each must pass the activation gates again"));
   return result("TRIGGERED", {
-    armedDays: r.armedDays, stat: toStat(r.stat), action: Object.keys(changes).length > 0 ? "ALL_ACTIVE_TO_SHADOW" : "NO_ACTIVE_SCOPE", events,
+    armedDays: r.armedDays, seq: r.stat, action: Object.keys(changes).length > 0 ? "ALL_ACTIVE_TO_SHADOW" : "NO_ACTIVE_SCOPE", events,
   });
 }
 
@@ -213,12 +223,18 @@ function rollbackCount(ctx: MonitorContext, freezes: FreezeState): Result {
   return result("TRIGGERED", { armedDays, action: "SLOW_LOOP_FROZEN", events });
 }
 
-/** Compounded incumbent day scores against the paper account over the last `window` scored days; release is manual. */
+/**
+ * Compounded incumbent day scores against the paper account over the last `window` scored days; release is manual. Only
+ * days written after the last manual PROMOTIONS release count, so a person's confirmation is not overturned by the same
+ * diverged days: the monitor re-arms once `window` new days have been scored.
+ */
 function divergence(ctx: MonitorContext, freezes: FreezeState): Result {
   const cfg = ctx.stats.divergence;
   if (cfg === null) return result("NOT_APPLICABLE");
+  const releasedAt = ctx.records.findLastIndex((r) => r.type === "EvolutionFrozen" && r.payload.kind === "PROMOTIONS"
+    && !r.payload.on && r.payload.cause === "MANUAL");
   const scored = armSeries(ctx.records, INCUMBENT_ARM_ID)
-    .filter((p): p is ArmPoint & { score: number } => p.score !== null)
+    .filter((p): p is ArmPoint & { score: number } => p.score !== null && p.at > releasedAt)
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
     .slice(-cfg.window);
   if (scored.length === 0) return result("UNARMED");
