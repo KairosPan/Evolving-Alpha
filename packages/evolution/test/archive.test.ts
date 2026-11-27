@@ -13,6 +13,7 @@ import { buildArchive, fullNiche, searchArchive } from "#evolution/archive.ts";
 import { defHashOf, foldDefinitions } from "#evolution/definitions.ts";
 import { genesisVersion, promoteScope, rollbackScope } from "#evolution/versions.ts";
 import { ViewLeakError, datesIn, visibleNiche, visibleOutcomes } from "#evolution/views.ts";
+import type { NicheCell } from "#evolution/views.ts";
 
 // All data here is synthetic.
 const weekdays = (from: IsoDate, n: number): IsoDate[] => {
@@ -198,7 +199,7 @@ test("the full niche reads hidden results; the visible niche does not", () => {
   const defs = foldDefinitions(records);
   const full = fullNiche(records, V2, defs, ALLOCATION_CONFIG_INITIAL);
   const vis = visibleNiche(visibleOutcomes(records, [], split), V2, defs, ALLOCATION_CONFIG_INITIAL);
-  const cell = (n: { state: string; family: string; mean: number | null; pPositive: number | null }[]) => n.find((c) => c.state === "REPAIR" && c.family === "R06")!;
+  const cell = (n: NicheCell[]) => n.find((c) => c.state === "REPAIR" && c.family === "R06")!;
   assert.notDeepEqual(full, vis);
   assert.ok(cell(full).mean! < cell(vis).mean!); // the hidden losses pull the full posterior down
   assert.ok(cell(full).pPositive! < cell(vis).pPositive!);
