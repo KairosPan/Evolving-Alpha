@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { IsoDate } from "#data/types.ts";
@@ -9,7 +9,7 @@ import { RULER_R0_DRAFT, rulerHash } from "#evaluation/ruler.ts";
 import { readLedger } from "#ledger/ledger.ts";
 import type { SlippageProfile } from "#ledger/types.ts";
 import { DEMO_SOURCES } from "#replay/demo-sources.ts";
-import { runReplay } from "#replay/driver.ts";
+import { computeRunId, runReplay } from "#replay/driver.ts";
 
 const PROFILES: readonly string[] = ["base", "conservative", "extreme"];
 const LOOKBACK_DAYS = 400;
@@ -40,16 +40,12 @@ function replay(argv: string[]): void {
   const store = loadStore(dir, { from: daysBefore(from, LOOKBACK_DAYS) });
   const ledgerDir = join(dir, "ledger");
   mkdirSync(ledgerDir, { recursive: true });
-  // The run id is derived inside runReplay, so write under a scratch name and rename once it is known.
-  const scratch = join(ledgerDir, `pending-${process.pid}.jsonl`);
-  const summary = runReplay({
-    store, ruler: RULER_R0_DRAFT, sources: [source], start: from, end: to, profile: profile as SlippageProfile,
-    ledgerPath: scratch, allowHiddenRoles: values["allow-hidden-roles"],
-  });
-  const finalPath = join(ledgerDir, `${summary.runId}-${profile}.jsonl`);
-  if (existsSync(finalPath)) fail(`ledger already exists: ${finalPath}`);
-  renameSync(scratch, finalPath);
-  process.stdout.write(JSON.stringify({ ...summary, ledgerPath: finalPath }) + "\n");
+  const ruler = RULER_R0_DRAFT;
+  const common = { store, ruler, sources: [source], start: from, end: to, profile: profile as SlippageProfile };
+  const ledgerPath = join(ledgerDir, `${computeRunId(common)}-${profile}.jsonl`);
+  if (existsSync(ledgerPath)) fail(`ledger already exists: ${ledgerPath}`);
+  const summary = runReplay({ ...common, ledgerPath, allowHiddenRoles: values["allow-hidden-roles"] });
+  process.stdout.write(JSON.stringify(summary) + "\n");
 }
 
 function report(argv: string[]): void {

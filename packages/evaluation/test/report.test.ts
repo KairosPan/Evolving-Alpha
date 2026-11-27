@@ -56,25 +56,44 @@ function minimalReport(): ReplayReport {
   return { runId: "r", rulerId: "r0-draft", profile: "base", dataCertified: true, byPlaybook: {}, rejected: 0, pending: 0, scoredDays: 0, incompleteDays: 0 };
 }
 
+function firstForward(role: "FORWARD_PUBLIC" | "FORWARD_SEALED"): IsoDate {
+  const d = weekdays("2026-02-03", 200).find((x) => split.roleOf(x) === role);
+  assert.ok(d !== undefined, `no ${role} date found`);
+  return d;
+}
+
 test("hidden roles never appear in the report", () => {
   const events: LedgerEvent[] = [started()];
-  const dates = [DAYS[2]!, DAYS[12]!, DAYS[17]!, "2026-03-02", "2026-03-03"]; // DEV, VAL, SEALED, then forward weeks
-  const roles = dates.map((d) => split.roleOf(d));
-  assert.equal(roles[0], "DEV");
-  assert.equal(roles[1], "VAL");
-  assert.equal(roles[2], "SEALED");
+  const dates = [DAYS[2]!, DAYS[12]!, DAYS[17]!, firstForward("FORWARD_PUBLIC"), firstForward("FORWARD_SEALED")];
+  assert.deepEqual(dates.map((d) => split.roleOf(d)), ["DEV", "VAL", "SEALED", "FORWARD_PUBLIC", "FORWARD_SEALED"]);
   dates.forEach((d, i) => {
     events.push(signal(`s${i}`, d), outcome(`s${i}`, "FILLED", d, 0.01, 0.005));
   });
   const rep = buildReport(seal(events), split);
-  const forwardSealed = roles.filter((r) => r === "FORWARD_SEALED").length;
-  const forwardPublic = roles.filter((r) => r === "FORWARD_PUBLIC").length;
   const pb = rep.byPlaybook["pb"]!;
-  assert.deepEqual(Object.keys(pb.visible).sort(), forwardPublic > 0 ? ["DEV", "FORWARD_PUBLIC"] : ["DEV"]);
-  assert.equal(pb.hiddenSignals, 5 - 1 - forwardPublic);
-  assert.ok(forwardSealed + forwardPublic === 2);
-  const text = renderReport(rep);
-  assert.doesNotMatch(text, /VAL|SEALED/);
+  assert.deepEqual(Object.keys(pb.visible).sort(), ["DEV", "FORWARD_PUBLIC"]);
+  assert.equal(pb.hiddenSignals, 3);
+  assert.doesNotMatch(renderReport(rep), /VAL|SEALED|EMBARGO|OUT_OF_RANGE/);
+});
+
+test("totals count only visible-role records", () => {
+  const rej = (date: IsoDate): LedgerEvent => ({
+    type: "SignalRejected", payload: { playbookId: "pb", playbookHash: "ph", code: "sh600010", signalDate: date, reason: "X" },
+  });
+  const day = (date: IsoDate, status: "SCORED" | "INCOMPLETE"): LedgerEvent => ({
+    type: "PlaybookDayScored",
+    payload: { playbookId: "pb", playbookHash: "ph", decisionDate: date, profile: "base", status, score: status === "SCORED" ? 0 : null, selected: [] },
+  });
+  const rep = buildReport(seal([
+    started(),
+    rej(DAYS[1]!), rej(DAYS[12]!), rej(DAYS[17]!),
+    day(DAYS[1]!, "SCORED"), day(DAYS[2]!, "INCOMPLETE"), day(DAYS[12]!, "SCORED"), day(DAYS[17]!, "INCOMPLETE"),
+    signal("pv", DAYS[3]!), signal("ph", DAYS[13]!), // pending: one DEV, one VAL
+  ]), split);
+  assert.equal(rep.rejected, 1);
+  assert.equal(rep.scoredDays, 1);
+  assert.equal(rep.incompleteDays, 1);
+  assert.equal(rep.pending, 1);
 });
 
 test("an uncertified store is labelled exploratory", () => {

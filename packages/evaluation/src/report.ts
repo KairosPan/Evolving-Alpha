@@ -1,3 +1,4 @@
+import type { IsoDate } from "#data/types.ts";
 import type { Split } from "#data/split.ts";
 import { VISIBLE_ROLES, visibilityOf } from "#data/split.ts";
 import type { LedgerRecord, Outcome, Signal, SlippageProfile } from "#ledger/types.ts";
@@ -42,11 +43,16 @@ export function buildReport(records: readonly LedgerRecord[], split: Split): Rep
   let rejected = 0;
   let scoredDays = 0;
   let incompleteDays = 0;
+  const visible = (d: IsoDate): boolean => VISIBLE_ROLES.has(split.roleOf(d));
   for (const r of records) {
     if (r.type === "SignalEmitted") signals.push(r.payload);
     else if (r.type === "OutcomeSettled") outcomes.set(r.payload.signalId, r.payload);
-    else if (r.type === "SignalRejected") rejected++;
-    else if (r.type === "PlaybookDayScored") r.payload.status === "SCORED" ? scoredDays++ : incompleteDays++;
+    // Totals only count records in visible roles (a rejection has no decision date, so its signal date decides).
+    else if (r.type === "SignalRejected") {
+      if (visible(r.payload.signalDate)) rejected++;
+    } else if (r.type === "PlaybookDayScored" && visible(r.payload.decisionDate)) {
+      r.payload.status === "SCORED" ? scoredDays++ : incompleteDays++;
+    }
   }
 
   const acc = new Map<string, { visible: Map<"DEV" | "FORWARD_PUBLIC", Acc>; hidden: number }>();
@@ -55,13 +61,13 @@ export function buildReport(records: readonly LedgerRecord[], split: Split): Rep
     let entry = acc.get(s.playbookId);
     if (entry === undefined) acc.set(s.playbookId, (entry = { visible: new Map(), hidden: 0 }));
     const o = outcomes.get(s.signalId);
-    if (o === undefined) pending++;
     const dates = o?.touchedDates ?? [s.decisionDate ?? s.signalDate];
     const role = visibilityOf(split, dates);
     if (!VISIBLE_ROLES.has(role)) {
       entry.hidden++;
       continue;
     }
+    if (o === undefined) pending++;
     const key = role as "DEV" | "FORWARD_PUBLIC";
     let a = entry.visible.get(key);
     if (a === undefined) entry.visible.set(key, (a = { signals: 0, filled: 0, unfillable: 0, missing: 0, rs: [], as: [] }));

@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import type { DailyBar, IsoDate } from "#data/types.ts";
+import { loadStore } from "#data/store.ts";
+import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
+import { computeRunId, runReplay } from "#replay/driver.ts";
+import { DEMO_SOURCES } from "#replay/demo-sources.ts";
 import { bar, sec, writeStoreDir } from "../../data/test/helpers.ts";
 
 // All data here is synthetic. Calendar covers the whole R0 history so the first weeks are DEV.
@@ -48,6 +52,28 @@ test("cli replay then report round-trips on a written store", () => {
   assert.equal(rep.status, 0, rep.stderr);
   assert.match(rep.stdout, /^工程报告/);
   assert.match(rep.stdout, new RegExp(summary.runId));
+  assert.doesNotMatch(rep.stdout, /VAL|SEALED|EMBARGO|OUT_OF_RANGE|FORWARD_SEALED/);
+
+  // Re-running the same replay fails fast and leaves no stray files.
+  const again = cli("replay", "--store", dir, "--from", DATA_DAYS[0]!, "--to", DATA_DAYS[9]!, "--source", "demo:limit-up-follow");
+  assert.equal(again.status, 1);
+  assert.match(again.stderr, /already exists/);
+  assert.deepEqual(readdirSync(join(dir, "ledger")), [`${summary.runId}-base.jsonl`]);
+});
+
+test("cli report exits 2 when the ledger was made under a different ruler", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cli-store-"));
+  writeStoreDir(dir, { calendar: CALENDAR, securities: [sec(CODE)], days: bars() });
+  const store = loadStore(dir);
+  const ledgerPath = join(dir, "other.jsonl");
+  const other = { ...RULER_R0_DRAFT, slotsPerPlaybook: 3 };
+  const sources = [DEMO_SOURCES.get("demo:limit-up-follow")!];
+  const common = { store, ruler: other, sources, start: DATA_DAYS[0]!, end: DATA_DAYS[9]!, profile: "base" as const };
+  const summary = runReplay({ ...common, ledgerPath });
+  assert.equal(summary.runId, computeRunId(common));
+  const rep = cli("report", "--store", dir, "--ledger", ledgerPath);
+  assert.equal(rep.status, 2);
+  assert.match(rep.stderr, /different ruler/);
 });
 
 test("cli rejects an unknown source and a missing option", () => {

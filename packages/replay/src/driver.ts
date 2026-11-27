@@ -62,15 +62,20 @@ function checkRoles(opts: ReplayOptions, signalDays: readonly IsoDate[]): void {
   }
 }
 
+export function computeRunId(opts: Pick<ReplayOptions, "store" | "ruler" | "sources" | "start" | "end" | "profile">): string {
+  const sources = opts.sources.map((s) => ({ playbookId: s.playbookId, playbookHash: s.playbookHash }));
+  return sha256Hex(
+    canonicalJson({ rulerHash: rulerHash(opts.ruler), datasetHash: opts.store.datasetHash, sources, start: opts.start, end: opts.end, profile: opts.profile }),
+  ).slice(0, 16);
+}
+
 export function runReplay(opts: ReplayOptions): ReplaySummary {
   const { store, ruler, sources, profile } = opts;
   const ids = new Set(sources.map((s) => s.playbookId));
   if (ids.size !== sources.length) throw new Error("two sources share a playbookId");
   const rHash = rulerHash(ruler);
   const sourceIds = sources.map((s) => ({ playbookId: s.playbookId, playbookHash: s.playbookHash }));
-  const runId = sha256Hex(
-    canonicalJson({ rulerHash: rHash, datasetHash: store.datasetHash, sources: sourceIds, start: opts.start, end: opts.end, profile }),
-  ).slice(0, 16);
+  const runId = computeRunId(opts);
 
   const signalDays = store.tradingDays().filter((d) => d >= opts.start && d <= opts.end && d <= store.lastDate);
   checkRoles(opts, signalDays);
