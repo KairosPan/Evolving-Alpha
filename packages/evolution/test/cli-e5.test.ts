@@ -47,14 +47,14 @@ const A = agentConfigHash(CFG_A);
 const T = FORWARD[10]!; // the first day of this world whose review batch is not empty
 const TO_T = FORWARD.slice(0, 11);
 
-type ReviewerMode = "ok" | "crash" | "refuse" | "wrong-preset" | "echo-key";
+type ReviewerMode = "ok" | "crash" | "refuse" | "wrong-preset" | "echo-key" | "veto-echo";
 
 /**
  * A stand-in for apps/research-worker/reviewer/cli.mjs (same arguments, files and exit codes; no dsh, no model, no
  * network). `ok`: confirms every signal, run.json with the reviewer preset hash of the config (lib/preset-hash.mjs),
  * usage 1,000 / 100 tokens (0 for an empty batch), costCny null, worker.json usageComplete. `crash`: exits 1 leaving no file.
  * `refuse`: exits 2 (refused before any run). `echo-key`: like ok, but first writes the key it was given to stderr.
- * `wrong-preset`: like ok with another presetHash. Every call is logged with the model the config names and the child env.
+ * `wrong-preset`: like ok with another presetHash. `veto-echo`: like echo-key but vetoes every signal (a rerun that drifts). Every call is logged with the model the config names and the child env.
  */
 function writeReviewerStub(dir: string, mode: ReviewerMode): string {
   mkdirSync(dir, { recursive: true });
@@ -72,10 +72,10 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, requestedModel: co
   env: Object.keys(process.env).sort(), items: snapshot.items.length }) + "\\n");
 if (${JSON.stringify(mode)} === "crash") process.exit(1);
 if (${JSON.stringify(mode)} === "refuse") process.exit(2);
-if (${JSON.stringify(mode)} === "echo-key") process.stderr.write("reviewer debug: key=" + (process.env.DEEPSEEK_API_KEY ?? "") + "\\n");
+if (${JSON.stringify(mode)} === "echo-key" || ${JSON.stringify(mode)} === "veto-echo") process.stderr.write("reviewer debug: key=" + (process.env.DEEPSEEK_API_KEY ?? "") + "\\n");
 const runDir = arg("--run-dir");
 mkdirSync(runDir, { mode: 0o700 });
-const reviews = snapshot.items.map((i) => ({ signalId: i.signalId, action: "CONFIRM", reason: "stub" }));
+const reviews = snapshot.items.map((i) => ({ signalId: i.signalId, action: ${JSON.stringify(mode === "veto-echo" ? "VETO" : "CONFIRM")}, reason: "stub" }));
 const text = JSON.stringify(reviews);
 writeFileSync(join(runDir, "input.json"), JSON.stringify(snapshot));
 writeFileSync(join(runDir, "config.json"), JSON.stringify(config));
@@ -480,4 +480,124 @@ test("carry (Task 9): agent-g1 --live refuses a store inside a git work tree bef
   assert.match(r.stderr, /agent-g1 --live refused: the store .* is inside a git work tree/);
   assert.match(cli(e, "agent-g1", "--proposal", "x").stderr, /no evolution ledger/);
   assert.deepEqual(reviewerCalls(e.worker), []);
+});
+
+// ---- E5 Task 10: agent-rerun ----
+
+/** Every file under `dir` (relative path → bytes), for "nothing changed" comparisons. */
+function treeOf(dir: string, base = dir): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!existsSync(dir)) return out;
+  for (const f of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, f.name);
+    if (f.isDirectory()) Object.assign(out, treeOf(p, base));
+    else out[p.slice(base.length)] = readFileSync(p, "utf8");
+  }
+  return out;
+}
+
+/** A world whose incumbent A reviewed the one signal of T (stub: CONFIRM), live, with a key and a price. */
+function rerunWorld(i: Parameters<typeof setup>[0] = {}): Env {
+  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, ...i });
+  initWithAgent(e);
+  runDays(e, TO_T, "--live-agent");
+  return e;
+}
+const rerun = (e: Env, ...args: string[]) => cli(e, "agent-rerun", "--config", A, "--from", FORWARD[0]!, "--to", T, ...args);
+const reruns = (e: Env): string => join(nsDir(e), "llm", "agent-rerun");
+
+test("agent-rerun: a live rerun lands under llm/agent-rerun/<date>/, reports the drift, and touches neither the ledger nor the original recordings; verify is unaffected", () => {
+  const e = rerunWorld();
+  const calls0 = reviewerCalls(e.worker).length;
+  const ledger0 = treeOf(segDir(e)), originals0 = treeOf(join(nsDir(e), "llm")), snapshots0 = treeOf(join(nsDir(e), "agent-snapshots"));
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+
+  // Without --live: the plan and nothing else (no process, nothing written).
+  const plan = JSON.parse(rerun(e).stdout) as { planned: number; stored: number; missing: number; drift: unknown };
+  assert.deepEqual([plan.planned, plan.stored, plan.missing, plan.drift], [1, 0, 1, null]);
+  assert.equal(reviewerCalls(e.worker).length, calls0);
+  assert.equal(existsSync(reruns(e)), false);
+
+  // Live, with a reviewer that vetoes what the original confirmed (it also echoes the key: the runner masks it, cli() checks).
+  e.env["LUNHUI_REVIEWER_CLI"] = writeReviewerStub(e.worker, "veto-echo");
+  const live = rerun(e, "--live");
+  assert.equal(live.status, 0, live.stderr);
+  assert.match(live.stderr, /reviewer debug: key=\[redacted\]/);
+  const out = JSON.parse(live.stdout) as { planned: number; stored: number; failures: unknown[]; stopped: string | null; drift: { agentConfigHash: string; snapshots: number; signals: number; changed: number; changedShare: number } };
+  assert.deepEqual([out.planned, out.stored, out.failures, out.stopped], [1, 1, [], null]);
+  assert.deepEqual(out.drift, { agentConfigHash: A, snapshots: 1, signals: 1, changed: 1, changedShare: 1 });
+  const calls = reviewerCalls(e.worker);
+  assert.equal(calls.length, calls0 + 1);
+  assert.equal(calls.at(-1)!.requestedModel, "deepseek-flash"); // the configuration's model, as in every run
+
+  // The recording is in its own tree, keyed by the signal day, and never in the original one.
+  const snap = segmentsOf(e, T).agent!.find((r) => r.type === "AgentSnapshotArchived");
+  assert.ok(snap?.type === "AgentSnapshotArchived");
+  const dest = join(reruns(e), T, "agent", A, snap.payload.snapshotHash);
+  assert.deepEqual(readdirSync(dest).sort(), ["input.json", "reviews.json", "run.json"]);
+  assert.ok(!dest.startsWith(join(nsDir(e), "llm", "agent", A)));
+  assert.equal((JSON.parse(readFileSync(join(dest, "reviews.json"), "utf8")) as { action: string }[])[0]!.action, "VETO");
+
+  // Nothing the ledger, a gate or verify reads changed: segments, snapshots and the original llm/agent tree are byte for byte what they were.
+  assert.deepEqual(treeOf(segDir(e)), ledger0);
+  assert.deepEqual(treeOf(join(nsDir(e), "agent-snapshots")), snapshots0);
+  const originals1 = treeOf(join(nsDir(e), "llm"));
+  for (const [path, text] of Object.entries(originals0)) assert.equal(originals1[path], text, path);
+  assert.deepEqual(Object.keys(originals1).filter((p) => !(p in originals0)).every((p) => p.startsWith("/agent-rerun/")), true);
+  delete e.env["DEEPSEEK_API_KEY"];
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+  assert.equal(JSON.parse(rerun(e).stdout).drift.changed, 1); // the stored rerun is reported without a key or a process
+  assert.equal(reviewerCalls(e.worker).length, calls0 + 1);
+
+  // A second live run finds it stored: no process. Removing the rerun tree leaves verify as it was.
+  e.env["DEEPSEEK_API_KEY"] = FAKE_KEY;
+  assert.equal(rerun(e, "--live").status, 0);
+  assert.equal(reviewerCalls(e.worker).length, calls0 + 1);
+  rmSync(reruns(e), { recursive: true });
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+});
+
+test("agent-rerun --live refuses without being asked: git tree, no key; a worker crash is a recorded failure, never a thrown error", () => {
+  // A store inside a git work tree: refused before anything is read.
+  const repo = join(root, `repo-${n++}`);
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  const inGit = setup({ llm: { prices: PRICED }, key: FAKE_KEY, root: repo });
+  const g = cli(inGit, "agent-rerun", "--config", A, "--from", FORWARD[0]!, "--to", T, "--live");
+  assert.equal(g.status, 1);
+  assert.match(g.stderr, /agent-rerun --live refused: the store .* is inside a git work tree/);
+  assert.deepEqual(reviewerCalls(inGit.worker), []);
+
+  const e = rerunWorld();
+  const calls0 = reviewerCalls(e.worker).length;
+  // No key: the (non-empty) batch is not run.
+  delete e.env["DEEPSEEK_API_KEY"];
+  const noKey = JSON.parse(rerun(e, "--live").stdout) as { stored: number; stopped: string | null };
+  assert.deepEqual([noKey.stored, noKey.stopped], [0, "NO_CREDENTIAL"]);
+  assert.equal(reviewerCalls(e.worker).length, calls0);
+  e.env["DEEPSEEK_API_KEY"] = FAKE_KEY;
+
+  // A crashing worker: exit 0, a failure in the output and on disk, nothing stored; a retry does not call it again.
+  e.env["LUNHUI_REVIEWER_CLI"] = writeReviewerStub(e.worker, "crash");
+  const crashed = rerun(e, "--live");
+  assert.equal(crashed.status, 0, crashed.stderr);
+  const c = JSON.parse(crashed.stdout) as { stored: number; failures: { date: string; detail: string }[]; drift: unknown };
+  assert.deepEqual([c.stored, c.failures.map((f) => [f.date, f.detail]), c.drift], [0, [[T, "UNUSABLE_RECORDING"]], null]);
+  assert.ok(readFileSync(join(reruns(e), T, "failures.jsonl"), "utf8").includes("UNUSABLE_RECORDING"));
+  assert.equal(reviewerCalls(e.worker).length, calls0 + 1);
+  const retry = JSON.parse(rerun(e, "--live").stdout) as { failures: { detail: string }[] };
+  assert.deepEqual(retry.failures.map((f) => f.detail), ["ALREADY_TRIED"]);
+  assert.equal(reviewerCalls(e.worker).length, calls0 + 1);
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+
+  // Unknown configuration, bad arguments.
+  assert.match(cli(e, "agent-rerun", "--config", "0".repeat(64), "--from", T, "--to", T).stderr, /no agent configuration/);
+  assert.match(cli(e, "agent-rerun", "--config", A, "--from", T, "--to", FORWARD[0]!).stderr, /^usage: agent-rerun/);
+});
+
+test("agent-rerun counts the day's ledgered spend: a day whose budget is used up is refused (BUDGET) without a process", () => {
+  const e = rerunWorld({ llm: { prices: PRICED, dailyBudgetCny: 0.0001 } });
+  const calls0 = reviewerCalls(e.worker).length;
+  const r = JSON.parse(rerun(e, "--live").stdout) as { stored: number; failures: { detail: string }[] };
+  assert.deepEqual([r.stored, r.failures.map((f) => f.detail)], [0, ["LLM_BUDGET"]]);
+  assert.equal(reviewerCalls(e.worker).length, calls0);
 });

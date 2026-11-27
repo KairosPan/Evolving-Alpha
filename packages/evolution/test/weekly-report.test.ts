@@ -21,7 +21,10 @@ import { BATCH, FORWARD, GENESIS, SPLIT_DAYS, appendTo, makePorts, storeUpTo } f
 
 const CONFIG = testEvolutionConfig();
 const ctx = (over: Partial<Parameters<typeof buildWeeklyReport>[2]> = {}) =>
-  ({ ruler: CONFIG.ruler, stats: CONFIG.ruler.stats, split: buildSplit(SPLIT_DAYS, CONFIG.ruler.split), ...over });
+  ({
+    ruler: CONFIG.ruler, stats: CONFIG.ruler.stats, split: buildSplit(SPLIT_DAYS, CONFIG.ruler.split),
+    prevTradingDay: (d: IsoDate) => SPLIT_DAYS[SPLIT_DAYS.indexOf(d) - 1] ?? null, ...over,
+  });
 
 function genesisChain(): LedgerRecord[] {
   const reg = buildRegistry(BATCH);
@@ -45,6 +48,7 @@ function fixtureReport(): WeeklyReport {
     inFlight: [{ proposalId: "c-031", scope: "playbook:S01-D", operator: "param_patch", phase: "G2", day: 12, maxDays: 60, diffSignals: 9, estimate: 0.0018, verdict: "继续" }],
     observation: [{ scope: "playbook:R06-D", day: 6, days: 20 }], nicheGaps: ["CHAOS"],
     trialBudget: [{ scope: "playbook:R05-D", used: 3, budget: 8 }], incomplete: { days: 1, total: 46 }, llmCostCny: null,
+    agent: null, llmByRole: { PROPOSER: null, AGENT: null, ATTRIBUTOR: null },
   };
 }
 
@@ -55,7 +59,8 @@ test("the report follows the section 15 layout", () => {
   assert.equal(lines[1], "本周：晋级 1  淘汰 2  证据不足归档 1  回滚 0  在途 5");
   assert.match(lines[2]!, /^现役 对 字面臂（前向 46 日）：日差 \+0\.11%  \[−0\.06, \+0\.29\]   无结论$/);
   assert.equal(lines[3], "现役 对 现金：+0.07%/日  [−0.10, +0.24]");
-  assert.equal(lines[4], "配比变化：RETREAT 下 R05-D 关闭");
+  assert.equal(lines[4], "代理层：关闭");
+  assert.equal(lines[5], "配比变化：RETREAT 下 R05-D 关闭");
   assert.ok(lines.includes("在途："));
   assert.ok(lines.includes("  c-031  playbook:S01-D  参数  影子 12/60 日   差异信号 9   估计 +0.18%   继续"));
   assert.ok(lines.includes("观察期：playbook:R06-D（6/20 日）"));

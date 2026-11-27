@@ -13,14 +13,18 @@ import type { DailyScore, PairedOptions, PairedResult } from "#evaluation/paired
 import type { RulerV1 } from "#evaluation/ruler-v1.ts";
 import { alignPaired } from "#evaluation/sequential.ts";
 import type { StatsConfig } from "#evaluation/stats-config.ts";
-import type { LedgerRecord, MarketState, Operator, ScopeId } from "#ledger/types.ts";
+import type { AgentAction, AgentConfig, AgentReviewed, LedgerRecord, LlmRole, MarketState, Operator, ScopeId, VersionRegistered } from "#ledger/types.ts";
 import { CASH_ARM_ID, LITERAL_ARM_ID } from "#replay/arms.ts";
-import { INCUMBENT_ARM_ID } from "#evolution/allocation-layer.ts";
+import { agentG2Series, agentValueAdd } from "#evolution/agent-scoring.ts";
+import { isAgentProposal } from "#evolution/agent-gates.ts";
+import { proposedAgentConfig } from "#evolution/agent-phase.ts";
+import { INCUMBENT_ARM_ID, agentConfigHashOf } from "#evolution/allocation-layer.ts";
 import { fullNiche } from "#evolution/archive.ts";
 import { ChallengerError, g2Entry } from "#evolution/challenger-arms.ts";
 import { foldDefinitions } from "#evolution/definitions.ts";
 import { challengerSeries, foldInFlight } from "#evolution/gates.ts";
 import type { InFlight } from "#evolution/gates.ts";
+import type { DefinitionLibrary } from "#evolution/definitions.ts";
 import type { SensitivityRow } from "#evolution/scans.ts";
 import { trialsThisQuarter } from "#evolution/trials.ts";
 import { foldVersions } from "#evolution/versions.ts";
@@ -33,10 +37,14 @@ export interface WeeklyReport {
   inFlight: { proposalId: string; scope: ScopeId; operator: string; phase: string; day: number; maxDays: number; diffSignals: number | null; estimate: number | null; verdict: string }[];
   observation: { scope: ScopeId; day: number; days: number }[]; nicheGaps: MarketState[];
   trialBudget: { scope: ScopeId; used: number; budget: number }[]; incomplete: { days: number; total: number }; llmCostCny: number | null;
+  /** E5: the decision agent layer as it stands at the week's end (null = off); valueAdd = arm:incumbent − arm:rule on agent-on days. */
+  agent: { on: boolean; configHash: string | null; requestedModel: string | null; responseModels: string[]; valueAdd: PairedResult & { days: number } } | null;
+  /** E5: this week's LLM spend by role (null = no costed run of that role this week). */
+  llmByRole: Record<LlmRole, number | null>;
 }
 
 /** `split` is accepted for the caller's convenience but unused: the report counts sealed weeks too (§11.5). */
-export interface WeeklyReportContext { ruler: RulerV1; stats: StatsConfig; split: Split }
+export interface WeeklyReportContext { ruler: RulerV1; stats: StatsConfig; split: Split; prevTradingDay: (d: IsoDate) => IsoDate | null }
 
 /**
  * The report's own bootstrap settings. They only shape a human-facing interval (never a gate), so they are fixed here rather
@@ -109,11 +117,14 @@ function paired(a: readonly DailyScore[], b: readonly DailyScore[], stats: Stats
 const mean = (xs: readonly number[]): number | null => (xs.length === 0 ? null : xs.reduce((s, v) => s + v, 0) / xs.length);
 
 /** The forward pair of an in-flight proposal: counted days, differing signals and the mean daily difference. */
-function shadowOf(f: InFlight, records: readonly LedgerRecord[], after: IsoDate | null, stats: StatsConfig):
+function shadowOf(f: InFlight, records: readonly LedgerRecord[], after: IsoDate | null, stats: StatsConfig, agentCfg: (f: InFlight) => AgentConfig):
   { day: number; diffSignals: number | null; estimate: number | null } {
   if (after === null) return { day: 0, diffSignals: null, estimate: null };
   try {
-    const s = challengerSeries(f, records, after);
+    // An agent-scope proposal's pair comes from agent-scoring (challengerSeries has no agent kind): the same series G2 reads.
+    const s = isAgentProposal(f.proposal)
+      ? agentG2Series(records, f.proposal.proposalId, f.phase === "OBSERVATION" ? "OBSERVATION" : "G2", agentCfg(f), stats).series
+      : challengerSeries(f, records, after);
     const a = alignPaired(s.challenger, s.incumbent, stats.g1.maxExcludedRatio);
     return { day: a.diffs.length, diffSignals: s.diffSignals, estimate: mean(a.diffs) };
   } catch (e) {
@@ -145,6 +156,23 @@ function allocationChanges(records: readonly LedgerRecord[], start: IsoDate): st
   return out.sort((x, y) => (x.state < y.state ? -1 : x.state > y.state ? 1 : x.playbook < y.playbook ? -1 : x.playbook > y.playbook ? 1 : 0)).map((x) => x.text);
 }
 
+/**
+ * The agent layer at the week's end. valueAdd is agentValueAdd (arm:incumbent − arm:rule on agent-on days; an incomplete day
+ * is complete: false and counts as excluded) through E0's block bootstrap, against a zero series so the interval is of the
+ * daily difference itself. Null when the layer is off.
+ */
+function agentSection(upto: readonly LedgerRecord[], version: VersionRegistered, defs: DefinitionLibrary, ctx: WeeklyReportContext, stats: StatsConfig): WeeklyReport["agent"] {
+  const configHash = agentConfigHashOf(version);
+  if (configHash === null) return null;
+  const va = agentValueAdd(upto, ctx.prevTradingDay);
+  const zero = va.map((d): DailyScore => ({ date: d.date, score: d.complete ? 0 : null, complete: d.complete }));
+  const responseModels = [...new Set(upto.flatMap((r) => (r.type === "ModelIdentityObserved" && r.payload.agentConfigHash === configHash ? [r.payload.responseModel] : [])))].sort();
+  return {
+    on: true, configHash, requestedModel: defs.has(configHash) ? defs.agentConfig(configHash).requestedModel : null, responseModels,
+    valueAdd: paired(va, zero, stats),
+  };
+}
+
 export function buildWeeklyReport(records: readonly LedgerRecord[], isoWeek: string, ctx: WeeklyReportContext): WeeklyReport {
   const week = isoWeekRange(isoWeek);
   const upto = asOf(records, week.end);
@@ -164,17 +192,19 @@ export function buildWeeklyReport(records: readonly LedgerRecord[], isoWeek: str
     } else if (r.type === "Rollback" && r.payload.cause === "MONITOR" && segDate !== null && inWeek(segDate, week)) counts.rolledBack += 1;
   }
 
+  const versionIdx = foldVersions(upto), defsUpto = foldDefinitions(upto, ctx.ruler);
+  const agentCfg = (f: InFlight): AgentConfig => proposedAgentConfig(f.proposal, versionIdx, defsUpto, ctx.ruler);
   const inflight = foldInFlight(upto), lastVerdict = new Map<string, string>();
   for (const r of upto) if (r.type === "GateVerdict") lastVerdict.set(r.payload.proposalId, r.payload.outcome);
   const rows: WeeklyReport["inFlight"] = [], observation: WeeklyReport["observation"] = [];
   for (const f of inflight) {
     if (f.phase === "DONE") continue;
     if (f.phase === "OBSERVATION") {
-      observation.push({ scope: f.proposal.scope, day: shadowOf(f, upto, f.promotedOn, stats).day, days: stats.observation.days });
+      observation.push({ scope: f.proposal.scope, day: shadowOf(f, upto, f.promotedOn, stats, agentCfg).day, days: stats.observation.days });
       continue;
     }
     const entry = f.phase === "G2" ? g2Entry(upto, f.proposal.proposalId) : null;
-    const s = shadowOf(f, upto, entry?.date ?? null, stats);
+    const s = shadowOf(f, upto, entry?.date ?? null, stats, agentCfg);
     const v = lastVerdict.get(f.proposal.proposalId);
     rows.push({
       proposalId: f.proposal.proposalId, scope: f.proposal.scope, operator: f.proposal.operator, phase: f.phase, day: s.day,
@@ -193,8 +223,12 @@ export function buildWeeklyReport(records: readonly LedgerRecord[], isoWeek: str
   const nicheGaps = states.filter((s) => !niche.some((c) => c.state === s && c.mean !== null && c.mean > 0));
 
   let cost: number | null = null;
+  const llmByRole: Record<LlmRole, number | null> = { PROPOSER: null, AGENT: null, ATTRIBUTOR: null };
   for (const r of upto) {
-    if (r.type === "LlmRunRecorded" && inWeek(r.payload.date, week) && r.payload.costCny !== null) cost = (cost ?? 0) + r.payload.costCny;
+    if (r.type === "LlmRunRecorded" && inWeek(r.payload.date, week) && r.payload.costCny !== null) {
+      cost = (cost ?? 0) + r.payload.costCny;
+      llmByRole[r.payload.role] = (llmByRole[r.payload.role] ?? 0) + r.payload.costCny;
+    }
   }
   const total = new Set(incumbent.map((d) => d.date));
 
@@ -205,7 +239,7 @@ export function buildWeeklyReport(records: readonly LedgerRecord[], isoWeek: str
     trialBudget: [...new Set([...Object.keys(version.scopes), ...upto.flatMap((r) => (r.type === "ProposalSubmitted" ? [r.payload.proposal.scope] : []))])].sort().map((scope) => ({ scope, used: trialsThisQuarter(upto, scope, week.end), budget: stats.trials.quarterlyBudget }))
       .filter((t) => t.used > 0),
     incomplete: { days: new Set(incumbent.filter((d) => !d.complete).map((d) => d.date)).size, total: total.size },
-    llmCostCny: cost,
+    llmCostCny: cost, agent: agentSection(upto, version, defs, ctx, stats), llmByRole,
   };
 }
 
@@ -231,6 +265,14 @@ function conclusion(r: PairedResult, better: string, worse: string): string {
   return r.lower > 0 ? better : r.upper < 0 ? worse : "无结论";
 }
 
+/** The per-role split, only when the decision agent was billed (an E4 report keeps its line unchanged). */
+const roleSplit = (r: WeeklyReport): string =>
+  r.llmByRole.AGENT === null ? "" : `（提议 ¥${(r.llmByRole.PROPOSER ?? 0).toFixed(2)}  代理 ¥${r.llmByRole.AGENT.toFixed(2)}  归因 ¥${(r.llmByRole.ATTRIBUTOR ?? 0).toFixed(2)}）`;
+
+const agentLine = (r: WeeklyReport): string =>
+  r.agent === null || !r.agent.on ? "代理层：关闭"
+    : `代理 对 规则臂（前向 ${r.agent.valueAdd.days} 日）：日差 ${pct(r.agent.valueAdd.mean)}  ${interval(r.agent.valueAdd)}   ${conclusion(r.agent.valueAdd, "优于规则臂", "劣于规则臂")}`;
+
 /** The design §15 layout, line by line. Ends with a newline; contains no date of generation. */
 export function renderWeeklyReport(r: WeeklyReport): string {
   const c = r.counts;
@@ -239,6 +281,7 @@ export function renderWeeklyReport(r: WeeklyReport): string {
     `本周：晋级 ${c.promoted}  淘汰 ${c.rejected}  证据不足归档 ${c.insufficient}  回滚 ${c.rolledBack}  在途 ${c.inFlight}`,
     `现役 对 字面臂（前向 ${r.vsLiteral.days} 日）：日差 ${pct(r.vsLiteral.mean)}  ${interval(r.vsLiteral)}   ${conclusion(r.vsLiteral, "优于字面臂", "劣于字面臂")}`,
     `现役 对 现金：${r.vsCash.mean === null ? "—" : `${pct(r.vsCash.mean)}/日`}  ${interval(r.vsCash)}`,
+    agentLine(r),
     `配比变化：${r.allocationChanges.length === 0 ? "无" : r.allocationChanges.join("；")}`,
   ];
   if (r.inFlight.length === 0) lines.push("在途：无");
@@ -252,7 +295,7 @@ export function renderWeeklyReport(r: WeeklyReport): string {
   lines.push(`观察期：${r.observation.length === 0 ? "无" : r.observation.map((o) => `${o.scope}（${o.day}/${o.days} 日）`).join("；")}`);
   lines.push(`生态位空缺：${r.nicheGaps.length === 0 ? "无" : r.nicheGaps.map((s) => `${s} 整行无正后验`).join("；")}`);
   lines.push(`试验预算：${r.trialBudget.length === 0 ? "本季无试验" : r.trialBudget.map((t) => `${t.scope} 本季已用 ${t.used}/${t.budget}`).join("；")}`);
-  lines.push(`数据：不完整决策日 ${r.incomplete.days}/${r.incomplete.total}        LLM 花费：本周 ¥${r.llmCostCny === null ? "—" : r.llmCostCny.toFixed(2)}`);
+  lines.push(`数据：不完整决策日 ${r.incomplete.days}/${r.incomplete.total}        LLM 花费：本周 ¥${r.llmCostCny === null ? "—" : r.llmCostCny.toFixed(2)}${roleSplit(r)}`);
   lines.push("注：淘汰 = G1 VETO + G2 REJECT，不含 G0 筛查否决");
   return `${lines.join("\n")}\n`;
 }
@@ -279,3 +322,33 @@ export function bestEffortSensitivity(compute: () => readonly SensitivityRow[]):
 }
 
 export const sensitivityPath = (isoWeek: string): string => `reports/${isoWeek}.sensitivity.md`;
+
+/**
+ * Agent rerun drift (E5 Task 10, design §14): how many of the original reviews a re-called model changed. A rerun is a new
+ * experiment, never evidence: this report feeds no gate, no day score and no ledger. Signals the rerun did not review are
+ * not counted (no pair); the shares are over the compared pairs. All originals must be one configuration's.
+ */
+export interface DriftReport { agentConfigHash: string; snapshots: number; signals: number; changed: number; changedShare: number }
+
+export function driftReport(original: readonly AgentReviewed[], rerun: readonly { signalId: string; action: AgentAction }[]): DriftReport {
+  const first = original[0];
+  if (first === undefined) throw new Error("driftReport: no original reviews");
+  const again = new Map<string, AgentAction>();
+  for (const r of rerun) {
+    if (again.has(r.signalId)) throw new Error(`driftReport: signal ${r.signalId} is in the rerun twice`);
+    again.set(r.signalId, r.action);
+  }
+  const seen = new Set<string>(), snapshots = new Set<string>();
+  let signals = 0, changed = 0;
+  for (const o of original) {
+    if (o.agentConfigHash !== first.agentConfigHash) throw new Error(`driftReport: originals of ${first.agentConfigHash} and ${o.agentConfigHash}`);
+    if (seen.has(o.signalId)) throw new Error(`driftReport: signal ${o.signalId} is in the originals twice`);
+    seen.add(o.signalId);
+    const a = again.get(o.signalId);
+    if (a === undefined) continue;
+    signals += 1;
+    snapshots.add(o.snapshotHash);
+    if (a !== o.action) changed += 1;
+  }
+  return { agentConfigHash: first.agentConfigHash, snapshots: snapshots.size, signals, changed, changedShare: signals === 0 ? 0 : changed / signals };
+}

@@ -93,7 +93,7 @@ export interface Ports {
  * record before that event. The runner writes this text to `<namespace>/reports/<isoWeek>.md`; stepDay records its sha256.
  */
 export function weeklyReportText(records: readonly LedgerRecord[], date: IsoDate, config: EvolutionConfig, ports: Ports): string {
-  return renderWeeklyReport(buildWeeklyReport(records, isoWeekOf(date), { ruler: config.ruler, stats: config.ruler.stats, split: ports.split }));
+  return renderWeeklyReport(buildWeeklyReport(records, isoWeekOf(date), { ruler: config.ruler, stats: config.ruler.stats, split: ports.split, prevTradingDay: ports.prevTradingDay }));
 }
 
 export const DEV_LEDGER_NOTICE = "DEV_LEDGER", G1_EVIDENCE_NOTICE = "G1_EVIDENCE";
