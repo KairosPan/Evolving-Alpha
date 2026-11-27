@@ -131,3 +131,21 @@ test("sign-off helpers: diff lists changed parameters, template has the five sec
   for (const h of ["## 1. 冻结对象", "## 2. 证据", "## 3. 与附录 C 的差异及理由", "## 4. 已知局限", "## 5. 签字栏"]) assert.ok(t.includes(h), h);
   assert.match(t, /\| 签字人 \| \|/);
 });
+
+test("freeze-ruler reports a split mismatch as a refusal, protects an existing signature, and states allocation is unsigned", () => {
+  const a = fixture();
+  try {
+    writeFileSync(join(a.paths.store, "d1/certification.json"), JSON.stringify({ certified: true, split_hash: "0".repeat(64) }));
+    assert.throws(() => freezeRuler(a.paths), (e: unknown) => e instanceof FreezeRefusal && /split/.test(e.message));
+  } finally { rmSync(a.dir, { recursive: true, force: true }); }
+  const b = fixture();
+  try {
+    mkdirSync(join(b.dir, "rulers"), { recursive: true });
+    writeFileSync(join(b.dir, "rulers/r1.signature.json"), "{}");
+    assert.throws(() => freezeRuler(b.paths), (e: unknown) => e instanceof FreezeRefusal && /--force/.test(e.message));
+    assert.equal(existsSync(b.paths.out), false);
+    freezeRuler(b.paths, { force: true });
+    assert.ok(readFileSync(b.paths.signoff, "utf8").includes("不在签字覆盖范围内"));
+  } finally { rmSync(b.dir, { recursive: true, force: true }); }
+  assert.ok(renderSignoff(null).includes("不在签字覆盖范围内"));
+});

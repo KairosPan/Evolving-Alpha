@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { sha256Hex } from "#data/hash.ts";
 import { ALLOCATION_CONFIG_INITIAL } from "#evaluation/allocation.ts";
 import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
-import { buildR1Candidate, rulerV1Hash } from "#evaluation/ruler-v1.ts";
+import { RulerFreezeError, buildR1Candidate, rulerV1Hash } from "#evaluation/ruler-v1.ts";
 import type { RulerV1 } from "#evaluation/ruler-v1.ts";
 import { STATS_R1_INITIAL } from "#evaluation/stats-config.ts";
 import type { StatsConfig } from "#evaluation/stats-config.ts";
@@ -113,6 +113,8 @@ Status: ${e === null ? "TEMPLATE（尚未生成冻结材料；运行 \`npm run f
 
 （冻结后填入初值与校准值的对照；每项的依据与每次尝试的指标见校准报告"校准步骤"。）
 
+allocation.* 是 L1c 层（有版本、慢环可改，设计附录 C 表 2），此处仅供审阅，**不在签字覆盖范围内**；只有 r1.json 内的 \`stats\`（L0）及其余字段被冻结并由签字背书。
+
 ${LIMITS}
 
 ${SIGN_BLOCK}`;
@@ -149,7 +151,7 @@ ${e.powerTable.join("\n")}
 
 ## 3. 与附录 C 的差异及理由
 
-下表列出与附录 C 初值不同的每一个参数（\`allocation.*\` 为配比层）。依据与每次尝试的指标见校准报告"校准步骤"；校准流程固定，值是网格中第一个通过全部判据者。
+下表列出与附录 C 初值不同的每一个参数。allocation.* 是 L1c 层（有版本、慢环可改，设计附录 C 表 2），此处仅供审阅，**不在签字覆盖范围内**；只有 r1.json 内的 \`stats\`（L0）及其余字段被冻结并由签字背书。依据与每次尝试的指标见校准报告"校准步骤"；校准流程固定，值是网格中第一个通过全部判据者。
 
 | 参数 | 初值 | 校准值 |
 |---|---|---|
@@ -181,8 +183,12 @@ function readText(path: string, problems: string[], what: string): string | null
 }
 
 /** Checks every precondition, then writes r1.json and the filled sign-off. Writes nothing when any check fails. */
-export function freezeRuler(p: FreezePaths): { hash: string; r1: RulerV1 } {
+export function freezeRuler(p: FreezePaths, opts: { force?: boolean } = {}): { hash: string; r1: RulerV1 } {
   const problems: string[] = [];
+  const sigPath = join(dirname(p.out), "r1.signature.json");
+  if (existsSync(sigPath) && opts.force !== true) {
+    problems.push(`${sigPath} 已存在：覆盖 r1.json 会使已有签字作废。确需重新冻结请加 --force（并重新签字）`);
+  }
   const cert = readJsonFile(join(p.store, "d1/certification.json"), problems, "D 层认证 d1/certification.json");
   let certification: { certified: boolean; split_hash: string } | null = null;
   if (cert !== null) {
@@ -206,7 +212,13 @@ export function freezeRuler(p: FreezePaths): { hash: string; r1: RulerV1 } {
   if (report !== null && !/^allPass: true$/m.test(report)) problems.push("校准报告不是 allPass: true");
   if (problems.length > 0 || stats === null || report === null || power === null) throw new FreezeRefusal(problems);
 
-  const r1 = buildR1Candidate({ base: RULER_R0_DRAFT, stats, certification, calibrationReport: report });
+  let r1: RulerV1;
+  try {
+    r1 = buildR1Candidate({ base: RULER_R0_DRAFT, stats, certification, calibrationReport: report });
+  } catch (e) {
+    if (e instanceof RulerFreezeError) throw new FreezeRefusal([e.message]);
+    throw e;
+  }
   const hash = rulerV1Hash(r1);
   const signoff = renderSignoff({
     r1, hash, allocation, reportSha256: sha256Hex(report), powerSha256: sha256Hex(power), magnitudesSource,
@@ -221,9 +233,9 @@ export function freezeRuler(p: FreezePaths): { hash: string; r1: RulerV1 } {
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const i = process.argv.indexOf("--store");
   const store = i >= 0 ? process.argv[i + 1] : undefined;
-  if (store === undefined) { console.error("usage: freeze-ruler.ts --store <dir>"); process.exit(2); }
+  if (store === undefined) { console.error("usage: freeze-ruler.ts --store <dir> [--force]"); process.exit(2); }
   try {
-    const { hash } = freezeRuler(defaultPaths(resolve(store)));
+    const { hash } = freezeRuler(defaultPaths(resolve(store)), { force: process.argv.includes("--force") });
     console.log(`r1 written. rulerV1Hash ${hash}\n签字文件未创建：请阅读 docs/ruler/r1-signoff.md，由用户签字。`);
   } catch (e) {
     if (!(e instanceof FreezeRefusal)) throw e;
