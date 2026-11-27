@@ -141,8 +141,8 @@ export function runG1(p: Proposal, ev: G1Evidence, stats: StatsConfig, date: Iso
 }
 
 /** Signal range of a role: its first day to `maxHoldDays` trading days before its last day, so every hold ends inside it. */
-interface RoleRange { start: IsoDate; end: IsoDate; last: IsoDate }
-function roleRange(days: readonly IsoDate[], split: Split, role: DataRole, maxHoldDays: number): RoleRange | null {
+export interface RoleRange { start: IsoDate; end: IsoDate; last: IsoDate }
+export function roleRange(days: readonly IsoDate[], split: Split, role: DataRole, maxHoldDays: number): RoleRange | null {
   const first = days.findIndex((d) => split.roleOf(d) === role);
   if (first < 0) return null;
   let last = first;
