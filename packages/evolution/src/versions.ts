@@ -27,8 +27,8 @@ function checkDef(scope: ScopeId, def: ScopeDef): void {
 }
 
 function checkForward(cur: VersionRegistered, effectiveDate: IsoDate): void {
-  if (!(effectiveDate > cur.effectiveDate)) {
-    throw new VersionError(`effectiveDate ${effectiveDate} must be later than the current version's ${cur.effectiveDate}`);
+  if (effectiveDate < cur.effectiveDate) {
+    throw new VersionError(`effectiveDate ${effectiveDate} must not be earlier than the current version's ${cur.effectiveDate}`);
   }
 }
 
@@ -59,6 +59,10 @@ export function promoteScope(cur: VersionRegistered, scope: ScopeId, def: ScopeD
     { ...cur.scopes, [scope]: def }, { ...cur.previous, [scope]: cur.scopes[scope] ?? null }, [scope]);
 }
 
+/**
+ * Puts back the definition replaced last and keeps the removed one as `previous`. Calling it twice in a row re-installs the
+ * removed definition, so callers must guard against rolling the same promotion back twice.
+ */
 export function rollbackScope(cur: VersionRegistered, scope: ScopeId, i: { effectiveDate: IsoDate; proposalId: string | null }): VersionRegistered {
   checkForward(cur, i.effectiveDate);
   const back = cur.previous[scope] ?? null;
@@ -86,18 +90,37 @@ export interface VersionIndex {
   ordinalOf(versionId: string): number;
 }
 
-/** Collects the VersionRegistered records of a ledger and checks the chain: contiguous ordinals, parent links, content ids, rising dates. */
+function deepFreeze<T>(o: T): T {
+  if (typeof o === "object" && o !== null) {
+    for (const x of Object.values(o)) deepFreeze(x);
+    Object.freeze(o);
+  }
+  return o;
+}
+
+/**
+ * Collects the VersionRegistered records of a ledger and checks the chain: contiguous ordinals, parent links, content ids,
+ * non-decreasing dates (several versions may share a date; at(date) returns the last of them) and that a version differs
+ * from its parent only in its `changed` scopes. The returned versions are frozen copies.
+ */
 export function foldVersions(records: readonly LedgerRecord[]): VersionIndex {
   const versions: VersionRegistered[] = [];
   for (const r of records) {
     if (r.type !== "VersionRegistered") continue;
-    const v = r.payload, prev = versions[versions.length - 1];
+    const v = deepFreeze(structuredClone(r.payload)), prev = versions[versions.length - 1];
     const { versionId: _id, ...body } = v;
     if (v.versionId !== versionIdOf(body)) throw new VersionError(`version ${v.versionId}: id does not match its content`);
     if (prev === undefined ? v.ordinal !== 0 || v.parentId !== null : v.ordinal !== prev.ordinal + 1 || v.parentId !== prev.versionId) {
       throw new VersionError(`version ${v.versionId}: broken chain at ordinal ${v.ordinal}`);
     }
-    if (prev !== undefined && !(v.effectiveDate > prev.effectiveDate)) throw new VersionError(`version ${v.versionId}: effectiveDate does not move forward`);
+    if (prev !== undefined) {
+      if (v.effectiveDate < prev.effectiveDate) throw new VersionError(`version ${v.versionId}: effectiveDate moves backwards`);
+      for (const id of new Set([...Object.keys(prev.scopes), ...Object.keys(v.scopes)])) {
+        if (!v.changed.includes(id) && canonicalJson(prev.scopes[id] ?? null) !== canonicalJson(v.scopes[id] ?? null)) {
+          throw new VersionError(`version ${v.versionId}: scope ${id} differs from its parent but is not listed as changed`);
+        }
+      }
+    }
     versions.push(v);
   }
   const ordinals = new Map(versions.map((v) => [v.versionId, v.ordinal]));

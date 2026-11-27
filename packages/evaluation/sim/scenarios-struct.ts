@@ -54,11 +54,11 @@ function oneStateConfig(days: number, playbooks: readonly SynthPlaybook[]): Synt
 // ---------- S7: overlapping observation periods ----------
 
 const S7_DAYS = 160;
-const S7_PROMOTE_DAY: Record<string, number> = { A: 100, B: 105, C: 111 };
+const S7_PROMOTE_DAY: Record<string, number> = { A: 100, B: 105, D: 107, C: 110 };
 const S7_WORSE_BY = 0.05;
 
 /**
- * Three local scopes promote new definitions on days 100/105/111 (one version per effective date, so none may share a rollback day; B rolls back on 110). A and C keep the old daily scores (new hash, same
+ * Four local scopes promote new definitions on days 100/105/107/110 (D lands between B's promotion and its rollback, C on the day of B's rollback). A and C keep the old daily scores (new hash, same
  * numbers); B loses 5 percentage points per filled signal. Each day every scope in its observation period is judged;
  * a rollback takes effect the next day. Only B may roll back, and from the rollback day on the arm series must equal
  * the series of an arm in which B never promoted, day by day with ===.
@@ -104,7 +104,6 @@ export function s7OverlappingObservation(c: Calibratable): ScenarioResult {
   for (let day = 0; day < S7_DAYS; day++) {
     for (const [s, d] of promotions) if (d === day) { append(promoteScope(live[live.length - 1]!, `playbook:${s}`, def(s, 1), { proposalId: `p-${s}`, effectiveDate: dates[day]! })); active.add(s); }
     for (const s of pendingRollback.splice(0)) {
-      if (live[live.length - 1]!.effectiveDate === dates[day]!) throw new Error(`scenario S7: rollback of ${s} collides with another version on day ${day}`);
       append(rollbackScope(live[live.length - 1]!, `playbook:${s}`, { effectiveDate: dates[day]!, proposalId: `p-${s}` }));
       rolledBack[s] = day;
     }
