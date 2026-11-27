@@ -73,6 +73,7 @@ function baseOpts(over: Partial<ReplayOptions> = {}): ReplayOptions {
     ruler: testRuler,
     sources: [fixedSource("fx", { "2025-03-03": [draft(B, 5), draft(A, 3)], "2025-03-05": [draft(A)] })],
     arms: [{ armId: "all", share: () => 1 }],
+    armRegistrations: [{ armId: "all", kind: "LITERAL", shares: [{ state: "UNKNOWN", playbookId: "fx", share: 1 }], holdDays: null }],
     start: "2025-02-26",
     end: LAST,
     profile: "base",
@@ -133,9 +134,10 @@ test("a range touching hidden roles is refused before any file is written", () =
   const p = tmpPath();
   assert.throws(() => runReplay(baseOpts({ ruler, ledgerPath: p, start: "2025-03-03", end: "2025-03-05" })), HiddenRoleRangeError);
   assert.equal(existsSync(p) || existsSync(p + ".tmp"), false);
-  // Hidden roles also need a freeze lock for non-demo playbooks (E1); a demo-prefixed source is exempt.
-  const demoFx = fixedSource("demo:fx", { "2025-03-03": [draft(B, 5), draft(A, 3)], "2025-03-05": [draft(A)] });
-  const ok = runReplay(baseOpts({ ruler, sources: [demoFx], start: "2025-03-03", end: "2025-03-05", allowHiddenRoles: true }));
+  // Hidden roles also need a freeze lock covering every source (E1, design 11.5).
+  const lock = { schema: "playbook-lock/1" as const, batchId: "b", batchHash: "h", featureLibrary: "f", stateRulesVersion: "s",
+    playbooks: [{ playbookId: "fx", playbookHash: "hash-fx" }], confirmedBy: "t", confirmedOn: "2025-01-01" };
+  const ok = runReplay(baseOpts({ ruler, start: "2025-03-03", end: "2025-03-05", allowHiddenRoles: true, lock }));
   assert.equal(readLedger(ok.ledgerPath).at(-1)?.type, "RunCompleted");
 });
 
@@ -166,7 +168,10 @@ test("demo source follows the strong portfolio", () => {
 
 test("the demo source replays end to end", () => {
   const src = DEMO_SOURCES.get("demo:limit-up-follow") as SignalSource;
-  const sum = runReplay(baseOpts({ sources: [src] }));
+  const sum = runReplay(baseOpts({
+    sources: [src],
+    armRegistrations: [{ armId: "all", kind: "LITERAL", shares: [{ state: "UNKNOWN", playbookId: src.playbookId, share: 1 }], holdDays: null }],
+  }));
   assert.ok(sum.signals >= 3 && sum.settled >= 2);
   assert.deepEqual(verifyFold(readLedger(sum.ledgerPath), testRuler), { ok: true, mismatches: [] });
 });

@@ -178,7 +178,12 @@ test("Review Focus 4: hidden roles without a lock are refused before any file is
   assert.equal(readLedger(ok.ledgerPath).at(-1)?.type, "RunCompleted");
 
   const demo = DEMO_SOURCES.get("demo:limit-up-follow")!;
-  const d = runReplay({ store: testStore, ruler, sources: [demo], start: range.start, end: range.end, profile: "base", ledgerPath: tmpPath(), allowHiddenRoles: true });
+  const demoRun = { store: testStore, ruler, sources: [demo], start: range.start, end: range.end, profile: "base" as const, allowHiddenRoles: true };
+  const p3 = tmpPath();
+  assert.throws(() => runReplay({ ...demoRun, ledgerPath: p3 }), (e: unknown) => e instanceof UnfrozenPlaybooksError && e.message.includes("demo:limit-up-follow"));
+  assert.equal(existsSync(p3) || existsSync(p3 + ".tmp"), false);
+  const demoLock = { ...full, playbooks: [{ playbookId: demo.playbookId, playbookHash: demo.playbookHash }] };
+  const d = runReplay({ ...demoRun, ledgerPath: tmpPath(), lock: demoLock });
   assert.equal(readLedger(d.ledgerPath).at(-1)?.type, "RunCompleted");
 });
 
@@ -214,4 +219,21 @@ test("armRegistrations that do not match arms are refused before a ledger exists
   const p = tmpPath();
   assert.throws(() => runReplay(e1Opts({ ledgerPath: p, armRegistrations: [cashArm().registration] })), /one to one/);
   assert.equal(existsSync(p) || existsSync(p + ".tmp"), false);
+});
+
+test("arms without armRegistrations are refused before a ledger exists", () => {
+  const p = tmpPath();
+  assert.throws(() => runReplay(e1Opts({ ledgerPath: p, armRegistrations: undefined })), /without armRegistrations/);
+  assert.equal(existsSync(p) || existsSync(p + ".tmp"), false);
+});
+
+test("verifyReferenceArm flags a record on an unexpected day, even with no sources", () => {
+  const recs = readLedger(runReplay(e1Opts({ sources: [], arms: [], armRegistrations: [], registrations: [] })).ledgerPath);
+  assert.deepEqual(verifyReferenceArm(recs, testStore, testRuler), { ok: true, mismatches: [] });
+  assert.ok(recs.some((r) => r.type === "ArmDayScored"));
+  const i = recs.findIndex((r) => r.type === "ArmDayScored");
+  const extra = recs.map((r, j) => (j === i && r.type === "ArmDayScored" ? { ...r, payload: { ...r.payload, decisionDate: "2025-06-02" } } : r));
+  const res = verifyReferenceArm(extra, testStore, testRuler);
+  assert.equal(res.ok, false);
+  assert.ok(res.mismatches.some((m) => m.includes("2025-06-02") && m.includes("unexpected")));
 });

@@ -55,10 +55,10 @@ export class UnfrozenPlaybooksError extends Error {}
 const TERMINAL: ReadonlySet<Outcome["status"]> = new Set(["FILLED", "UNFILLABLE", "MISSING"]);
 const byCode = (a: SignalDraft, b: SignalDraft): number => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0);
 
-/** Hidden roles may only be replayed for playbooks whose (id, hash) the freeze lock lists; demo sources are exempt. */
+/** Hidden roles may only be replayed for sources whose (id, hash) the freeze lock lists; there is no exemption (design 11.5). */
 function checkFrozen(opts: ReplayOptions): void {
   const locked = new Set((opts.lock?.playbooks ?? []).map((p) => `${p.playbookId}|${p.playbookHash}`));
-  const real = opts.sources.filter((s) => !s.playbookId.startsWith("demo:"));
+  const real = opts.sources;
   if (real.length === 0) return;
   if (opts.lock == null) {
     throw new UnfrozenPlaybooksError(`hidden roles need a playbook lock; no lock given for: ${real.map((s) => s.playbookId).join(", ")}`);
@@ -115,6 +115,7 @@ export function runReplay(opts: ReplayOptions): ReplaySummary {
   const armRegistrations = opts.armRegistrations ?? [];
   const wanted = new Set(arms.map((a) => a.armId));
   if (wanted.size !== arms.length) throw new Error("two arms share an armId");
+  if (arms.length > 0 && opts.armRegistrations === undefined) throw new Error("arms were given without armRegistrations");
   if (opts.armRegistrations !== undefined
     && (armRegistrations.length !== arms.length || armRegistrations.some((r) => !wanted.has(r.armId)) || new Set(armRegistrations.map((r) => r.armId)).size !== arms.length)) {
     throw new Error("armRegistrations do not match arms one to one by armId");

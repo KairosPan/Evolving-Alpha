@@ -141,43 +141,48 @@ function verifyShareArms(records: readonly LedgerRecord[]): string[] {
   return out;
 }
 
-/** The reference-pool arm: recompute each day's strong-portfolio return from the store and compare exactly. */
+/** The reference-pool arm(s): recompute each day's strong-portfolio return from the store and compare exactly. */
 export function verifyReferenceArm(records: readonly LedgerRecord[], store: DailyStore, ruler: Ruler): { ok: boolean; mismatches: string[] } {
   const out: string[] = [];
   const first = records[0];
-  const arm: ArmRegistered | undefined = records.flatMap((r) => (r.type === "ArmRegistered" && r.payload.kind === "REFERENCE_POOL" ? [r.payload] : []))[0];
-  if (arm === undefined || first?.type !== "RunStarted") return { ok: true, mismatches: out };
-  const profile = first.payload.profile;
-  const holdDays = arm.holdDays ?? ruler.referenceHoldDays;
-  const ctx = { store, ruler, rulerHash: rulerHash(ruler), profile };
+  const arms: ArmRegistered[] = records.flatMap((r) => (r.type === "ArmRegistered" && r.payload.kind === "REFERENCE_POOL" ? [r.payload] : []));
+  if (arms.length === 0 || first?.type !== "RunStarted") return { ok: true, mismatches: out };
+  const { profile, start, end } = first.payload;
   const labels = labelsOf(records);
-  const found = new Map<IsoDate, ArmDayScore[]>();
-  for (const r of records) {
-    if (r.type === "ArmDayScored" && r.payload.armId === arm.armId) found.set(r.payload.decisionDate, [...(found.get(r.payload.decisionDate) ?? []), r.payload]);
-  }
-  for (const D of decisionDaysOf(records)) {
-    const label = `${arm.armId} ${D}`;
-    const t = store.prevTradingDay(D);
-    if (t === null) continue;
-    const base = baselineReturn(strongPortfolio(asOf(store, t)), t, holdDays, ctx);
-    const recs = found.get(D) ?? [];
-    if (base.status === "PENDING") {
-      if (recs.length > 0) out.push(`${label}: ArmDayScored recorded although the baseline is pending`);
-      continue;
+  // Decision days follow from the store and the run range alone, so they exist even when no playbook ran.
+  const days = [...new Set(store.tradingDays().filter((d) => d >= start && d <= end && d <= store.lastDate)
+    .map((t) => store.nextTradingDay(t)).filter((d): d is IsoDate => d !== null && d <= store.lastDate))];
+  for (const arm of arms) {
+    const holdDays = arm.holdDays ?? ruler.referenceHoldDays;
+    const ctx = { store, ruler, rulerHash: rulerHash(ruler), profile };
+    const found = new Map<IsoDate, ArmDayScore[]>();
+    for (const r of records) {
+      if (r.type === "ArmDayScored" && r.payload.armId === arm.armId) found.set(r.payload.decisionDate, [...(found.get(r.payload.decisionDate) ?? []), r.payload]);
     }
-    if (recs.length !== 1) {
-      out.push(`${label}: expected one ArmDayScored, found ${recs.length}`);
-      continue;
+    for (const D of days) {
+      const label = `${arm.armId} ${D}`;
+      const t = store.prevTradingDay(D) as IsoDate;
+      const base = baselineReturn(strongPortfolio(asOf(store, t)), t, holdDays, ctx);
+      const recs = found.get(D) ?? [];
+      if (base.status === "PENDING") {
+        if (recs.length > 0) out.push(`${label}: ArmDayScored recorded although the baseline is pending`);
+        continue;
+      }
+      if (recs.length !== 1) {
+        out.push(`${label}: expected one ArmDayScored, found ${recs.length}`);
+        continue;
+      }
+      const rec = recs[0] as ArmDayScore;
+      const scored = base.status === "SCORED";
+      const status = scored ? "SCORED" : "INCOMPLETE";
+      const score = scored ? base.b : null;
+      const state = stateBefore(labels, D);
+      if (rec.state !== state) out.push(`${label}: state ${rec.state} recorded, ${state} expected`);
+      if (rec.status !== status) out.push(`${label}: status ${rec.status} recorded, ${status} recomputed`);
+      if (rec.score !== score) out.push(`${label}: score ${rec.score} recorded, ${score} recomputed`);
+      if (canonicalJson(rec.components) !== canonicalJson([{ playbookId: REFERENCE_PLAYBOOK_ID, share: 1, score }])) out.push(`${label}: components differ from the recomputed ones`);
     }
-    const rec = recs[0] as ArmDayScore;
-    const scored = base.status === "SCORED";
-    const status = scored ? "SCORED" : "INCOMPLETE";
-    const score = scored ? base.b : null;
-    const state = stateBefore(labels, D);
-    if (rec.state !== state) out.push(`${label}: state ${rec.state} recorded, ${state} expected`);
-    if (rec.status !== status) out.push(`${label}: status ${rec.status} recorded, ${status} recomputed`);
-    if (rec.score !== score) out.push(`${label}: score ${rec.score} recorded, ${score} recomputed`);
-    if (canonicalJson(rec.components) !== canonicalJson([{ playbookId: REFERENCE_PLAYBOOK_ID, share: 1, score }])) out.push(`${label}: components differ from the recomputed ones`);
+    for (const D of found.keys()) if (!days.includes(D)) out.push(`${arm.armId} ${D}: unexpected ArmDayScored`);
   }
   return { ok: out.length === 0, mismatches: out };
 }
