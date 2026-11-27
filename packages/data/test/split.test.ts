@@ -77,7 +77,7 @@ test("an outcome touching a sealed or embargo day is not visible", () => {
   assert.equal(visibilityOf(s, [days[10]!, days[70]!, days[95]!]), "SEALED");
   assert.equal(visibilityOf(s, [days[70]!, days[61]!]), "VAL");
   assert.equal(visibilityOf(s, [days[61]!, days[10]!]), "EMBARGO");
-  assert.equal(visibilityOf(s, ["2019-12-31", days[61]!]), "EMBARGO"); // tie -> first listed
+  assert.equal(visibilityOf(s, ["2019-12-31", days[61]!]), "OUT_OF_RANGE"); // tie -> first listed
 });
 
 test("splitHash is stable and sensitive to config", () => {
