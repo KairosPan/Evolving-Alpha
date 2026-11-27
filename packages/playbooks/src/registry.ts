@@ -4,7 +4,7 @@ import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import { FEATURE_LIBRARY_VERSION } from "#features/stock.ts";
 import type { DataTier, Lifecycle, PlaybookRegistered } from "#ledger/types.ts";
 import { compilePlaybook, playbookHash as playbookHashOf } from "#playbooks/compile.ts";
-import type { CompiledPlaybook } from "#playbooks/compile.ts";
+import type { CompiledPlaybook, PlaybookLimits } from "#playbooks/compile.ts";
 import { PlaybookDefinitionError } from "#playbooks/types.ts";
 import type { PlaybookBatch, PlaybookDef } from "#playbooks/types.ts";
 
@@ -35,7 +35,7 @@ export function missingCitations(batch: PlaybookBatch, extractedText: string): s
 }
 
 /** Contract, uniqueness, citations and compilability; throws PlaybookDefinitionError on the first failing check. */
-export function loadBatch(path: string, extractedPath?: string): PlaybookBatch {
+export function loadBatch(path: string, extractedPath?: string, limits?: PlaybookLimits): PlaybookBatch {
   const data: unknown = JSON.parse(readFileSync(path, "utf8"));
   if (!validateBatch(data)) {
     const detail = (validateBatch.errors ?? []).map((e) => `${e.instancePath === "" ? "/" : e.instancePath} ${e.message ?? "invalid"}`).join("; ");
@@ -49,14 +49,14 @@ export function loadBatch(path: string, extractedPath?: string): PlaybookBatch {
   }
   const missing = missingCitations(batch, readFileSync(extractedPath ?? DEFAULT_EXTRACTED, "utf8"));
   if (missing.length > 0) throw new PlaybookDefinitionError(`sources not found in the extracted text: ${missing.join(", ")}`);
-  for (const def of batch.playbooks) compilePlaybook(def);
+  for (const def of batch.playbooks) compilePlaybook(def, limits);
   return batch;
 }
 
-export function buildRegistry(batch: PlaybookBatch, tiers: ReadonlySet<DataTier> = AVAILABLE_TIERS): Registry {
+export function buildRegistry(batch: PlaybookBatch, tiers: ReadonlySet<DataTier> = AVAILABLE_TIERS, limits?: PlaybookLimits): Registry {
   const entries = batch.playbooks.map((def): RegistryEntry =>
     tiers.has(def.dataTier)
-      ? { def, compiled: compilePlaybook(def), lifecycle: "shadow" }
+      ? { def, compiled: compilePlaybook(def, limits), lifecycle: "shadow" }
       : { def, compiled: null, lifecycle: "research" });
   return { batchId: batch.batchId, batchHash: batchHash(batch), entries };
 }

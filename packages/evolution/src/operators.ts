@@ -7,7 +7,7 @@ import type { Ruler } from "#evaluation/ruler.ts";
 import type { StateRules } from "#features/state-rules.ts";
 import { stateRulesVersion } from "#features/state-rules.ts";
 import type { DefinitionStored, MarketState, Operator, Proposal, ScopeDef, ScopeStatus, VersionRegistered } from "#ledger/types.ts";
-import { compilePlaybook } from "#playbooks/compile.ts";
+import { compilePlaybook, playbookHash } from "#playbooks/compile.ts";
 import { PlaybookDefinitionError } from "#playbooks/types.ts";
 import type { Expr, PlaybookDef } from "#playbooks/types.ts";
 import { exitPolicyProblem } from "#replay/settle.ts";
@@ -74,12 +74,15 @@ function patchPlaybook(def: PlaybookDef, operator: Operator, diff: unknown): Pla
       return next;
     }
     case "predicate_add": {
-      const d = obj(diff, "predicate_add diff", ["expr", "removeIndex"]);
+      // Appends; `insertIndex` (0..length) inserts at that position instead; `removeIndex` replaces that predicate.
+      const d = obj(diff, "predicate_add diff", ["expr", "removeIndex", "insertIndex"]);
       if (!isObj(d.expr)) fail("predicate_add: expr must be an expression");
+      if (d.removeIndex !== undefined && d.insertIndex !== undefined) fail("predicate_add: insertIndex and removeIndex exclude each other");
       const preds = topLevel(def);
       const expr = structuredClone(d.expr) as Expr;
-      if (d.removeIndex === undefined) preds.push(expr);
-      else preds[index(d.removeIndex, preds.length, "removeIndex")] = expr;
+      if (d.removeIndex !== undefined) preds[index(d.removeIndex, preds.length, "removeIndex")] = expr;
+      else if (d.insertIndex !== undefined) preds.splice(index(d.insertIndex, preds.length + 1, "insertIndex"), 0, expr);
+      else preds.push(expr);
       next.when = { all: preds };
       return next;
     }
@@ -136,14 +139,14 @@ function applyPlaybook(cur: PlaybookScope, operator: Operator, diff: unknown, de
   const body = patchPlaybook(defs.playbook(cur.playbookHash).def, operator, diff);
   const exitProblem = exitPolicyProblem(body.exit, ruler);
   if (exitProblem !== null) fail(`${body.id}: ${exitProblem}`);
-  const hash = compiledHash(body);
+  const hash = compiledHash(body, ruler);
   if (hash === cur.playbookHash) fail(`${operator} leaves ${body.id} unchanged`);
   return { newDef: { ...cur, playbookHash: hash }, stored: { defHash: hash, kind: "playbook", body } };
 }
 
-function compiledHash(body: PlaybookDef): string {
+function compiledHash(body: PlaybookDef, ruler: Ruler): string {
   try {
-    return compilePlaybook(body).playbookHash;
+    return compilePlaybook(body, ruler).playbookHash;
   } catch (e) {
     if (e instanceof PlaybookDefinitionError) throw new OperatorError(e.message);
     throw e;
@@ -179,6 +182,10 @@ function allocationProblem(c: AllocationConfig): string | null {
   for (const [k, x] of Object.entries(c)) if (!(Number.isFinite(x) && x > 0)) return `${k} ${x} must be positive`;
   if (!(c.offThreshold < c.onThreshold && c.onThreshold < 1)) return `need 0 < offThreshold < onThreshold < 1, got ${c.offThreshold}, ${c.onThreshold}`;
   if (!(c.shareCap <= 1)) return `shareCap ${c.shareCap} must be at most 1`;
+  if (!(c.conservativeQuantile < 1)) return `conservativeQuantile ${c.conservativeQuantile} must be below 1`;
+  for (const k of ["minSdSamples", "priorWeightCapSignals", "halfLifeSignals"] as const) {
+    if (!Number.isInteger(c[k])) return `${k} ${c[k]} must be an integer`;
+  }
   if (!(c.maxDailyShareChange <= c.shareCap)) return `maxDailyShareChange ${c.maxDailyShareChange} must not exceed shareCap ${c.shareCap}`;
   return null;
 }
@@ -227,6 +234,9 @@ export function applyOperator(p: Pick<Proposal, "scope" | "operator" | "diff">, 
 }
 
 const same = (x: unknown, y: unknown): boolean => canonicalJson(x ?? null) === canonicalJson(y ?? null);
+// allowedStates is a set (playbookHash sorts it), so field comparison follows suit.
+const sameField = (a: PlaybookDef, b: PlaybookDef, k: keyof PlaybookDef): boolean =>
+  k === "allowedStates" ? same([...a.allowedStates].sort(), [...b.allowedStates].sort()) : same(a[k], b[k]);
 
 function candidate(a: PlaybookDef, b: PlaybookDef, field: keyof PlaybookDef): { operator: Operator; diff: unknown } | null {
   switch (field) {
@@ -247,7 +257,11 @@ function candidate(a: PlaybookDef, b: PlaybookDef, field: keyof PlaybookDef): { 
     case "when": {
       if (!("all" in a.when) || !("all" in b.when)) return null;
       const x = a.when.all, y = b.when.all;
-      if (y.length === x.length + 1) return { operator: "predicate_add", diff: { expr: y[y.length - 1] } };
+      if (y.length === x.length + 1) {
+        const k = y.findIndex((_, i) => same(y.filter((__, j) => j !== i), x));
+        if (k < 0) return null;
+        return { operator: "predicate_add", diff: k === x.length ? { expr: y[k] } : { expr: y[k], insertIndex: k } };
+      }
       if (y.length === x.length - 1) {
         const i = x.findIndex((_, k) => same(x.filter((__, j) => j !== k), y));
         return i < 0 ? null : { operator: "predicate_remove", diff: { index: i } };
@@ -265,17 +279,17 @@ function candidate(a: PlaybookDef, b: PlaybookDef, field: keyof PlaybookDef): { 
 
 /**
  * The single operator that turns `a` into `b`, or null when they are equal, differ in more than one operator class, or
- * differ in a way no operator expresses exactly. Applying the returned diff to `a` reproduces `b` (checked here
- * structurally; ruler and compiler validity are left to applyOperator).
+ * differ in a way no operator expresses exactly. Applying the returned diff to `a` reproduces `b`'s playbook hash
+ * (checked here; ruler and compiler validity are left to applyOperator).
  */
 export function diffDefs(a: PlaybookDef, b: PlaybookDef): { operator: Operator; diff: unknown } | null {
   const fields = [...new Set([...Object.keys(a), ...Object.keys(b)])] as (keyof PlaybookDef)[];
-  const differing = fields.filter((k) => !same(a[k], b[k]));
+  const differing = fields.filter((k) => !sameField(a, b, k));
   if (differing.length !== 1) return null;
   const c = candidate(a, b, differing[0]!);
   if (c === null) return null;
   try {
-    return same(patchPlaybook(a, c.operator, c.diff), b) ? c : null;
+    return playbookHash(patchPlaybook(a, c.operator, c.diff)) === playbookHash(b) ? c : null;
   } catch (e) {
     if (e instanceof OperatorError) return null;
     throw e;

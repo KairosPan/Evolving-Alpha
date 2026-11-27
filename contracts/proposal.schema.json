@@ -779,11 +779,21 @@
                 "removeIndex": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "insertIndex": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               },
               "required": [
                 "expr"
               ],
+              "not": {
+                "required": [
+                  "removeIndex",
+                  "insertIndex"
+                ]
+              },
               "additionalProperties": false
             }
           },

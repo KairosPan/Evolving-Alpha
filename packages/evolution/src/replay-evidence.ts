@@ -243,7 +243,7 @@ function replayingPort(i: PortCommon & StoreAndLabeler): { activationEvidence: (
       }, ruler.stats.screens);
 
       const neighborMeans = valRange === null ? [] : neighborDefs(def.def)
-        .map((n) => neighborMean(compilePlaybook(n), valRange))
+        .map((n) => neighborMean(compilePlaybook(n, ruler), valRange))
         .filter((m): m is number => m !== null);
 
       return {

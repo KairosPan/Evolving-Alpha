@@ -3,6 +3,7 @@ import type { AsOfView } from "#data/as-of-view.ts";
 import { boardOf } from "#data/rules.ts";
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
+import type { Ruler } from "#evaluation/ruler.ts";
 import { FEATURE_LIBRARY_VERSION } from "#features/stock.ts";
 import type { EntrySpec } from "#ledger/types.ts";
 import { exitPolicyProblem } from "#replay/settle.ts";
@@ -18,8 +19,16 @@ export interface CompiledPlaybook {
   emit(view: AsOfView): PlaybookDraft[];
 }
 
+/** The part of the ruler a playbook definition is checked against. */
+export type PlaybookLimits = Pick<Ruler, "maxHoldDays">;
+
+/**
+ * allowedStates is a set: it is hashed sorted, so definitions that behave the same hash the same. Predicate order in
+ * `when` is kept, because predicate operators address predicates by index.
+ */
 export function playbookHash(def: PlaybookDef): string {
-  return sha256Hex(canonicalJson({ def, featureLibrary: FEATURE_LIBRARY_VERSION }));
+  const canonical = { ...def, allowedStates: [...def.allowedStates].sort() };
+  return sha256Hex(canonicalJson({ def: canonical, featureLibrary: FEATURE_LIBRARY_VERSION }));
 }
 
 const LAG_MAX = 20;
@@ -64,7 +73,7 @@ function checkRule(def: PlaybookDef, r: PriceRule): void {
   }
 }
 
-function validate(def: PlaybookDef): void {
+function validate(def: PlaybookDef, limits: PlaybookLimits): void {
   for (const [k, v] of Object.entries(def.params)) {
     if (!Number.isFinite(v)) throw new PlaybookDefinitionError(`${def.id}: param ${k} is not finite`);
   }
@@ -75,7 +84,7 @@ function validate(def: PlaybookDef): void {
   } else {
     checkRule(def, def.entry.limit);
   }
-  const problem = exitPolicyProblem(def.exit, RULER_R0_DRAFT);
+  const problem = exitPolicyProblem(def.exit, limits);
   if (problem !== null) throw new PlaybookDefinitionError(`${def.id}: ${problem}`);
 }
 
@@ -85,9 +94,13 @@ function entryAt(def: PlaybookDef, signalBar: DailyBar): EntrySpec {
   return { mode: "OPEN_MARKETABLE", upperBoundCents: e.upperBound === null ? null : priceFromRule(e.upperBound, signalBar) };
 }
 
-export function compilePlaybook(input: PlaybookDef): CompiledPlaybook {
+/**
+ * `limits` defaults to the draft ruler only for callers that have no ruler (E1 batch tooling and tests); callers that
+ * hold a ruler pass it, so a looser ruler is not capped by the draft's maxHoldDays.
+ */
+export function compilePlaybook(input: PlaybookDef, limits: PlaybookLimits = RULER_R0_DRAFT): CompiledPlaybook {
   const def = structuredClone(input);
-  validate(def);
+  validate(def, limits);
   const hash = playbookHash(def);
   const { when, priority, params } = def;
   // Conjuncts that read no per-stock feature have one value per day: test them once before visiting any stock.

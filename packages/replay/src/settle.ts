@@ -21,7 +21,7 @@ const round6 = (x: number): number => Number(x.toFixed(6));
 type ExitReason = "TIME" | "STOP" | "TAKE_PROFIT";
 
 /** Why an exit policy is unusable under `ruler`, or null when it is valid. */
-export function exitPolicyProblem(exit: ExitPolicy, ruler: Ruler): string | null {
+export function exitPolicyProblem(exit: ExitPolicy, ruler: Pick<Ruler, "maxHoldDays">): string | null {
   const { maxHoldDays: h, stopLossPct: sl, takeProfitPct: tp } = exit;
   if (!Number.isInteger(h) || h < 1 || h > ruler.maxHoldDays) return `maxHoldDays ${h} outside 1..${ruler.maxHoldDays}`;
   if (sl !== null && !(sl > -1 && sl < 0)) return `stopLossPct ${sl} outside (-1, 0)`;

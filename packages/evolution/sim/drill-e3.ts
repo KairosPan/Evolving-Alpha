@@ -20,7 +20,7 @@ import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
 import { GENESIS_HASH, segmentPath, validateEvent } from "#ledger/ledger.ts";
 import type { LedgerEvent, LedgerRecord, MarketState, VersionRegistered } from "#ledger/types.ts";
 import { makeLock } from "#playbooks/freeze.ts";
-import { buildRegistry } from "#playbooks/registry.ts";
+import { AVAILABLE_TIERS, buildRegistry } from "#playbooks/registry.ts";
 import type { CompiledPlaybook } from "#playbooks/compile.ts";
 import type { PlaybookBatch, PlaybookDef } from "#playbooks/types.ts";
 import { addendumHash, e3AddendumInitial, testEvolutionConfig } from "#evolution/config.ts";
@@ -155,7 +155,7 @@ function run(seed: number, options: DrillOptions): Drill {
   const { world, cfg } = drillWorld(seed);
   const config = drillConfig(options);
   if (cfg.k !== config.ruler.slotsPerPlaybook) throw new Error(`drill k ${cfg.k} differs from the ruler's ${config.ruler.slotsPerPlaybook} slots`);
-  const registry = buildRegistry(BATCH);
+  const registry = buildRegistry(BATCH, AVAILABLE_TIERS, config.ruler);
   const ruleVersion = stateRulesVersion(STATE_RULES_V1);
   const genesisDay = CALENDAR[HISTORY_DAYS - 1]!;
   const lock = makeLock(registry, ruleVersion, "drill-e3", genesisDay);

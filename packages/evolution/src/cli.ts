@@ -13,7 +13,8 @@ import { LedgerWriter, manualSegmentPath, readLedger, readSegments, segmentFiles
 import type { FreezeKind, LedgerEvent, LedgerRecord } from "#ledger/types.ts";
 import { readLock, verifyLock } from "#playbooks/freeze.ts";
 import type { PlaybookLock } from "#playbooks/freeze.ts";
-import { buildRegistry, loadBatch } from "#playbooks/registry.ts";
+import type { PlaybookLimits } from "#playbooks/compile.ts";
+import { AVAILABLE_TIERS, buildRegistry, loadBatch } from "#playbooks/registry.ts";
 import type { Registry } from "#playbooks/registry.ts";
 import { dormantPlaybooks } from "#evolution/allocation-layer.ts";
 import { loadEvolutionConfig, requireLiveConfig } from "#evolution/config.ts";
@@ -49,10 +50,10 @@ function config(store: string, namespace: string): EvolutionConfig {
   return requireLiveConfig(loadEvolutionConfig({ rulersDir: rulersDir(), storeDir: store, namespace }));
 }
 
-function batchAndLock(batchId: string): { registry: Registry; lock: PlaybookLock } {
-  const batch = loadBatch(join(playbookDir(), `${batchId}.json`));
+function batchAndLock(batchId: string, ruler: PlaybookLimits): { registry: Registry; lock: PlaybookLock } {
+  const batch = loadBatch(join(playbookDir(), `${batchId}.json`), undefined, ruler);
   if (batch.batchId !== batchId) fail(`batch file ${batchId}.json declares batchId ${batch.batchId}`);
-  const registry = buildRegistry(batch);
+  const registry = buildRegistry(batch, AVAILABLE_TIERS, ruler);
   const path = join(playbookDir(), `${batchId}.lock.json`);
   const lock = readLock(path);
   if (lock === null) return fail(`playbook lock missing: ${path}`, EXIT_LOCK);
@@ -106,7 +107,7 @@ function init(argv: string[]): void {
   const { store, batch, date, namespace } = values;
   if (!store || !batch || !isDate(date)) return fail("usage: init --store <dir> --batch <id> --date <YYYY-MM-DD> [--dev-ledger <path>] [--namespace main]");
   const cfg = config(store, namespace);
-  const { registry, lock } = batchAndLock(batch);
+  const { registry, lock } = batchAndLock(batch, cfg.ruler);
   const s = loadStore(store, { from: daysBefore(date, LOOKBACK_DAYS) });
   if (s.lastDate !== date) fail(`--date ${date} must be the store's last day ${s.lastDate}`);
   const dir = segDir(store, namespace);
@@ -140,7 +141,7 @@ function daily(argv: string[]): void {
   if (prev === null || lastDate !== prev) {
     fail(`the segment of the previous trading day ${String(prev)} is missing (last segment ${lastDate}); run the days in order`, EXIT_ORDER);
   }
-  const { lock } = batchAndLock(batchOf(records));
+  const { lock } = batchAndLock(batchOf(records), cfg.ruler);
   const devLedger = devLedgerFor(values["dev-ledger"], records);
   const ports = runnerPorts({ storeDir: store, date, config: cfg, lock, devLedger, workDir: baseDir(store, namespace), genesisDate: genesisDateOf(records) });
   const events = stepDay(records, date, cfg, ports);
@@ -210,7 +211,7 @@ function verify(argv: string[]): void {
   const cfg = config(store, namespace);
   // Only the genesis is read here: a damaged later segment is verifyEvolution's finding, not a read error.
   const genesis = readLedger(files[0]!.path);
-  const { lock } = batchAndLock(batchOf(genesis));
+  const { lock } = batchAndLock(batchOf(genesis), cfg.ruler);
   const devLedger = devLedgerFor(values["dev-ledger"], genesis);
   // G1 days read the archived evidence under g1/ (checked against the recorded heads); sealed data is never replayed.
   const r = verifyEvolution(dir, cfg, (D) => runnerPorts({

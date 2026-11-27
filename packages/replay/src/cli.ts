@@ -16,7 +16,7 @@ import { readLedger } from "#ledger/ledger.ts";
 import type { Env, SlippageProfile } from "#ledger/types.ts";
 import { makeLock, readLock, verifyLock } from "#playbooks/freeze.ts";
 import type { PlaybookLock } from "#playbooks/freeze.ts";
-import { buildRegistry, loadBatch, toRegistrations } from "#playbooks/registry.ts";
+import { AVAILABLE_TIERS, buildRegistry, loadBatch, toRegistrations } from "#playbooks/registry.ts";
 import type { Registry } from "#playbooks/registry.ts";
 import { cashArm, literalArm } from "#replay/arms.ts";
 import { DEMO_SOURCES } from "#replay/demo-sources.ts";
@@ -46,9 +46,9 @@ function playbookDir(): string {
 const lockPath = (batchId: string): string => join(playbookDir(), `${batchId}.lock.json`);
 
 function loadRegistry(batchId: string): Registry {
-  const batch = loadBatch(join(playbookDir(), `${batchId}.json`));
+  const batch = loadBatch(join(playbookDir(), `${batchId}.json`), undefined, RULER_R0_DRAFT);
   if (batch.batchId !== batchId) fail(`batch file ${batchId}.json declares batchId ${batch.batchId}`);
-  return buildRegistry(batch);
+  return buildRegistry(batch, AVAILABLE_TIERS, RULER_R0_DRAFT);
 }
 
 /** Replays `[from, to]` over the registry's playbooks with the cash, literal and reference-pool arms; writes the ledger and prints its summary. */

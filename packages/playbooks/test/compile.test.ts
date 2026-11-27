@@ -86,6 +86,24 @@ test("hash covers params and the feature library version", () => {
   assert.equal(playbookHash(structuredClone(DEF)), h);
 });
 
+test("allowedStates is hashed as a set; predicate order is not", () => {
+  const d = { ...DEF, allowedStates: ["REPAIR", "EXPANSION", "IGNITION"] } as PlaybookDef;
+  const h = playbookHash(d);
+  assert.equal(playbookHash({ ...d, allowedStates: ["IGNITION", "REPAIR", "EXPANSION"] }), h);
+  assert.equal(compilePlaybook({ ...d, allowedStates: ["EXPANSION", "IGNITION", "REPAIR"] }).playbookHash, h);
+  assert.notEqual(playbookHash({ ...d, allowedStates: ["REPAIR", "EXPANSION"] }), h);
+  assert.deepEqual(d.allowedStates, ["REPAIR", "EXPANSION", "IGNITION"], "hashing does not sort the definition in place");
+  const p = (k: number) => ({ cmp: "gt" as const, left: { feature: "pct_change" as const }, right: { const: k } });
+  assert.notEqual(playbookHash({ ...DEF, when: { all: [p(1), p(2)] } }), playbookHash({ ...DEF, when: { all: [p(2), p(1)] } }));
+});
+
+test("compilePlaybook checks exit against the limits it is given, defaulting to the draft ruler", () => {
+  const long = { ...DEF, exit: { maxHoldDays: 15, stopLossPct: null, takeProfitPct: null } };
+  assert.throws(() => compilePlaybook(long), /maxHoldDays 15 outside 1\.\.10/);
+  assert.equal(compilePlaybook(long, { maxHoldDays: 15 }).def.exit.maxHoldDays, 15);
+  assert.throws(() => compilePlaybook(DEF, { maxHoldDays: 0 }), PlaybookDefinitionError);
+});
+
 test("definition errors are caught at compile time", () => {
   const withWhen = (when: PlaybookDef["when"]) => ({ ...DEF, when });
   const gt = (left: PlaybookDef["priority"]) => withWhen({ cmp: "gt", left, right: { const: 0 } });

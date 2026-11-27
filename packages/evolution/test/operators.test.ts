@@ -79,6 +79,14 @@ test("operator bounds are enforced", () => {
   assert.throws(() => applyOperator({ scope: "allocation_config", operator: "allocation_config_patch", diff: { config: { onThreshold: 0.4, offThreshold: 0.6 } } }, v, defs, RULER), OperatorError);
 });
 
+test("a looser ruler is not capped at the draft's 10 days", () => {
+  const loose = { ...RULER, maxHoldDays: 15 };
+  const a = applyOperator(pp("exit_policy_patch", { exit: { maxHoldDays: 15 } }), v, defs, loose);
+  assert.equal(newPlaybook(a).exit.maxHoldDays, 15);
+  assert.equal(foldDefinitions([stored("playbook", newPlaybook(a))], loose).playbook(pbDef(a).playbookHash).def.exit.maxHoldDays, 15);
+  assert.throws(() => applyOperator(pp("exit_policy_patch", { exit: { maxHoldDays: 16 } }), v, defs, loose), /maxHoldDays/);
+});
+
 test("the ruler passed in, not the draft ruler, bounds maxHoldDays", () => {
   assert.throws(() => applyOperator(pp("exit_policy_patch", { exit: { maxHoldDays: 4 } }), v, defs, { ...RULER, maxHoldDays: 3 }), /maxHoldDays/);
   const a = applyOperator(pp("exit_policy_patch", { exit: { maxHoldDays: 3, stopLossPct: -0.05 } }), v, defs, RULER);
@@ -105,6 +113,23 @@ test("predicate operators act on the top level of when.all and keep at least one
   const two = applyOperator(pp("predicate_remove", { index: 0 }), v1, defs1, RULER);
   const v2 = { ...v, scopes: { ...v.scopes, "playbook:R05-D-a": two.newDef } };
   assert.throws(() => applyOperator(pp("predicate_remove", { index: 0 }), v2, foldDefinitions([stored("playbook", newPlaybook(two))]), RULER), /at least one/);
+});
+
+test("predicate_add with insertIndex inserts at that position, and re-inserting a removed predicate restores the hash", () => {
+  const all = (A.when as { all: Expr[] }).all;
+  const extra: Expr = { cmp: "lte", left: { feature: "upper_shadow_pct" }, right: { const: 0.05 } };
+  assert.deepEqual((newPlaybook(applyOperator(pp("predicate_add", { expr: extra, insertIndex: 0 }), v, defs, RULER)).when as { all: Expr[] }).all, [extra, ...all]);
+  assert.deepEqual((newPlaybook(applyOperator(pp("predicate_add", { expr: extra, insertIndex: 3 }), v, defs, RULER)).when as { all: Expr[] }).all, [...all, extra]);
+  assert.throws(() => applyOperator(pp("predicate_add", { expr: extra, insertIndex: 4 }), v, defs, RULER), /insertIndex/);
+  assert.throws(() => applyOperator(pp("predicate_add", { expr: extra, insertIndex: 0, removeIndex: 0 }), v, defs, RULER), OperatorError);
+  // Remove the middle predicate, then revive: diffDefs(current, old) must restore the old hash.
+  const removed = applyOperator(pp("predicate_remove", { index: 1 }), v, defs, RULER);
+  const cur = newPlaybook(removed);
+  const back = diffDefs(cur, A);
+  assert.deepEqual(back, { operator: "predicate_add", diff: { expr: all[1], insertIndex: 1 } });
+  const v1 = { ...v, scopes: { ...v.scopes, "playbook:R05-D-a": removed.newDef } };
+  const revived = applyOperator(pp(back!.operator, back!.diff), v1, foldDefinitions([stored("playbook", cur)]), RULER);
+  assert.equal(pbDef(revived).playbookHash, hA);
 });
 
 test("allowed_states_patch adds and removes states", () => {
@@ -161,6 +186,7 @@ test("allocation_config_patch validates the merged configuration", () => {
   const bad: Partial<AllocationConfig>[] = [
     { offThreshold: 0 }, { onThreshold: 1 }, { onThreshold: 0.4 }, { shareCap: 1.01 }, { shareCap: 0 },
     { maxDailyShareChange: 0 }, { maxDailyShareChange: 0.6 }, { halfLifeSignals: 0 }, { sdFloor: -1 }, { minSdSamples: Number.NaN },
+    { conservativeQuantile: 1 }, { minSdSamples: 5.5 }, { priorWeightCapSignals: 20.5 }, { halfLifeSignals: 40.1 },
   ];
   for (const config of bad) {
     assert.throws(() => applyOperator({ scope: "allocation_config", operator: "allocation_config_patch", diff: { config } }, v, defs, RULER), OperatorError, JSON.stringify(config));
@@ -204,24 +230,30 @@ test("leaf count and diffDefs", () => {
   const extra = cmp("amount", "minPriorBoards");
   assert.deepEqual(diffDefs(A, { ...structuredClone(A), when: { all: [...all, extra] } }), { operator: "predicate_add", diff: { expr: extra } });
   assert.deepEqual(diffDefs(A, { ...structuredClone(A), when: { all: [all[0]!, extra, all[2]!] } }), { operator: "predicate_add", diff: { expr: extra, removeIndex: 1 } });
-  assert.equal(diffDefs(A, { ...structuredClone(A), when: { all: [extra, ...all] } }), null, "an insertion in front cannot be expressed");
+  assert.deepEqual(diffDefs(A, { ...structuredClone(A), when: { all: [extra, ...all] } }), { operator: "predicate_add", diff: { expr: extra, insertIndex: 0 } });
+  assert.deepEqual(diffDefs(A, { ...structuredClone(A), when: { all: [all[0]!, extra, all[1]!, all[2]!] } }), { operator: "predicate_add", diff: { expr: extra, insertIndex: 1 } });
   assert.equal(diffDefs(A, { ...structuredClone(A), params: { minPriorBoards: 2 } }), null, "a removed param cannot be expressed");
-  assert.equal(diffDefs(A, { ...structuredClone(A), allowedStates: ["IGNITION", "EXPANSION"] }), null, "added states are appended, so this order cannot be produced");
+  assert.deepEqual(diffDefs(A, { ...structuredClone(A), allowedStates: ["IGNITION", "EXPANSION"] }), { operator: "allowed_states_patch", diff: { add: ["IGNITION"], remove: ["REPAIR"] } },
+    "allowedStates is a set, so the order of the target does not matter");
+  assert.equal(diffDefs(A, { ...structuredClone(A), allowedStates: ["EXPANSION", "REPAIR"] }), null, "a reorder alone is no change");
 });
 
 test("diffDefs output, applied to the first definition, reproduces the second", () => {
   const targets: PlaybookDef[] = [
     { ...structuredClone(A), params: { minPriorBoards: 4, yinDrop: -0.07 } },
     { ...structuredClone(A), exit: { maxHoldDays: 3, stopLossPct: -0.05, takeProfitPct: 0.1 } },
-    { ...structuredClone(A), allowedStates: ["EXPANSION", "IGNITION"] },
+    { ...structuredClone(A), allowedStates: ["IGNITION", "EXPANSION"] },
     { ...structuredClone(A), when: { all: (A.when as { all: Expr[] }).all.slice(0, 2) } },
+    { ...structuredClone(A), when: { all: (A.when as { all: Expr[] }).all.slice(1) } },
+    { ...structuredClone(A), when: { all: [cmp("amount", "yinDrop"), ...(A.when as { all: Expr[] }).all] } },
+    { ...structuredClone(A), when: { all: [...(A.when as { all: Expr[] }).all, cmp("amount", "yinDrop")] } },
   ];
   for (const t of targets) {
     const d = diffDefs(A, t);
     assert.notEqual(d, null);
     const a = applyOperator(pp(d!.operator, d!.diff), v, defs, RULER);
-    assert.equal(canonicalJson(a.stored!.body), canonicalJson(t));
     assert.equal(pbDef(a).playbookHash, defHashOf("playbook", t));
+    assert.equal(canonicalJson((a.stored!.body as PlaybookDef).when), canonicalJson(t.when), "predicate order is reproduced exactly");
   }
 });
 

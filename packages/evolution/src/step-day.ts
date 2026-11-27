@@ -249,7 +249,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   const pinned = pinnedDevLedgerHead(prior), given = devLedgerHead(ports.devLedger);
   if (pinned !== given) throw new StepDayError(`the development ledger ends at ${given}, the genesis pinned ${pinned}`);
   const stats = config.ruler.stats;
-  const defs = foldDefinitions(prior);
+  const defs = foldDefinitions(prior, config.ruler);
   const priorVersions = foldVersions(prior);
   const today = priorVersions.at(date);
   const stateScope = today.scopes.state_rules;

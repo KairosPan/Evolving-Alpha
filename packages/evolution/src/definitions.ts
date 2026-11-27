@@ -4,7 +4,7 @@ import type { StateRules } from "#features/state-rules.ts";
 import { stateRulesVersion } from "#features/state-rules.ts";
 import type { DefinitionStored, LedgerRecord } from "#ledger/types.ts";
 import { compilePlaybook, playbookHash } from "#playbooks/compile.ts";
-import type { CompiledPlaybook } from "#playbooks/compile.ts";
+import type { CompiledPlaybook, PlaybookLimits } from "#playbooks/compile.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
 import { VersionError } from "#evolution/versions.ts";
 
@@ -19,8 +19,11 @@ export interface DefinitionLibrary {
   has(hash: string): boolean;
 }
 
-/** Indexes the DefinitionStored records; a stored hash that does not match its body is rejected, a missing definition throws VersionError. */
-export function foldDefinitions(records: readonly LedgerRecord[]): DefinitionLibrary {
+/**
+ * Indexes the DefinitionStored records; a stored hash that does not match its body is rejected, a missing definition throws
+ * VersionError. Playbooks compile against `limits` (the ruler in force); without one they compile against the draft ruler.
+ */
+export function foldDefinitions(records: readonly LedgerRecord[], limits?: PlaybookLimits): DefinitionLibrary {
   const byHash = new Map<string, DefinitionStored>();
   const stateByVersion = new Map<string, StateRules>();
   for (const r of records) {
@@ -40,7 +43,7 @@ export function foldDefinitions(records: readonly LedgerRecord[]): DefinitionLib
     playbook(hash) {
       let c = compiled.get(hash);
       if (c === undefined) {
-        c = compilePlaybook(need(hash, "playbook").body as PlaybookDef);
+        c = compilePlaybook(need(hash, "playbook").body as PlaybookDef, limits);
         compiled.set(hash, c);
       }
       return c;
