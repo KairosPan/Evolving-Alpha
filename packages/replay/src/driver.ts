@@ -36,6 +36,11 @@ export interface ReplayOptions {
   armRegistrations?: readonly ArmRegistered[]; // one per entry of `arms`, matched by armId
   referenceArm?: boolean;
   lock?: PlaybookLock | null;
+  /**
+   * A proposal's hidden-role grant (E4: the HiddenReplayGranted the caller wrote). Only read with allowHiddenRoles: then
+   * every source must be in the lock, or every source must be in `playbookHashes`; there is no mixing.
+   */
+  hiddenRoleGrant?: { grantId: string; playbookHashes: readonly string[] };
 }
 
 export interface ReplaySummary {
@@ -175,16 +180,31 @@ export function scoreDecisionDays(
   return pairs.map((p) => ({ ...p, day: playbookDayScore(grouped.get(`${p.playbookId}|${p.playbookHash}|${p.decisionDate}`) ?? [], outcomes, slots) }));
 }
 
-/** Hidden roles may only be replayed for sources whose (id, hash) the freeze lock lists; there is no exemption (design 11.5). */
+/**
+ * Hidden roles may only be replayed for sources whose (id, hash) the freeze lock lists, or whose hashes all appear in the
+ * proposal's hidden-role grant; there is no exemption (design 11.5).
+ */
 function checkFrozen(opts: ReplayOptions): void {
   const locked = new Set((opts.lock?.playbooks ?? []).map((p) => `${p.playbookId}|${p.playbookHash}`));
   const real = opts.sources;
   if (real.length === 0) return;
+  const grant = opts.hiddenRoleGrant;
+  if (grant !== undefined) {
+    const granted = new Set(grant.playbookHashes);
+    if (real.every((s) => granted.has(s.playbookHash))) return;
+    if (opts.lock == null) {
+      const missing = real.filter((s) => !granted.has(s.playbookHash));
+      throw new UnfrozenPlaybooksError(`grant ${grant.grantId} does not cover: ${missing.map((s) => s.playbookId).join(", ")}`);
+    }
+  }
   if (opts.lock == null) {
     throw new UnfrozenPlaybooksError(`hidden roles need a playbook lock; no lock given for: ${real.map((s) => s.playbookId).join(", ")}`);
   }
   const unfrozen = real.filter((s) => !locked.has(`${s.playbookId}|${s.playbookHash}`));
-  if (unfrozen.length > 0) throw new UnfrozenPlaybooksError(`playbooks not frozen by the lock: ${unfrozen.map((s) => s.playbookId).join(", ")}`);
+  if (unfrozen.length > 0) {
+    const by = grant === undefined ? "the lock" : `the lock or grant ${grant.grantId}`;
+    throw new UnfrozenPlaybooksError(`playbooks not frozen by ${by}: ${unfrozen.map((s) => s.playbookId).join(", ")}`);
+  }
 }
 
 function checkRoles(opts: ReplayOptions, signalDays: readonly IsoDate[]): void {

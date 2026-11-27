@@ -124,22 +124,30 @@ export function g1Decide(input: G1Input, cfg: G1Config): G1Decision {
   }
   if (!input.screens.pass) reasons.push(`SCREEN:${input.screens.failed}`);
   if (reasons.length > 0) return { verdict: "VETO", alphaUsed, reasons, prediction: null };
+  return { verdict: "PASS", alphaUsed, reasons, prediction: predictionOf(stat, input.valCounts, cfg) };
+}
 
+/**
+ * The G2 prediction a G1 PASS carries, from the validation pair and counts. g1Decide uses it; E4's ablation verdict
+ * (decided by nonInferiority) reuses it so its G2 has the same prediction to check.
+ */
+export function g1Prediction(input: Pick<G1Input, "val" | "valCounts">, cfg: G1Config): Prediction {
+  return predictionOf(seqStat(alignPaired(input.val.challenger, input.val.incumbent, cfg.maxExcludedRatio).diffs, cfg.nwLag), input.valCounts, cfg);
+}
+
+function predictionOf(stat: SeqStat, counts: G1Input["valCounts"], cfg: G1Config): Prediction {
   const d = cfg.predictionDays;
   const half = 1.96 * (stat.se * Math.sqrt(stat.n)) / Math.sqrt(d);
-  const { days, signals, filled, unfillable } = input.valCounts;
+  const { days, signals, filled, unfillable } = counts;
   const lambda = days > 0 ? signals / days : 0;
   const lamHalf = 1.96 * Math.sqrt(lambda / d);
   const denom = filled + unfillable;
   const p = denom > 0 ? filled / denom : 0;
   const pHalf = lambda * d > 0 ? 1.96 * Math.sqrt((p * (1 - p)) / (lambda * d)) : Infinity;
   return {
-    verdict: "PASS", alphaUsed, reasons,
-    prediction: {
-      mean: [stat.mean - half, stat.mean + half],
-      signalsPerDay: [Math.max(0, lambda - lamHalf), lambda + lamHalf],
-      fillRate: denom > 0 ? [clamp01(p - pHalf), clamp01(p + pHalf)] : [0, 1],
-    },
+    mean: [stat.mean - half, stat.mean + half],
+    signalsPerDay: [Math.max(0, lambda - lamHalf), lambda + lamHalf],
+    fillRate: denom > 0 ? [clamp01(p - pHalf), clamp01(p + pHalf)] : [0, 1],
   };
 }
 

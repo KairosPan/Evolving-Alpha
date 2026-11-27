@@ -10,8 +10,10 @@ import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
 import type { StateRules } from "#features/state-rules.ts";
 import { GENESIS_HASH, chainHash, validateEvent } from "#ledger/ledger.ts";
 import type {
-  ArmDayScore, ArmRegistered, LedgerEvent, LedgerRecord, MarketState, PlaybookDayScore, Proposal, ScopeDef, Signal, VersionRegistered,
+  ArmDayScore, ArmRegistered, GateVerdict, HiddenReplayGranted, LedgerEvent, LedgerRecord, MarketState, Operator, PlaybookDayScore, Proposal,
+  ScopeDef, Signal, VersionRegistered,
 } from "#ledger/types.ts";
+import { compilePlaybook } from "#playbooks/compile.ts";
 import type { CompiledPlaybook } from "#playbooks/compile.ts";
 import type { PlaybookLock } from "#playbooks/freeze.ts";
 import type { Registry } from "#playbooks/registry.ts";
@@ -32,11 +34,14 @@ import { advanceGates, foldInFlight } from "#evolution/gates.ts";
 import type { InFlight } from "#evolution/gates.ts";
 import { foldAllocationMode, foldFreezes, runMonitors } from "#evolution/monitor-wiring.ts";
 import { expectedDaysOf, g0Decide } from "#evolution/proposals.ts";
-import { runG1 } from "#evolution/replay-evidence.ts";
+import { applyOperator } from "#evolution/operators.ts";
+import { assertHiddenGrant, grantFor, runG1, runG1Ablate } from "#evolution/replay-evidence.ts";
 import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
 import { proposalLambda } from "#evolution/testability.ts";
 import { trialIndex } from "#evolution/trials.ts";
 import { LOCAL_PREFIX, VersionError, foldVersions, genesisVersion } from "#evolution/versions.ts";
+import type { VersionIndex } from "#evolution/versions.ts";
+import type { PlaybookDef } from "#playbooks/types.ts";
 
 export interface Ports {
   facts: FactsSource; replay: ReplayEvidencePort; execution: ExecutionPort; split: Split;
@@ -51,7 +56,13 @@ export interface Ports {
   g1Archive?: (proposalId: string) => G1Evidence | null;
 }
 
-export const DEV_LEDGER_NOTICE = "DEV_LEDGER", G1_EVIDENCE_NOTICE = "G1_EVIDENCE", G1_NOT_AVAILABLE_NOTICE = "G1_NOT_AVAILABLE";
+export const DEV_LEDGER_NOTICE = "DEV_LEDGER", G1_EVIDENCE_NOTICE = "G1_EVIDENCE";
+
+/** G1 routes by operator (E4 Task 5): a playbook-scope change is local evidence, a state-rule or allocation change global. */
+const LOCAL_G1: ReadonlySet<Operator> = new Set<Operator>([
+  "param_patch", "predicate_add", "predicate_remove", "allowed_states_patch", "exit_policy_patch", "playbook_retire", "ablate",
+]);
+const GLOBAL_G1: ReadonlySet<Operator> = new Set<Operator>(["state_rule_patch", "allocation_config_patch"]);
 
 /** Head of a development ledger as the genesis records it; "none" without one. */
 export function devLedgerHead(devLedger: readonly LedgerRecord[]): string {
@@ -124,14 +135,39 @@ export function genesisEvents(i: {
 }
 
 /**
- * Definitions that emit signals on a day (Task 4): every playbook scope of the version in force, whatever its status,
- * plus the new definition of each in-flight playbook proposal; deduplicated and ordered by playbookHash.
+ * The new playbook definition of a proposal. A definition the ledger does not store yet (a proposal's body is stored only
+ * once it is promoted) is rebuilt by applying the proposal's diff to its base version; the result must have the proposal's
+ * hash. A retirement keeps the current definition.
  */
-export function emittingDefinitions(version: VersionRegistered, inflight: readonly InFlight[], defs: DefinitionLibrary): CompiledPlaybook[] {
-  const hashes = new Set<string>();
-  for (const d of Object.values(version.scopes)) if (d.kind === "playbook") hashes.add(d.playbookHash);
-  for (const f of inflight) if (f.phase !== "DONE" && f.proposal.newDef.kind === "playbook") hashes.add(f.proposal.newDef.playbookHash);
-  return [...hashes].sort(cmp).map((h) => defs.playbook(h));
+export function proposalPlaybook(p: Proposal, versions: VersionIndex, defs: DefinitionLibrary, ruler: EvolutionConfig["ruler"]): CompiledPlaybook {
+  const nd = p.newDef;
+  if (nd.kind !== "playbook") throw new StepDayError(`proposal ${p.proposalId} does not change a playbook`);
+  if (defs.has(nd.playbookHash)) return defs.playbook(nd.playbookHash);
+  const base = versions.versions.find((v) => v.versionId === p.baseVersionId);
+  if (base === undefined) throw new StepDayError(`proposal ${p.proposalId}: base version ${p.baseVersionId} is not on the ledger`);
+  const applied = applyOperator(p, base, defs, ruler);
+  if (applied.stored === null || applied.newDef.kind !== "playbook" || applied.newDef.playbookHash !== nd.playbookHash) {
+    throw new StepDayError(`proposal ${p.proposalId}: its diff does not rebuild ${nd.playbookHash}`);
+  }
+  const c = compilePlaybook(applied.stored.body as PlaybookDef, ruler);
+  if (c.playbookHash !== nd.playbookHash) throw new StepDayError(`proposal ${p.proposalId}: the rebuilt definition hashes to ${c.playbookHash}`);
+  return c;
+}
+
+/**
+ * Definitions that emit signals on a day (Task 4): every playbook scope of the version in force, whatever its status,
+ * plus the new definition of each in-flight playbook proposal; deduplicated and ordered by playbookHash. `resolve` gives
+ * the definition of a proposal's new hash when `defs` does not store it (default: `defs`, which throws).
+ */
+export function emittingDefinitions(version: VersionRegistered, inflight: readonly InFlight[], defs: DefinitionLibrary,
+  resolve: (p: Proposal) => CompiledPlaybook = (p) => defs.playbook((p.newDef as Extract<ScopeDef, { kind: "playbook" }>).playbookHash)): CompiledPlaybook[] {
+  const out = new Map<string, () => CompiledPlaybook>();
+  for (const d of Object.values(version.scopes)) if (d.kind === "playbook") out.set(d.playbookHash, () => defs.playbook(d.playbookHash));
+  for (const f of inflight) {
+    const nd = f.proposal.newDef;
+    if (f.phase !== "DONE" && nd.kind === "playbook" && !out.has(nd.playbookHash)) out.set(nd.playbookHash, () => resolve(f.proposal));
+  }
+  return [...out.keys()].sort(cmp).map((h) => out.get(h)!());
 }
 
 /** Records as the writer will chain them after `prior` (same seq, prevHash and hash), so in-day folds see real hashes. */
@@ -217,7 +253,6 @@ function fixedArmScores(records: readonly LedgerRecord[], newDays: readonly Play
   return out;
 }
 
-/** λ: selected signals per visible base-profile decision day of this hash (dev ledger and evolution ledger). */
 /**
  * Testability λ of a proposal in G0 over the visible days of the development ledger plus `records` (testability.ts).
  * Signal days come from SignalEmitted, else the calendar; a definition the ledgers do not hold is emitted by
@@ -244,8 +279,9 @@ export function g0Lambda(q: Proposal, i: { version: VersionRegistered; defs: Def
  *    pool, cash and literal arms, then the three dynamic arms (only registered arms).
  * 3. runMonitors (each action right after its MonitorChecked).
  * 4. advanceGates, with freeze flags from foldFreezes after step 3.
- * 5. Unless the slow loop is frozen: G0 for proposals in G0, G1 (SealedAccessed, GateVerdict, then a G1_EVIDENCE Notice
- *    with the replay-ledger heads) for proposals in G1, and
+ * 5. Unless the slow loop is frozen: G0 for proposals in G0, G1 for proposals in G1 (HiddenReplayGranted for a local or
+ *    global change, SealedAccessed, GateVerdict — runG1Ablate for an ablate, runG1 otherwise — then a G1_EVIDENCE Notice
+ *    with the replay-ledger heads), and
  *    on the weekly day the activation scan (ProposalSubmitted, then its G0). With GATES frozen, G0/G1 write PAUSED and no
  *    scan runs.
  * 6. AllocationFrozen, effective nextTradingDay(date).
@@ -277,12 +313,13 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
 
   // 2. Facts. The previous day's emitting set is the one of the runner day before (only if it was a runner day).
   const inflightBefore = foldInFlight(prior);
-  const emitting = emittingDefinitions(today, inflightBefore, defs);
+  const resolve = (p: Proposal): CompiledPlaybook => proposalPlaybook(p, priorVersions, defs, config.ruler);
+  const emitting = emittingDefinitions(today, inflightBefore, defs, resolve);
   const prevDay = ports.prevTradingDay(date);
   let prevEmitting: CompiledPlaybook[] = [];
   if (prevDay !== null && prior.some((r) => r.type === "MarketStateLabeled" && r.payload.date === prevDay)) {
     const at = prior.findLastIndex((r) => r.type === "SegmentStarted" && r.payload.date === prevDay);
-    prevEmitting = emittingDefinitions(priorVersions.at(prevDay), foldInFlight(prior.slice(0, at)), defs);
+    prevEmitting = emittingDefinitions(priorVersions.at(prevDay), foldInFlight(prior.slice(0, at)), defs, resolve);
   }
   const facts = ports.facts.factsFor(date, emitting, foldPending(prior, ports.nextTradingDay), prevEmitting);
   if (facts.label.ruleVersion !== stateScope.ruleVersion) {
@@ -348,21 +385,39 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
         chain.push({ type: "GateVerdict", payload: { proposalId: p.proposalId, gate: "G1", date, outcome: "PAUSED", reasons: ["GATES_PAUSED"], stats: {}, alphaUsed: null, trialIndex: null, prediction: null } });
         continue;
       }
-      // G1 evidence exists only for activations until the G1 work for the other operators lands (E4 Tasks 5/6): any other
-      // proposal that passed G0 is held in phase G1 with no verdict, and is never sent into activationEvidence. The first
-      // day it waits, a G1_NOT_AVAILABLE Notice (text = proposalId) makes the hold visible.
-      if (p.operator !== "playbook_activate") {
-        const noted = chain.records.some((r) => r.type === "Notice" && r.payload.code === G1_NOT_AVAILABLE_NOTICE && r.payload.text === p.proposalId);
-        if (!noted) chain.push({ type: "Notice", payload: { date, level: "INFO", code: G1_NOT_AVAILABLE_NOTICE, text: p.proposalId } });
-        continue;
+      // Route by operator. Local and global replays read hidden roles under a HiddenReplayGranted written first; an
+      // activation replays under the freeze lock (E3).
+      const version = foldVersions(chain.records).current(), tIndex = trialIndex(chain.records, p.scope);
+      const grant = (hashes: string[]): HiddenReplayGranted => {
+        const g = grantFor(p, hashes, date);
+        assertHiddenGrant(g);
+        chain.push({ type: "HiddenReplayGranted", payload: g });
+        return g;
+      };
+      let ev: G1Evidence;
+      if (p.operator === "playbook_activate") {
+        if (p.newDef.kind !== "playbook") throw new StepDayError(`proposal ${p.proposalId}: an activation must name a playbook`);
+        ev = ports.replay.activationEvidence(p, defs.playbook(p.newDef.playbookHash), chain.records, tIndex);
+      } else if (LOCAL_G1.has(p.operator)) {
+        const cur = version.scopes[p.scope];
+        if (cur === undefined || cur.kind !== "playbook") throw new StepDayError(`proposal ${p.proposalId}: ${p.scope} is not a playbook scope`);
+        const oldDef = defs.playbook(cur.playbookHash);
+        const newDef = p.newDef.kind === "playbook" && p.newDef.status === "retired" ? oldDef : proposalPlaybook(p, foldVersions(chain.records), defs, config.ruler);
+        const g = grant([oldDef.playbookHash, newDef.playbookHash]);
+        ev = ports.replay.localEvidence(p, oldDef, newDef, chain.records, tIndex, g);
+      } else if (GLOBAL_G1.has(p.operator)) {
+        const active = Object.values(version.scopes).flatMap((d) => (d.kind === "playbook" && d.status === "active" ? [d.playbookHash] : []));
+        const g = grant(active);
+        ev = ports.replay.globalEvidence(p, version, defs, chain.records, tIndex, g);
+      } else {
+        throw new StepDayError(`proposal ${p.proposalId}: no G1 for operator ${p.operator}`);
       }
-      if (p.newDef.kind !== "playbook") throw new StepDayError(`proposal ${p.proposalId}: E3 only runs G1 for playbook activations`);
-      const ev = ports.replay.activationEvidence(p, defs.playbook(p.newDef.playbookHash), chain.records, trialIndex(chain.records, p.scope));
       if (ev.sealedAccess.date !== date) {
         throw new StepDayError(`proposal ${p.proposalId}: sealed access dated ${ev.sealedAccess.date}, G1 runs on ${date}`);
       }
       chain.push({ type: "SealedAccessed", payload: ev.sealedAccess });
-      chain.push({ type: "GateVerdict", payload: runG1(p, ev, stats, date) });
+      const verdict: GateVerdict = p.operator === "ablate" ? runG1Ablate(p, ev, stats, date) : runG1(p, ev, stats, date);
+      chain.push({ type: "GateVerdict", payload: verdict });
       // The replay ledgers behind the sealed read and the evidence hash, so the archive can be checked and reused.
       chain.push({
         type: "Notice",

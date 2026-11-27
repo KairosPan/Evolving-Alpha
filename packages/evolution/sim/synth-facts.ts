@@ -169,5 +169,12 @@ export function synthReplayEvidence(world: SynthWorld, cfg: SynthConfig, valDays
       const heads = { "synth-val": sha256Hex(canonicalJson(val)), "synth-sealed": sha256Hex(canonicalJson(sealed)) };
       return { input, sealedAccess, ledgers: [], heads };
     },
+    // The synthetic world models activations only; local and global evidence join with the E4 drill (Task 13).
+    localEvidence(p) {
+      throw new SynthFactsError(`proposal ${p.proposalId}: the synthetic world has no local G1 evidence`);
+    },
+    globalEvidence(p) {
+      throw new SynthFactsError(`proposal ${p.proposalId}: the synthetic world has no global G1 evidence`);
+    },
   };
 }

@@ -71,9 +71,8 @@ export function storeUpTo(D: IsoDate): DailyStore {
   return s;
 }
 
-export const NO_REPLAY: ReplayEvidencePort = {
-  activationEvidence: () => { throw new Error("no G1 expected in this test"); },
-};
+const noG1 = (): never => { throw new Error("no G1 expected in this test"); };
+export const NO_REPLAY: ReplayEvidencePort = { activationEvidence: noG1, localEvidence: noG1, globalEvidence: noG1 };
 
 export function makePorts(config: EvolutionConfig, D: IsoDate, over: Partial<Ports> = {}): Ports {
   const store = pinStore(storeUpTo(D), D);

@@ -8,7 +8,7 @@ import { canonicalJson } from "#data/hash.ts";
 import { screenAbsolute } from "#evaluation/screens.ts";
 import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
 import { LedgerWriter, readSegments, segmentPath } from "#ledger/ledger.ts";
-import type { LedgerEvent, LedgerRecord, Outcome, PlaybookDayScore, Signal } from "#ledger/types.ts";
+import type { HiddenReplayGranted, LedgerEvent, LedgerRecord, Outcome, PlaybookDayScore, Proposal, ProposalDraft, Signal } from "#ledger/types.ts";
 import { makeLock } from "#playbooks/freeze.ts";
 import { buildRegistry } from "#playbooks/registry.ts";
 import { REFERENCE_ARM_ID } from "#replay/arms.ts";
@@ -18,6 +18,7 @@ import type { EvolutionConfig } from "#evolution/config.ts";
 import { manualFreeze } from "#evolution/monitor-wiring.ts";
 import { buildInstruction, instructionHash } from "#evolution/execution-port.ts";
 import { foldVersions, promoteScope } from "#evolution/versions.ts";
+import { grantFor } from "#evolution/replay-evidence.ts";
 import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
 import { devLedgerHead, genesisEvents, stepDay, StepDayError } from "#evolution/step-day.ts";
 import { activationProposal, buildProposal } from "#evolution/proposals.ts";
@@ -29,7 +30,7 @@ import { storeFromBars } from "#data/store.ts";
 import { sec } from "../../data/test/helpers.ts";
 import type { Ports } from "#evolution/step-day.ts";
 import { encodeSegment, verifyEvolution } from "#evolution/verify.ts";
-import { BATCH, CALENDAR, FORWARD, GENESIS, ROWS, SECS, appendTo, makePorts, storeUpTo } from "./runner-fixture.ts";
+import { BATCH, CALENDAR, FORWARD, GENESIS, NO_REPLAY, ROWS, SECS, appendTo, makePorts, storeUpTo } from "./runner-fixture.ts";
 
 const reg = buildRegistry(BATCH);
 const lock = makeLock(reg, stateRulesVersion(STATE_RULES_V1), "t", GENESIS);
@@ -244,6 +245,7 @@ const toMonday = FORWARD.filter((d) => d <= MONDAY);
 
 function evidence(date: IsoDate, trialIdx = 1): ReplayEvidencePort & { calls: number } {
   const port = {
+    ...NO_REPLAY,
     calls: 0,
     activationEvidence(p: Parameters<ReplayEvidencePort["activationEvidence"]>[0], _def: unknown, _records: unknown, trialIndex: number): G1Evidence {
       port.calls++;
@@ -269,7 +271,7 @@ test("carry: the weekly scan writes ProposalSubmitted before its G0 verdict; G1 
     const stub = evidence(D);
     return {
       devLedger: DEV_LEDGER,
-      replay: { activationEvidence: (...a) => { const ev = stub.activationEvidence(...a); archive.set(a[0].proposalId, ev); return ev; } },
+      replay: { ...NO_REPLAY, activationEvidence: (...a) => { const ev = stub.activationEvidence(...a); archive.set(a[0].proposalId, ev); return ev; } },
     };
   };
   const r = run(toMonday, CONFIG, ports, genesis(CONFIG, DEV_HEAD));
@@ -286,6 +288,7 @@ test("carry: the weekly scan writes ProposalSubmitted before its G0 verdict; G1 
   const monday = r.segments.get(MONDAY)!.map((x) => x.type);
   const sealed = monday.indexOf("SealedAccessed");
   assert.ok(sealed >= 0);
+  assert.ok(!monday.includes("HiddenReplayGranted"), "an activation replays under the freeze lock, not a grant");
   assert.equal(monday[sealed + 1], "GateVerdict");
   const g1 = r.segments.get(MONDAY)![sealed + 1]!;
   assert.ok(g1.type === "GateVerdict");
@@ -298,7 +301,8 @@ test("carry: the weekly scan writes ProposalSubmitted before its G0 verdict; G1 
 
   // Fix 1 (I5): verify reads the archived evidence and never calls the replay port.
   let replays = 0;
-  const noReplay: ReplayEvidencePort = { activationEvidence: () => { replays++; throw new Error("sealed data replayed"); } };
+  const replayed = (): never => { replays++; throw new Error("sealed data replayed"); };
+  const noReplay: ReplayEvidencePort = { activationEvidence: replayed, localEvidence: replayed, globalEvidence: replayed };
   const verifyPorts = (archived: boolean) => (D: IsoDate) =>
     makePorts(CONFIG, D, { devLedger: DEV_LEDGER, replay: noReplay, ...(archived ? { g1Archive: (id: string) => archive.get(id) ?? null } : {}) });
   assert.deepEqual(verifyEvolution(r.dir, CONFIG, verifyPorts(true)), { ok: true, firstMismatch: null, reason: null });
@@ -413,27 +417,107 @@ test("fix 1 (I4): a G2 verdict from advanceGates sits after the monitors and bef
   assert.ok(g2 < types.indexOf("AllocationFrozen"));
 });
 
-test("fix round 1 (E4 T3): a non-activation proposal that passed G0 is held in G1 and never reaches activationEvidence", () => {
+// --- E4 Task 5: G1 routes each operator to its evidence; local and global replays are granted first. ---
+
+type Call = { method: "activation" | "local" | "global"; p: Proposal; args: unknown[]; records: readonly LedgerRecord[]; grant: HiddenReplayGranted | null };
+
+/** Records up to FORWARD[4] plus a proposal that passed G0 there; G1 runs on FORWARD[5]. */
+function inG1(draft: Omit<ProposalDraft, "basis" | "hypothesis">): { records: LedgerRecord[]; p: Proposal; next: IsoDate } {
   const k = 4, at = FORWARD[k]!, next = FORWARD[k + 1]!;
   const records = main.records.filter((r) => r.seq <= main.segments.get(at)!.at(-1)!.seq);
-  const p = buildProposal({
-    scope: "playbook:R05-D-a", operator: "playbook_retire", diff: {}, hypothesis: { text: "retire", direction: "NONINFERIOR", magnitude: null, states: [] },
-    basis: { ledgerRefs: [], tags: [], passages: [] },
-  }, { source: "LLM", submittedOn: at, version: foldVersions(records).current(), defs: foldDefinitions(records, CONFIG.ruler), ruler: CONFIG.ruler, stats: CONFIG.ruler.stats });
+  const p = buildProposal({ ...draft, hypothesis: { text: "h", direction: draft.operator === "ablate" ? "NONINFERIOR" : "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: [] } },
+    { source: "LLM", submittedOn: at, version: foldVersions(records).current(), defs: foldDefinitions(records, CONFIG.ruler), ruler: CONFIG.ruler, stats: CONFIG.ruler.stats });
   appendTo(records, [{ type: "ProposalSubmitted", payload: { proposal: p } }, {
     type: "GateVerdict", payload: { proposalId: p.proposalId, gate: "G0", date: at, outcome: "PASS", reasons: [], stats: {}, alphaUsed: null, trialIndex: null, prediction: null },
   }]);
-  let calls = 0;
-  const replay: ReplayEvidencePort = { activationEvidence: () => { calls++; throw new Error("activation evidence for a retire"); } };
-  const events = stepDay(records, next, CONFIG, makePorts(CONFIG, next, { replay }));
-  assert.equal(calls, 0);
-  assert.ok(!events.some((e) => e.type === "SealedAccessed" || (e.type === "GateVerdict" && e.payload.proposalId === p.proposalId)));
-  // The hold is visible once: a G1_NOT_AVAILABLE Notice on the first waiting day only; a re-run of the day writes the same events.
-  const held = (es: readonly LedgerEvent[]) => es.filter((e) => e.type === "Notice" && e.payload.code === "G1_NOT_AVAILABLE");
-  assert.deepEqual(held(events).map((e) => e.payload), [{ date: next, level: "INFO", code: "G1_NOT_AVAILABLE", text: p.proposalId }]);
-  assert.deepEqual(stepDay(records, next, CONFIG, makePorts(CONFIG, next, { replay })), events);
-  appendTo(records, events);
-  const after = FORWARD[k + 2]!, later = stepDay(records, after, CONFIG, makePorts(CONFIG, after, { replay }));
-  assert.equal(held(later).length, 0);
-  assert.equal(calls, 0);
+  return { records, p, next };
+}
+
+/** A port that records every call and returns `pair` (30 equal days unless given) as validation and sealed evidence. */
+function recording(date: IsoDate, calls: Call[], pair = (() => {
+  const days = FORWARD.slice(0, 30).map((d, k) => ({ date: d, score: (k % 3) * 0.01 - 0.01, complete: true }));
+  return { challenger: days, incumbent: days };
+})()): ReplayEvidencePort {
+  const ev = (p: Proposal, trialIndex: number): G1Evidence => ({
+    input: {
+      val: pair, valConservative: pair, sealed: [pair], trialIndex, neighborMeans: [], byState: [], screens: { pass: true },
+      valCounts: { days: 30, signals: 30, filled: 27, unfillable: 3 },
+    },
+    sealedAccess: { proposalId: p.proposalId, scope: p.scope, roles: ["SEALED"], ranges: [["2026-01-05", "2026-03-02"]], date },
+    ledgers: [], heads: { "val-base-new.jsonl": "h-new" },
+  });
+  return {
+    activationEvidence: (p, def, records, t) => { calls.push({ method: "activation", p, args: [def], records: [...records], grant: null }); return ev(p, t); },
+    localEvidence: (p, o, n, records, t, g) => { calls.push({ method: "local", p, args: [o, n], records: [...records], grant: g }); return ev(p, t); },
+    globalEvidence: (p, v, _d, records, t, g) => { calls.push({ method: "global", p, args: [v], records: [...records], grant: g }); return ev(p, t); },
+  };
+}
+
+/** The G1 block of a day's events must be HiddenReplayGranted, SealedAccessed, GateVerdict(G1), Notice(G1_EVIDENCE) in a row. */
+function g1Block(events: readonly LedgerEvent[], p: Proposal): Extract<LedgerEvent, { type: "GateVerdict" }>["payload"] {
+  const i = events.findIndex((e) => e.type === "HiddenReplayGranted");
+  assert.ok(i >= 0, "a grant is written");
+  assert.deepEqual(events.slice(i, i + 4).map((e) => e.type), ["HiddenReplayGranted", "SealedAccessed", "GateVerdict", "Notice"]);
+  const v = events[i + 2]!, n = events[i + 3]!;
+  assert.ok(v.type === "GateVerdict" && v.payload.gate === "G1" && v.payload.proposalId === p.proposalId);
+  assert.ok(n.type === "Notice" && n.payload.code === "G1_EVIDENCE");
+  return v.payload;
+}
+
+test("E4 T5: a local change is granted the old and new hashes, then replayed new against old; the day re-runs to the same events", () => {
+  const { records, p, next } = inG1({ scope: "playbook:R05-D-a", operator: "exit_policy_patch", diff: { exit: { maxHoldDays: 1 } } });
+  assert.ok(p.newDef.kind === "playbook" && p.newDef.playbookHash !== hashA);
+  const calls: Call[] = [];
+  const events = stepDay(records, next, CONFIG, makePorts(CONFIG, next, { replay: recording(next, calls) }));
+  assert.deepEqual(calls.map((c) => c.method), ["local"]);
+  const [oldDef, newDef] = calls[0]!.args as { playbookHash: string }[];
+  assert.equal(oldDef!.playbookHash, hashA);
+  assert.equal(newDef!.playbookHash, p.newDef.playbookHash);
+  const want = grantFor(p, [hashA, p.newDef.playbookHash], next);
+  assert.deepEqual(calls[0]!.grant, want);
+  // The grant is on the ledger before the replay starts.
+  const last = calls[0]!.records.at(-1)!;
+  assert.ok(last.type === "HiddenReplayGranted");
+  assert.deepEqual(last.payload, want);
+  const grantEvent = events.find((e) => e.type === "HiddenReplayGranted");
+  assert.deepEqual(grantEvent?.payload, want);
+  const v = g1Block(events, p);
+  assert.equal(v.trialIndex, 1);
+  assert.equal(v.alphaUsed, CONFIG.ruler.stats.g1.alpha); // runG1, not the ablation verdict
+  // Same-date idempotency: the same prior gives the same events.
+  assert.deepEqual(stepDay(records, next, CONFIG, makePorts(CONFIG, next, { replay: recording(next, []) })), events);
+});
+
+test("E4 T5: a state_rule_patch goes to global evidence with the active hashes granted", () => {
+  const { records, p, next } = inG1({ scope: "state_rules", operator: "state_rule_patch", diff: { rules: { confirmDays: 3 } } });
+  const calls: Call[] = [];
+  const events = stepDay(records, next, CONFIG, makePorts(CONFIG, next, { replay: recording(next, calls) }));
+  assert.deepEqual(calls.map((c) => c.method), ["global"]);
+  const version = foldVersions(records).current();
+  assert.deepEqual(calls[0]!.args[0], version);
+  const active = Object.values(version.scopes).flatMap((d) => (d.kind === "playbook" && d.status === "active" ? [d.playbookHash] : []));
+  assert.deepEqual(calls[0]!.grant, grantFor(p, active, next));
+  g1Block(events, p);
+});
+
+test("E4 T5: an ablate is replayed as a local change and judged by runG1Ablate (decision 4); a retire by runG1", () => {
+  const ab = inG1({ scope: "playbook:R05-D-a", operator: "ablate", diff: { target: { kind: "playbook" } } });
+  const calls: Call[] = [];
+  const v = g1Block(stepDay(ab.records, ab.next, CONFIG, makePorts(CONFIG, ab.next, { replay: recording(ab.next, calls) })), ab.p);
+  assert.deepEqual(calls.map((c) => c.method), ["local"]);
+  const [o, n] = calls[0]!.args as { playbookHash: string }[];
+  assert.deepEqual([o!.playbookHash, n!.playbookHash], [hashA, hashA]);
+  assert.deepEqual(calls[0]!.grant!.playbookHashes, [hashA]);
+  // Equal days: non-inferior, so PASS with a prediction; the alpha is the non-inferiority alpha.
+  assert.deepEqual([v.outcome, v.reasons], ["PASS", []]);
+  assert.equal(v.alphaUsed, CONFIG.ruler.stats.nonInferiority.alpha);
+  assert.notEqual(v.prediction, null);
+
+  const rt = inG1({ scope: "playbook:R05-D-a", operator: "playbook_retire", diff: {} });
+  const calls2: Call[] = [];
+  const v2 = g1Block(stepDay(rt.records, rt.next, CONFIG, makePorts(CONFIG, rt.next, { replay: recording(rt.next, calls2) })), rt.p);
+  assert.deepEqual(calls2.map((c) => c.method), ["local"]);
+  // runG1 on equal days: the validation difference is not significant.
+  assert.deepEqual([v2.outcome, v2.alphaUsed], ["VETO", CONFIG.ruler.stats.g1.alpha]);
+  assert.ok(v2.reasons.includes("VAL_NOT_SIGNIFICANT"));
 });

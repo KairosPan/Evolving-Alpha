@@ -78,16 +78,16 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
       const p = ports(seg.date);
       if (p.datasetHash !== first.payload.datasetHash) return bad(seg.date, "DATA_DRIFT");
       let missingArchive = false;
-      const replay: Ports["replay"] = {
-        activationEvidence: (proposal) => {
-          const ev = p.g1Archive?.(proposal.proposalId) ?? null;
-          if (ev === null) {
-            missingArchive = sealedIn(text).has(proposal.proposalId);
-            throw new NoSealedReplay(proposal.proposalId);
-          }
-          return ev;
-        },
+      const archived = (proposal: { proposalId: string }) => {
+        const ev = p.g1Archive?.(proposal.proposalId) ?? null;
+        if (ev === null) {
+          missingArchive = sealedIn(text).has(proposal.proposalId);
+          throw new NoSealedReplay(proposal.proposalId);
+        }
+        return ev;
       };
+      // Every kind of G1 evidence (activation, local, global) comes from the archive; nothing is replayed.
+      const replay: Ports["replay"] = { activationEvidence: archived, localEvidence: archived, globalEvidence: archived };
       let events: LedgerEvent[];
       try {
         events = stepDay(records, seg.date, config, { ...p, replay });

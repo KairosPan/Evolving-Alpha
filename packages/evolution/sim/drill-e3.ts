@@ -175,6 +175,7 @@ function run(seed: number, options: DrillOptions): Drill {
   const synthG1 = synthReplayEvidence(world, cfg, [VAL_FIRST, SEALED_FIRST - 1], [SEALED_FIRST, HISTORY_DAYS - 1], config.ruler.stats.screens);
   const archive = new Map<string, G1Evidence>();
   const replay: ReplayEvidencePort = {
+    ...synthG1,
     activationEvidence(p, def, records, trialIndex) {
       const ev = synthG1.activationEvidence(p, def, records, trialIndex);
       archive.set(p.proposalId, structuredClone(ev));
