@@ -15,3 +15,52 @@ Engine packages (data, features, playbooks, evaluation, ledger, replay). Run `np
 - The drawdown high-water mark is keyed by `highWaterMarkKey` (`accountId`, `rulerHash`, `riskPolicyVersion`). The key has no strategy version and the interface has no reset method, so promotions and rollbacks cannot reset it. A reset is a manual L0 action inside M3.
 - M3's orders and fills are written to the execution ledger; the evolution ledger records only `ExecutionRef`.
 - Connecting M3 is an L0 change: the `stats.divergence` threshold is set in the same change and signed by the user.
+
+## E3: shadow runner runbook
+
+The evolution layer (`packages/evolution`) runs the playbook lifecycle (shadow, activation, allocation, rollback) over the real store, daily, in `env = "shadow"`. It writes no `paper` events. Real runs refuse an unsigned ruler (`r1`) or an unsigned addendum (`r1-e3`); sign-off material is produced by `npm run freeze-ruler` and `npm run freeze-addendum` (see `docs/ruler/r1-e3-signoff.md`). Signature files are created by the user only.
+
+### Directory layout
+
+`<store>/evolution/<namespace>/` (default namespace `main`):
+
+- `segments/<date>.jsonl`: the evolution ledger, one segment per trading day (hash chain across segments, `seq` continuous). Manual freezes are extra segments of the same day. A committed segment is never rewritten.
+- `g1/<proposalId>/`: the archived G1 replay ledgers and `evidence.json`. Sealed data is read once per proposal; later runs and `verify` read this archive.
+
+### Commands
+
+All take `--store <dir>` and `--namespace` (default `main`).
+
+- `npm run evolution -- init --store S --batch B --date D [--dev-ledger P]`: genesis segment. `D` must be the store's last day. Exit 4 if already initialised.
+- `npm run evolution -- daily --store S --date D [--dev-ledger P]`: one trading day (steps the state, writes the day's segment, prints a summary JSON). Days must be run in order (exit 5 otherwise); re-running a processed day writes nothing. Run after that day's capture.
+- `npm run evolution -- status --store S`: current version, in-flight proposals, observation, freezes, the frozen allocation table, monitors. The first terminal verdict (G1 `VETO`, or G2 `PROMOTE` / `REJECT` / `INSUFFICIENT`) appears here; "insufficient evidence" is a valid conclusion.
+- `npm run evolution -- verify --store S [--dev-ledger P]`: recomputes every day from genesis and compares byte for byte. Exit 0 prints `ok`.
+
+Daily routine: capture, then `evolution daily`, then `evolution status`. Scheduling is the operator's decision; nothing here creates a scheduled task.
+
+### Freeze and unfreeze
+
+`evolution freeze|unfreeze --store S --kind <SLOW_LOOP|ALLOCATION|PROMOTIONS> --by <name> --date D` appends a manual segment to the day of the last segment (D must be that day). A freeze stops that part of the evolution; only a person releases it. The `GATES` freeze is set and released automatically by the incomplete-rate monitor; the CLI does not accept `--kind GATES` today (see crash recovery below).
+
+### Verify exit codes
+
+- 0: `ok`.
+- 2: logic mismatch (a recomputed segment differs from the written one).
+- 6: data drift. The store's data as of that day changed since the segment was written. This is reported separately from a logic mismatch: it means the inputs moved (a re-fetch or correction), not that the code or ledger is wrong. Investigate the store, do not edit segments.
+- 3: playbook lock missing or not matching; 5: days out of order or no ledger; 4: already initialised.
+
+### The development ledger is pinned
+
+`init` records the head of the development ledger (`--dev-ledger`). `daily` and `verify` refuse a different one (they print the pinned and given heads). Always pass the same file as at genesis.
+
+### Crash recovery: G1 archive
+
+A crash between the G1 replays and the write of `g1/<proposalId>/evidence.json` leaves a `g1/<proposalId>/` directory without evidence. Every later day then refuses to run (exit 5, fail-closed): the runner will not replay sealed data twice. **Never delete `g1/` directories.** The intended recovery is a manual `GATES` freeze, so that G1 writes `PAUSED` for the proposal instead of reading sealed data again. Caveat: `packages/evolution/src/cli.ts` accepts only `SLOW_LOOP`, `ALLOCATION` and `PROMOTIONS` for `freeze`, so `evolution freeze --kind GATES` is rejected as shipped. Until the CLI offers it, stop and ask for a code change rather than working around it by editing the ledger or the archive.
+
+### Shadow is not paper-trading P&L
+
+Shadow results are the playbooks' signals settled on daily bars under the ruler's fill model (T+1, one-price limit boards unfillable, cost table). They are evidence for activation and allocation, not an account's profit and loss: no orders, no lot rounding, no position or exposure limits, no risk gates. Do not read shadow returns as what an account would have earned.
+
+### M3 integration contract
+
+`packages/evolution/src/execution-port.ts` defines `ExecutionPort`; only the shadow implementation exists today. The header comment of that file is canonical. The contract is stated in the section above ("M3 integration contract (execution port)"); the monitors that depend on M3 (`PAPER_RISK_GATE`, `DIVERGENCE`) stay unarmed until M3 is connected and `stats.divergence` is set in an L0 change signed by the user.
