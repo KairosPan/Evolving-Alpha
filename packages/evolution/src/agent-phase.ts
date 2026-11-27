@@ -56,6 +56,11 @@ export interface AgentPhasePorts {
   store: DailyStore; agents: AgentPort; snapshotsDir: string; execution: ExecutionPort; nextTradingDay: (d: IsoDate) => IsoDate;
   /** Not in the plan's interface: the runner's refusal for an agent without a recording (see AgentSkip); absent = none. */
   skipped?: (who: AgentWho) => AgentSkip | null;
+  /**
+   * Not in the plan's interface: how the snapshot reaches the archive. Default (daily): archiveSnapshot(snapshotsDir, s),
+   * which writes it once and refuses a forged file. verify passes a read-only check instead (it never writes files).
+   */
+  archive?: (snapshot: AgentSnapshot) => { snapshotHash: string };
 }
 
 /** One agent the day's budget order funds: the incumbent, or an agent challenger's forward review. */
@@ -257,7 +262,7 @@ export function stepAgentPhase(prior: readonly LedgerRecord[], date: IsoDate, co
   // 2.
   const dirName = ports.snapshotsDir.split(/[\\/]/).filter((x) => x !== "").at(-1);
   if (dirName !== AGENT_SNAPSHOT_DIR) throw new AgentPhaseError(`snapshotsDir must be <namespace>/${AGENT_SNAPSHOT_DIR}, got ${ports.snapshotsDir}`);
-  const archived = archiveSnapshot(ports.snapshotsDir, snapshot);
+  const archived = ports.archive !== undefined ? ports.archive(snapshot) : archiveSnapshot(ports.snapshotsDir, snapshot);
   if (archived.snapshotHash !== work.snapshotHash) throw new AgentPhaseError(`snapshot of ${date} archived as ${archived.snapshotHash}, built as ${work.snapshotHash}`);
   const hash = work.snapshotHash;
   chain.push({

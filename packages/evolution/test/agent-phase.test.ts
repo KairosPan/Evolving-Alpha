@@ -3,7 +3,7 @@
 // written by the test into a scratch namespace exactly as the CLI stores them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { IsoDate } from "#data/types.ts";
@@ -447,4 +447,22 @@ test("carry: the agent lane context (split, r1-e5) reaches G0 in stepDay and the
   const verdict = (cfg: EvolutionConfig) => stepDay(records, D, cfg, makePorts(cfg, D)).flatMap((e) => (e.type === "GateVerdict" && e.payload.proposalId === p.proposalId ? [e.payload] : []))[0]!;
   assert.ok(!verdict(config).reasons.includes("CHANNEL"), JSON.stringify(verdict(config)));
   assert.ok(verdict({ ...config, addendum5: null, addendum5Hash: null }).reasons.includes("CHANNEL"));
+});
+
+test("fix 1: verify checks the archived snapshot read-only: missing or forged is AGENT_SNAPSHOT, and nothing is written", () => {
+  const w = world();
+  runDays(w, upTo(T));
+  const ports = (D: IsoDate) => makePorts(CONFIG, D), agentPortsOf = (D: IsoDate) => phasePorts(w, D);
+  assert.deepEqual(verifyEvolution(w.dir, CONFIG, ports, agentPortsOf), { ok: true, firstMismatch: null, reason: null });
+  const snap = w.records.findLast((r) => r.type === "AgentSnapshotArchived" && r.payload.date === T);
+  assert.ok(snap?.type === "AgentSnapshotArchived");
+  const file = join(w.ns, snap.payload.path), text = readFileSync(file, "utf8");
+  rmSync(file);
+  assert.deepEqual(verifyEvolution(w.dir, CONFIG, ports, agentPortsOf), { ok: false, firstMismatch: T, reason: "AGENT_SNAPSHOT" });
+  assert.equal(existsSync(file), false); // verify never recreates it
+  writeFileSync(file, text.replace(/"date":"[^"]+"/, `"date":"2000-01-01"`));
+  assert.deepEqual(verifyEvolution(w.dir, CONFIG, ports, agentPortsOf), { ok: false, firstMismatch: T, reason: "AGENT_SNAPSHOT" });
+  assert.notEqual(readFileSync(file, "utf8"), text); // and never overwrites a forged one
+  writeFileSync(file, text);
+  assert.deepEqual(verifyEvolution(w.dir, CONFIG, ports, agentPortsOf), { ok: true, firstMismatch: null, reason: null });
 });

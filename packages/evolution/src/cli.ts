@@ -362,7 +362,8 @@ function liveReview(i: { store: string; namespace: string; date: IsoDate; job: A
   const r = spawnSync(process.execPath, [reviewerCli(), "--snapshot", snapPath, "--config", cfgPath, "--run-dir", runDir], {
     env: reviewerEnv(i.key), encoding: "utf8", timeout: 15 * 60_000,
   });
-  process.stderr.write(r.stderr ?? "");
+  // The reviewer's stderr is passed through with the key's value masked, so it can never be echoed.
+  process.stderr.write(i.key === null ? (r.stderr ?? "") : (r.stderr ?? "").split(i.key).join("[redacted]"));
   if (r.error !== undefined || (r.status !== 0 && r.status !== 1)) return { ok: false, skip: { reason: "ERROR", detail: "WORKER_REFUSED" } };
   let input: unknown, reviews: unknown, run: AgentRecordingRun;
   try {
@@ -564,8 +565,9 @@ function daily(argv: string[]): void {
         reserved = reservedAhead(work, "PROPOSER", cfg.addendum5, cfg.addendum4.llm.prices, (who) => {
           try {
             return agents.lookup(who.agentConfigHash, work.snapshotHash) !== null;
-          } catch {
-            return true;
+          } catch (e) {
+            if (!(e instanceof AgentPortError)) throw e;
+            return true; // a corrupt recording is never run over: nothing to reserve
           }
         });
       }
@@ -576,6 +578,10 @@ function daily(argv: string[]): void {
   const ports: Ports = { ...base, proposer: proposerSetup(store, namespace, pin, (h) => (refused !== null && refused.inputHash === h ? refused.code : null)) };
   const events = stepDay(records, date, cfg, ports);
   const needsAgent = !events.some((e) => e.type === "ExecutionRef");
+  // Second check, on the day's own events. Unlike the check on the prior records above it can follow a live proposer run,
+  // but only when today's own main segment moves an agent-scope proposal into G1/G2: impossible before E5 Task 9 (the
+  // gates hold every agent-scope proposal at BACKLOG AGENT_GATES_NOT_AVAILABLE), and the agent layer itself can only come
+  // on through a promotion written on an earlier day (seen by the first check).
   if (needsAgent && cfg.addendum5 === null) return fail(`${date} needs an agent phase, which needs the signed r1-e5 addendum (rulers/r1-e5.json and its signature)`);
   const head = writeSegment(segmentPath(dir, date), events, records);
   const wr = events.find((e) => e.type === "WeeklyReportWritten");

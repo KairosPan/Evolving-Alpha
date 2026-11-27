@@ -126,6 +126,10 @@ export function loadEvolutionConfig(i: { rulersDir: string; storeDir: string; na
   // file that does not cover the addendum or its parent is an error, never a silent null.
   const e5Signed = existsSync(join(i.rulersDir, "r1-e5.json")) && existsSync(join(i.rulersDir, "r1-e5.signature.json"));
   const addendum5 = e5Signed ? loadSignedAddendum<E5Addendum>(i.rulersDir, "r1-e5", "parentAddendumHash", addendumHash(addendum4)) : null;
+  // Decision 4: the incumbent always runs first; a signed order that puts anything before it is refused.
+  if (addendum5 !== null && (!Array.isArray(addendum5.budgetOrder) || addendum5.budgetOrder[0] !== "INCUMBENT")) {
+    throw new UnsignedAddendumError(`r1-e5: budgetOrder must start with INCUMBENT, got ${JSON.stringify(addendum5.budgetOrder)}`);
+  }
   const cal = loadCalibratedOrInitial();
   if (!cal.calibrated) throw new UnsignedRulerError("allocation config is not calibrated (rulers/r1-stats.json missing)");
   return {

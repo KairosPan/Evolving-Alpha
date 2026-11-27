@@ -71,7 +71,7 @@ This file covers the E4 additions (weekly report, proposer, human proposals). Th
   store inside a git work tree.
 - A crash between the two segments: run `daily --date <same date>` again; it writes only the missing agent segment. Until
   then the next day, `propose`, `repin` and `freeze` refuse.
-- `verify` replays agent segments from the recordings and never runs the reviewer or needs a key. A recorded run whose
+- `verify` replays agent segments from the recordings and never runs the reviewer, needs a key or writes a file; the archived snapshot is checked read-only (missing or changed: `AGENT_SNAPSHOT`). A recorded run whose
   recording is now missing or unreadable is `AGENT_RECORDING` (exit 2); a missing or unexpected agent segment is `LOGIC`.
 - Interim (E5 Task 8 replaces it): with the agent layer on, the `AGENT_VS_RULE` monitor is `UNARMED`
   (`AGENT_VS_RULE_PENDING`) and never switches the layer off.

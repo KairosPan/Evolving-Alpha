@@ -2,9 +2,10 @@
 // the ports of its date, and every agent segment with stepAgentPhase (E5 Task 7), encoded as the ledger writer encodes it,
 // and compared byte for byte with the file. The genesis segment and manual segments (freezes, human proposals, pins) are
 // not recomputed; they are checked as links of the hash chain.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { IsoDate } from "#data/types.ts";
-import { canonicalJson } from "#data/hash.ts";
+import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import { GENESIS_HASH, LedgerIntegrityError, chainHash, readChain, segmentFiles } from "#ledger/ledger.ts";
 import type { LedgerEvent, LedgerRecord } from "#ledger/types.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
@@ -12,7 +13,9 @@ import { HUMAN_PROPOSAL, stepDay } from "#evolution/step-day.ts";
 import { AGENT_UNAVAILABLE, AgentPhaseError, agentPhaseNeeded, stepAgentPhase } from "#evolution/agent-phase.ts";
 import type { AgentPhasePorts, AgentSkip, AgentWho } from "#evolution/agent-phase.ts";
 import { AgentPortError } from "#evolution/agent-port.ts";
+import { AgentSnapshotError, snapshotHash as hashOfSnapshot } from "#evolution/agent-snapshot.ts";
 import type { AgentPort } from "#evolution/agent-port.ts";
+import type { AgentSnapshot } from "#evolution/agent-snapshot.ts";
 import { PROPOSER_PIN, PROPOSER_REFUSALS, parsePin } from "#evolution/proposer.ts";
 import type { Ports } from "#evolution/step-day.ts";
 
@@ -29,12 +32,13 @@ export function encodeSegment(events: readonly LedgerEvent[], prevHash: string, 
   return { records, text: records.map((r) => canonicalJson(r) + "\n").join("") };
 }
 
-export type MismatchReason = "DATA_DRIFT" | "LOGIC" | "CHAIN" | "G1_ARCHIVE" | "LLM_RECORDING" | "AGENT_RECORDING";
+export type MismatchReason = "DATA_DRIFT" | "LOGIC" | "CHAIN" | "G1_ARCHIVE" | "LLM_RECORDING" | "AGENT_RECORDING" | "AGENT_SNAPSHOT";
 export interface VerifyResult { ok: boolean; firstMismatch: IsoDate | null; reason: MismatchReason | null }
 
 class NoSealedReplay extends Error {}
 class MissingRecording extends Error {}
 class MissingAgentRecording extends Error {}
+class BadAgentSnapshot extends Error {}
 
 const whoKey = (w: AgentWho): string => `${w.role}|${w.agentConfigHash}|${w.proposalId ?? ""}`;
 
@@ -129,8 +133,9 @@ function sealedIn(text: string): Set<string> {
  * agent segment must follow such a runner segment (LOGIC otherwise). The agent segment is recomputed with stepAgentPhase over
  * `agentPorts(date, records)` (its store's dataset hash first: DATA_DRIFT): the agent recordings are read only for the runs
  * the segment recorded — one that is now missing or unreadable is AGENT_RECORDING, never a crash — and an agent the day
- * found no recording for finds none again; the runner's refusals are read back from the segment. Without `agentPorts` an
- * agent segment is AGENT_RECORDING.
+ * found no recording for finds none again; the runner's refusals are read back from the segment. The snapshot is checked
+ * read-only against its archived file (missing, forged or any AgentSnapshotError: AGENT_SNAPSHOT; nothing is written).
+ * Without `agentPorts` an agent segment is AGENT_RECORDING.
  */
 export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (date: IsoDate, records: readonly LedgerRecord[]) => Ports,
   agentPorts?: (date: IsoDate, records: readonly LedgerRecord[]) => AgentPhasePorts): VerifyResult {
@@ -175,9 +180,20 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
       };
       let events: LedgerEvent[];
       try {
-        events = stepAgentPhase(records, seg.date, config, { ...p, agents, skipped: (who) => facts.skips.get(whoKey(who)) ?? null });
+        // Read-only archive check: the recomputed snapshot must be the archived file of its hash (missing or other content:
+        // AGENT_SNAPSHOT). verify never writes or recreates a snapshot; only daily archives.
+        const archive = (s: AgentSnapshot): { snapshotHash: string } => {
+          const text = canonicalJson(s), h = hashOfSnapshot(s), file = join(p.snapshotsDir, `${h}.json`);
+          if (!existsSync(file)) throw new BadAgentSnapshot(`archived snapshot ${file} is missing`);
+          const got = readFileSync(file, "utf8");
+          if (got !== text || sha256Hex(got) !== h) throw new BadAgentSnapshot(`archived snapshot ${file} differs from its content hash`);
+          return { snapshotHash: h };
+        };
+        events = stepAgentPhase(records, seg.date, config, { ...p, agents, archive, skipped: (who) => facts.skips.get(whoKey(who)) ?? null });
       } catch (e) {
         if (e instanceof MissingAgentRecording) return bad(seg.date, "AGENT_RECORDING");
+        // At the verify boundary a snapshot problem is reported, not thrown (the runtime path never catches it).
+        if (e instanceof BadAgentSnapshot || e instanceof AgentSnapshotError) return bad(seg.date, "AGENT_SNAPSHOT");
         if (e instanceof AgentPhaseError) return bad(seg.date, "LOGIC");
         throw e;
       }

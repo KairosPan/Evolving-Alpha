@@ -45,13 +45,13 @@ const A = agentConfigHash(CFG_A);
 const T = FORWARD[10]!; // the first day of this world whose review batch is not empty
 const TO_T = FORWARD.slice(0, 11);
 
-type ReviewerMode = "ok" | "crash" | "refuse" | "wrong-preset";
+type ReviewerMode = "ok" | "crash" | "refuse" | "wrong-preset" | "echo-key";
 
 /**
  * A stand-in for apps/research-worker/reviewer/cli.mjs (same arguments, files and exit codes; no dsh, no model, no
  * network). `ok`: confirms every signal, run.json with the reviewer preset hash of the config (lib/preset-hash.mjs),
  * usage 1,000 / 100 tokens (0 for an empty batch), costCny null, worker.json usageComplete. `crash`: exits 1 leaving no file.
- * `refuse`: exits 2 (refused before any run).
+ * `refuse`: exits 2 (refused before any run). `echo-key`: like ok, but first writes the key it was given to stderr.
  * `wrong-preset`: like ok with another presetHash. Every call is logged with the model the config names and the child env.
  */
 function writeReviewerStub(dir: string, mode: ReviewerMode): string {
@@ -70,6 +70,7 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, requestedModel: co
   env: Object.keys(process.env).sort(), items: snapshot.items.length }) + "\\n");
 if (${JSON.stringify(mode)} === "crash") process.exit(1);
 if (${JSON.stringify(mode)} === "refuse") process.exit(2);
+if (${JSON.stringify(mode)} === "echo-key") process.stderr.write("reviewer debug: key=" + (process.env.DEEPSEEK_API_KEY ?? "") + "\\n");
 const runDir = arg("--run-dir");
 mkdirSync(runDir, { mode: 0o700 });
 const reviews = snapshot.items.map((i) => ({ signalId: i.signalId, action: "CONFIRM", reason: "stub" }));
@@ -211,10 +212,14 @@ const recordingDirs = (e: Env): string[] => (existsSync(join(nsDir(e), "llm", "a
 
 test("Review Focus 2: --model never overrides the incumbent model", () => {
   /* cli daily --live-agent --model deepseek-v4-pro（伪造的 reviewer cli 记录收到的参数）→ 收到的 config.requestedModel 为 "deepseek-flash" */
-  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY });
+  // The stub also echoes the key it was given to stderr: the runner masks it (cli() asserts the key is in no output).
+  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, mode: "echo-key" });
   e.env["LUNHUI_MODEL"] = "deepseek-v4-pro";
   initWithAgent(e);
-  runDays(e, TO_T, "--live-agent", "--model", "deepseek-v4-pro");
+  runDays(e, TO_T.slice(0, -1), "--live-agent", "--model", "deepseek-v4-pro");
+  const onT = daily(e, T, "--live-agent", "--model", "deepseek-v4-pro");
+  assert.equal(onT.status, 0, onT.stderr);
+  assert.match(onT.stderr, /reviewer debug: key=\[redacted\]/);
   const calls = reviewerCalls(e.worker);
   assert.equal(calls.length, TO_T.length); // the incumbent, once a day
   for (const c of calls) {
@@ -270,6 +275,13 @@ test("a day that needs an agent phase is refused without r1-e5; a plain daily st
   const tampered = cli(e, "verify");
   assert.equal(tampered.status, 1);
   assert.match(tampered.stderr, /r1-e5 changed after signing/);
+  // A signed order that does not start with the incumbent is refused (decision 4).
+  const bad = { ...e5AddendumInitial(addendumHash(e.add4)), budgetOrder: ["CHALLENGER_FORWARD", "INCUMBENT", "CHALLENGER_ARCHIVE", "PROPOSER"] };
+  w(e.rulers, "r1-e5.json", bad);
+  w(e.rulers, "r1-e5.signature.json", { addendum: "r1-e5", addendumHash: addendumHash(bad as never), parentAddendumHash: addendumHash(e.add4), signedBy: "x", signedOn: "2027-01-01" });
+  const misordered = cli(e, "verify");
+  assert.equal(misordered.status, 1);
+  assert.match(misordered.stderr, /budgetOrder must start with INCUMBENT/);
   signE5(e);
   runDays(e, TO_T); // no --live-agent
   assert.deepEqual(reviewerCalls(e.worker), []); // no process at all
