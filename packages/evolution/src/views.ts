@@ -142,12 +142,12 @@ export function visibleNiche(outcomes: readonly VisibleOutcome[], version: Versi
   return out;
 }
 
-const REASON_CODE = /^[A-Z_]+(:[A-Z0-9_]+)?$/, REASON_PREFIX = /^[A-Z_]+(?=:)/;
+const REASON_CODE = /^[A-Z][A-Z0-9_]*(:[A-Z0-9_]+)?$/, REASON_PREFIX = /^[A-Z][A-Z0-9_]*(?=:)/;
 
 /**
- * Reason codes reach the proposer only in code shape (`CODE` or `CODE:QUALIFIER`, upper case, digits only in the
- * qualifier), so no gate can slip a statistic in through a reason. `OPERATOR:<message>` carries free text and is cut to
- * `OPERATOR`; any other non-conforming reason is cut to its code prefix if it has one, else `REDACTED`.
+ * Reason codes reach the proposer only in code shape (`CODE` or `CODE:QUALIFIER`, upper case; digits allowed after the
+ * code's first letter and in the qualifier, e.g. TOUCHES_L0), so no gate can slip a statistic in through a reason.
+ * `OPERATOR:<message>` carries free text and is cut to `OPERATOR`; any other non-conforming reason is cut to its code prefix if it has one, else `REDACTED`.
  */
 export function sanitizeReason(reason: string): string {
   if (reason.startsWith("OPERATOR:")) return "OPERATOR";

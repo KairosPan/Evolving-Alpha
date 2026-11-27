@@ -269,6 +269,15 @@ test("reasons reach the proposer only in code shape", () => {
   assert.equal(sanitizeReason("VAL_NOT_SIGNIFICANT"), "VAL_NOT_SIGNIFICANT");
   assert.equal(sanitizeReason("STATE_HARM:CHAOS"), "STATE_HARM:CHAOS");
   assert.equal(sanitizeReason("SCREEN:TAIL"), "SCREEN:TAIL");
+  // Real codes written by G0, G1, G2 and the observation phase pass unchanged (digits in the code included).
+  for (const code of ["TOUCHES_L0", "G1_NOT_AVAILABLE", "STATE_HARM:CHAOS", "SCREEN:TAIL", "LOCAL_CAP", "GLOBAL_IN_FLIGHT",
+    "GLOBAL_OBSERVATION", "SCOPE_CHANGED", "BEYOND_HORIZON", "NOT_A_LOOK_DAY", "PROMOTIONS_PAUSED", "SLOW_LOOP_FROZEN",
+    "EXCLUDED_RATIO", "GATES_PAUSED", "BOUNDARY_CROSSED", "MAX_DAYS", "MIN_DURATION", "WITHIN_PREDICTION", "BEHAVIOR_MISMATCH",
+    "TRIAL_BUDGET", "UNTESTABLE", "AGENT_LAYER_NOT_AVAILABLE", "DUPLICATE", "COOLDOWN", "PREREG_LOOSER", "SEALED_MISSING"]) {
+    assert.equal(sanitizeReason(code), code);
+  }
+  assert.equal(sanitizeReason("TOUCHES_L0:bad 1.5"), "TOUCHES_L0");
+  assert.equal(sanitizeReason("0BAD"), "REDACTED");
   assert.equal(sanitizeReason("OPERATOR:newDef does not match version 3"), "OPERATOR");
   assert.equal(sanitizeReason("OPERATOR:X"), "OPERATOR");
   assert.equal(sanitizeReason("SCREEN:tail 0.0777"), "SCREEN");
