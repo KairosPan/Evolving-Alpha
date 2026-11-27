@@ -13,15 +13,15 @@ import { makeLock } from "#playbooks/freeze.ts";
 import { buildRegistry } from "#playbooks/registry.ts";
 import { REFERENCE_ARM_ID } from "#replay/arms.ts";
 import { ADAPTIVE_ARM_ID, INCUMBENT_ARM_ID, STATIC_ARM_ID } from "#evolution/allocation-layer.ts";
-import { requireLiveConfig, testEvolutionConfig, TestConfigError } from "#evolution/config.ts";
+import { addendumHash, requireLiveConfig, testEvolutionConfig, TestConfigError } from "#evolution/config.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { manualFreeze } from "#evolution/monitor-wiring.ts";
 import { buildInstruction, instructionHash } from "#evolution/execution-port.ts";
 import { foldVersions, genesisVersion, promoteScope } from "#evolution/versions.ts";
 import { foldInFlight } from "#evolution/gates.ts";
-import { grantFor } from "#evolution/replay-evidence.ts";
+import { G1ArchiveError, G1EvidenceFailure, grantFor } from "#evolution/replay-evidence.ts";
 import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
-import { HUMAN_PROPOSAL, devLedgerHead, genesisEvents, stepDay, StepDayError } from "#evolution/step-day.ts";
+import { HUMAN_PROPOSAL, devLedgerHead, genesisEvents, promotedDefinition, stepDay, StepDayError } from "#evolution/step-day.ts";
 import { AGENT_SNAPSHOT_DIR, agentPhaseNeeded, stepAgentPhase } from "#evolution/agent-phase.ts";
 import type { AgentPhasePorts } from "#evolution/agent-phase.ts";
 import { SHADOW_EXECUTION } from "#evolution/execution-port.ts";
@@ -318,6 +318,9 @@ test("carry: the weekly scan writes ProposalSubmitted before its G0 verdict; G1 
     g1Archive: (id) => { const ev = archive.get(id); return ev === undefined ? null : { ...ev, heads: { "val-base.jsonl": "other" } }; },
   });
   assert.deepEqual(verifyEvolution(r.dir, CONFIG, changed), { ok: false, firstMismatch: MONDAY, reason: "LOGIC" });
+  // Final review I4: an archive whose replay ledgers no longer match (G1ArchiveError) is G1_ARCHIVE, not a crash.
+  const corrupt = (D: IsoDate) => makePorts(CONFIG, D, { devLedger: DEV_LEDGER, replay: noReplay, g1Archive: () => { throw new G1ArchiveError("does not end at the recorded head"); } });
+  assert.deepEqual(verifyEvolution(r.dir, CONFIG, corrupt), { ok: false, firstMismatch: MONDAY, reason: "G1_ARCHIVE" });
   assert.equal(replays, 0);
 });
 
@@ -397,6 +400,29 @@ test("fix 1 (I1): verify reports a changed dataset as data drift before comparin
   assert.notEqual(later.datasetHash, store.datasetHash);
   const listedBefore = storeFromBars(ROWS.filter((r) => r.date <= D), [...SECS, sec("sh600999", "2027-01-04")], CALENDAR);
   assert.notEqual(listedBefore.datasetHashAsOf!(D), store.datasetHashAsOf!(D));
+});
+
+test("final review I2: every SegmentStarted binds r1-e4 and r1-e5; verify reports addendum drift distinctly", () => {
+  for (const r of main.records) {
+    if (r.type !== "SegmentStarted") continue;
+    assert.deepEqual([r.payload.addendum4Hash, r.payload.addendum5Hash], [CONFIG.addendum4Hash, CONFIG.addendum5Hash]);
+  }
+  assert.deepEqual(verifyEvolution(main.dir, CONFIG, (d) => makePorts(CONFIG, d)), { ok: true, firstMismatch: null, reason: null });
+  // A re-signed r1-e4 (another duplicate window) is ADDENDUM_DRIFT at the first runner day, not a LOGIC mismatch.
+  const add4 = { ...CONFIG.addendum4, duplicateWindowDays: CONFIG.addendum4.duplicateWindowDays + 1 };
+  const e4 = { ...CONFIG, addendum4: add4, addendum4Hash: addendumHash(add4) };
+  assert.deepEqual(verifyEvolution(main.dir, e4, (d) => makePorts(e4, d)), { ok: false, firstMismatch: FORWARD[0], reason: "ADDENDUM_DRIFT" });
+  // So is another signed r1-e5 ...
+  const add5 = { ...CONFIG.addendum5!, archive: { minCleanSealedWeeks: 9, minReviewedSignals: 40 } };
+  const e5 = { ...CONFIG, addendum5: add5, addendum5Hash: addendumHash(add5) };
+  assert.equal(verifyEvolution(main.dir, e5, (d) => makePorts(e5, d)).reason, "ADDENDUM_DRIFT");
+  // ... and r1-e5 removed after days were written under it.
+  const none = { ...CONFIG, addendum5: null, addendum5Hash: null };
+  assert.equal(verifyEvolution(main.dir, none, (d) => makePorts(none, d)).reason, "ADDENDUM_DRIFT");
+  // Days written while r1-e5 was unsigned verify after it is signed: they are recomputed with addendum5 null.
+  const before = run(FORWARD.slice(0, 3), none, () => ({}), genesis(none));
+  assert.ok(before.records.filter((r) => r.type === "SegmentStarted").every((r) => r.type === "SegmentStarted" && r.payload.addendum5Hash === null));
+  assert.deepEqual(verifyEvolution(before.dir, CONFIG, (d) => makePorts(CONFIG, d)), { ok: true, firstMismatch: null, reason: null });
 });
 
 test("fix 1 (I4): a G2 verdict from advanceGates sits after the monitors and before the allocation table", () => {
@@ -582,6 +608,59 @@ test("E4 T5 fix 1: a local change whose scope definition moved since its base ve
   const v = events.find((e) => e.type === "GateVerdict" && e.payload.gate === "G1");
   assert.ok(v?.type === "GateVerdict");
   assert.deepEqual([v.payload.proposalId, v.payload.outcome, v.payload.reasons], [p.proposalId, "VETO", ["BASE_MOVED"]]);
+});
+
+test("final review I1: after a local promotion arm:literal still scores the genesis definition, not the evolved hash in force", () => {
+  const k = 4, at = FORWARD[k]!;
+  const records = main.records.filter((r) => r.seq <= main.segments.get(at)!.at(-1)!.seq);
+  const version = foldVersions(records).current(), defs = foldDefinitions(records, CONFIG.ruler);
+  const p = buildProposal({ scope: "playbook:R05-D-a", operator: "exit_policy_patch", diff: { exit: { maxHoldDays: 1 } }, hypothesis: { text: "h", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: [] } },
+    { source: "LLM", submittedOn: at, version, defs, ruler: CONFIG.ruler, stats: CONFIG.ruler.stats });
+  assert.ok(p.newDef.kind === "playbook" && p.newDef.playbookHash !== hashA);
+  const stored = promotedDefinition(p, foldVersions(records), defs, CONFIG.ruler)!;
+  const promoted = promoteScope(version, "playbook:R05-D-a", p.newDef, { proposalId: p.proposalId, effectiveDate: FORWARD[k + 1]! });
+  appendTo(records, [{ type: "DefinitionStored", payload: stored }, { type: "VersionRegistered", payload: promoted }]);
+  for (const D of FORWARD.slice(k + 1, k + 12)) appendTo(records, stepDay(records, D, CONFIG, makePorts(CONFIG, D)));
+  const dayScore = new Map(records.flatMap((r) => (r.type === "PlaybookDayScored" ? [[`${r.payload.playbookHash}|${r.payload.decisionDate}`, r.payload.score] as const] : [])));
+  const literal = records.flatMap((r) => (r.type === "ArmDayScored" && r.payload.armId === "arm:literal" && r.payload.decisionDate > FORWARD[k + 2]! ? [r.payload] : []));
+  const checked = literal.flatMap((a) => a.components.filter((c) => c.playbookId === "R05-D-a").map((c) => ({ D: a.decisionDate, score: c.score })));
+  assert.ok(checked.length > 0, "the literal arm has R05-D-a components after the promotion");
+  const newHash = p.newDef.playbookHash;
+  let differs = 0;
+  for (const { D, score } of checked) {
+    assert.ok(dayScore.has(`${hashA}|${D}`), `the genesis definition still shadow-emits on ${D}`);
+    assert.equal(score, dayScore.get(`${hashA}|${D}`), `literal on ${D} uses the genesis hash`);
+    if (dayScore.has(`${newHash}|${D}`) && dayScore.get(`${newHash}|${D}`) !== dayScore.get(`${hashA}|${D}`)) differs += 1;
+  }
+  assert.ok(differs > 0, "on some day the evolved definition scores differently, so the test can tell them apart");
+});
+
+test("final review C1/C2: a proposal whose G1 evidence throws is vetoed with a whitelisted reason and a notice; the next 3 days run", () => {
+  for (const thrown of [new TypeError("Cannot read properties of undefined (reading 'state')"), new G1EvidenceFailure("REPLAY_INTERRUPTED", "x")]) {
+    const { records, p, next } = inG1({ scope: "playbook:R05-D-a", operator: "exit_policy_patch", diff: { exit: { maxHoldDays: 1 } } });
+    const throwing: ReplayEvidencePort = { ...NO_REPLAY, localEvidence: () => { throw thrown; } };
+    const events = stepDay(records, next, CONFIG, makePorts(CONFIG, next, { replay: throwing }));
+    const want = thrown instanceof G1EvidenceFailure ? thrown.code : "EVIDENCE_ERROR";
+    const i = events.findIndex((e) => e.type === "HiddenReplayGranted");
+    assert.ok(i >= 0, "the grant is written before the replay");
+    assert.deepEqual(events.slice(i, i + 3).map((e) => e.type), ["HiddenReplayGranted", "GateVerdict", "Notice"]);
+    const v = events[i + 1]!, n = events[i + 2]!;
+    assert.ok(v.type === "GateVerdict" && n.type === "Notice");
+    assert.deepEqual([v.payload.proposalId, v.payload.gate, v.payload.outcome, v.payload.reasons, v.payload.trialIndex], [p.proposalId, "G1", "VETO", [want], 1]);
+    assert.deepEqual([n.payload.code, n.payload.level, JSON.parse(n.payload.text)], ["EVIDENCE_FAILURE", "WARN", { proposalId: p.proposalId, gate: "G1", reason: want, error: thrown.name }]);
+    assert.ok(!events.some((e) => e.type === "SealedAccessed"));
+    // The same prior gives the same events (verify recomputes the verdict from the archived failure).
+    assert.deepEqual(stepDay(records, next, CONFIG, makePorts(CONFIG, next, { replay: throwing })), events);
+    appendTo(records, events);
+    assert.equal(foldInFlight(records).find((f) => f.proposal.proposalId === p.proposalId)!.phase, "DONE");
+    // The next three days run (the throwing port is never asked again).
+    const k = FORWARD.indexOf(next);
+    for (const D of FORWARD.slice(k + 1, k + 4)) appendTo(records, stepDay(records, D, CONFIG, makePorts(CONFIG, D, { replay: throwing })));
+    assert.equal(records.filter((r) => r.type === "SegmentStarted").at(-1)!.payload.date, FORWARD[k + 3]);
+  }
+  // A ledger or wiring error stays loud.
+  const { records, next } = inG1({ scope: "playbook:R05-D-a", operator: "exit_policy_patch", diff: { exit: { maxHoldDays: 1 } } });
+  assert.throws(() => stepDay(records, next, CONFIG, makePorts(CONFIG, next, { replay: { ...NO_REPLAY, localEvidence: () => { throw new G1ArchiveError("corrupt"); } } })), G1ArchiveError);
 });
 
 test("E5 T9 (hold removed): an agent_patch that G0 passes enters G2, its days get an agent phase and a challenger arm, and verify passes", () => {

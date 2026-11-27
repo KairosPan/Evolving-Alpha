@@ -4,7 +4,7 @@ import { canonicalJson } from "#data/hash.ts";
 import { ALLOCATION_CONFIG_INITIAL } from "#evaluation/allocation.ts";
 import type { AllocationConfig } from "#evaluation/allocation.ts";
 import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
-import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
+import { STATE_RULES_V1, stateRulesProblem, stateRulesVersion } from "#features/state-rules.ts";
 import type { LedgerEvent, LedgerRecord, Operator, ScopeDef, ScopeStatus } from "#ledger/types.ts";
 import { isMarketFeature, isStockFeature, NEEDS_N } from "#playbooks/predicate.ts";
 import type { Expr, PlaybookDef } from "#playbooks/types.ts";
@@ -174,6 +174,24 @@ test("state_rule_patch changes the rule version", () => {
   assert.deepEqual((arr.stored!.body as typeof STATE_RULES_V1).repair.from, ["RETREAT", "CHAOS"]);
   for (const rules of [{ id: "x" }, { retreat: { nope: 1 } }, { nope: 1 }, { retreat: { limitDownMin: "21" } }, { retreat: 5 }, { repair: { from: ["NOPE"] } }]) {
     assert.throws(() => applyOperator({ scope: "state_rules", operator: "state_rule_patch", diff: { rules } }, v, defs, RULER), OperatorError, JSON.stringify(rules));
+  }
+});
+
+test("final review C1: state_rule_patch range-checks every rule field (warmupDays -1 wedged the labeler)", () => {
+  assert.equal(stateRulesProblem(STATE_RULES_V1), null);
+  const bad: unknown[] = [
+    { warmupDays: -1 }, { warmupDays: -5 }, { warmupDays: 0 }, { warmupDays: 1.5 }, { warmupDays: 251 },
+    { minWindowDays: 0 }, { minWindowDays: 62 }, { confirmDays: 0 }, { confirmDays: 2.5 }, { minUniverse: -1 }, { minUniverse: 0.5 },
+    { conflict: { limitDownMin: -1 } }, { climax: { heightMin: -2 } }, { chaos: { limitUpMax: -1 } },
+    { retreat: { strongMa3Max: -1.5 } }, { ignition: { strongMin: 2 } }, { retreat: { brokenRateMin: 1.2 } }, { expansion: { brokenRateMax: -0.1 } },
+    { chaos: { strongMa3AbsMax: -0.01 } },
+  ];
+  for (const rules of bad) {
+    assert.throws(() => applyOperator({ scope: "state_rules", operator: "state_rule_patch", diff: { rules } }, v, defs, RULER), OperatorError, JSON.stringify(rules));
+  }
+  // In range: accepted.
+  for (const rules of [{ warmupDays: 1, minWindowDays: 2, confirmDays: 1 }, { warmupDays: 250 }, { minUniverse: 0 }, { retreat: { strongMa3Max: -1 } }]) {
+    assert.doesNotThrow(() => applyOperator({ scope: "state_rules", operator: "state_rule_patch", diff: { rules } }, v, defs, RULER), JSON.stringify(rules));
   }
 });
 

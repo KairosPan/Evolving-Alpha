@@ -43,6 +43,43 @@ export const STATE_RULES_V1: StateRules = deepFreeze({
   chaos: { heightMax: 3, limitUpMax: 40, strongMa3AbsMax: 0.01 },
 } satisfies StateRules);
 
+/** Upper bound of warmupDays: one trading year. The labeler classifies the window with a quadratic pass. */
+export const MAX_WARMUP_DAYS = 250;
+
+/**
+ * Why `r` cannot label a day, or null. Ranges follow candidateOf, step and createStateLabeler: the window holds
+ * warmupDays + 1 days, so warmupDays is an integer in 1..MAX_WARMUP_DAYS (≤ −1 leaves an empty window, whose last label is
+ * undefined) and minWindowDays and confirmDays are integers in 1..warmupDays + 1 (beyond it the window never qualifies or
+ * a state never confirms); minUniverse is a non-negative integer and every count threshold (limit-up / limit-down counts,
+ * board heights) is ≥ 0; return thresholds (strongMa3*, strongMin) lie in [−1, 1]; rates (brokenRate*) and
+ * chaos.strongMa3AbsMax in [0, 1].
+ */
+export function stateRulesProblem(r: StateRules): string | null {
+  const fin = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+  const int = (x: unknown, lo: number, hi: number): boolean => fin(x) && Number.isInteger(x) && x >= lo && x <= hi;
+  if (!int(r.warmupDays, 1, MAX_WARMUP_DAYS)) return `warmupDays ${String(r.warmupDays)} must be an integer in 1..${MAX_WARMUP_DAYS}`;
+  const window = r.warmupDays + 1;
+  if (!int(r.minWindowDays, 1, window)) return `minWindowDays ${String(r.minWindowDays)} must be an integer in 1..${window}`;
+  if (!int(r.confirmDays, 1, window)) return `confirmDays ${String(r.confirmDays)} must be an integer in 1..${window}`;
+  if (!int(r.minUniverse, 0, Number.MAX_SAFE_INTEGER)) return `minUniverse ${String(r.minUniverse)} must be a non-negative integer`;
+  const counts: [string, unknown][] = [
+    ["conflict.limitDownMin", r.conflict.limitDownMin], ["retreat.limitDownMin", r.retreat.limitDownMin], ["climax.limitUpMin", r.climax.limitUpMin],
+    ["climax.heightMin", r.climax.heightMin], ["repair.limitDownMax", r.repair.limitDownMax], ["ignition.limitUpMin", r.ignition.limitUpMin],
+    ["expansion.heightMin", r.expansion.heightMin], ["chaos.heightMax", r.chaos.heightMax], ["chaos.limitUpMax", r.chaos.limitUpMax],
+  ];
+  for (const [k, x] of counts) if (!fin(x) || x < 0) return `${k} ${String(x)} must be a finite number >= 0`;
+  const returns: [string, unknown][] = [
+    ["conflict.strongMa3Min", r.conflict.strongMa3Min], ["retreat.strongMa3Max", r.retreat.strongMa3Max], ["repair.strongMin", r.repair.strongMin],
+    ["ignition.strongMin", r.ignition.strongMin], ["expansion.strongMa3Min", r.expansion.strongMa3Min],
+  ];
+  for (const [k, x] of returns) if (!fin(x) || x < -1 || x > 1) return `${k} ${String(x)} must lie in [-1, 1]`;
+  const rates: [string, unknown][] = [
+    ["retreat.brokenRateMin", r.retreat.brokenRateMin], ["expansion.brokenRateMax", r.expansion.brokenRateMax], ["chaos.strongMa3AbsMax", r.chaos.strongMa3AbsMax],
+  ];
+  for (const [k, x] of rates) if (!fin(x) || x < 0 || x > 1) return `${k} ${String(x)} must lie in [0, 1]`;
+  return null;
+}
+
 export function stateRulesVersion(r: StateRules): string {
   return `${r.id}:${sha256Hex(canonicalJson(r)).slice(0, 12)}`;
 }

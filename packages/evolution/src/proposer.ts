@@ -69,7 +69,15 @@ export const PROPOSER_NO_CREDENTIAL = "PROPOSER_NO_CREDENTIAL", LLM_NO_PRICE = "
  * PROPOSER_PRESET_CHANGED: the preset files hash to something other than the pin in force (re-pin with `repin`).
  * PROPOSER_WORKER_REFUSED also covers a worker that crashed, timed out or left no readable recording.
  */
-export const PROPOSER_REFUSALS: ReadonlySet<string> = new Set([PROPOSER_NO_CREDENTIAL, LLM_NO_PRICE, LLM_BUDGET, PROPOSER_WORKER_REFUSED, PROPOSER_PRESET_CHANGED]);
+/**
+ * PROPOSER_RECORDING_CORRUPT (final review I4): a recording exists for the input but cannot be read or does not check
+ * (checkRecording, or its LlmRunRecorded fails the contract). The day records no run and goes on; verify reads the notice
+ * back like any refusal, and a recording a day did record that is corrupt later is verify's LLM_RECORDING.
+ */
+export const PROPOSER_RECORDING_CORRUPT = "PROPOSER_RECORDING_CORRUPT";
+export const PROPOSER_REFUSALS: ReadonlySet<string> = new Set([
+  PROPOSER_NO_CREDENTIAL, LLM_NO_PRICE, LLM_BUDGET, PROPOSER_WORKER_REFUSED, PROPOSER_PRESET_CHANGED, PROPOSER_RECORDING_CORRUPT,
+]);
 
 // ---- the pin (E4 Task 13, fix round 1) ----
 

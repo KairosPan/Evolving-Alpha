@@ -487,16 +487,21 @@
       "type": "object",
       "properties": {
         "warmupDays": {
-          "type": "number"
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 250
         },
         "minWindowDays": {
-          "type": "number"
+          "type": "integer",
+          "minimum": 1
         },
         "minUniverse": {
-          "type": "number"
+          "type": "integer",
+          "minimum": 0
         },
         "confirmDays": {
-          "type": "number"
+          "type": "integer",
+          "minimum": 1
         },
         "immediate": {
           "type": "array",
@@ -516,10 +521,13 @@
           "type": "object",
           "properties": {
             "strongMa3Min": {
-              "type": "number"
+              "type": "number",
+              "minimum": -1,
+              "maximum": 1
             },
             "limitDownMin": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             }
           },
           "required": [],
@@ -529,13 +537,18 @@
           "type": "object",
           "properties": {
             "strongMa3Max": {
-              "type": "number"
+              "type": "number",
+              "minimum": -1,
+              "maximum": 1
             },
             "limitDownMin": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             },
             "brokenRateMin": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
             }
           },
           "required": [],
@@ -545,10 +558,12 @@
           "type": "object",
           "properties": {
             "limitUpMin": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             },
             "heightMin": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             }
           },
           "required": [],
@@ -572,10 +587,13 @@
               }
             },
             "strongMin": {
-              "type": "number"
+              "type": "number",
+              "minimum": -1,
+              "maximum": 1
             },
             "limitDownMax": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             }
           },
           "required": [],
@@ -599,10 +617,13 @@
               }
             },
             "limitUpMin": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             },
             "strongMin": {
-              "type": "number"
+              "type": "number",
+              "minimum": -1,
+              "maximum": 1
             }
           },
           "required": [],
@@ -612,13 +633,18 @@
           "type": "object",
           "properties": {
             "strongMa3Min": {
-              "type": "number"
+              "type": "number",
+              "minimum": -1,
+              "maximum": 1
             },
             "heightMin": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             },
             "brokenRateMax": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
             }
           },
           "required": [],
@@ -628,13 +654,17 @@
           "type": "object",
           "properties": {
             "heightMax": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             },
             "limitUpMax": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             },
             "strongMa3AbsMax": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
             }
           },
           "required": [],

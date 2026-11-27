@@ -1601,6 +1601,21 @@
           "type": "string",
           "minLength": 1
         },
+        "addendum4Hash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "addendum5Hash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "datasetHash": {
           "type": "string",
           "minLength": 1

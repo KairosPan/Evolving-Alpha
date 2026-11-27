@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { DailyBar, IsoDate } from "#data/types.ts";
@@ -21,7 +21,7 @@ import type { PlaybookDef } from "#playbooks/types.ts";
 import { UnfrozenPlaybooksError } from "#replay/driver.ts";
 import { activationProposal } from "#evolution/proposals.ts";
 import { genesisVersion } from "#evolution/versions.ts";
-import { G1ArchiveError, neighborDefs, readG1Archive, runG1, SealedReuseError, StoreCoverageError, storeReplayEvidence } from "#evolution/replay-evidence.ts";
+import { G1ArchiveError, G1EvidenceFailure, neighborDefs, readG1Archive, runG1, SealedReuseError, StoreCoverageError, storeReplayEvidence } from "#evolution/replay-evidence.ts";
 import type { G1Evidence } from "#evolution/replay-evidence.ts";
 import { bar, sec } from "../../data/test/helpers.ts";
 import { scenario } from "../../replay/test/fixtures.ts";
@@ -269,4 +269,41 @@ test("fix 1 (C1): a store that does not reach back over VAL and SEALED is refuse
   assert.throws(() => storeReplayEvidence({ store: late, ruler, lock: LOCK, workDir, labeler, forwardSealedMinDays: 5 }).activationEvidence(proposal(), compiled, [], 1),
     StoreCoverageError);
   assert.deepEqual(readdirSync(workDir), []);
+});
+
+test("final review C2: a replay is staged and renamed into place with evidence.json; no partial archive is ever visible", () => {
+  const p = proposal(), workDir = tmp();
+  port(workDir).activationEvidence(p, compiled, [], 1);
+  assert.deepEqual(readdirSync(join(workDir, "g1")), [p.proposalId], "no staging directory is left behind");
+});
+
+test("final review C2: a crash between replay ledgers (staged or pre-fix layout) fails closed as REPLAY_INTERRUPTED without a second sealed read", () => {
+  const p = proposal(), done = tmp();
+  port(done).activationEvidence(p, compiled, [], 1);
+  const ledger = readFileSync(join(done, "g1", p.proposalId, "val-base.jsonl"), "utf8");
+  for (const leftover of [`${p.proposalId}.staging`, p.proposalId]) {
+    // The process died after val-base.jsonl was committed, before the next ledger and evidence.json.
+    const workDir = tmp();
+    mkdirSync(join(workDir, "g1", leftover), { recursive: true });
+    writeFileSync(join(workDir, "g1", leftover, "val-base.jsonl"), ledger);
+    const noReplay = storeReplayEvidence({ ruler, lock: LOCK, workDir, forwardSealedMinDays: 5, load: () => { throw new Error("replayed SEALED again"); } });
+    assert.throws(() => noReplay.activationEvidence(p, compiled, [], 1), (e: unknown) => e instanceof G1EvidenceFailure && e.code === "REPLAY_INTERRUPTED");
+    // The outcome is archived: every later call (a rerun, verify's archive read) gets the same failure, still without a replay.
+    assert.throws(() => readG1Archive(workDir, p.proposalId), (e: unknown) => e instanceof G1EvidenceFailure && e.code === "REPLAY_INTERRUPTED");
+    assert.throws(() => noReplay.activationEvidence(p, compiled, [], 1), (e: unknown) => e instanceof G1EvidenceFailure && e.code === "REPLAY_INTERRUPTED");
+    assert.deepEqual(readdirSync(join(workDir, "g1")), [p.proposalId]);
+    assert.ok(existsSync(join(workDir, "g1", p.proposalId, "val-base.jsonl")), "the partial ledger is kept as the record of the read");
+  }
+});
+
+test("final review C1: a replay that throws a data error is archived as EVIDENCE_ERROR; a forged failure marker is an archive error", () => {
+  const p = proposal(), workDir = tmp();
+  const bad: StateLabeler = { ruleVersion: labeler.ruleVersion, label: () => { throw new TypeError("Cannot read properties of undefined (reading 'state')"); } };
+  const throwing = storeReplayEvidence({ store, ruler, lock: LOCK, workDir, labeler: bad, forwardSealedMinDays: 5 });
+  assert.throws(() => throwing.activationEvidence(p, compiled, [], 1), (e: unknown) => e instanceof G1EvidenceFailure && e.code === "EVIDENCE_ERROR");
+  assert.throws(() => readG1Archive(workDir, p.proposalId), (e: unknown) => e instanceof G1EvidenceFailure && e.code === "EVIDENCE_ERROR");
+  writeFileSync(join(workDir, "g1", p.proposalId, "failure.json"), JSON.stringify({ proposalId: p.proposalId, code: "PASS" }));
+  assert.throws(() => readG1Archive(workDir, p.proposalId), G1ArchiveError);
+  writeFileSync(join(workDir, "g1", p.proposalId, "failure.json"), "{not json");
+  assert.throws(() => readG1Archive(workDir, p.proposalId), G1ArchiveError);
 });

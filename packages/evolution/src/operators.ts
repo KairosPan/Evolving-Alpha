@@ -5,7 +5,7 @@ import { canonicalJson } from "#data/hash.ts";
 import type { AllocationConfig } from "#evaluation/allocation.ts";
 import type { Ruler } from "#evaluation/ruler.ts";
 import type { StateRules } from "#features/state-rules.ts";
-import { stateRulesVersion } from "#features/state-rules.ts";
+import { stateRulesProblem, stateRulesVersion } from "#features/state-rules.ts";
 import type { AgentConfig, DefinitionStored, MarketState, Operator, Proposal, ScopeDef, ScopeStatus, VersionRegistered } from "#ledger/types.ts";
 import { compilePlaybook, playbookHash } from "#playbooks/compile.ts";
 import { PlaybookDefinitionError } from "#playbooks/types.ts";
@@ -174,6 +174,9 @@ function applyStateRules(cur: Extract<ScopeDef, { kind: "state_rules" }>, diff: 
   const patch = obj(diff, "state_rule_patch diff", ["rules"]).rules;
   const body = mergeShaped(structuredClone(defs.stateRules(cur.ruleVersion)), patch, "rules") as StateRules;
   if (body.id !== "state-rules-v1") fail("state rules id must stay state-rules-v1");
+  // Value ranges (final review C1): warmupDays ≤ −1 leaves the labeler an empty window and wedged every later day.
+  const problem = stateRulesProblem(body);
+  if (problem !== null) fail(`state rules: ${problem}`);
   const ruleVersion = stateRulesVersion(body);
   if (ruleVersion === cur.ruleVersion) fail("state_rule_patch leaves the state rules unchanged");
   return { newDef: { kind: "state_rules", ruleVersion }, stored: { defHash: defHashOf("state_rules", body), kind: "state_rules", body } };

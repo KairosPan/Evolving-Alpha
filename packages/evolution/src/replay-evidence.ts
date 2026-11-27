@@ -5,7 +5,7 @@
 // per proposal: a proposal with a SealedAccessed record is refused, every evidence is archived with the heads of its
 // replay ledgers, and a retry or verify gets the archive back. The statistics are E2's only (g1Decide, screenAbsolute,
 // screenRelative, nonInferiority, g1Prediction, and the allocation estimator for decision 3).
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { IsoDate } from "#data/types.ts";
 import { canonicalJson } from "#data/hash.ts";
@@ -68,6 +68,24 @@ export class GrantError extends Error {}
 export class StoreCoverageError extends Error {}
 /** An archived G1 evidence whose replay ledgers no longer match the recorded heads. */
 export class G1ArchiveError extends Error {}
+
+/**
+ * Final review C1/C2: the G1 evidence of one proposal could not be assembled, and the port archived that outcome instead of
+ * evidence. `code` is one of G1_FAILURE_CODES: EVIDENCE_ERROR (the replay or the evidence fold threw), REPLAY_INTERRUPTED (an
+ * earlier replay of this proposal left artifacts but no evidence.json — a crash mid-replay; nothing is replayed again, so
+ * SEALED is never read a second time). stepDay turns it into a G1 VETO with the code as reason; verify reads the same
+ * marker back, so the verdict recomputes.
+ */
+export class G1EvidenceFailure extends Error {
+  override name = "G1EvidenceFailure";
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+export const EVIDENCE_ERROR = "EVIDENCE_ERROR", REPLAY_INTERRUPTED = "REPLAY_INTERRUPTED";
+export const G1_FAILURE_CODES: ReadonlySet<string> = new Set([EVIDENCE_ERROR, REPLAY_INTERRUPTED]);
 
 /** One neighbour per parameter step: integers ±1, other values ×0.9 and ×1.1; params in key order. */
 export function neighborDefs(def: PlaybookDef): PlaybookDef[] {
@@ -164,28 +182,62 @@ const againstZero = (days: readonly DailyScore[]): Pair =>
 
 interface ReplayRead { days: PlaybookDayScore[]; records: LedgerRecord[] }
 
-const EVIDENCE_FILE = "evidence.json";
+const EVIDENCE_FILE = "evidence.json", FAILURE_FILE = "failure.json";
 const g1Dir = (workDir: string, proposalId: string): string => join(workDir, "g1", proposalId);
+/** Where a replay writes its ledgers; renamed to g1Dir together with evidence.json (or failure.json) in one step. */
+const g1Staging = (workDir: string, proposalId: string): string => join(workDir, "g1", `${proposalId}.staging`);
 
 /**
  * The archived evidence of a proposal (`<workDir>/g1/<proposalId>/evidence.json`), or null if there is none. Every
- * replay ledger it names must still end at its recorded head; otherwise G1ArchiveError.
+ * replay ledger it names must still end at its recorded head; otherwise G1ArchiveError (an unreadable evidence file too).
+ * An archived failure (`failure.json`, final review C1/C2) throws its G1EvidenceFailure.
  */
 export function readG1Archive(workDir: string, proposalId: string): G1Evidence | null {
-  const dir = g1Dir(workDir, proposalId), path = join(dir, EVIDENCE_FILE);
+  const dir = g1Dir(workDir, proposalId), path = join(dir, EVIDENCE_FILE), failurePath = join(dir, FAILURE_FILE);
+  if (existsSync(failurePath)) {
+    let f: { proposalId?: unknown; code?: unknown };
+    try {
+      f = JSON.parse(readFileSync(failurePath, "utf8")) as typeof f;
+    } catch {
+      throw new G1ArchiveError(`${failurePath}: unreadable`);
+    }
+    if (f.proposalId !== proposalId || typeof f.code !== "string" || !G1_FAILURE_CODES.has(f.code)) throw new G1ArchiveError(`${failurePath}: not a failure marker of ${proposalId}`);
+    throw new G1EvidenceFailure(f.code, `proposal ${proposalId}: archived G1 failure ${f.code}`);
+  }
   if (!existsSync(path)) return null;
-  const a = JSON.parse(readFileSync(path, "utf8")) as Pick<G1Evidence, "input" | "sealedAccess" | "heads"> & { files: string[] };
+  let a: Pick<G1Evidence, "input" | "sealedAccess" | "heads"> & { files: string[] };
+  try {
+    a = JSON.parse(readFileSync(path, "utf8")) as typeof a;
+  } catch {
+    throw new G1ArchiveError(`${path}: unreadable`);
+  }
+  if (typeof a !== "object" || a === null || !Array.isArray(a.files) || typeof a.heads !== "object" || a.heads === null || typeof a.sealedAccess !== "object" || a.sealedAccess === null) {
+    throw new G1ArchiveError(`${path}: malformed`);
+  }
   const ledgers: string[] = [];
   if (canonicalJson([...a.files].sort()) !== canonicalJson(Object.keys(a.heads).sort())) throw new G1ArchiveError(`${path}: files and heads disagree`);
   for (const file of a.files) {
     const head = a.heads[file]!, ledgerPath = join(dir, file);
     if (!existsSync(ledgerPath)) throw new G1ArchiveError(`${ledgerPath}: archived replay ledger missing`);
-    if ((readLedger(ledgerPath).at(-1)?.hash ?? "") !== head) throw new G1ArchiveError(`${ledgerPath}: does not end at the recorded head ${head}`);
+    let last: string;
+    try {
+      last = readLedger(ledgerPath).at(-1)?.hash ?? "";
+    } catch {
+      throw new G1ArchiveError(`${ledgerPath}: unreadable replay ledger`);
+    }
+    if (last !== head) throw new G1ArchiveError(`${ledgerPath}: does not end at the recorded head ${head}`);
     ledgers.push(ledgerPath);
   }
   if (a.sealedAccess.proposalId !== proposalId) throw new G1ArchiveError(`${path}: archived for ${a.sealedAccess.proposalId}`);
   return { input: a.input, sealedAccess: a.sealedAccess, heads: a.heads, ledgers };
 }
+
+/**
+ * Errors that never become an archived failure while nothing has been written: the port refused before reading anything
+ * (a missing lock or grant, a store that does not reach back, a second sealed read). The caller fixes the setup and reruns.
+ */
+const isSetupError = (e: unknown): boolean =>
+  e instanceof StoreCoverageError || e instanceof UnfrozenPlaybooksError || e instanceof GrantError || e instanceof SealedReuseError;
 
 type PortCommon = { ruler: RulerV1; lock: PlaybookLock; workDir: string; forwardSealedMinDays: number };
 /**
@@ -217,19 +269,48 @@ function checkGrant(p: Proposal, grant: HiddenReplayGranted, records: readonly L
 export function storeReplayEvidence(i: PortCommon & (StoreAndLabeler | { load: () => StoreAndLabeler })): ReplayEvidencePort {
   let port: ComputingPort | null = null;
   const replaying = () => (port ??= replayingPort({ ...i, ...("load" in i ? i.load() : { store: i.store, labeler: i.labeler, labelerFor: i.labelerFor }) }));
+  /**
+   * Final review C2: a replay writes its ledgers into `<proposalId>.staging`; evidence.json is written there last and the
+   * directory is renamed to `<proposalId>` in one step, so an archive is either complete or absent. Leftovers without an
+   * archive (a staging directory, or a pre-fix directory without evidence.json) mean an earlier replay was interrupted after
+   * it may have read SEALED: the outcome is archived as REPLAY_INTERRUPTED and nothing is replayed (fail closed). A replay
+   * or fold that throws after writing anything, or with anything but a setup error, is archived as EVIDENCE_ERROR (C1).
+   */
   const archived = (p: Proposal, records: readonly LedgerRecord[], compute: () => Computed): G1Evidence => {
     refuseReuse(p, records);
     const found = readG1Archive(i.workDir, p.proposalId);
     if (found !== null) return found;
-    const ev = compute();
+    const final = g1Dir(i.workDir, p.proposalId), staging = g1Staging(i.workDir, p.proposalId);
+    const fail = (code: string, why: string): never => {
+      const marker = canonicalJson({ proposalId: p.proposalId, code });
+      if (existsSync(final)) {
+        writeFileSync(join(final, `${FAILURE_FILE}.tmp`), marker);
+        renameSync(join(final, `${FAILURE_FILE}.tmp`), join(final, FAILURE_FILE));
+      } else {
+        mkdirSync(staging, { recursive: true });
+        writeFileSync(join(staging, FAILURE_FILE), marker);
+        renameSync(staging, final);
+      }
+      throw new G1EvidenceFailure(code, `proposal ${p.proposalId}: ${why}`);
+    };
+    if (existsSync(staging) || existsSync(final)) fail(REPLAY_INTERRUPTED, "an earlier G1 replay left artifacts without evidence.json");
+    let ev: Computed;
+    try {
+      ev = compute();
+    } catch (e) {
+      const wrote = existsSync(staging) && readdirSync(staging).length > 0;
+      if (!wrote && isSetupError(e)) {
+        rmSync(staging, { recursive: true, force: true });
+        throw e;
+      }
+      return fail(EVIDENCE_ERROR, `the G1 evidence threw ${(e as Error)?.name ?? "an error"}`);
+    }
     const heads: Record<string, string> = {};
     for (const path of ev.ledgers) heads[basename(path)] = readLedger(path).at(-1)?.hash ?? "";
-    const dir = g1Dir(i.workDir, p.proposalId);
-    mkdirSync(dir, { recursive: true });
-    const tmp = join(dir, `${EVIDENCE_FILE}.tmp`);
-    writeFileSync(tmp, canonicalJson({ input: ev.input, sealedAccess: ev.sealedAccess, heads, files: ev.ledgers.map((l) => basename(l)) }));
-    renameSync(tmp, join(dir, EVIDENCE_FILE));
-    return { ...ev, heads };
+    mkdirSync(staging, { recursive: true });
+    writeFileSync(join(staging, EVIDENCE_FILE), canonicalJson({ input: ev.input, sealedAccess: ev.sealedAccess, heads, files: ev.ledgers.map((l) => basename(l)) }));
+    renameSync(staging, final);
+    return { ...ev, ledgers: ev.ledgers.map((l) => join(final, basename(l))), heads };
   };
   return {
     activationEvidence: (p, def, records, trialIndex) => archived(p, records, () => replaying().activationEvidence(p, def, records, trialIndex)),
@@ -294,11 +375,11 @@ function replayingPort(i: PortCommon & StoreAndLabeler): ComputingPort {
     return { valRange, sealedRange };
   };
 
-  /** One replay ledger `<workDir>/g1/<proposalId>/<name>.jsonl` of `defs` over `range` (none for an empty range or no defs). */
+  /** One replay ledger `<workDir>/g1/<proposalId>.staging/<name>.jsonl` of `defs` over `range` (none for an empty range or no defs). */
   const replayer = (p: Proposal, ledgers: string[], auth: { grant: HiddenReplayGranted } | "lock") =>
     (name: string, defs: readonly CompiledPlaybook[], profile: SlippageProfile, range: RoleRange | null, stateLabeler: StateLabeler = labeler): ReplayRead => {
       if (range === null || defs.length === 0) return { days: [], records: [] };
-      const dir = g1Dir(i.workDir, p.proposalId);
+      const dir = g1Staging(i.workDir, p.proposalId); // renamed into place by `archived` with evidence.json
       mkdirSync(dir, { recursive: true });
       const ledgerPath = join(dir, `${name}.jsonl`);
       runReplay({

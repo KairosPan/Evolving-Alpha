@@ -268,7 +268,10 @@ export function stepAgentPhase(prior: readonly LedgerRecord[], date: IsoDate, co
   // 1.
   chain.push({
     type: "SegmentStarted",
-    payload: { date, rulerHash: config.rulerHash, addendumHash: config.addendumHash, datasetHash: ports.store.datasetHash, stateRuleVersion: stateScope.ruleVersion, env: "shadow" },
+    payload: {
+      date, rulerHash: config.rulerHash, addendumHash: config.addendumHash, addendum4Hash: config.addendum4Hash, addendum5Hash: config.addendum5Hash,
+      datasetHash: ports.store.datasetHash, stateRuleVersion: stateScope.ruleVersion, env: "shadow",
+    },
   });
 
   // 2.

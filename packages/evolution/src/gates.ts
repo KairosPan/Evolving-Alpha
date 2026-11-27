@@ -14,6 +14,7 @@ import { challengerSeries, g2Entry, g2Screens } from "#evolution/challenger-arms
 import { agentG2Series } from "#evolution/agent-scoring.ts";
 import type { G2Series } from "#evolution/challenger-arms.ts";
 import { isGlobalScope, promoteScope, rollbackScope } from "#evolution/versions.ts";
+import { EVIDENCE_ERROR, EVIDENCE_FAILURE_NOTICE, errorName, isEvidenceError } from "#evolution/evidence-errors.ts";
 import type { VersionIndex } from "#evolution/versions.ts";
 
 // The E3 entry point, now for every kind of proposal.
@@ -82,6 +83,11 @@ export interface GateContext {
    * pair). Required once such a proposal is in G2 or OBSERVATION; stepDay always passes it.
    */
   agentConfigFor?: (p: Proposal) => AgentConfig;
+  /**
+   * Final review C1: proposals whose challenger arm could not be scored today (step 2). Their G2 is REJECT EVIDENCE_ERROR,
+   * their observation ROLLBACK EVIDENCE_ERROR; a forward pair that throws an evidence error here is treated the same.
+   */
+  evidenceFailed?: ReadonlySet<string>;
 }
 
 /** The MONITOR-rollback reason that ends an observation (E5 Task 9 ruling). */
@@ -211,6 +217,23 @@ export function advanceGates(ctx: GateContext): LedgerEvent[] {
     const payload: GateVerdict = { proposalId: f.proposal.proposalId, gate, date, outcome, reasons, stats: st, alphaUsed, trialIndex: null, prediction: null };
     out.push({ type: "GateVerdict", payload });
   };
+  const failedWith = new Map<string, string>();
+  /** The forward pair, or null when it throws an evidence error or step 2 could not score the proposal's arm today. */
+  const forward = (f: InFlight, phase: "G2" | "OBSERVATION", after: IsoDate): { s: G2Series; screens: ScreenResult | null } | null => {
+    if (ctx.evidenceFailed?.has(f.proposal.proposalId)) { failedWith.set(f.proposal.proposalId, "ArmScoring"); return null; }
+    try {
+      return forwardOf(f, ctx, phase, after);
+    } catch (e) {
+      if (!isEvidenceError(e)) throw e;
+      failedWith.set(f.proposal.proposalId, errorName(e));
+      return null;
+    }
+  };
+  const noteEvidence = (f: InFlight, gate: GateName, reasons: readonly string[]): void => {
+    if (!reasons.includes(EVIDENCE_ERROR)) return;
+    const text = canonicalJson({ proposalId: f.proposal.proposalId, gate, reason: EVIDENCE_ERROR, error: failedWith.get(f.proposal.proposalId) ?? "Error" });
+    out.push({ type: "Notice", payload: { date, level: "WARN", code: EVIDENCE_FAILURE_NOTICE, text } });
+  };
 
   for (const f of inflight) {
     if (f.phase !== "OBSERVATION") continue;
@@ -224,21 +247,42 @@ export function advanceGates(ctx: GateContext): LedgerEvent[] {
       write(f, "OBSERVATION", "ROLLBACK", [MONITOR_ROLLBACK]);
       continue;
     }
-    const { s } = forwardOf(f, ctx, "OBSERVATION", f.promotedOn!);
-    const d = observationDecide(s.challenger, s.incumbent, stats.observation);
-    const st = statFields(d.stat?.n ?? null, d.stat, d.look);
-    if (d.verdict !== "ROLLBACK") {
-      write(f, "OBSERVATION", d.verdict, d.verdict === "PAUSED" ? ["EXCLUDED_RATIO"] : [], st, stats.observation.alpha);
-      continue;
+    const fwo = forward(f, "OBSERVATION", f.promotedOn!);
+    let st: Record<string, number | null> = {}, extraReasons: string[] = [];
+    if (fwo === null) {
+      extraReasons = [EVIDENCE_ERROR];
+    } else {
+      const d = observationDecide(fwo.s.challenger, fwo.s.incumbent, stats.observation);
+      st = statFields(d.stat?.n ?? null, d.stat, d.look);
+      if (d.verdict !== "ROLLBACK") {
+        write(f, "OBSERVATION", d.verdict, d.verdict === "PAUSED" ? ["EXCLUDED_RATIO"] : [], st, stats.observation.alpha);
+        continue;
+      }
     }
+    const alphaObs = fwo === null ? null : stats.observation.alpha;
     const scope = f.proposal.scope;
-    // Guard against a double rollback: only undo the promoted definition if it is still the one in force.
-    if (!sameDef(cur.scopes[scope], f.proposal.newDef)) {
-      write(f, "OBSERVATION", "ROLLBACK", ["SCOPE_CHANGED"], st, stats.observation.alpha);
+    // Guard against a double rollback: only undo the promoted definition if it is still the one in force. Identity is the
+    // definition's (sameBasis: a playbook by hash), so a monitor that only moved the scope's status (INCUMBENT_VS_CASH
+    // demoting it to shadow, final review I5) does not hide the rollback; a genuinely different definition does.
+    const inForce = cur.scopes[scope];
+    if (!sameBasis(inForce, f.proposal.newDef)) {
+      write(f, "OBSERVATION", "ROLLBACK", [...extraReasons, "SCOPE_CHANGED"], st, alphaObs);
+      noteEvidence(f, "OBSERVATION", extraReasons);
       continue;
     }
-    write(f, "OBSERVATION", "ROLLBACK", [], st, stats.observation.alpha);
-    const v = rollbackScope(cur, scope, { effectiveDate, proposalId: f.proposal.proposalId });
+    // Same definition, other status: restore the definition the promotion replaced, keeping the status in force (the
+    // monitor's demotion stands). `previous` would be the monitor's, i.e. the harmful definition itself.
+    let to: ScopeDef | undefined;
+    if (!sameDef(inForce, f.proposal.newDef)) {
+      const promo = ctx.records.findLast((r) => r.type === "Promotion" && r.payload.proposalId === f.proposal.proposalId);
+      const replaced = promo?.type === "Promotion" ? ctx.versions.versions.find((x) => x.versionId === promo.payload.fromVersionId)?.scopes[scope] : undefined;
+      if (replaced === undefined) throw new GateStateError(`proposal ${f.proposal.proposalId}: no promotion to roll back on ${scope}`);
+      to = replaced.kind === "playbook" && inForce?.kind === "playbook" ? { ...replaced, status: inForce.status } : replaced;
+    }
+    write(f, "OBSERVATION", "ROLLBACK", extraReasons, st, alphaObs);
+    noteEvidence(f, "OBSERVATION", extraReasons);
+    if (to !== undefined && sameDef(to, inForce)) continue; // already back on the replaced definition
+    const v = rollbackScope(cur, scope, { effectiveDate, proposalId: f.proposal.proposalId, ...(to === undefined ? {} : { to }) });
     out.push({ type: "VersionRegistered", payload: v });
     out.push({ type: "Rollback", payload: { scope, fromVersionId: cur.versionId, toVersionId: v.versionId, effectiveDate, cause: "OBSERVATION", proposalId: f.proposal.proposalId } });
     cur = v;
@@ -256,7 +300,9 @@ export function advanceGates(ctx: GateContext): LedgerEvent[] {
     if (!slot.ok) { write(f, "G2", "CONTINUE", [slot.reason]); continue; }
     admitted.push(f);
 
-    const fw = forwardOf(f, ctx, "G2", f.registeredOn), s = fw.s, screens = fw.screens!;
+    const fw = forward(f, "G2", f.registeredOn);
+    if (fw === null) { write(f, "G2", "REJECT", [EVIDENCE_ERROR]); noteEvidence(f, "G2", [EVIDENCE_ERROR]); continue; }
+    const s = fw.s, screens = fw.screens!;
     const { d, alpha, extra } = g2Verdict(f, s, screens, stats);
     const st = statFields(d.n, d.stat, d.look, { boundary: d.boundary, diffSignals: s.diffSignals, signalsPerDay: s.observed.signalsPerDay, fillRate: s.observed.fillRate, ...extra });
     if (d.verdict !== "PROMOTE") { write(f, "G2", d.verdict, [d.reason], st, alpha); continue; }

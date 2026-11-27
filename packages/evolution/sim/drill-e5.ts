@@ -413,8 +413,11 @@ function run(seed: number, o: DrillE5Options): DrillE5Run {
     for (let t = 0; t < FORWARD_DAYS; t++) {
       const D = forwardDate(t);
       if (zeroOn(t)) zeroBudgetDays.push(t);
+      // A zero-budget day is the runner's circumstance, not another signed r1-e4 (final review I2 binds r1-e4 into every
+      // SegmentStarted): the segments are written under the drill's config, and only the runner's live step below funds
+      // the challenger from the zero budget (its BUDGET skips are read back by stepAgentPhase and by verify).
       const cfgD = zeroOn(t) ? zeroBudget : config;
-      write(segmentPath(segDir, D), stepDay(records, D, cfgD, ports(D)));
+      write(segmentPath(segDir, D), stepDay(records, D, config, ports(D)));
       if (agentPhaseNeeded(records, D)) {
         // The runner's live step (daily --live-agent): the incumbent always runs; a challenger's forward review only while
         // the day's spend plus its ceiling fits the budget. Scripted runs cost 0.
@@ -431,7 +434,7 @@ function run(seed: number, o: DrillE5Options): DrillE5Run {
           }
           store(recordingOf(job.agentConfigHash, job.config.requestedModel, work.snapshot, work.snapshotHash), work.snapshot);
         }
-        write(segmentPath(segDir, D, "agent"), stepAgentPhase(records, D, cfgD, { ...pp, skipped: (who) => skips.get(whoKey(who)) ?? null }));
+        write(segmentPath(segDir, D, "agent"), stepAgentPhase(records, D, config, { ...pp, skipped: (who) => skips.get(whoKey(who)) ?? null }));
       }
       // Between this runner day and the next.
       if (t + 1 === TIMELINE.skilledPatch) skilledId = propose(D, agentDraft(SKILLED, "a reviewer that vetoes weak signals improves the daily score"));

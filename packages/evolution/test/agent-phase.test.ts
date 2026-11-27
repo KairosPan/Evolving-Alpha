@@ -449,6 +449,34 @@ test("carry: the agent lane context (split, r1-e5) reaches G0 in stepDay and the
   assert.ok(verdict({ ...config, addendum5: null, addendum5Hash: null }).reasons.includes("CHANNEL"));
 });
 
+test("final review I3: without r1-e5 an agent-scope proposal is vetoed AGENT_ADDENDUM_UNSIGNED at G0, so no day needs an agent phase", () => {
+  const unsigned: EvolutionConfig = { ...CONFIG, addendum5: null, addendum5Hash: null };
+  const w = world(null);
+  runDays(w, FORWARD.slice(0, 5));
+  const records = [...w.records];
+  const D = FORWARD[5]!;
+  const draft = {
+    scope: "agent", operator: "agent_patch", diff: { config: CFG_A }, hypothesis: { text: "a reviewer helps", direction: "UP", magnitude: null, states: [] },
+    basis: { ledgerRefs: [], tags: [], passages: [] },
+  } as const;
+  const p = buildProposal(structuredClone(draft) as never, {
+    submittedOn: D, version: foldVersions(records).current(), defs: foldDefinitions(records, unsigned.ruler), ruler: unsigned.ruler, stats: unsigned.ruler.stats, source: "LLM",
+  });
+  appendTo(records, [{ type: "ProposalSubmitted", payload: { proposal: p } }]);
+  const events = stepDay(records, D, unsigned, makePorts(unsigned, D));
+  const v = events.flatMap((e) => (e.type === "GateVerdict" && e.payload.proposalId === p.proposalId ? [e.payload] : []))[0]!;
+  assert.deepEqual([v.gate, v.outcome], ["G0", "VETO"]);
+  assert.ok(v.reasons.includes("AGENT_ADDENDUM_UNSIGNED"), JSON.stringify(v.reasons));
+  // The day keeps its own ExecutionRef (no agent phase is needed), so the runner can write it and every later day.
+  assert.ok(events.some((e) => e.type === "ExecutionRef"));
+  appendTo(records, events);
+  assert.equal(agentPhaseNeeded(records, FORWARD[6]!), false);
+  // With r1-e5 signed the same proposal is not vetoed for it.
+  const signedEvents = stepDay(records.slice(0, records.length - events.length), D, CONFIG, makePorts(CONFIG, D));
+  const sv = signedEvents.flatMap((e) => (e.type === "GateVerdict" && e.payload.proposalId === p.proposalId ? [e.payload] : []))[0]!;
+  assert.ok(!sv.reasons.includes("AGENT_ADDENDUM_UNSIGNED"));
+});
+
 test("fix 1: verify checks the archived snapshot read-only: missing or forged is AGENT_SNAPSHOT, and nothing is written", () => {
   const w = world();
   runDays(w, upTo(T));

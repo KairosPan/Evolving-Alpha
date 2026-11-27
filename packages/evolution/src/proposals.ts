@@ -112,7 +112,15 @@ export interface G0Context {
   decisionDayIndex: (d: IsoDate) => number; testability: (p: Proposal) => { expectedDays: number | null };
   /** The split and the E5 addendum for the lane of agent-scope proposals (with `records`); without them that lane is NO_REPLAY. */
   agent?: Omit<AgentLaneContext, "records">;
+  /**
+   * Final review I3: true while r1-e5 is not signed. An agent-scope proposal is then vetoed AGENT_ADDENDUM_UNSIGNED, since
+   * its G1/G2 days need an agent phase the runner refuses without r1-e5 (it would halt every later day). stepDay passes it.
+   */
+  agentUnsigned?: boolean;
 }
+
+/** The G0 veto of an agent-scope proposal while r1-e5 is unsigned (final review I3). */
+export const AGENT_ADDENDUM_UNSIGNED = "AGENT_ADDENDUM_UNSIGNED";
 
 const TERMINAL = (gate: string, outcome: string): boolean =>
   (gate === "G1" && outcome === "VETO") || (gate === "G2" && (outcome === "PROMOTE" || outcome === "REJECT" || outcome === "INSUFFICIENT"));
@@ -178,7 +186,8 @@ function bodyOf(a: Applied, nd: Extract<ScopeDef, { kind: "playbook" }>, defs: D
 /**
  * The static gate. VETO reasons, all collected in this order: CONTRACT; CHANNEL (channel is not channelOf(source,
  * operator, agent lane)); OPERATOR:<message> (applyOperator fails, or the
- * proposal's newDef is not what the diff yields on the current version); TOUCHES_L0; DATA_TIER; COMPLEXITY_BUDGET;
+ * proposal's newDef is not what the diff yields on the current version); TOUCHES_L0; AGENT_ADDENDUM_UNSIGNED (scope agent
+ * while ctx.agentUnsigned); DATA_TIER; COMPLEXITY_BUDGET;
  * PREREG_LOOSER; IN_FLIGHT; DUPLICATE; COOLDOWN. When CONTRACT fails, the checks that need a valid diff (OPERATOR,
  * DATA_TIER, COMPLEXITY_BUDGET, DUPLICATE) are skipped; TOUCHES_L0, PREREG_LOOSER, IN_FLIGHT and COOLDOWN still run if
  * the fields they read are well typed (CHANNEL too), otherwise the verdict is CONTRACT alone. COMPLEXITY_BUDGET covers the
@@ -217,6 +226,7 @@ export function g0Decide(p: Proposal, ctx: G0Context & { addendum4: E4Addendum }
     }
   }
   if (!SCOPE_CLASS.test(p.scope) || touchesL0(p.diff)) reasons.push("TOUCHES_L0");
+  if (ctx.agentUnsigned === true && p.scope === "agent") reasons.push(AGENT_ADDENDUM_UNSIGNED);
   if (applied !== null && applied.newDef.kind === "playbook") {
     const nd = applied.newDef, body = bodyOf(applied, nd, ctx.defs), budget = ctx.addendum4.complexity;
     // Retiring needs no data; anything that keeps the playbook running does.

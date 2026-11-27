@@ -63,9 +63,11 @@ export function promoteScope(cur: VersionRegistered, scope: ScopeId, def: ScopeD
  * Puts back the definition replaced last and keeps the removed one as `previous`. Calling it twice in a row re-installs the
  * removed definition, so callers must guard against rolling the same promotion back twice.
  */
-export function rollbackScope(cur: VersionRegistered, scope: ScopeId, i: { effectiveDate: IsoDate; proposalId: string | null }): VersionRegistered {
+export function rollbackScope(cur: VersionRegistered, scope: ScopeId, i: { effectiveDate: IsoDate; proposalId: string | null; to?: ScopeDef }): VersionRegistered {
   checkForward(cur, i.effectiveDate);
-  const back = cur.previous[scope] ?? null;
+  // `to` (final review I5) names the definition to restore when `previous` is not it (a monitor changed the scope since).
+  if (i.to !== undefined) checkDef(scope, i.to);
+  const back = i.to ?? cur.previous[scope] ?? null;
   const removed = cur.scopes[scope];
   if (back === null || removed === undefined) throw new VersionError(`no previous definition for ${scope}`);
   return child(cur, "ROLLBACK", i.proposalId, i.effectiveDate, { ...cur.scopes, [scope]: back }, { ...cur.previous, [scope]: removed }, [scope]);

@@ -181,6 +181,17 @@ test("G0 checks every operator and data tier", () => {
   assert.deepEqual(pick(g0Decide(active, ctx())), { outcome: "VETO", reasons: ["OPERATOR:playbook_activate: act0 is active"] });
 });
 
+test("final review C1: a state_rule_patch with warmupDays -1 is vetoed at G0 (contract and operator)", () => {
+  for (const rules of [{ warmupDays: -1 }, { warmupDays: -5 }, { confirmDays: 0 }]) {
+    const v = g0Decide(build(draft({ scope: "state_rules", operator: "state_rule_patch", diff: { rules } })), ctx());
+    assert.equal(v.outcome, "VETO", JSON.stringify(rules));
+    assert.ok(v.reasons.includes("CONTRACT"), JSON.stringify(v.reasons));
+  }
+  // The operator refuses it on its own: buildProposal keeps the current rules as newDef.
+  const p = build(draft({ scope: "state_rules", operator: "state_rule_patch", diff: { rules: { warmupDays: -1 } } }));
+  assert.deepEqual(p.newDef, version.scopes.state_rules);
+});
+
 test("a newDef that does not follow from the diff is an operator failure", () => {
   const p = build(draft());
   const forged = { ...p, newDef: { ...p.newDef, status: "active" } as ScopeDef };

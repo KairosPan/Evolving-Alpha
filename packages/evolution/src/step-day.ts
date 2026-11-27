@@ -10,6 +10,7 @@ import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
 import type { StateRules } from "#features/state-rules.ts";
 import type { StateLabeler } from "#features/state-labeler.ts";
 import { GENESIS_HASH, chainHash, validateEvent } from "#ledger/ledger.ts";
+import { LedgerValidationError } from "#ledger/schemas.ts";
 import type {
   ArmDayScore, ArmRegistered, DefinitionStored, GateVerdict, HiddenReplayGranted, LedgerEvent, LedgerRecord, MarketState, Operator, Outcome, PlaybookDayScore,
   Proposal, ProposalDraft, ProposalSource, ScopeDef, Signal, VersionRegistered,
@@ -37,7 +38,8 @@ import type { InFlight } from "#evolution/gates.ts";
 import { foldAllocationMode, foldFreezes, runMonitors } from "#evolution/monitor-wiring.ts";
 import { buildProposal, expectedDaysOf, g0Decide } from "#evolution/proposals.ts";
 import { applyOperator } from "#evolution/operators.ts";
-import { SealedReuseError, grantFor, runG1, runG1Ablate } from "#evolution/replay-evidence.ts";
+import { EVIDENCE_FAILURE_NOTICE, errorName, evidenceReason, isEvidenceError } from "#evolution/evidence-errors.ts";
+import { G1EvidenceFailure, SealedReuseError, grantFor, runG1, runG1Ablate } from "#evolution/replay-evidence.ts";
 import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
 import { proposalLambda } from "#evolution/testability.ts";
 import { trialIndex } from "#evolution/trials.ts";
@@ -52,9 +54,9 @@ import type { AgentPort } from "#evolution/agent-port.ts";
 import { AWAITING_RECORDINGS, agentG1Evidence, agentInvalidations, archiveWaiting, isAgentProposal, ledgeredArchivePort } from "#evolution/agent-gates.ts";
 import { AGENT_EVIDENCE_INVALIDATED, agentChallengerArmScores } from "#evolution/agent-scoring.ts";
 import {
-  PROPOSER_DRAFT_REJECTED, PROPOSER_NO_RECORDING, PROPOSER_REFUSALS, PROPOSER_TRIGGERED, checkRecording, ingestDrafts, llmRunEvent, proposerInputFor, triggerNoticeText,
+  PROPOSER_DRAFT_REJECTED, PROPOSER_NO_RECORDING, PROPOSER_RECORDING_CORRUPT, PROPOSER_REFUSALS, PROPOSER_TRIGGERED, ProposerError, checkRecording, ingestDrafts, llmRunEvent, proposerInputFor, triggerNoticeText,
 } from "#evolution/proposer.ts";
-import type { ProposerSetup } from "#evolution/proposer.ts";
+import type { ProposerSetup, Recording } from "#evolution/proposer.ts";
 import { buildArchive, searchArchive } from "#evolution/archive.ts";
 import { REVIVAL_NOT_EXPRESSIBLE, SCAN_SOURCE, isMonthlyDay, revivalScan, subtractionScan } from "#evolution/scans.ts";
 
@@ -96,6 +98,7 @@ export function weeklyReportText(records: readonly LedgerRecord[], date: IsoDate
   return renderWeeklyReport(buildWeeklyReport(records, isoWeekOf(date), { ruler: config.ruler, stats: config.ruler.stats, split: ports.split, prevTradingDay: ports.prevTradingDay }));
 }
 
+export { EVIDENCE_FAILURE_NOTICE };
 export const DEV_LEDGER_NOTICE = "DEV_LEDGER", G1_EVIDENCE_NOTICE = "G1_EVIDENCE";
 /** The notice that opens a human proposal's manual segment (`propose`, E4 Task 13); text: canonicalJson({ by, proposalId }). */
 export const HUMAN_PROPOSAL = "HUMAN_PROPOSAL";
@@ -119,6 +122,12 @@ export function pinnedDevLedgerHead(records: readonly LedgerRecord[]): string {
 }
 
 export class StepDayError extends Error {}
+
+/** The r1-e4 and r1-e5 hashes every evolution SegmentStarted binds (final review I2; r1-e5 null while unsigned). */
+export function addendaHashes(config: Pick<EvolutionConfig, "addendum4Hash" | "addendum5Hash">): { addendum4Hash: string; addendum5Hash: string | null } {
+  return { addendum4Hash: config.addendum4Hash, addendum5Hash: config.addendum5Hash };
+}
+
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -153,7 +162,7 @@ export function genesisEvents(i: {
   const events: LedgerEvent[] = [{
     type: "SegmentStarted",
     payload: {
-      date: effectiveDate, rulerHash: config.rulerHash, addendumHash: config.addendumHash, datasetHash: i.datasetHash,
+      date: effectiveDate, rulerHash: config.rulerHash, addendumHash: config.addendumHash, ...addendaHashes(config), datasetHash: i.datasetHash,
       stateRuleVersion: i.stateRuleVersion, env: "shadow",
     },
   }, { type: "Notice", payload: { date: effectiveDate, level: "INFO", code: DEV_LEDGER_NOTICE, text: i.devLedgerHead } }];
@@ -276,7 +285,7 @@ function playbookHashes(version: VersionRegistered): Map<string, string> {
 /**
  * Cash and literal arm day scores for every decision day D ≤ date whose previous trading day was a runner day (has a
  * MarketStateLabeled) and that the arm has not been scored for. Cash scores 0 without components; the literal arm takes its
- * registered shares in the state of prevTradingDay(D) and the day score of the hash in force that day, and waits until
+ * registered shares in the state of prevTradingDay(D) and the day score of the genesis hash of each playbook, and waits until
  * every component with a positive share is scored. Only registered arms are scored.
  */
 function fixedArmScores(records: readonly LedgerRecord[], newDays: readonly PlaybookDayScore[], labels: ReadonlyMap<IsoDate, MarketState>,
@@ -301,7 +310,9 @@ function fixedArmScores(records: readonly LedgerRecord[], newDays: readonly Play
     }
     const literal = registered.get(LITERAL_ARM_ID);
     if (literal?.kind !== "LITERAL" || done.has(`${LITERAL_ARM_ID}|${D}`)) continue;
-    const hashes = playbookHashes(versions.at(t));
+    // Final review I1: the literal arm is the north-star control (§13.1), so it scores the genesis definitions (version 0),
+    // which keep shadow-emitting after any promotion (decision 13), never the evolved hash in force on t.
+    const hashes = playbookHashes(versions.versions[0]!);
     const components: { playbookId: string; share: number; day: PlaybookDayScore }[] = [];
     let ready = true;
     for (const row of literal.shares.filter((s) => s.state === state && s.share > 0)) {
@@ -430,7 +441,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   // 1.
   chain.push({
     type: "SegmentStarted",
-    payload: { date, rulerHash: config.rulerHash, addendumHash: config.addendumHash, datasetHash: ports.datasetHash, stateRuleVersion: stateScope.ruleVersion, env: "shadow" },
+    payload: { date, rulerHash: config.rulerHash, addendumHash: config.addendumHash, ...addendaHashes(config), datasetHash: ports.datasetHash, stateRuleVersion: stateScope.ruleVersion, env: "shadow" },
   });
   const inflightBefore = foldInFlight(prior);
   const labelers = new Map<string, StateLabeler>();
@@ -502,15 +513,26 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   // arm:rule (E5 Task 6) needs no registration: dynamicArmScores writes it only on agent-on days unless it is registered.
   chain.push(...dynamic.filter((a) => registered.has(a.armId) || a.armId === RULE_ARM_ID).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
   // Challenger arms of global proposals in G2 / OBSERVATION (own arm ids; nothing live reads them).
+  // Final review C1: a challenger arm that cannot be scored (a bad definition throws while it labels or scores) is not
+  // scored today; advanceGates ends that proposal (G2 REJECT / OBSERVATION ROLLBACK, EVIDENCE_ERROR) instead of the day.
+  const evidenceFailed = new Set<string>();
+  const armsOf = (f: InFlight, score: () => ArmDayScore[]): void => {
+    try {
+      chain.push(...score().map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
+    } catch (e) {
+      if (!isEvidenceError(e)) throw e;
+      evidenceFailed.add(f.proposal.proposalId);
+    }
+  };
   for (const f of inflightBefore) {
-    chain.push(...challengerArmScores(chain.records, f, [], labelerFor, ports.prevTradingDay, config.profile).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
+    armsOf(f, () => challengerArmScores(chain.records, f, [], labelerFor, ports.prevTradingDay, config.profile));
   }
   // E5 Task 9: the arm of each agent-scope proposal in G2 / OBSERVATION (the challenger's, or in OBSERVATION the replaced
   // configuration's), scored like arm:incumbent; nothing live reads it.
   for (const f of inflightBefore) {
     if (!isAgentProposal(f.proposal) || (f.phase !== "G2" && f.phase !== "OBSERVATION")) continue;
-    chain.push(...agentChallengerArmScores(chain.records, f.proposal.proposalId, facts.playbookDays, labels, priorVersions, ports.prevTradingDay, config.profile,
-      { k, newOutcomes: facts.outcomes }).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
+    armsOf(f, () => agentChallengerArmScores(chain.records, f.proposal.proposalId, facts.playbookDays, labels, priorVersions, ports.prevTradingDay, config.profile,
+      { k, newOutcomes: facts.outcomes }));
   }
 
   // 3.
@@ -526,6 +548,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
     gatesPaused: freezes.gates, promotionsPaused: freezes.promotions, slowLoopFrozen: freezes.slowLoop,
     definitionFor: (p) => promotedDefinition(p, priorVersions, defs, config.ruler),
     agentConfigFor: (p) => proposedAgentConfig(p, priorVersions, defs, config.ruler),
+    evidenceFailed,
   }));
   // A promotion stored its new definition: later steps (G0, the allocation tables, tomorrow's emitters) resolve it.
   defs = foldDefinitions(chain.records, config.ruler);
@@ -545,6 +568,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
       const version = foldVersions(chain.records).current();
       const verdict = g0Decide(p, {
         version, defs, records: chain.records, stats, ruler: config.ruler, addendum4: config.addendum4, decisionDayIndex: ports.decisionDayIndex, ...agentLane(),
+        agentUnsigned: config.addendum5 === null,
         testability: (q) => ({ expectedDays: expectedDaysOf(g0Lambda(q, { version, defs, ruler: config.ruler, records: chain.records, ports }), q.preregistration) }),
       });
       chain.push({ type: "GateVerdict", payload: verdict });
@@ -562,9 +586,11 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
       // Route by operator. Local and global replays read hidden roles under a HiddenReplayGranted written first; an
       // activation replays under the freeze lock (E3).
       const version = foldVersions(chain.records).current(), tIndex = trialIndex(chain.records, p.scope);
+      let granted = false;
       const grant = (hashes: string[]): HiddenReplayGranted => {
         const g = grantFor(p, hashes, date); // grantFor refuses any visible role
         chain.push({ type: "HiddenReplayGranted", payload: g });
+        granted = true;
         return g;
       };
       // A local change is judged against the definition it was written for: if the scope's definition in the version in
@@ -578,46 +604,59 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
         }
       }
       let ev: G1Evidence;
-      if (isAgentProposal(p)) {
-        // E5 Task 9, decision 6: an agent-scope change replays the challenger over the clean sealed archive. While archive
-        // reviews are missing (agent-g1 records them), CONTINUE AWAITING_RECORDINGS: no grant, no sealed read, no trial.
-        if (ports.agents === undefined || ports.conservativeOutcomes === undefined) throw new StepDayError(`proposal ${p.proposalId}: an agent G1 needs the agents and conservativeOutcomes ports`);
-        const cfg = proposedAgentConfig(p, foldVersions(chain.records), defs, config.ruler);
-        const agents = ledgeredArchivePort(chain.records, ports.agents), conservative = ports.conservativeOutcomes;
-        const waiting = archiveWaiting(chain.records, p, cfg, agents, ports.split);
-        if (waiting > 0) {
-          chain.push({ type: "GateVerdict", payload: { proposalId: p.proposalId, gate: "G1", date, outcome: "CONTINUE", reasons: [AWAITING_RECORDINGS], stats: { waiting }, alphaUsed: null, trialIndex: null, prediction: null } });
-          continue;
+      // Final review C1/C2: evidence that cannot be assembled for this proposal (the port archived a G1EvidenceFailure, or
+      // the rebuild / replay / fold threw a data-shaped error) vetoes this proposal with a whitelisted reason and a notice,
+      // instead of throwing every day. Ledger, archive and wiring errors stay loud.
+      try {
+        if (isAgentProposal(p)) {
+          // E5 Task 9, decision 6: an agent-scope change replays the challenger over the clean sealed archive. While archive
+          // reviews are missing (agent-g1 records them), CONTINUE AWAITING_RECORDINGS: no grant, no sealed read, no trial.
+          if (ports.agents === undefined || ports.conservativeOutcomes === undefined) throw new StepDayError(`proposal ${p.proposalId}: an agent G1 needs the agents and conservativeOutcomes ports`);
+          const cfg = proposedAgentConfig(p, foldVersions(chain.records), defs, config.ruler);
+          const agents = ledgeredArchivePort(chain.records, ports.agents), conservative = ports.conservativeOutcomes;
+          const waiting = archiveWaiting(chain.records, p, cfg, agents, ports.split);
+          if (waiting > 0) {
+            chain.push({ type: "GateVerdict", payload: { proposalId: p.proposalId, gate: "G1", date, outcome: "CONTINUE", reasons: [AWAITING_RECORDINGS], stats: { waiting }, alphaUsed: null, trialIndex: null, prediction: null } });
+            continue;
+          }
+          const active = Object.values(version.scopes).flatMap((d) => (d.kind === "playbook" && d.status === "active" ? [d.playbookHash] : []));
+          const g = grant(active);
+          const records = chain.records;
+          const compute = (): G1Evidence => {
+            const r = agentG1Evidence(records, p, cfg, agents, ports.split, tIndex, conservative, { k, stats });
+            if ("waiting" in r) throw new StepDayError(`proposal ${p.proposalId}: ${r.waiting} archive reviews went missing`);
+            return r;
+          };
+          if (ports.replay.agentEvidence !== undefined) ev = ports.replay.agentEvidence(p, records, g, compute);
+          else {
+            if (records.some((r) => r.type === "SealedAccessed" && r.payload.proposalId === p.proposalId)) throw new SealedReuseError(`proposal ${p.proposalId} already read sealed data`);
+            ev = compute();
+          }
+        } else if (p.operator === "playbook_activate") {
+          if (p.newDef.kind !== "playbook") throw new StepDayError(`proposal ${p.proposalId}: an activation must name a playbook`);
+          ev = ports.replay.activationEvidence(p, defs.playbook(p.newDef.playbookHash), chain.records, tIndex);
+        } else if (LOCAL_G1.has(p.operator)) {
+          const cur = version.scopes[p.scope];
+          if (cur === undefined || cur.kind !== "playbook") throw new StepDayError(`proposal ${p.proposalId}: ${p.scope} is not a playbook scope`);
+          const oldDef = defs.playbook(cur.playbookHash);
+          const newDef = p.newDef.kind === "playbook" && p.newDef.status === "retired" ? oldDef : proposalPlaybook(p, foldVersions(chain.records), defs, config.ruler);
+          const g = grant([oldDef.playbookHash, newDef.playbookHash]);
+          ev = ports.replay.localEvidence(p, oldDef, newDef, chain.records, tIndex, g);
+        } else if (GLOBAL_G1.has(p.operator)) {
+          const active = Object.values(version.scopes).flatMap((d) => (d.kind === "playbook" && d.status === "active" ? [d.playbookHash] : []));
+          const g = grant(active);
+          ev = ports.replay.globalEvidence(p, version, defs, chain.records, tIndex, g);
+        } else {
+          throw new StepDayError(`proposal ${p.proposalId}: no G1 for operator ${p.operator}`);
         }
-        const active = Object.values(version.scopes).flatMap((d) => (d.kind === "playbook" && d.status === "active" ? [d.playbookHash] : []));
-        const g = grant(active);
-        const records = chain.records;
-        const compute = (): G1Evidence => {
-          const r = agentG1Evidence(records, p, cfg, agents, ports.split, tIndex, conservative, { k, stats });
-          if ("waiting" in r) throw new StepDayError(`proposal ${p.proposalId}: ${r.waiting} archive reviews went missing`);
-          return r;
-        };
-        if (ports.replay.agentEvidence !== undefined) ev = ports.replay.agentEvidence(p, records, g, compute);
-        else {
-          if (records.some((r) => r.type === "SealedAccessed" && r.payload.proposalId === p.proposalId)) throw new SealedReuseError(`proposal ${p.proposalId} already read sealed data`);
-          ev = compute();
-        }
-      } else if (p.operator === "playbook_activate") {
-        if (p.newDef.kind !== "playbook") throw new StepDayError(`proposal ${p.proposalId}: an activation must name a playbook`);
-        ev = ports.replay.activationEvidence(p, defs.playbook(p.newDef.playbookHash), chain.records, tIndex);
-      } else if (LOCAL_G1.has(p.operator)) {
-        const cur = version.scopes[p.scope];
-        if (cur === undefined || cur.kind !== "playbook") throw new StepDayError(`proposal ${p.proposalId}: ${p.scope} is not a playbook scope`);
-        const oldDef = defs.playbook(cur.playbookHash);
-        const newDef = p.newDef.kind === "playbook" && p.newDef.status === "retired" ? oldDef : proposalPlaybook(p, foldVersions(chain.records), defs, config.ruler);
-        const g = grant([oldDef.playbookHash, newDef.playbookHash]);
-        ev = ports.replay.localEvidence(p, oldDef, newDef, chain.records, tIndex, g);
-      } else if (GLOBAL_G1.has(p.operator)) {
-        const active = Object.values(version.scopes).flatMap((d) => (d.kind === "playbook" && d.status === "active" ? [d.playbookHash] : []));
-        const g = grant(active);
-        ev = ports.replay.globalEvidence(p, version, defs, chain.records, tIndex, g);
-      } else {
-        throw new StepDayError(`proposal ${p.proposalId}: no G1 for operator ${p.operator}`);
+      } catch (e) {
+        if (!isEvidenceError(e)) throw e;
+        const reason = evidenceReason(e);
+        // A trial when hidden data may have been read (a grant was written, or the port archived a failure).
+        const trial = granted || e instanceof G1EvidenceFailure ? tIndex : null;
+        chain.push({ type: "GateVerdict", payload: { proposalId: p.proposalId, gate: "G1", date, outcome: "VETO", reasons: [reason], stats: {}, alphaUsed: null, trialIndex: trial, prediction: null } });
+        chain.push({ type: "Notice", payload: { date, level: "WARN", code: EVIDENCE_FAILURE_NOTICE, text: canonicalJson({ proposalId: p.proposalId, gate: "G1", reason, error: errorName(e) }) } });
+        continue;
       }
       if (ev.sealedAccess.date !== date) {
         throw new StepDayError(`proposal ${p.proposalId}: sealed access dated ${ev.sealedAccess.date}, G1 runs on ${date}`);
@@ -690,17 +729,28 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
       if (found !== null) {
         const { input, inputHash } = found;
         chain.push({ type: "Notice", payload: { date, level: "INFO", code: PROPOSER_TRIGGERED, text: triggerNoticeText(input.view, input.triggers, inputHash) } });
-        const rec = ports.proposer.port.lookup(inputHash, input);
+        // Final review I4: a corrupt recording is a refusal of the day (PROPOSER_RECORDING_CORRUPT), not a wedge.
+        let rec: Recording | null = null, corrupt = false;
+        try {
+          rec = ports.proposer.port.lookup(inputHash, input);
+          if (rec !== null) {
+            checkRecording(rec, inputHash);
+            validateEvent({ type: "LlmRunRecorded", payload: llmRunEvent(rec, date, inputHash) });
+          }
+        } catch (e) {
+          if (!(e instanceof ProposerError || e instanceof LedgerValidationError || e instanceof TypeError)) throw e;
+          rec = null;
+          corrupt = true;
+        }
         if (rec === null) {
           chain.push({ type: "Notice", payload: { date, level: "INFO", code: PROPOSER_NO_RECORDING, text: inputHash } });
-          // Why the runner made no run (E4 Task 13): a refusal the CLI met before any model call.
-          const why = ports.proposer.refusal?.(inputHash) ?? null;
+          // Why the runner made no run (E4 Task 13): a refusal the CLI met before any model call, or a corrupt recording.
+          const why = corrupt ? PROPOSER_RECORDING_CORRUPT : ports.proposer.refusal?.(inputHash) ?? null;
           if (why !== null) {
             if (!PROPOSER_REFUSALS.has(why)) throw new StepDayError(`unknown proposer refusal ${why}`);
             chain.push({ type: "Notice", payload: { date, level: "WARN", code: why, text: inputHash } });
           }
         } else {
-          checkRecording(rec, inputHash);
           chain.push({ type: "LlmRunRecorded", payload: llmRunEvent(rec, date, inputHash) });
           const { proposals, rejected } = ingestDrafts(rec, { submittedOn: date, version, defs, ruler: config.ruler, stats, split: ports.split, ...agentContext() });
           for (const x of rejected) chain.push({ type: "Notice", payload: { date, level: "WARN", code: PROPOSER_DRAFT_REJECTED, text: canonicalJson(x) } });

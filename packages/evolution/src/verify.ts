@@ -16,7 +16,8 @@ import { AgentPortError } from "#evolution/agent-port.ts";
 import { AgentSnapshotError, snapshotHash as hashOfSnapshot } from "#evolution/agent-snapshot.ts";
 import type { AgentPort } from "#evolution/agent-port.ts";
 import type { AgentSnapshot } from "#evolution/agent-snapshot.ts";
-import { PROPOSER_PIN, PROPOSER_REFUSALS, parsePin } from "#evolution/proposer.ts";
+import { PROPOSER_PIN, PROPOSER_REFUSALS, ProposerError, checkRecording, parsePin } from "#evolution/proposer.ts";
+import { G1ArchiveError } from "#evolution/replay-evidence.ts";
 import { AGENT_ARCHIVE_REVIEWS, AGENT_ARCHIVE_UNAVAILABLE } from "#evolution/agent-gates.ts";
 import type { Ports } from "#evolution/step-day.ts";
 
@@ -33,7 +34,22 @@ export function encodeSegment(events: readonly LedgerEvent[], prevHash: string, 
   return { records, text: records.map((r) => canonicalJson(r) + "\n").join("") };
 }
 
-export type MismatchReason = "DATA_DRIFT" | "LOGIC" | "CHAIN" | "G1_ARCHIVE" | "LLM_RECORDING" | "AGENT_RECORDING" | "AGENT_SNAPSHOT";
+export type MismatchReason = "DATA_DRIFT" | "ADDENDUM_DRIFT" | "LOGIC" | "CHAIN" | "G1_ARCHIVE" | "LLM_RECORDING" | "AGENT_RECORDING" | "AGENT_SNAPSHOT";
+
+/**
+ * Final review I2: the addenda a segment recorded against the config verify runs with. A different r1-e3, r1-e4 or (signed)
+ * r1-e5 is ADDENDUM_DRIFT: the history was written under other thresholds, which verify cannot recompute (§8.7 revision
+ * recompute is not built; see docs/evolution-runbook.md). A segment written while r1-e5 was unsigned (null) is recomputed
+ * with addendum5 null even after r1-e5 is signed; one written with r1-e5 cannot be recomputed without it. Fields absent
+ * (a pre-fix ledger) are left to the byte comparison.
+ */
+export function segmentConfig(first: Extract<LedgerRecord, { type: "SegmentStarted" }>["payload"], config: EvolutionConfig): EvolutionConfig | "ADDENDUM_DRIFT" {
+  if (first.addendumHash !== config.addendumHash) return "ADDENDUM_DRIFT";
+  if (first.addendum4Hash !== undefined && first.addendum4Hash !== config.addendum4Hash) return "ADDENDUM_DRIFT";
+  if (first.addendum5Hash === undefined) return config;
+  if (first.addendum5Hash === null) return config.addendum5 === null ? config : { ...config, addendum5: null, addendum5Hash: null };
+  return first.addendum5Hash === config.addendum5Hash ? config : "ADDENDUM_DRIFT";
+}
 export interface VerifyResult { ok: boolean; firstMismatch: IsoDate | null; reason: MismatchReason | null }
 
 class NoSealedReplay extends Error {}
@@ -172,6 +188,8 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
         return bad(seg.date, "CHAIN");
       }
       if (first.type !== "SegmentStarted" || first.payload.date !== seg.date) return bad(seg.date, "CHAIN");
+      const agentConfig = segmentConfig(first.payload, config);
+      if (agentConfig === "ADDENDUM_DRIFT") return bad(seg.date, "ADDENDUM_DRIFT");
       if (agentPorts === undefined) return bad(seg.date, "AGENT_RECORDING");
       const p = agentPorts(seg.date, records);
       if (p.store.datasetHash !== first.payload.datasetHash) return bad(seg.date, "DATA_DRIFT");
@@ -203,7 +221,7 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
           if (got !== text || sha256Hex(got) !== h) throw new BadAgentSnapshot(`archived snapshot ${file} differs from its content hash`);
           return { snapshotHash: h };
         };
-        events = stepAgentPhase(records, seg.date, config, { ...p, agents, archive, skipped: (who) => facts.skips.get(whoKey(who)) ?? null });
+        events = stepAgentPhase(records, seg.date, agentConfig, { ...p, agents, archive, skipped: (who) => facts.skips.get(whoKey(who)) ?? null });
       } catch (e) {
         if (e instanceof MissingAgentRecording) return bad(seg.date, "AGENT_RECORDING");
         // At the verify boundary a snapshot problem is reported, not thrown (the runtime path never catches it).
@@ -250,6 +268,8 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
         return bad(seg.date, "CHAIN");
       }
       if (first.type !== "SegmentStarted" || first.payload.date !== seg.date) return bad(seg.date, "CHAIN");
+      const dayConfig = segmentConfig(first.payload, config);
+      if (dayConfig === "ADDENDUM_DRIFT") return bad(seg.date, "ADDENDUM_DRIFT");
       // The ports of the day may depend on the ledger before it (the proposer pin in force).
       const p = ports(seg.date, records);
       if (p.datasetHash !== first.payload.datasetHash) return bad(seg.date, "DATA_DRIFT");
@@ -278,7 +298,16 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
         port: {
           lookup(inputHash, input) {
             if (!runs.hashes.has(inputHash)) return null;
-            const found = proposerSetup.port.lookup(inputHash, input);
+            // A recorded run whose recording is gone, unreadable or no longer checks is LLM_RECORDING (final review I4),
+            // never stepDay's PROPOSER_RECORDING_CORRUPT (which only a day that recorded no run may write).
+            let found;
+            try {
+              found = proposerSetup.port.lookup(inputHash, input);
+              if (found !== null) checkRecording(found, inputHash);
+            } catch (e) {
+              if (e instanceof ProposerError) throw new MissingRecording(inputHash);
+              throw e;
+            }
             if (found === null) throw new MissingRecording(inputHash);
             return found;
           },
@@ -286,9 +315,11 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
       };
       let events: LedgerEvent[];
       try {
-        events = stepDay(records, seg.date, config, { ...p, replay, proposer });
+        events = stepDay(records, seg.date, dayConfig, { ...p, replay, proposer });
       } catch (e) {
         if (e instanceof NoSealedReplay) return bad(seg.date, missingArchive ? "G1_ARCHIVE" : "LOGIC");
+        // An archive whose ledgers or files no longer match (final review I4) is a mismatch, not a crash.
+        if (e instanceof G1ArchiveError) return bad(seg.date, "G1_ARCHIVE");
         if (e instanceof MissingRecording) return bad(seg.date, "LLM_RECORDING");
         throw e;
       }

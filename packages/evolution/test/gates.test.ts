@@ -7,7 +7,7 @@ import type { StatsConfig } from "#evaluation/stats-config.ts";
 import { validateEvent } from "#ledger/ledger.ts";
 import type { GateVerdict, LedgerEvent, LedgerRecord, Outcome, Proposal, ScopeDef, VersionRegistered } from "#ledger/types.ts";
 import { testEvolutionConfig } from "#evolution/config.ts";
-import { activationProposal } from "#evolution/proposals.ts";
+import { activationProposal, proposalIdOf } from "#evolution/proposals.ts";
 import { foldVersions, genesisVersion, monitorVersion, promoteScope } from "#evolution/versions.ts";
 import { advanceGates, canEnterG2, canPromote, challengerSeries, foldInFlight } from "#evolution/gates.ts";
 import type { GateContext, InFlight } from "#evolution/gates.ts";
@@ -333,15 +333,72 @@ test("paused gates write PAUSED without deciding, then resume", () => {
   assert.equal(o.phase(q).phase, "OBSERVATION");
 });
 
-test("an observation rollback does not undo a scope another version already moved", () => {
+test("final review I5: INCUMBENT_VS_CASH demoting an activated scope does not turn its observation rollback into SCOPE_CHANGED", () => {
   const { w, p, promotedOn } = promotedWorld();
   const cur = foldVersions(w.records).current();
   w.add({ type: "VersionRegistered", payload: monitorVersion(cur, { "playbook:A": pb("A", "shadow") }, next(promotedOn)) });
   const start = CAL.indexOf(promotedOn) + 1;
   const out = w.live("A", start, FIRST_OBS_LOOK, -0.01).at(-1)!;
+  // Same definition (hash) as the promotion's, only its status moved: a real rollback, here already back on the replaced
+  // definition (shadow), so no version change is needed.
+  assert.deepEqual(types(out), ["GateVerdict"]);
+  assert.deepEqual([verdicts(out)[0]!.outcome, verdicts(out)[0]!.reasons], ["ROLLBACK", []]);
+  assert.deepEqual(foldVersions(w.records).current().scopes["playbook:A"], pb("A", "shadow"));
+  assert.equal(w.phase(p).phase, "DONE");
+});
+
+test("an observation rollback does not undo a scope another version moved to a different definition", () => {
+  const { w, p, promotedOn } = promotedWorld();
+  const cur = foldVersions(w.records).current();
+  const other: ScopeDef = { kind: "playbook", playbookId: "A", playbookHash: "h-A-other", status: "active" };
+  w.add({ type: "VersionRegistered", payload: monitorVersion(cur, { "playbook:A": other }, next(promotedOn)) });
+  const start = CAL.indexOf(promotedOn) + 1;
+  const out = w.live("A", start, FIRST_OBS_LOOK, -0.01).at(-1)!;
   assert.deepEqual(types(out), ["GateVerdict"]);
   assert.deepEqual([verdicts(out)[0]!.outcome, verdicts(out)[0]!.reasons], ["ROLLBACK", ["SCOPE_CHANGED"]]);
-  assert.deepEqual(foldVersions(w.records).current().scopes["playbook:A"], pb("A", "shadow"));
+  assert.deepEqual(foldVersions(w.records).current().scopes["playbook:A"], other);
+  assert.equal(w.phase(p).phase, "DONE");
+});
+
+/** A promoted local change of A (h-A active → h-A2 active), in observation from CAL[31]. */
+function promotedLocal(): { w: World; p: Proposal } {
+  const base: ScopeDef = { kind: "playbook", playbookId: "A", playbookHash: "h-A", status: "active" };
+  const w = new World(genesis({ "playbook:A": base }));
+  const act = activationProposal({ scope: "playbook:A", version: w.genesis, submittedOn: CAL[20]!, source: "ACTIVATION_SCAN", basis: { ledgerRefs: [], tags: [], passages: [] }, stats: STATS });
+  const { proposalId: _drop, ...body } = { ...act, operator: "param_patch" as const, diff: { params: { minBoards: 2 } }, newDef: { ...base, playbookHash: "h-A2" } };
+  const p: Proposal = { proposalId: proposalIdOf(body), ...body };
+  w.add({ type: "ProposalSubmitted", payload: { proposal: p } });
+  w.add({ type: "GateVerdict", payload: verdict(p.proposalId, "G0", "PASS", CAL[20]!) });
+  w.passG1(p, CAL[20]!);
+  w.add({ type: "GateVerdict", payload: verdict(p.proposalId, "G2", "PROMOTE", CAL[30]!) });
+  const v = promoteScope(w.genesis, "playbook:A", p.newDef, { proposalId: p.proposalId, effectiveDate: CAL[31]! });
+  w.add({ type: "VersionRegistered", payload: v });
+  w.add({ type: "Promotion", payload: { proposalId: p.proposalId, scope: "playbook:A", fromVersionId: w.genesis.versionId, toVersionId: v.versionId, effectiveDate: CAL[31]! } });
+  return { w, p };
+}
+
+test("final review I5: after a monitor demotes a promoted local change, its rollback restores the replaced hash and keeps shadow", () => {
+  const { w, p } = promotedLocal();
+  const cur = foldVersions(w.records).current();
+  w.add({ type: "VersionRegistered", payload: monitorVersion(cur, { "playbook:A": { kind: "playbook", playbookId: "A", playbookHash: "h-A2", status: "shadow" } }, CAL[32]!) });
+  // Its observation evidence fails (final review C1): ROLLBACK EVIDENCE_ERROR through the same guard.
+  const out = w.step(CAL[33]!, { evidenceFailed: new Set([p.proposalId]) });
+  assert.deepEqual(types(out), ["GateVerdict", "Notice", "VersionRegistered", "Rollback"]);
+  assert.deepEqual([verdicts(out)[0]!.outcome, verdicts(out)[0]!.reasons], ["ROLLBACK", ["EVIDENCE_ERROR"]]);
+  const n = out[1]!;
+  assert.ok(n.type === "Notice" && n.payload.code === "EVIDENCE_FAILURE" && n.payload.level === "WARN");
+  // Not the monitor's `previous` (the harmful h-A2): the definition the promotion replaced, in the status in force.
+  assert.deepEqual(foldVersions(w.records).current().scopes["playbook:A"], { kind: "playbook", playbookId: "A", playbookHash: "h-A", status: "shadow" });
+  assert.equal(w.phase(p).phase, "DONE");
+});
+
+test("final review C1: a G2 proposal whose evidence fails is rejected EVIDENCE_ERROR, not thrown", () => {
+  const w = new World(genesis());
+  const p = w.inG2("playbook:A", CAL[20]!);
+  w.scores("A", 21, 3, 0.002);
+  const out = w.step(CAL[23]!, { evidenceFailed: new Set([p.proposalId]) });
+  assert.deepEqual(types(out), ["GateVerdict", "Notice"]);
+  assert.deepEqual([verdicts(out)[0]!.gate, verdicts(out)[0]!.outcome, verdicts(out)[0]!.reasons], ["G2", "REJECT", ["EVIDENCE_ERROR"]]);
   assert.equal(w.phase(p).phase, "DONE");
 });
 

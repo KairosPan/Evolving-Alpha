@@ -272,6 +272,18 @@ test("propose: a human draft becomes a manual segment before the next day's segm
   const h = cli(e, "propose", "--file", hidden, "--by", "tester");
   assert.equal(h.status, 1);
   assert.match(h.stderr, /HIDDEN_DATE/);
+
+  // Final review I3: without a signed r1-e5 an agent-scope draft is refused up front (no manual segment is written).
+  const agentDraft = join(dir, "agent.json");
+  writeFileSync(agentDraft, JSON.stringify({
+    scope: "agent", operator: "agent_patch", diff: { config: { model: "deepseek-flash" } },
+    hypothesis: { text: "a reviewer helps", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: [] },
+  }));
+  const before = readSegments(segDir(e)).records.length;
+  const a = cli(e, "propose", "--file", agentDraft, "--by", "tester");
+  assert.equal(a.status, 1);
+  assert.match(a.stderr, /agent-scope proposal needs the signed r1-e5/);
+  assert.equal(readSegments(segDir(e)).records.length, before);
 });
 
 test("a worker that crashes with no files: the day is still written with PROPOSER_WORKER_REFUSED; a retry that day is LLM_BUDGET without a spawn", () => {

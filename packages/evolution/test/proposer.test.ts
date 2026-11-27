@@ -24,7 +24,7 @@ import type { EvolutionConfig } from "#evolution/config.ts";
 import { defHashOf, foldDefinitions } from "#evolution/definitions.ts";
 import { canSpend, costOf, spentOn } from "#evolution/llm-budget.ts";
 import {
-  PROPOSER_DRAFT_REJECTED, PROPOSER_NO_RECORDING, PROPOSER_TRIGGERED, ProposerError, buildProposerInput, ingestDrafts, proposerInputHash,
+  PROPOSER_DRAFT_REJECTED, PROPOSER_NO_RECORDING, PROPOSER_RECORDING_CORRUPT, PROPOSER_TRIGGERED, ProposerError, buildProposerInput, ingestDrafts, proposerInputHash,
   proposerTriggers, recordingPath, recordingsPort, scriptedPort,
 } from "#evolution/proposer.ts";
 import type { ProposerInput, ProposerPort, Recording } from "#evolution/proposer.ts";
@@ -442,4 +442,31 @@ test("stepDay: a recording writes LlmRunRecorded, then each draft as ProposalSub
   // A recording that appears after a day that had none does not change that day on verify.
   const none = runDays(() => setup(capturing()));
   assert.deepEqual(verifyEvolution(none.dir, RCFG, ports), { ok: true, firstMismatch: null, reason: null });
+});
+
+test("final review I4: a corrupt recording degrades to PROPOSER_RECORDING_CORRUPT in daily; verify replays it, and a recorded run gone corrupt is LLM_RECORDING", () => {
+  const corrupt: ProposerPort = { lookup: (h) => { throw new ProposerError(`recording ${h}: drafts.json unreadable`); } };
+  const r = runDays(() => setup(corrupt)); // does not throw: every day is written
+  const friday = r.segments.get(FRIDAY)!;
+  const notices = friday.flatMap((x) => (x.type === "Notice" ? [x.payload] : []));
+  const none = notices.find((n) => n.code === PROPOSER_NO_RECORDING), bad = notices.find((n) => n.code === PROPOSER_RECORDING_CORRUPT);
+  assert.ok(none !== undefined && bad !== undefined);
+  assert.equal(bad.text, none.text);
+  assert.equal(bad.level, "WARN");
+  assert.ok(!friday.some((x) => x.type === "LlmRunRecorded"));
+  // verify reads the refusal back from the segment and never needs the corrupt recording.
+  assert.deepEqual(verifyEvolution(r.dir, RCFG, (D) => makePorts(RCFG, D, { proposer: setup(corrupt) })), { ok: true, firstMismatch: null, reason: null });
+  // A recording that checks but names another role is corrupt too (checkRecording inside stepDay).
+  const cap = capturing();
+  runDays(() => setup(cap));
+  const [h, input] = [...cap.seen.entries()].find(([, i]) => i.triggers.includes("WEEKLY"))!;
+  const good = new Map([[h, { input, drafts: [], run: { ...RUN, inputHash: h } } satisfies Recording]]);
+  const wrongRole = new Map([[h, { input, drafts: [], run: { ...RUN, inputHash: h, role: "AGENT" as const } } satisfies Recording]]);
+  const r2 = runDays(() => setup(scriptedPort(wrongRole)));
+  assert.ok(r2.segments.get(FRIDAY)!.some((x) => x.type === "Notice" && x.payload.code === PROPOSER_RECORDING_CORRUPT));
+  // A day that recorded a run whose recording later fails to read or check: LLM_RECORDING, not a crash.
+  const r3 = runDays(() => setup(scriptedPort(good)));
+  assert.ok(r3.segments.get(FRIDAY)!.some((x) => x.type === "LlmRunRecorded"));
+  assert.deepEqual(verifyEvolution(r3.dir, RCFG, (D) => makePorts(RCFG, D, { proposer: setup(corrupt) })), { ok: false, firstMismatch: FRIDAY, reason: "LLM_RECORDING" });
+  assert.deepEqual(verifyEvolution(r3.dir, RCFG, (D) => makePorts(RCFG, D, { proposer: setup(scriptedPort(wrongRole)) })), { ok: false, firstMismatch: FRIDAY, reason: "LLM_RECORDING" });
 });

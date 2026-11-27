@@ -163,7 +163,13 @@ export interface AllocationFrozen {
   adaptive: AllocationState; static: AllocationState; applied: AllocationState; configHash: string; basis: { segment: IsoDate; head: string };
 }
 export interface SealedAccessed { proposalId: string; scope: ScopeId; roles: ("SEALED" | "FORWARD_SEALED")[]; ranges: [IsoDate, IsoDate][]; date: IsoDate }
-export interface SegmentStarted { date: IsoDate; rulerHash: string; addendumHash: string; datasetHash: string; stateRuleVersion: string; env: Env }
+/**
+ * `addendum4Hash` / `addendum5Hash` (final review I2): the r1-e4 and r1-e5 in force for an evolution segment (r1-e5 null
+ * while unsigned), bound like r1-e3's `addendumHash`; absent on ledgers that have no addenda (replay).
+ */
+export interface SegmentStarted {
+  date: IsoDate; rulerHash: string; addendumHash: string; addendum4Hash?: string; addendum5Hash?: string | null; datasetHash: string; stateRuleVersion: string; env: Env;
+}
 export interface ExecutionRef { date: IsoDate; port: "SHADOW" | "PAPER"; receipt: string; instructionHash: string }
 export interface Notice { date: IsoDate; level: "INFO" | "WARN"; code: string; text: string }
 
