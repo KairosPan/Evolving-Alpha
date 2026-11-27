@@ -133,7 +133,9 @@ test("a range touching hidden roles is refused before any file is written", () =
   const p = tmpPath();
   assert.throws(() => runReplay(baseOpts({ ruler, ledgerPath: p, start: "2025-03-03", end: "2025-03-05" })), HiddenRoleRangeError);
   assert.equal(existsSync(p) || existsSync(p + ".tmp"), false);
-  const ok = runReplay(baseOpts({ ruler, start: "2025-03-03", end: "2025-03-05", allowHiddenRoles: true }));
+  // Hidden roles also need a freeze lock for non-demo playbooks (E1); a demo-prefixed source is exempt.
+  const demoFx = fixedSource("demo:fx", { "2025-03-03": [draft(B, 5), draft(A, 3)], "2025-03-05": [draft(A)] });
+  const ok = runReplay(baseOpts({ ruler, sources: [demoFx], start: "2025-03-03", end: "2025-03-05", allowHiddenRoles: true }));
   assert.equal(readLedger(ok.ledgerPath).at(-1)?.type, "RunCompleted");
 });
 

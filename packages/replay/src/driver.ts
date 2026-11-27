@@ -9,8 +9,11 @@ import { rulerHash } from "#evaluation/ruler.ts";
 import type { PlaybookDayResult } from "#evaluation/day-score.ts";
 import { armDayScore, playbookDayScore } from "#evaluation/day-score.ts";
 import { LedgerWriter } from "#ledger/ledger.ts";
-import type { LedgerEvent, LedgerRecord, MarketState, Outcome, Signal, SlippageProfile } from "#ledger/types.ts";
-import { verifyFold } from "#replay/fold.ts";
+import type { ArmRegistered, Env, LedgerEvent, LedgerRecord, MarketState, MarketStateLabeled, Outcome, PlaybookRegistered, Signal, SlippageProfile } from "#ledger/types.ts";
+import type { StateLabeler } from "#features/state-labeler.ts";
+import type { PlaybookLock } from "#playbooks/freeze.ts";
+import { REFERENCE_ARM_ID, REFERENCE_PLAYBOOK_ID, referenceArmRegistration } from "#replay/arms.ts";
+import { verifyFold, verifyReferenceArm } from "#replay/fold.ts";
 import { baselineReturn, strongPortfolio } from "#replay/reference-pool.ts";
 import { exitPolicyProblem, settleSignal } from "#replay/settle.ts";
 import type { SettleContext } from "#replay/settle.ts";
@@ -26,6 +29,12 @@ export interface ReplayOptions {
   profile: SlippageProfile;
   ledgerPath: string;
   allowHiddenRoles?: boolean;
+  env?: Env; // default "replay"
+  stateLabeler?: StateLabeler; // without one every label is { "UNKNOWN", "none" }, as in E0
+  registrations?: readonly PlaybookRegistered[];
+  armRegistrations?: readonly ArmRegistered[]; // one per entry of `arms`, matched by armId
+  referenceArm?: boolean;
+  lock?: PlaybookLock | null;
 }
 
 export interface ReplaySummary {
@@ -41,12 +50,28 @@ export interface ReplaySummary {
 
 export class ReplayAbortedError extends Error {}
 export class HiddenRoleRangeError extends Error {}
+export class UnfrozenPlaybooksError extends Error {}
 
 const TERMINAL: ReadonlySet<Outcome["status"]> = new Set(["FILLED", "UNFILLABLE", "MISSING"]);
 const byCode = (a: SignalDraft, b: SignalDraft): number => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0);
 
+/** Hidden roles may only be replayed for playbooks whose (id, hash) the freeze lock lists; demo sources are exempt. */
+function checkFrozen(opts: ReplayOptions): void {
+  const locked = new Set((opts.lock?.playbooks ?? []).map((p) => `${p.playbookId}|${p.playbookHash}`));
+  const real = opts.sources.filter((s) => !s.playbookId.startsWith("demo:"));
+  if (real.length === 0) return;
+  if (opts.lock == null) {
+    throw new UnfrozenPlaybooksError(`hidden roles need a playbook lock; no lock given for: ${real.map((s) => s.playbookId).join(", ")}`);
+  }
+  const unfrozen = real.filter((s) => !locked.has(`${s.playbookId}|${s.playbookHash}`));
+  if (unfrozen.length > 0) throw new UnfrozenPlaybooksError(`playbooks not frozen by the lock: ${unfrozen.map((s) => s.playbookId).join(", ")}`);
+}
+
 function checkRoles(opts: ReplayOptions, signalDays: readonly IsoDate[]): void {
-  if (opts.allowHiddenRoles === true) return;
+  if (opts.allowHiddenRoles === true) {
+    checkFrozen(opts);
+    return;
+  }
   const days = opts.store.tradingDays();
   const index = new Map(days.map((d, i) => [d, i]));
   const split = buildSplit(days, opts.ruler.split);
@@ -62,10 +87,18 @@ function checkRoles(opts: ReplayOptions, signalDays: readonly IsoDate[]): void {
   }
 }
 
-export function computeRunId(opts: Pick<ReplayOptions, "store" | "ruler" | "sources" | "start" | "end" | "profile">): string {
+type RunIdInput = Pick<ReplayOptions, "store" | "ruler" | "sources" | "start" | "end" | "profile">
+  & Partial<Pick<ReplayOptions, "env" | "stateLabeler" | "arms" | "registrations" | "referenceArm">>;
+
+export function computeRunId(opts: RunIdInput): string {
   const sources = opts.sources.map((s) => ({ playbookId: s.playbookId, playbookHash: s.playbookHash }));
   return sha256Hex(
-    canonicalJson({ rulerHash: rulerHash(opts.ruler), datasetHash: opts.store.datasetHash, sources, start: opts.start, end: opts.end, profile: opts.profile }),
+    canonicalJson({
+      rulerHash: rulerHash(opts.ruler), datasetHash: opts.store.datasetHash, sources, start: opts.start, end: opts.end, profile: opts.profile,
+      env: opts.env ?? "replay", stateRuleVersion: opts.stateLabeler?.ruleVersion ?? "none",
+      armIds: (opts.arms ?? []).map((a) => a.armId), registrations: (opts.registrations ?? []).map((r) => r.playbookHash),
+      referenceArm: opts.referenceArm === true,
+    }),
   ).slice(0, 16);
 }
 
@@ -76,6 +109,16 @@ export function runReplay(opts: ReplayOptions): ReplaySummary {
   const rHash = rulerHash(ruler);
   const sourceIds = sources.map((s) => ({ playbookId: s.playbookId, playbookHash: s.playbookHash }));
   const runId = computeRunId(opts);
+  const env = opts.env ?? "replay";
+  const labeler = opts.stateLabeler;
+  const arms = opts.arms ?? [];
+  const armRegistrations = opts.armRegistrations ?? [];
+  const wanted = new Set(arms.map((a) => a.armId));
+  if (wanted.size !== arms.length) throw new Error("two arms share an armId");
+  if (opts.armRegistrations !== undefined
+    && (armRegistrations.length !== arms.length || armRegistrations.some((r) => !wanted.has(r.armId)) || new Set(armRegistrations.map((r) => r.armId)).size !== arms.length)) {
+    throw new Error("armRegistrations do not match arms one to one by armId");
+  }
 
   const signalDays = store.tradingDays().filter((d) => d >= opts.start && d <= opts.end && d <= store.lastDate);
   checkRoles(opts, signalDays);
@@ -90,15 +133,30 @@ export function runReplay(opts: ReplayOptions): ReplaySummary {
       type: "RunStarted",
       payload: {
         runId, rulerId: ruler.id, rulerHash: rHash, datasetHash: store.datasetHash, dataCertified: store.certified,
-        env: "replay", profile, start: opts.start, end: opts.end, sources: sourceIds,
+        env, profile, start: opts.start, end: opts.end, sources: sourceIds,
       },
     });
 
+    for (const r of opts.registrations ?? []) write({ type: "PlaybookRegistered", payload: r });
+    if (opts.armRegistrations !== undefined) {
+      for (const a of arms) write({ type: "ArmRegistered", payload: armRegistrations.find((r) => r.armId === a.armId) as ArmRegistered });
+    }
+    if (opts.referenceArm === true) write({ type: "ArmRegistered", payload: referenceArmRegistration(ruler.referenceHoldDays) });
+
     // Signals.
+    const labels = new Map<IsoDate, MarketStateLabeled>();
     const emitted: Signal[] = [];
     let rejected = 0;
     const seen = new Set<string>();
     for (const t of signalDays) {
+      let tag: { state: MarketState; ruleVersion: string } = { state: "UNKNOWN", ruleVersion: "none" };
+      if (labeler !== undefined) {
+        const l = labeler.label(t);
+        const labeled: MarketStateLabeled = { date: t, state: l.state, candidate: l.candidate, ruleVersion: l.ruleVersion };
+        labels.set(t, labeled);
+        write({ type: "MarketStateLabeled", payload: labeled });
+        tag = { state: l.state, ruleVersion: l.ruleVersion };
+      }
       for (const source of sources) {
         const view = asOf(store, t);
         let drafts: SignalDraft[];
@@ -137,9 +195,9 @@ export function runReplay(opts: ReplayOptions): ReplaySummary {
             priority: d.priority,
             entry: d.entry,
             exit: d.exit,
-            state: { state: "UNKNOWN", ruleVersion: "none" },
+            state: tag,
             snapshotId: view.snapshotId,
-            env: "replay",
+            env,
           };
           seen.add(signalId);
           write({ type: "SignalEmitted", payload: signal });
@@ -195,9 +253,10 @@ export function runReplay(opts: ReplayOptions): ReplaySummary {
     }
 
     // Arm day scores.
-    const state: MarketState = "UNKNOWN";
-    for (const arm of opts.arms ?? []) {
+    const stateOn = (D: IsoDate): MarketState => labels.get(store.prevTradingDay(D) as IsoDate)?.state ?? "UNKNOWN";
+    for (const arm of arms) {
       for (const D of decisionDays) {
+        const state = stateOn(D);
         const components = sources.map((s) => ({
           playbookId: s.playbookId,
           share: arm.share(s.playbookId, state),
@@ -215,9 +274,28 @@ export function runReplay(opts: ReplayOptions): ReplaySummary {
       }
     }
 
+    if (opts.referenceArm === true) {
+      for (const D of decisionDays) {
+        const t = store.prevTradingDay(D) as IsoDate;
+        const base = baselineReturn(strongPortfolio(asOf(store, t)), t, ruler.referenceHoldDays, ctx);
+        if (base.status === "PENDING") continue;
+        const scored = base.status === "SCORED";
+        write({
+          type: "ArmDayScored",
+          payload: {
+            armId: REFERENCE_ARM_ID, decisionDate: D, profile, state: stateOn(D), status: scored ? "SCORED" : "INCOMPLETE",
+            score: scored ? base.b : null,
+            components: [{ playbookId: REFERENCE_PLAYBOOK_ID, share: 1, score: scored ? base.b : null }],
+          },
+        });
+      }
+    }
+
     write({ type: "RunCompleted", payload: { signals: emitted.length, rejected, settled: settled.size, pending, dayScores } });
     const fold = verifyFold(records, ruler);
     if (!fold.ok) throw new ReplayAbortedError(`fold verification failed: ${fold.mismatches.join("; ")}`);
+    const refFold = verifyReferenceArm(records, store, ruler);
+    if (!refFold.ok) throw new ReplayAbortedError(`reference arm verification failed: ${refFold.mismatches.join("; ")}`);
     const headHash = writer.head;
     writer.commit();
     return { runId, ledgerPath: opts.ledgerPath, headHash, signals: emitted.length, rejected, settled: settled.size, pending, dayScores };
