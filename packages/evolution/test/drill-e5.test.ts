@@ -5,8 +5,12 @@ import assert from "node:assert/strict";
 import type { LedgerRecord } from "#ledger/types.ts";
 import { agentConfigHash } from "#evolution/agent-config.ts";
 import type { DrillE5Result, DrillE5Run } from "../sim/drill-e5.ts";
-import { BRIEF, PATHS_VARIANT, SEED_E5, SKILLED, TIMELINE, dayIndex, drillE5Result, forwardDate, runDrillE5, runDrillE5Records, zeroBudgetDay } from "../sim/drill-e5.ts";
+import { BRIEF, PATHS_VARIANT, SEED_E5, SKILLED, TIMELINE, dayIndex, drillE5Result, forwardDate, runDrillE5, runDrillE5Records } from "../sim/drill-e5.ts";
 
+// Interpretations (task-11 report): the value-add assertion accepts any OK interval, including a degenerate
+// 0.00 [0.00, 0.00] when p is never funded while the layer is on; tradingDays counts only the runner days with an incumbent
+// agent in force (the incumbent cannot review on a day the layer is off), so incumbentReviewDays === tradingDays says the
+// incumbent reviewed on every day it was in force, zero-budget days included.
 function assertBrief(r: DrillE5Result): void {
   assert.ok(r.skilledPromotedOn !== null);
   assert.ok(r.valueAdd.status === "OK" && r.valueAdd.lower !== null && r.valueAdd.upper !== null);
@@ -61,7 +65,7 @@ test("verify refuses the brief's directly written day-120 version and accepts ev
   assert.ok([...reviewed].filter((d) => dayIndex(d) < TIMELINE.forcedHarmful - 1).length >= 50);
 });
 
-test("paths variant (p funded, silent provider change, budget windows over an incumbent and a challenger): the brief's assertions hold", () => {
+test("paths variant (p funded, silent provider change, model-only patch of the settled skilled incumbent, zero budget during its G2): the brief's assertions hold", () => {
   assertBrief(variant.r);
   // The harmful behaviour came from the provider: the configuration switched off is the one the gates promoted (skilled),
   // and the recordings report the new response model.
@@ -69,9 +73,24 @@ test("paths variant (p funded, silent provider change, budget windows over an in
   assert.ok(variant.d.records.some((r) => r.type === "ModelIdentityObserved" && r.payload.previous !== null && dayIndex(r.payload.date) >= TIMELINE.forcedHarmful));
 });
 
+test("paths variant: the model-only patch is a requestedModel-only change of the skilled incumbent, and it is gated", () => {
+  const { d, r } = variant;
+  const sub = d.records.find((x) => x.type === "ProposalSubmitted" && x.payload.proposal.proposalId === d.modelOnlyId);
+  assert.ok(sub?.type === "ProposalSubmitted");
+  const p = sub.payload.proposal;
+  assert.deepEqual(p.diff, { config: { requestedModel: "deepseek-v4-pro" } });
+  // Its base version holds skilled: a model change of the incumbent, not an activation from null.
+  const base = d.records.find((x) => x.type === "VersionRegistered" && x.payload.versionId === p.baseVersionId);
+  assert.ok(base?.type === "VersionRegistered" && base.payload.scopes.agent?.kind === "agent" && base.payload.scopes.agent.configHash === agentConfigHash(SKILLED));
+  assert.ok(p.newDef.kind === "agent" && p.newDef.configHash === agentConfigHash({ ...SKILLED, requestedModel: "deepseek-v4-pro" }));
+  assert.equal(r.modelOnlyPatchVerdicts[0], "PASS");
+  assert.equal(r.modelOnlyPatchVerdicts[1], "CONTINUE");
+  assert.ok(d.modelOnlyDay !== null && d.modelOnlyDay < 200);
+});
+
 test("paths variant: on zero-budget days the incumbent still reviews and every agent challenger is skipped for BUDGET", () => {
   const { d } = variant;
-  const zero = (date: string): boolean => zeroBudgetDay(PATHS_VARIANT, dayIndex(date));
+  const zero = (date: string): boolean => d.zeroBudgetDays.includes(dayIndex(date));
   let incumbentDays = 0, challengerDays = 0;
   for (const r of d.records) {
     if (r.type === "AgentUnavailable" && zero(r.payload.date)) {

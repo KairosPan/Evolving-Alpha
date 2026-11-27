@@ -31,7 +31,8 @@
 // the forced harmful agent is switched off by AGENT_VS_RULE from day 153; the model-only patch passes G0 and continues in
 // G2; no agent challenger exists on days 150–170, so none is skipped; verify stops with CHAIN at the forced segment (the
 // segments before it verify). Over 20 seeds (`npm run drill:e5:sweep`, task-11 report) all assertions hold on 0; the
-// test-only PATHS_VARIANT below holds them on the fixed seed and on 10 of 20 seeds.
+// test-only PATHS_VARIANT below holds them on the fixed seed and on 10 of 20 seeds (fix round 1: its model-only patch is a
+// requestedModel-only diff of the skilled incumbent on those same 10 seeds; the others fall back to day 200).
 // Thresholds: the calibrated r1 stats (rulers/r1-stats.json), the initial E3, E4 and E5 addenda. All data is synthetic.
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -65,6 +66,7 @@ import { agentConfigHashOf, devReplayPriors } from "#evolution/allocation-layer.
 import { addendumHash, e3AddendumInitial, e4AddendumInitial, e5AddendumInitial, testEvolutionConfig } from "#evolution/config.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { foldDefinitions } from "#evolution/definitions.ts";
+import { foldInFlight } from "#evolution/gates.ts";
 import { SHADOW_EXECUTION } from "#evolution/execution-port.ts";
 import { buildProposal } from "#evolution/proposals.ts";
 import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
@@ -90,14 +92,21 @@ export const TIMELINE = { skilledPatch: 10, forcedHarmful: 120, modelOnlyPatch: 
  * How the drill is run. BRIEF is the brief, verbatim. A variant changes only what it names; every threshold stays.
  * - classA, classB: the mean return of a class-A and a class-B signal; sd: per-signal standard deviation of the world.
  * - forced: LEDGER_VERSION writes harmful's version directly into the ledger on day 120 (the brief); SILENT_MODEL keeps the
- *   ledger untouched and makes every run that requests deepseek-flash review like `harmful` from day 120 on (the provider
- *   silently swapping the model behind the requested name; the response model the recording reports changes with it).
+ *   ledger untouched and makes every run, whatever model it requests, review like `harmful` from day 120 on (the provider
+ *   silently swapping the models behind the requested names; the response model the recording reports changes with it).
  * - budgetZero: windows of forward days (inclusive) whose daily LLM budget is 0.
+ * - modelOnlyPatch: DAY_200 submits the skilled-pro patch for day 200 (the brief); WHEN_SKILLED_SETTLED submits it for the
+ *   day after the first runner day that ends with skilled in force and no agent-scope proposal in flight (so the diff is
+ *   only requestedModel), falling back to day 200 if that never happens.
+ * - budgetZeroAfterPatch: a further zero-budget window relative to the model-only patch's submission day (null: none).
  */
 export interface DrillE5Options {
   classA: number; classB: number; sd: number; forced: "LEDGER_VERSION" | "SILENT_MODEL"; budgetZero: readonly (readonly [number, number])[];
+  modelOnlyPatch: "DAY_200" | "WHEN_SKILLED_SETTLED"; budgetZeroAfterPatch: readonly [number, number] | null;
 }
-export const BRIEF: DrillE5Options = { classA: 0.02, classB: -0.02, sd: 0.06, forced: "LEDGER_VERSION", budgetZero: [[150, 170]] };
+export const BRIEF: DrillE5Options = {
+  classA: 0.02, classB: -0.02, sd: 0.06, forced: "LEDGER_VERSION", budgetZero: [[150, 170]], modelOnlyPatch: "DAY_200", budgetZeroAfterPatch: null,
+};
 
 /**
  * Test-only (task-11 report): the brief's fixed seed fails three assertions for structural reasons — p, whose signals
@@ -105,13 +114,15 @@ export const BRIEF: DrillE5Options = { classA: 0.02, classB: -0.02, sd: 0.06, fo
  * no agent challenger can be in G2 on days 150–170 under the brief's timeline; and verify refuses the directly written
  * day-120 version (a manual segment may not register a version). This variant runs every path the brief names, changing
  * only the world and the timeline, never a threshold: class A +4% (so p averages +1% and stays funded), sd 1%, the
- * day-120 change made silently by the provider (SILENT_MODEL: nothing is written outside the gates, so verify can pass), and
- * two zero-budget windows: days 125–135 (an incumbent in force) and 205–225 (the model-only patch in G2).
+ * day-120 change made silently by the provider for every model (SILENT_MODEL: nothing is written outside the gates, so
+ * verify can pass; skilled-pro turns with it, so it cannot overtake the monitor by promotion), and (fix round 1) the
+ * model-only patch submitted once skilled is in force and settled (WHEN_SKILLED_SETTLED: a true requestedModel-only diff,
+ * not an activation from null), with a zero-budget window 5–15 days after it, when skilled is the incumbent and the
+ * patch is in G2.
  */
-export const PATHS_VARIANT: DrillE5Options = { classA: 0.04, classB: -0.02, sd: 0.01, forced: "SILENT_MODEL", budgetZero: [[125, 135], [205, 225]] };
-
-/** Whether forward day `t` has a zero daily budget under `o`. */
-export const zeroBudgetDay = (o: DrillE5Options, t: number): boolean => o.budgetZero.some(([a, b]) => t >= a && t <= b);
+export const PATHS_VARIANT: DrillE5Options = {
+  classA: 0.04, classB: -0.02, sd: 0.01, forced: "SILENT_MODEL", budgetZero: [], modelOnlyPatch: "WHEN_SKILLED_SETTLED", budgetZeroAfterPatch: [5, 15],
+};
 
 export interface DrillE5Result {
   skilledPromotedOn: IsoDate | null; valueAdd: PairedResult; harmfulSwitchedOffOn: IsoDate | null; modelOnlyPatchVerdicts: GateOutcome[];
@@ -291,6 +302,8 @@ export interface DrillE5Run {
   /** verify over the segments before the forced day-120 write (LEDGER_VERSION only; null otherwise). */
   verifyBeforeForced: VerifyResult | null;
   skilledId: string; modelOnlyId: string | null; forcedHash: string | null; options: DrillE5Options; seed: number;
+  /** The forward day the model-only patch was submitted for, and the forward days whose daily budget was 0. */
+  modelOnlyDay: number | null; zeroBudgetDays: number[];
 }
 
 function run(seed: number, o: DrillE5Options): DrillE5Run {
@@ -345,7 +358,7 @@ function run(seed: number, o: DrillE5Options): DrillE5Run {
   /** The scripted review of one agent configuration on one snapshot, as a recording (the response model it reports). */
   const silentFrom = forwardDate(TIMELINE.forcedHarmful);
   const recordingOf = (cfgHash: string, requestedModel: string, s: AgentSnapshot, hash: string): AgentRecording => {
-    const silent = o.forced === "SILENT_MODEL" && requestedModel === "deepseek-flash" && s.date >= silentFrom;
+    const silent = o.forced === "SILENT_MODEL" && s.date >= silentFrom;
     const behaviour: Behaviour = silent ? "harmful" : BEHAVIOUR.get(cfgHash) ?? (() => { throw new Error(`drill: unknown agent ${cfgHash}`); })();
     const reviews = s.items.map((item: ReviewItem) => ({ signalId: item.signalId, action: decideAs(behaviour, seed, item.signalId), reason: "scripted" }));
     return {
@@ -392,9 +405,15 @@ function run(seed: number, o: DrillE5Options): DrillE5Run {
     };
 
     let skilledId = "", modelOnlyId: string | null = null, forcedHash: string | null = null, forcedSegment: string | null = null;
+    let modelOnlyDay: number | null = null;
+    const zeroBudgetDays: number[] = [];
+    const zeroOn = (t: number): boolean => o.budgetZero.some(([a, b]) => t >= a && t <= b)
+      || (o.budgetZeroAfterPatch !== null && modelOnlyDay !== null && t >= modelOnlyDay + o.budgetZeroAfterPatch[0] && t <= modelOnlyDay + o.budgetZeroAfterPatch[1]);
+    const skilledHash = agentConfigHash(SKILLED);
     for (let t = 0; t < FORWARD_DAYS; t++) {
       const D = forwardDate(t);
-      const cfgD = zeroBudgetDay(o, t) ? zeroBudget : config;
+      if (zeroOn(t)) zeroBudgetDays.push(t);
+      const cfgD = zeroOn(t) ? zeroBudget : config;
       write(segmentPath(segDir, D), stepDay(records, D, cfgD, ports(D)));
       if (agentPhaseNeeded(records, D)) {
         // The runner's live step (daily --live-agent): the incumbent always runs; a challenger's forward review only while
@@ -426,10 +445,14 @@ function run(seed: number, o: DrillE5Options): DrillE5Run {
         ]);
       }
       if (t + 1 === TIMELINE.forcedHarmful && o.forced === "SILENT_MODEL") forcedHash = agentConfigHashOf(foldVersions(records).at(nextTradingDay(D)));
-      if (t + 1 === TIMELINE.modelOnlyPatch) {
-        const inForce = agentConfigHashOf(foldVersions(records).at(nextTradingDay(D)));
-        const diff = inForce === agentConfigHash(SKILLED) ? { requestedModel: SKILLED_PRO.requestedModel } : SKILLED_PRO;
+      const settled = o.modelOnlyPatch === "WHEN_SKILLED_SETTLED" && t + 1 > TIMELINE.skilledPatch
+        && agentConfigHashOf(foldVersions(records).current()) === skilledHash
+        && !foldInFlight(records).some((f) => f.proposal.scope === "agent" && f.phase !== "DONE");
+      if (modelOnlyId === null && t + 1 <= TIMELINE.modelOnlyPatch && (settled || t + 1 === TIMELINE.modelOnlyPatch)) {
+        const inForce = agentConfigHashOf(foldVersions(records).current());
+        const diff = inForce === skilledHash ? { requestedModel: SKILLED_PRO.requestedModel } : SKILLED_PRO;
         modelOnlyId = propose(D, agentDraft(diff, "the same reviewer on deepseek-v4-pro reviews at least as well"));
+        modelOnlyDay = t + 1;
       }
     }
     if (skilledId === "") throw new Error("drill: the skilled patch was not submitted");
@@ -444,7 +467,7 @@ function run(seed: number, o: DrillE5Options): DrillE5Run {
       for (const f of readdirSync(segDir)) if (f.slice(0, 10) < cut || (f.slice(0, 10) === cut && f !== forcedName)) copyFileSync(join(segDir, f), join(prefix, f));
       verifyBeforeForced = verifyDir(prefix);
     }
-    return { records, verify, verifyBeforeForced, skilledId, modelOnlyId, forcedHash, options: o, seed };
+    return { records, verify, verifyBeforeForced, skilledId, modelOnlyId, forcedHash, options: o, seed, modelOnlyDay, zeroBudgetDays };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -460,7 +483,7 @@ const VALUE_ADD_BLOCK = 5, VALUE_ADD_RESAMPLES = 2000, VALUE_ADD_SEED = 20_270_1
  *   zero series through E0's block bootstrap, as the weekly report computes it, over the whole run.
  * - harmfulSwitchedOffOn: effective date of the first MONITOR version that switches the agent in force from day 120 (the
  *   forced harmful configuration, or under SILENT_MODEL the configuration then in force) to null.
- * - modelOnlyPatchVerdicts: the day-200 proposal's gate verdicts in ledger order.
+ * - modelOnlyPatchVerdicts: the model-only (skilled-pro) proposal's gate verdicts in ledger order.
  * - tradingDays: runner days on which the agent layer was on (an incumbent agent in force); incumbentReviewDays: those of
  *   them whose agent segment recorded the incumbent's run and no AgentUnavailable for it.
  * - challengerSkippedDays: runner days with an AgentUnavailable{CHALLENGER, BUDGET}.

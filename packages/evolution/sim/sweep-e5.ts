@@ -9,7 +9,7 @@ const variant = process.argv.includes("--variant");
 const options = variant ? PATHS_VARIANT : BRIEF;
 const NAMES = ["skilled promoted", "value-add OK", "harmful off ≤ day 180", "model-only PASS then CONTINUE", "incumbent every day", "challenger skipped", "verify ok"] as const;
 const count = new Map<string, number>(NAMES.map((n) => [n, 0]));
-let all = 0;
+let all = 0, modelOnlyDiffs = 0;
 const rows: string[] = [];
 const yn = (b: boolean): string => (b ? "yes" : "no");
 for (let k = 0; k < SEEDS; k++) {
@@ -27,6 +27,10 @@ for (let k = 0; k < SEEDS; k++) {
   };
   for (const n of NAMES) count.set(n, count.get(n)! + +holds[n]);
   const brief = NAMES.every((n) => holds[n]);
+  // Whether the skilled-pro patch was a requestedModel-only diff (skilled in force) or a full configuration (an activation).
+  const sub = d.records.find((x) => x.type === "ProposalSubmitted" && x.payload.proposal.proposalId === d.modelOnlyId);
+  const onlyModel = sub?.type === "ProposalSubmitted" && JSON.stringify(sub.payload.proposal.diff) === JSON.stringify({ config: { requestedModel: "deepseek-v4-pro" } });
+  modelOnlyDiffs += +onlyModel;
   all += +brief;
   // Diagnostics: p funded (tables with a positive applied share), the skilled patch's last G2 verdict, verify's mismatch.
   const funded = d.records.filter((x) => x.type === "AllocationFrozen" && (Object.values(x.payload.applied.shares)[0]?.REPAIR ?? 0) > 0).length;
@@ -34,7 +38,7 @@ for (let k = 0; k < SEEDS; k++) {
   const g2 = last?.type === "GateVerdict" ? `${last.payload.outcome} d${dayIndex(last.payload.date)}` : "—";
   const fmt = (x: string | null): string => (x === null ? "—" : String(dayIndex(x)));
   const va = r.valueAdd.mean === null ? "—" : `${(r.valueAdd.mean * 100).toFixed(2)}% [${((r.valueAdd.lower ?? NaN) * 100).toFixed(2)}, ${((r.valueAdd.upper ?? NaN) * 100).toFixed(2)}] n=${r.valueAdd.n}`;
-  rows.push(`| ${seed} | ${funded}/240 | ${g2} | ${fmt(r.skilledPromotedOn)} | ${va} | ${fmt(r.harmfulSwitchedOffOn)} | ${r.modelOnlyPatchVerdicts[0] ?? "—"} | ${r.incumbentReviewDays}/${r.tradingDays} | ${r.challengerSkippedDays} | ${yn(r.verifyOk)}${r.verifyOk ? "" : ` (${d.verify.reason} d${fmt(d.verify.firstMismatch)})`} | ${yn(brief)} |`);
+  rows.push(`| ${seed} | ${funded}/240 | ${g2} | ${fmt(r.skilledPromotedOn)} | ${va} | ${fmt(r.harmfulSwitchedOffOn)} | ${r.modelOnlyPatchVerdicts[0] ?? "—"} (${onlyModel ? "model only" : "full config"}, d${d.modelOnlyDay ?? "—"}) | ${r.incumbentReviewDays}/${r.tradingDays} | ${r.challengerSkippedDays} | ${yn(r.verifyOk)}${r.verifyOk ? "" : ` (${d.verify.reason} d${fmt(d.verify.firstMismatch)})`} | ${yn(brief)} |`);
   process.stderr.write(`seed ${seed} done\n`);
 }
 const pct = (n: number): string => `${n}/${SEEDS}`;
@@ -45,6 +49,6 @@ process.stdout.write([
   "|---|---|---|---|---|---|---|---|---|---|---|",
   ...rows,
   "",
-  NAMES.map((n) => `${n} ${pct(count.get(n)!)}`).join("; ") + `; all brief assertions ${pct(all)}.`,
+  NAMES.map((n) => `${n} ${pct(count.get(n)!)}`).join("; ") + `; all brief assertions ${pct(all)}; model-only patch a requestedModel-only diff ${pct(modelOnlyDiffs)}.`,
   "",
 ].join("\n"));
