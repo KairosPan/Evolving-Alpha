@@ -45,21 +45,31 @@ export const SHADOW_EXECUTION: ExecutionPort = Object.freeze({
   violations: (): number => 0,
 });
 
+export class MissingPlaybookHashError extends Error {
+  constructor(playbookId: string) {
+    super(`buildInstruction: playbook ${playbookId} has a positive share but no playbook hash`);
+  }
+}
+
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
  * `lines`: rows of `applied` with share > 0 (playbookId order, then state order of the table). `entries`: today's signals of
  * every playbook whose share in `labelOfSignalDate` is > 0, chosen by E0's top-K rule (priority desc, code asc; reused from
  * `playbookDayScore`), each with slotShare = share / k.
+ * `hashes` (playbookId → playbookHash, from the version in force) is supplied by the caller; a line without one throws.
  */
-export function buildInstruction(frozen: AllocationFrozen, todaysSignals: readonly Signal[], k: number, labelOfSignalDate: MarketState): BudgetInstruction {
-  const hashes = new Map<string, string>();
-  for (const s of todaysSignals) hashes.set(s.playbookId, s.playbookHash);
+export function buildInstruction(frozen: AllocationFrozen, todaysSignals: readonly Signal[], k: number, labelOfSignalDate: MarketState,
+  hashes: ReadonlyMap<string, string>): BudgetInstruction {
+  if (!Number.isInteger(k) || k <= 0) throw new Error(`buildInstruction: k must be a positive integer, got ${k}`);
   const lines: BudgetLine[] = [];
   for (const playbookId of Object.keys(frozen.applied.shares).sort(cmp)) {
     for (const state of Object.keys(frozen.applied.shares[playbookId]!).sort(cmp) as MarketState[]) {
       const share = sharesFor(frozen.applied, playbookId, state);
-      if (share > 0) lines.push({ playbookId, playbookHash: hashes.get(playbookId) ?? "", state, share });
+      if (!(share > 0)) continue;
+      const playbookHash = hashes.get(playbookId);
+      if (playbookHash === undefined || playbookHash === "") throw new MissingPlaybookHashError(playbookId);
+      lines.push({ playbookId, playbookHash, state, share });
     }
   }
   const entries: ProposedEntry[] = [];
@@ -70,6 +80,7 @@ export function buildInstruction(frozen: AllocationFrozen, todaysSignals: readon
     if (!(share > 0)) continue;
     const signals = byPlaybook.get(playbookId)!;
     const byId = new Map(signals.map((s) => [s.signalId, s]));
+    // The outcomes argument is irrelevant here: only `selected` (the top-K order) is used.
     for (const id of playbookDayScore(signals, new Map(), k).selected) {
       const s = byId.get(id)!;
       entries.push({ signalId: s.signalId, playbookId, code: s.code, entry: s.entry, exit: s.exit, slotShare: share / k });

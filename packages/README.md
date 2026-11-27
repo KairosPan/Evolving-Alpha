@@ -8,7 +8,7 @@ Engine packages (data, features, playbooks, evaluation, ledger, replay). Run `np
 
 ## M3 integration contract (execution port)
 
-`packages/evolution/src/execution-port.ts` defines `ExecutionPort`; only the shadow implementation exists today.
+`packages/evolution/src/execution-port.ts` defines `ExecutionPort`; only the shadow implementation exists today. The header comment of that file is canonical.
 
 - M3 implements `PaperExecutionPort` and receives a `BudgetInstruction` (frozen applied shares plus top-K entries with `slotShare = share / K`).
 - Lot size, per-stock, theme and gross exposure limits, daily-loss and drawdown gates are decided entirely by M3's risk kernel; the allocation layer only gives shares.
