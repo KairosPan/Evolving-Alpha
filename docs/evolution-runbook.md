@@ -1,6 +1,6 @@
 # Evolution runner runbook (weekly report, LLM proposer)
 
-This file covers the E4 additions (weekly report, proposer, human proposals). The base commands (`init`, `daily`, `status`, `verify`, freezes, exit codes, crash recovery) are in `packages/README.md` (E3 runbook and E4 section); the sign-off material for `r1-e4` is `docs/ruler/r1-e4-signoff.md`, including the open items before signing and before the first live run.
+This file covers the E4 additions (weekly report, proposer, human proposals). The base commands (`init`, `daily`, `status`, `verify`, freezes, exit codes, crash recovery) are in `packages/README.md` (E3 runbook and E4 section); the sign-off material for `r1-e4` is `docs/ruler/r1-e4-signoff.md`, including the open items before signing and before the first live run. The E5 agent layer is covered in the sections "Agent phase", "Agent-scope gates" and "Operating the agent layer" below; its sign-off material is `docs/ruler/r1-e5-signoff.md` and its short summary is the E5 section of `packages/README.md`.
 
 - On the last trading day of an ISO week `daily` writes the segment, then `reports/<isoWeek>.md` (hashed by the ledger's
   `WeeklyReportWritten`) and, best effort, `reports/<isoWeek>.sensitivity.md` (DEV-only diagnostic, not hashed, not in the ledger,
@@ -73,8 +73,8 @@ This file covers the E4 additions (weekly report, proposer, human proposals). Th
   then the next day, `propose`, `repin` and `freeze` refuse.
 - `verify` replays agent segments from the recordings and never runs the reviewer, needs a key or writes a file; the archived snapshot is checked read-only (missing or changed: `AGENT_SNAPSHOT`). A recorded run whose
   recording is now missing or unreadable is `AGENT_RECORDING` (exit 2); a missing or unexpected agent segment is `LOGIC`.
-- Interim (E5 Task 8 replaces it): with the agent layer on, the `AGENT_VS_RULE` monitor is `UNARMED`
-  (`AGENT_VS_RULE_PENDING`) and never switches the layer off.
+- With the agent layer on, the `AGENT_VS_RULE` monitor judges the agent against the rule arm (see "Operating the agent layer"
+  below for the automatic switch-off and recovery).
 
 ## Agent-scope gates (E5 Task 9)
 
@@ -93,3 +93,23 @@ This file covers the E4 additions (weekly report, proposer, human proposals). Th
 - `LUNHUI_REVIEWER_CLI` exists only so tests can point the runner at a stub reviewer script; never set it in real runs
   (likewise `LUNHUI_PROPOSER_CLI`, `LUNHUI_PRESET_ROOT`, `LUNHUI_RULERS_DIR` and `LUNHUI_PLAYBOOK_DIR`).
 - No step creates a scheduled task.
+
+## Operating the agent layer (E5 Task 12)
+
+Read `docs/ruler/r1-e5-signoff.md` first: it lists what is still open before signing and before the first live agent run. The reviewer is a stand-in for the M2 decision agent (plan decision 9); nothing here is evidence about M2.
+
+- **Two-stage daily run.** Stage one is the main segment `<date>.jsonl` (rule arm, gates, allocation). Stage two is the agent segment `<date>.agent.jsonl` (snapshot archive, recorded reviews, the final budget instruction and its `ExecutionRef`). Stage two exists only on days that need an agent phase. Live reviewer calls happen between the two, never inside either segment's recompute. A crash between them is resumed by running `daily` again for the same date.
+- **`--live-agent`.** `daily --live-agent` is the only way `daily` calls a model for the agent layer. It needs `DEEPSEEK_API_KEY`, a signed price for the model in `r1-e4` (`LLM_NO_PRICE` otherwise), a store outside any git work tree, and a signed `r1-e5`. Budget order is the signed one: incumbent, challenger forward, challenger archive, proposer; each later step runs only if `llm.dailyBudgetCny` still has room (the incumbent is never stopped by the budget). An empty review batch starts nothing and costs 0. Plain `daily`, `verify`, `npm test` and `npm --prefix apps/research-worker test` never call a model.
+- **`agent-g1`.** `evolution agent-g1 --store S --proposal <id>` reports the archive reviews an agent proposal's G1 still waits for (`AWAITING_RECORDINGS` until none is missing). Add `--live` to record them within the daily budget; it may take several days. `daily` never makes archive reviews.
+- **`agent-rerun`.** `evolution agent-rerun --store S --config <hash> --from D --to D [--live]` calls a configuration again on its archived snapshots and reports how many reviews changed (the drift report in the weekly report). It is a new experiment: it appends nothing to the ledger, so no gate, score or `verify` result can depend on it, and its recordings go to `<ns>/llm/agent-rerun/<date>/`. Failed runs are lines in `<date>/failures.jsonl`.
+- **`LUNHUI_REVIEWER_CLI` is test-only.** It lets tests point the runner at a stub reviewer script. Never set it in a real run (likewise `LUNHUI_PROPOSER_CLI`, `LUNHUI_PRESET_ROOT`, `LUNHUI_RULERS_DIR`, `LUNHUI_PLAYBOOK_DIR`). The model is the agent config's `requestedModel` only; `--model` and `LUNHUI_MODEL` never reach the reviewer.
+- **Where things live** (all under `<store>/evolution/<ns>/`):
+  - Snapshots: `agent-snapshots/<snapshotHash>.json` (content-addressed; the ledger stores the path relative to `<ns>`). Never edit or delete one; `verify` reports `AGENT_SNAPSHOT`.
+  - Recordings: `llm/agent/<configHash>/<snapshotHash>/{input,reviews,run}.json`. `verify` replays from these; deleting one is `AGENT_RECORDING` (exit 2).
+  - Run directories with model prose: `llm-runs/<date>-agent-...` (kept, never cleaned automatically, which is why a store inside a git work tree is refused).
+  - Reruns: `llm/agent-rerun/<date>/...`.
+- **Contamination rule.** Only snapshots dated after the model's training cutoff count as evidence for an LLM-involved evaluation. The agent config carries `modelCutoff` (`null` when unknown); with `null`, only snapshots archived after the system went live count. Switching to a model with a later cutoff makes the earlier archive unclean for it. This is structural (G1 and G2 inputs are filtered by it), not a guideline. The first reviewer config has `modelCutoff null`.
+- **Automatic switch-off.** When the agent arm is significantly worse than the rule arm over the monitor window, `AGENT_VS_RULE` registers a version with the agent scope set to null from the next trading day, writes `Notice{WARN, AGENT_LAYER_OFF}`, and (if the agent came from a proposal still in observation) ends that observation with a `MONITOR` rollback. The instruction then falls back to the rule arm. The window restarts at each agent config change, so a new agent is not judged on its predecessor's days.
+- **Recovery.** There is no un-switch-off command and none should be made by editing the ledger. The only way back on is a new `agent_patch` proposal through the gates (G0, G1 or G2, observation); the previously switched-off config can be re-proposed but gets no shortcut. After a model-only change the config hash is new, so it also needs the gates.
+- **No scheduled tasks.** Nothing here creates a cron job, scheduled agent or background loop. Running `daily` (with or without `--live-agent`) is the operator's decision, by hand, after each day's capture.
+- **First reviewer config.** `configs/agent/reviewer-v1.json` is a draft; it is submitted with `evolution propose ... --file configs/agent/reviewer-v1.json --by <name>` only after the user has signed `r1-e5` and is present. A real `npm run freeze-addendum-e5` refuses until `r1-e4.json` exists; it never writes a signature.

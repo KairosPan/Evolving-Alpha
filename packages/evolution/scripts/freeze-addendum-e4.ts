@@ -45,7 +45,7 @@ const OPEN_ITEMS = `## 签字前 / 首次真实运行前的待办（Open items b
   真实运行中的 G1 很可能全部 \`VETO\`。
 - (e) **E4 演练的简报断言只在 20 个种子中的 4 个成立**（更好者晋级 5/20；更差者淘汰 20/20；verify 20/20；
   经 \`GLOBAL_OBSERVATION\` 顺延 11/20）。演练的 G1 功效远低于 E2 功效表（验证段 150 天对 550 天）。固定种子通过，未做任何调参。
-  详见 \`.superpowers/sdd/2026-11-27-e4-full-slow-loop/task-13-report.md\` 的扫描一节。
+  详见 \`docs/calibration/drill-sweeps.md\` 的 E4 一节。
 - (f) **首次真实运行时核对 DeepSeek 缓存命中 token 的口径。** 若 \`/anthropic\` 端点的 \`input_tokens\` 并未排除缓存命中，
   \`costOf\` 会把命中部分重复计价（高估成本，向安全方向失败）。需对照官方账单核对。
 
