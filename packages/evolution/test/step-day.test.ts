@@ -21,7 +21,11 @@ import { foldVersions, genesisVersion, promoteScope } from "#evolution/versions.
 import { foldInFlight } from "#evolution/gates.ts";
 import { grantFor } from "#evolution/replay-evidence.ts";
 import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
-import { AGENT_GATES_NOT_AVAILABLE, HUMAN_PROPOSAL, devLedgerHead, genesisEvents, stepDay, StepDayError } from "#evolution/step-day.ts";
+import { HUMAN_PROPOSAL, devLedgerHead, genesisEvents, stepDay, StepDayError } from "#evolution/step-day.ts";
+import { AGENT_SNAPSHOT_DIR, agentPhaseNeeded, stepAgentPhase } from "#evolution/agent-phase.ts";
+import type { AgentPhasePorts } from "#evolution/agent-phase.ts";
+import { SHADOW_EXECUTION } from "#evolution/execution-port.ts";
+import { challengerArmId } from "#evolution/challenger-arms.ts";
 import { activationProposal, buildProposal } from "#evolution/proposals.ts";
 import { foldDefinitions } from "#evolution/definitions.ts";
 import { pinStore } from "#evolution/runner-ports.ts";
@@ -580,7 +584,7 @@ test("E4 T5 fix 1: a local change whose scope definition moved since its base ve
   assert.deepEqual([v.payload.proposalId, v.payload.outcome, v.payload.reasons], [p.proposalId, "VETO", ["BASE_MOVED"]]);
 });
 
-test("E5 T2 interim hold: an agent_patch that G0 passes is a BACKLOG AGENT_GATES_NOT_AVAILABLE, later days run and verify passes", () => {
+test("E5 T9 (hold removed): an agent_patch that G0 passes enters G2, its days get an agent phase and a challenger arm, and verify passes", () => {
   // Genesis with R05-D-a active, so the development ledger gives the global testability a positive rate and G0 passes.
   const gen = genesis(CONFIG, DEV_HEAD).map((e): LedgerEvent => {
     if (e.type !== "VersionRegistered") return e;
@@ -600,7 +604,15 @@ test("E5 T2 interim hold: an agent_patch that G0 passes is a BACKLOG AGENT_GATES
     records.push(...out);
     return out;
   };
-  const day = (D: IsoDate) => write(segmentPath(dir, D), stepDay(records, D, CONFIG, ports(D)));
+  // The agent phase of every day that needs one: no recording exists, so the challenger is unavailable (never a crash).
+  const snapshots = join(tmp, `ns-${dirs}`, AGENT_SNAPSHOT_DIR);
+  const agentPorts = (D: IsoDate): AgentPhasePorts => ({
+    store: pinStore(storeUpTo(D), D), agents: { lookup: () => null }, snapshotsDir: snapshots, execution: SHADOW_EXECUTION, nextTradingDay: (d) => storeUpTo(D).nextTradingDay(d)!,
+  });
+  const day = (D: IsoDate) => {
+    const main = write(segmentPath(dir, D), stepDay(records, D, CONFIG, ports(D)));
+    return agentPhaseNeeded(records, D) ? [...main, ...write(segmentPath(dir, D, "agent"), stepAgentPhase(records, D, CONFIG, agentPorts(D)))] : main;
+  };
   const [d0, d1] = FORWARD as [IsoDate, IsoDate];
   day(d0);
   // A human agent_patch, written as `propose` writes it: a manual segment of the last runner day, judged at G0 the next day.
@@ -621,14 +633,18 @@ test("E5 T2 interim hold: an agent_patch that G0 passes is a BACKLOG AGENT_GATES
   assert.ok(later.length >= 3);
   const segs = later.map(day);
   assert.ok(segs.flat().some((r) => r.type === "WeeklyReportWritten"));
-  const g0 = segs.flat().flatMap((r) => (r.type === "GateVerdict" && r.payload.proposalId === p.proposalId ? [r.payload] : []));
-  assert.equal(g0.length, 1);
-  assert.deepEqual([g0[0]!.gate, g0[0]!.date, g0[0]!.outcome, g0[0]!.reasons], ["G0", d1, "BACKLOG", [AGENT_GATES_NOT_AVAILABLE]]);
-  assert.equal(typeof g0[0]!.stats.expectedDays, "number"); // G0 itself passed: testability was computed
-  const notices = segs.flat().filter((r) => r.type === "Notice" && r.payload.code === AGENT_GATES_NOT_AVAILABLE);
-  assert.deepEqual(notices.map((r) => r.payload), [{ date: d1, level: "INFO", code: AGENT_GATES_NOT_AVAILABLE, text: p.proposalId }]);
-  // A non-trial backlog: the proposal is done, never entered G1 and wrote nothing hidden.
-  assert.equal(foldInFlight(records).find((f) => f.proposal.proposalId === p.proposalId)?.phase, "DONE");
+  const verdicts = segs.flat().flatMap((r) => (r.type === "GateVerdict" && r.payload.proposalId === p.proposalId ? [r.payload] : []));
+  assert.deepEqual([verdicts[0]!.gate, verdicts[0]!.date, verdicts[0]!.outcome], ["G0", d1, "PASS"]);
+  // NO_REPLAY (human): straight to G2, judged every later day; no hidden replay, no sealed read.
+  assert.ok(verdicts.length > 1 && verdicts.slice(1).every((v) => v.gate === "G2"));
+  assert.equal(foldInFlight(records).find((f) => f.proposal.proposalId === p.proposalId)?.phase, "G2");
   assert.ok(!segs.flat().some((r) => r.type === "SealedAccessed" || r.type === "HiddenReplayGranted"));
-  assert.deepEqual(verifyEvolution(dir, CONFIG, (D) => ports(D)), { ok: true, firstMismatch: null, reason: null });
+  // Every day from d1 on needs an agent phase: the agent segment archives the snapshot and writes the ExecutionRef.
+  assert.ok(later.every((D) => readSegments(dir).segments.some((x) => x.path === segmentPath(dir, D, "agent"))));
+  const unavailable = segs.flat().flatMap((r) => (r.type === "AgentUnavailable" ? [r.payload] : []));
+  assert.ok(unavailable.length >= 1 && unavailable.every((u) => u.role === "CHALLENGER" && u.proposalId === p.proposalId));
+  // Its arm is scored (INCOMPLETE: it never reviewed) and never feeds the live arms.
+  const arm = segs.flat().flatMap((r) => (r.type === "ArmDayScored" && r.payload.armId === challengerArmId(p.proposalId) ? [r.payload] : []));
+  assert.ok(arm.length >= 1 && arm.every((a) => a.status === "INCOMPLETE"));
+  assert.deepEqual(verifyEvolution(dir, CONFIG, (D) => ports(D), (D) => ({ ...agentPorts(D), archive: undefined })), { ok: true, firstMismatch: null, reason: null });
 });

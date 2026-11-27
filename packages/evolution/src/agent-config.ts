@@ -3,12 +3,11 @@
 // contract (contracts/agent-config.schema.json, with its custom `uniqueBy` keyword) is checked only through
 // validateAgentConfig.
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
-import type { IsoDate } from "#data/types.ts";
 import type { Split } from "#data/split.ts";
 import { LedgerValidationError, validateAgentConfig } from "#ledger/ledger.ts";
 import type { AgentConfig, LedgerRecord } from "#ledger/types.ts";
 import type { E5Addendum } from "#evolution/config.ts";
-import { goLiveDate, isClean } from "#evolution/agent-snapshot.ts";
+import { cleanSealedWeeks } from "#evolution/agent-snapshot.ts";
 
 export type { E5Addendum };
 
@@ -80,35 +79,16 @@ export function removeSection(c: AgentConfig, sectionId: string): AgentConfig {
   return next;
 }
 
-/** ISO-8601 week key (week of the Thursday, Monday start, UTC). */
-function weekKey(date: IsoDate): string {
-  const t = Date.parse(`${date}T00:00:00Z`);
-  if (Number.isNaN(t)) throw new AgentConfigError(`invalid date ${date}`);
-  const thursday = t + (4 - (new Date(t).getUTCDay() || 7)) * 86_400_000, year = new Date(thursday).getUTCFullYear();
-  return `${year}-W${String(Math.floor((thursday - Date.UTC(year, 0, 1)) / 86_400_000 / 7) + 1).padStart(2, "0")}`;
-}
-
 /**
- * Decision 5. The archive is the AgentSnapshotArchived records; the system went live on the first one's date. A snapshot
- * is clean for `cfg` when its signal date is after the model cutoff, or, with no known cutoff, on or after go-live
- * (decision 7). A forward-sealed week (by the snapshot's decision date) counts when every snapshot archived in it is clean;
- * its reviewed signals are the snapshots' signal ids. WITH_REPLAY when the counted weeks and their distinct signals reach
+ * Decision 5. The archive is the AgentSnapshotArchived records; the counted weeks are cleanSealedWeeks (agent-snapshot.ts,
+ * the single source of decision 7's cleanliness: a forward-sealed week counts when every snapshot archived in it is clean);
+ * their reviewed signals are the snapshots' signal ids. WITH_REPLAY when the counted weeks and their distinct signals reach
  * the signed minimums, NO_REPLAY otherwise.
  */
 export function agentChannel(records: readonly LedgerRecord[], cfg: AgentConfig, split: Split, addendum5: E5Addendum): "WITH_REPLAY" | "NO_REPLAY" {
-  const snaps = records.flatMap((r) => (r.type === "AgentSnapshotArchived" ? [r.payload] : []));
-  if (snaps.length === 0) return "NO_REPLAY";
-  const goLive = goLiveDate(records);
-  const weeks = new Map<string, { clean: boolean; signalIds: string[] }>();
-  for (const s of snaps) {
-    if (split.roleOf(s.decisionDate) !== "FORWARD_SEALED") continue;
-    const key = weekKey(s.decisionDate), w = weeks.get(key) ?? { clean: true, signalIds: [] };
-    w.clean &&= isClean(s.date, cfg, goLive);
-    w.signalIds.push(...s.signalIds);
-    weeks.set(key, w);
-  }
-  const counted = [...weeks.values()].filter((w) => w.clean);
-  const signals = new Set(counted.flatMap((w) => w.signalIds)).size;
+  const counted = cleanSealedWeeks(records, cfg, split);
+  const signalsOf = new Map(records.flatMap((r) => (r.type === "AgentSnapshotArchived" ? [[r.payload.snapshotHash, r.payload.signalIds] as const] : [])));
+  const signals = new Set(counted.flatMap((w) => w.snapshotHashes.flatMap((h) => signalsOf.get(h) ?? []))).size;
   const { minCleanSealedWeeks, minReviewedSignals } = addendum5.archive;
   return counted.length >= minCleanSealedWeeks && signals >= minReviewedSignals ? "WITH_REPLAY" : "NO_REPLAY";
 }

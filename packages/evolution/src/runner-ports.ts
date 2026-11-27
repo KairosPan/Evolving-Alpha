@@ -9,7 +9,7 @@ import { createStateLabeler } from "#features/state-labeler.ts";
 import type { StateLabeler } from "#features/state-labeler.ts";
 import type { StateRules } from "#features/state-rules.ts";
 import type { LedgerRecord, VersionRegistered } from "#ledger/types.ts";
-import { emitDay } from "#replay/driver.ts";
+import { emitDay, settlePending } from "#replay/driver.ts";
 import { toSignalSource } from "#replay/playbook-source.ts";
 import type { PlaybookLock } from "#playbooks/freeze.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
@@ -21,6 +21,8 @@ import type { SensitivityRow } from "#evolution/scans.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
 import type { Ports } from "#evolution/step-day.ts";
 import type { ProposerSetup } from "#evolution/proposer.ts";
+import { agentRecordingsPort } from "#evolution/agent-port.ts";
+import { join } from "node:path";
 
 /** Calendar days of history loaded before the run day (state-label warm-up and pending settlements). */
 export const LOOKBACK_DAYS = 400;
@@ -64,6 +66,7 @@ export function runnerPorts(i: {
   /** The namespace's proposer recordings and pinned preset/model (E4 Task 13); without it stepDay runs no proposer step. */
   proposer?: ProposerSetup;
 }): Ports {
+  // E5 Task 9: agent recordings live under <workDir>/llm (agent-phase.ts AGENT_LLM_DIR); stepDay reads only ledgered ones.
   const { storeDir, date: D, config } = i;
   const s = pinStore(loadStore(storeDir, { from: daysBefore(D, LOOKBACK_DAYS), to: D }), D);
   if (s.lastDate !== D) throw new RunnerPortsError(`the store has no day file for ${D}; its last day is ${s.lastDate}`);
@@ -139,6 +142,11 @@ export function runnerPorts(i: {
       return k;
     },
     devLedger: i.devLedger, datasetHash: s.datasetHash,
+    agents: agentRecordingsPort(join(i.workDir, "llm")),
+    // An agent G1's conservative cost: the archived days' signals settled under the conservative profile over the facts
+    // store (forward-sealed days are within LOOKBACK_DAYS of the run day); unsettled signals are left out (pending).
+    conservativeOutcomes: (signals) => new Map(settlePending(signals, { store: s, ruler: config.ruler, rulerHash: config.rulerHash, profile: "conservative" })
+      .outcomes.map((o) => [o.signalId, o] as const)),
     ...(i.proposer === undefined ? {} : { proposer: i.proposer }),
   };
 }

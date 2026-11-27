@@ -200,8 +200,8 @@ test("a switch-off during the incumbent agent's observation period also writes R
 });
 
 test("recovery requires a new agent_patch through the gates (unit level: the promotion written into the ledger)", () => {
-  // Choice (Task 8): agent-scope G2 is held by AGENT_GATES_NOT_AVAILABLE until Task 9, so the promotion that a G2 PROMOTE
-  // writes (VersionRegistered{PROMOTION} + Promotion) is appended directly, as E3 Task 8's gate-level tests do.
+  // The promotion that a G2 PROMOTE writes (VersionRegistered{PROMOTION} + Promotion) is appended directly, as E3 Task 8's
+  // gate-level tests do (agent-gates.test.ts covers the G2 path that writes it).
   const w = new UnitWorld(unitGenesis(AGENT_ON));
   const minDays = STATS.monitor.minDays;
   for (let day = 1; day <= minDays; day++) { w.pair(day, -0.01); w.run(day); }
@@ -229,10 +229,36 @@ test("recovery requires a new agent_patch through the gates (unit level: the pro
   for (let day = first; day < first + minDays; day++) {
     w.pair(day, day % 2 === 0 ? 0.01 : -0.005);
     const c = check(w.run(day));
-    // The window since the trigger also holds day offFrom (reviewed by the old agent the day it fired, scored after it).
-    assert.equal(c.status, day < first + minDays - 2 ? "UNARMED" : "ARMED", `day ${day}`);
+    // Ruling (E5 Task 9): the window restarts at the new configuration's effective date, so it holds only the new agent's
+    // days — not day offFrom (reviewed by the old agent the day it fired, scored after it). It arms on the minDays-th one.
+    assert.equal(c.status, day < first + minDays - 1 ? "UNARMED" : "ARMED", `day ${day}`);
   }
   assert.deepEqual(foldVersions(w.records).current().scopes.agent, B);
+});
+
+test("carry ruling (Task 9): the AGENT_VS_RULE window restarts at the effective date of each agent configHash change", () => {
+  // Agent A runs minDays − 1 harmful days (armed? no: one short of the minimum, so it never triggers). Then B takes over.
+  // Without the restart B's first harmful day would complete A's window and switch B off for A's harm.
+  const w = new UnitWorld(unitGenesis(AGENT_ON));
+  const minDays = STATS.monitor.minDays;
+  for (let day = 1; day < minDays; day++) { w.pair(day, -0.01); assert.equal(check(w.run(day)).status, "UNARMED", `A day ${day}`); }
+  const B: ScopeDef = { kind: "agent", configHash: "b".repeat(64) };
+  const promoteDay = minDays - 1, cur = foldVersions(w.records).current();
+  const v = promoteScope(cur, "agent", B, { proposalId: "agent-pB", effectiveDate: CAL[promoteDay + 1]! });
+  w.add({ type: "VersionRegistered", payload: v });
+  w.add({ type: "Promotion", payload: { proposalId: "agent-pB", scope: "agent", fromVersionId: cur.versionId, toVersionId: v.versionId, effectiveDate: v.effectiveDate } });
+  // Decision day promoteDay + 1 was reviewed by A (signal day promoteDay): still A's, excluded from B's window.
+  w.pair(promoteDay + 1, -0.01);
+  assert.equal(check(w.run(promoteDay + 1)).status, "UNARMED");
+  // B's own days: the same harm triggers only after minDays of B's days.
+  const first = promoteDay + 2;
+  for (let day = first; day < first + minDays - 1; day++) {
+    w.pair(day, -0.01);
+    assert.equal(check(w.run(day)).status, "UNARMED", `B day ${day - first + 1}`);
+    assert.deepEqual(agentOf(w.records, CAL[day + 1]!), B, "B is not switched off for A's days");
+  }
+  w.pair(first + minDays - 1, -0.01);
+  assert.equal(check(w.run(first + minDays - 1)).status, "TRIGGERED");
 });
 
 test("unavailable days are skipped by the monitor", () => {

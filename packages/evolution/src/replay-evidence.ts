@@ -54,6 +54,12 @@ export interface ReplayEvidencePort {
   /** A global change (state_rule_patch, allocation_config_patch) to `version`: challenger arm against incumbent arm (decision 3). */
   globalEvidence(p: Proposal, version: VersionRegistered, defs: DefinitionLibrary, records: readonly LedgerRecord[], trialIndex: number,
     grant: HiddenReplayGranted): G1Evidence;
+  /**
+   * E5 Task 9, an agent-scope change: the evidence `compute` assembles from the ledger and the archive reviews
+   * (agentG1Evidence), under the same once-per-proposal sealed read and archive as the others. Optional: without it stepDay
+   * computes the evidence itself (and archives nothing).
+   */
+  agentEvidence?(p: Proposal, records: readonly LedgerRecord[], grant: HiddenReplayGranted, compute: () => G1Evidence): G1Evidence;
 }
 export class SealedReuseError extends Error {}
 /** A hidden-replay grant that is malformed, names a visible role, belongs to another proposal or is not on the ledger. */
@@ -235,6 +241,11 @@ export function storeReplayEvidence(i: PortCommon & (StoreAndLabeler | { load: (
       checkGrant(p, grant, records);
       return archived(p, records, () => replaying().globalEvidence(p, version, defs, records, trialIndex, grant));
     },
+    // No replay ledger: the evidence is a fold of the evolution ledger and the recordings; archived without heads.
+    agentEvidence: (p, records, grant, compute) => {
+      checkGrant(p, grant, records);
+      return archived(p, records, () => { const { heads: _, ...ev } = compute(); return ev; });
+    },
   };
 }
 
@@ -250,7 +261,8 @@ const common = (challenger: readonly DailyScore[], incumbent: readonly DailyScor
 };
 
 /** The port before archiving: each method replays and returns the evidence without heads. */
-type ComputingPort = { [K in keyof ReplayEvidencePort]: (...a: Parameters<ReplayEvidencePort[K]>) => Computed };
+type Replayed = Exclude<keyof ReplayEvidencePort, "agentEvidence">;
+type ComputingPort = { [K in Replayed]: (...a: Parameters<ReplayEvidencePort[K]>) => Computed };
 
 function replayingPort(i: PortCommon & StoreAndLabeler): ComputingPort {
   const { store, ruler, lock, labeler } = i;

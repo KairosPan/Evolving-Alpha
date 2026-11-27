@@ -13,7 +13,7 @@ import type { StatsConfig } from "#evaluation/stats-config.ts";
 import type {
   EvolutionFrozen, FreezeKind, LedgerEvent, LedgerRecord, MonitorChecked, MonitorId, ScopeDef, ScopeId, VersionRegistered,
 } from "#ledger/types.ts";
-import { ADAPTIVE_ARM_ID, INCUMBENT_ARM_ID, RULE_ARM_ID, STATIC_ARM_ID } from "#evolution/allocation-layer.ts";
+import { ADAPTIVE_ARM_ID, INCUMBENT_ARM_ID, RULE_ARM_ID, STATIC_ARM_ID, agentConfigHashOf } from "#evolution/allocation-layer.ts";
 import { agentValueAdd } from "#evolution/agent-scoring.ts";
 import type { ExecutionPort } from "#evolution/execution-port.ts";
 import { foldInFlight } from "#evolution/gates.ts";
@@ -164,7 +164,8 @@ function armIndex(records: readonly LedgerRecord[], armId: string): Map<IsoDate,
 /**
  * NOT_APPLICABLE while the agent layer is off (no agent scope, or a null configuration in the current version). With it on,
  * runMonitor over the agent value-add (agentValueAdd: arm:incumbent − arm:rule on the decision days whose signal day had the
- * layer on; incomplete days are skipped, not armed). A new trigger writes a MONITOR version with agent.configHash null,
+ * layer on; incomplete days are skipped, not armed), from the effective date of the configuration in force (E5 Task 9: the
+ * window restarts at each agent configHash change). A new trigger writes a MONITOR version with agent.configHash null,
  * effective nextTradingDay(date), and Notice{WARN, AGENT_LAYER_OFF}; if the agent in force came from an agent-scope
  * proposal still in OBSERVATION, also Rollback{cause MONITOR} for that proposal (gates.ts's SCOPE_CHANGED guard then keeps
  * an observation ROLLBACK from re-installing it). Only a new agent-scope proposal through the gates switches it back on.
@@ -175,7 +176,15 @@ function agentVsRule(ctx: MonitorContext): Result {
   const agent = cur.scopes.agent;
   if (agent === undefined || agent.kind !== "agent" || agent.configHash === null) return result("NOT_APPLICABLE");
   const inc = armIndex(records, INCUMBENT_ARM_ID), rule = armIndex(records, RULE_ARM_ID);
+  // Ruling (E5 Task 9): the window restarts at the effective date of each agent configHash change. The monitor judges the
+  // agent in force: only decision days whose signal day is on or after the day the current configuration took effect
+  // (the version that switched the agent scope to it) count, so a new agent never pays for its predecessor's days.
+  const all = ctx.versions.versions;
+  let since = all.length - 1;
+  while (since > 0 && agentConfigHashOf(all[since - 1]!) === agent.configHash) since -= 1;
+  const from = all[since]!.effectiveDate;
   const points = agentValueAdd(records, ctx.prevTradingDay)
+    .filter((d) => { const t = ctx.prevTradingDay(d.date); return t !== null && t >= from; })
     .map((d) => ({ value: d.complete ? d.score : null, at: Math.max(inc.get(d.date)!, rule.get(d.date)!) }))
     .sort((x, y) => x.at - y.at);
   const r = rolling(points, stats.monitor, lastCheck(records, "AGENT_VS_RULE"));

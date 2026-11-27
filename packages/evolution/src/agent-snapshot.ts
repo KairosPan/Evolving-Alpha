@@ -53,9 +53,13 @@ function labelOf(records: readonly LedgerRecord[], date: IsoDate): MarketState {
  * table's version holds: an in-flight challenger shares its incumbent's playbookId and is never reviewed. Mirrors
  * buildInstruction's entries; a vetoed slot is not refilled.
  */
-export function reviewBatch(records: readonly LedgerRecord[], date: IsoDate, k: number): Signal[] {
+export function reviewBatch(records: readonly LedgerRecord[], date: IsoDate, k: number, labels?: ReadonlyMap<IsoDate, MarketState>): Signal[] {
   if (!Number.isInteger(k) || k <= 0) throw new AgentSnapshotError(`reviewBatch: k must be a positive integer, got ${k}`);
-  const frozen = frozenFor(records, date), state = labelOf(records, date);
+  // `labels` (E5 Task 9, not in the plan's signature): the batch under other labels, e.g. those of the rules in force after
+  // a state_rules change (recomputation, design §11.4). Default: the label of the rules in force on `date`.
+  const given = labels?.get(date);
+  if (labels !== undefined && given === undefined) throw new AgentSnapshotError(`${date} has no label in the given labels`);
+  const frozen = frozenFor(records, date), state = given ?? labelOf(records, date);
   const version = foldVersions(records).versions.find((v) => v.versionId === frozen.versionId);
   if (version === undefined) throw new AgentSnapshotError(`the table of ${date} names unknown version ${frozen.versionId}`);
   const hashes = new Map<string, string>();
@@ -125,6 +129,41 @@ export function archiveSnapshot(dir: string, s: AgentSnapshot): { path: string; 
 /** Decision 7: with a known model cutoff, a day after it; with none, a day on or after go-live. */
 export function isClean(date: IsoDate, cfg: AgentConfig, goLive: IsoDate): boolean {
   return cfg.modelCutoff !== null ? date > cfg.modelCutoff : date >= goLive;
+}
+
+/** ISO-8601 week key (week of the Thursday, Monday start, UTC), e.g. "2027-W05". */
+export function isoWeekKey(date: IsoDate): string {
+  const t = Date.parse(`${date}T00:00:00Z`);
+  if (Number.isNaN(t)) throw new AgentSnapshotError(`invalid date ${date}`);
+  const thursday = t + (4 - (new Date(t).getUTCDay() || 7)) * 86_400_000, year = new Date(thursday).getUTCFullYear();
+  return `${year}-W${String(Math.floor((thursday - Date.UTC(year, 0, 1)) / 86_400_000 / 7) + 1).padStart(2, "0")}`;
+}
+
+/** One clean forward-sealed week: its decision dates and the snapshots archived for them (same order, by decision date). */
+export interface CleanWeek { isoWeek: string; dates: IsoDate[]; snapshotHashes: string[] }
+
+/**
+ * Decisions 5–7, the single source of the archive's cleanliness: the AgentSnapshotArchived records grouped by the ISO week
+ * of their decision date, forward-sealed decision dates only. A week is clean for `cfg` when every snapshot archived in it
+ * is (isClean on the snapshot's signal date: after the model cutoff, or on/after go-live without one). Clean weeks in week
+ * order; `dates` are decision dates. An empty archive has no week.
+ */
+export function cleanSealedWeeks(records: readonly LedgerRecord[], cfg: AgentConfig, split: { roleOf(d: IsoDate): string }): CleanWeek[] {
+  const snaps = records.flatMap((r) => (r.type === "AgentSnapshotArchived" ? [r.payload] : []));
+  if (snaps.length === 0) return [];
+  const goLive = goLiveDate(records);
+  const weeks = new Map<string, { clean: boolean; days: Map<IsoDate, string> }>();
+  for (const s of snaps) {
+    if (split.roleOf(s.decisionDate) !== "FORWARD_SEALED") continue;
+    const key = isoWeekKey(s.decisionDate), w = weeks.get(key) ?? { clean: true, days: new Map() };
+    w.clean &&= isClean(s.date, cfg, goLive);
+    w.days.set(s.decisionDate, s.snapshotHash);
+    weeks.set(key, w);
+  }
+  return [...weeks.entries()].filter(([, w]) => w.clean).sort(([a], [b]) => cmp(a, b)).map(([isoWeek, w]) => {
+    const dates = [...w.days.keys()].sort(cmp);
+    return { isoWeek, dates, snapshotHashes: dates.map((d) => w.days.get(d)!) };
+  });
 }
 
 /** The date of the first AgentSnapshotArchived. Throws when the archive is empty (the agent layer never went live). */

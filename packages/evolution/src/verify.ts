@@ -17,6 +17,7 @@ import { AgentSnapshotError, snapshotHash as hashOfSnapshot } from "#evolution/a
 import type { AgentPort } from "#evolution/agent-port.ts";
 import type { AgentSnapshot } from "#evolution/agent-snapshot.ts";
 import { PROPOSER_PIN, PROPOSER_REFUSALS, parsePin } from "#evolution/proposer.ts";
+import { AGENT_ARCHIVE_REVIEWS, AGENT_ARCHIVE_UNAVAILABLE } from "#evolution/agent-gates.ts";
 import type { Ports } from "#evolution/step-day.ts";
 
 /** The records and file text the ledger writer produces for `events` continuing from `prevHash` at `firstSeq`. */
@@ -92,10 +93,23 @@ function refusalsIn(text: string): Map<string, string> {
 }
 
 /**
- * A manual segment holds only what was written between two runner days: manual freezes of its date, a proposer pin, or a
- * human proposal (a HUMAN_PROPOSAL notice naming who, then its ProposalSubmitted with source HUMAN, submitted for a later day).
+ * An `agent-g1 --live` segment (E5 Task 9): an AGENT_ARCHIVE_REVIEWS notice of its date, then one or more archive runs of
+ * that date — an LlmRunRecorded of role AGENT whose recording is under llm/agent/, or an AGENT_ARCHIVE_UNAVAILABLE notice.
+ */
+function archiveReviewsOk(recs: readonly LedgerRecord[], date: IsoDate): boolean {
+  const [n, ...runs] = recs;
+  return n?.type === "Notice" && n.payload.code === AGENT_ARCHIVE_REVIEWS && n.payload.date === date && runs.length > 0 && runs.every((r) =>
+    (r.type === "LlmRunRecorded" && r.payload.role === "AGENT" && r.payload.date === date && r.payload.recording.startsWith("llm/agent/"))
+    || (r.type === "Notice" && r.payload.code === AGENT_ARCHIVE_UNAVAILABLE && r.payload.level === "WARN" && r.payload.date === date));
+}
+
+/**
+ * A manual segment holds only what was written between two runner days: manual freezes of its date, a proposer pin, a
+ * human proposal (a HUMAN_PROPOSAL notice naming who, then its ProposalSubmitted with source HUMAN, submitted for a later
+ * day), or the archive reviews of `agent-g1` (archiveReviewsOk).
  */
 function manualOk(recs: readonly LedgerRecord[], date: IsoDate): boolean {
+  if (archiveReviewsOk(recs, date)) return true;
   if (recs.every((r) => r.type === "EvolutionFrozen" && r.payload.cause === "MANUAL" && r.payload.date === date)) return true;
   // A proposer pin (daily's first pin, or `repin`): one well-formed PROPOSER_PIN notice taking effect on a later day.
   const only = recs.length === 1 ? recs[0]! : null;
@@ -211,6 +225,21 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
       if (recs.length === 0) return bad(seg.date, "CHAIN");
       if (k === 0 && !recs.some((r) => r.type === "VersionRegistered" && r.payload.reason === "GENESIS")) return bad(seg.date, "CHAIN");
       if (seg.kind === "manual" && !manualOk(recs, seg.date)) return bad(seg.date, "CHAIN");
+      // agent-g1's runs: each recording it ledgered must still be there (read-only; the model is never called).
+      const archiveRuns = seg.kind === "manual" ? recs.flatMap((r) => (r.type === "LlmRunRecorded" && r.payload.role === "AGENT" ? [r.payload.recording] : [])) : [];
+      if (archiveRuns.length > 0) {
+        if (agentPorts === undefined) return bad(seg.date, "AGENT_RECORDING");
+        const port = agentPorts(seg.date, records).agents;
+        for (const path of archiveRuns) {
+          const [, , cfgHash, snapHash] = path.split("/");
+          try {
+            if (port.lookup(cfgHash ?? "", snapHash ?? "") === null) return bad(seg.date, "AGENT_RECORDING");
+          } catch (e) {
+            if (e instanceof AgentPortError) return bad(seg.date, "AGENT_RECORDING");
+            throw e;
+          }
+        }
+      }
       records.push(...recs);
     } else {
       const text = readFileSync(seg.path, "utf8");
@@ -233,8 +262,8 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
         }
         return ev;
       };
-      // Every kind of G1 evidence (activation, local, global) comes from the archive; nothing is replayed.
-      const replay: Ports["replay"] = { activationEvidence: archived, localEvidence: archived, globalEvidence: archived };
+      // Every kind of G1 evidence (activation, local, global, agent) comes from the archive; nothing is replayed or recomputed.
+      const replay: Ports["replay"] = { activationEvidence: archived, localEvidence: archived, globalEvidence: archived, agentEvidence: archived };
       // LLM recordings are read-only inputs: a day that recorded a run re-reads that recording (missing: LLM_RECORDING); a
       // day that found none finds none again, even if a recording of the same input was made later.
       const runs = llmRunsIn(text);

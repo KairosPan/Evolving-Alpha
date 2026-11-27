@@ -15,6 +15,7 @@ import type { AgentPort, AgentRecording } from "#evolution/agent-port.ts";
 import { archiveSnapshot, buildSnapshot, reviewBatch, snapshotHash } from "#evolution/agent-snapshot.ts";
 import type { AgentSnapshot } from "#evolution/agent-snapshot.ts";
 import { agentConfigHashOf } from "#evolution/allocation-layer.ts";
+import { agentPromotion } from "#evolution/agent-scoring.ts";
 import type { E4Addendum, E5Addendum, EvolutionConfig } from "#evolution/config.ts";
 import { foldDefinitions } from "#evolution/definitions.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
@@ -125,7 +126,9 @@ export function proposedAgentConfig(p: Proposal, versions: VersionIndex, defs: D
 /**
  * The day's agent work: the frozen snapshot of `date`'s review batch (decision 1; built, not archived) and the agents to
  * review it, in the signed budget order (decision 4): the incumbent (when the layer is on) and, for each agent-scope
- * proposal in G2 (submission order), its forward review. Archive replay reviews (CHALLENGER_ARCHIVE) are not daily work.
+ * proposal in G2 (submission order), its forward review — in OBSERVATION, the replaced configuration's review once the new
+ * one is in force (none when the layer was off before). Archive replay reviews (CHALLENGER_ARCHIVE) are not daily work: the
+ * `agent-g1` command makes them.
  */
 export function agentWork(records: readonly LedgerRecord[], date: IsoDate, config: EvolutionConfig, store: DailyStore): AgentWork {
   const a5 = addendum5Of(config);
@@ -137,9 +140,18 @@ export function agentWork(records: readonly LedgerRecord[], date: IsoDate, confi
   const incumbent = agentConfigHashOf(versions.at(date));
   if (incumbent !== null) jobs.push({ kind: "INCUMBENT", agentConfigHash: incumbent, role: "INCUMBENT", proposalId: null, config: defs.agentConfig(incumbent) });
   for (const f of foldInFlight(records)) {
-    if (f.phase !== "G2" || !isAgentScope(f.proposal)) continue;
-    const cfg = proposedAgentConfig(f.proposal, versions, defs, config.ruler);
-    jobs.push({ kind: "CHALLENGER_FORWARD", agentConfigHash: (f.proposal.newDef as { configHash: string }).configHash, role: "CHALLENGER", proposalId: f.proposal.proposalId, config: cfg });
+    if (!isAgentScope(f.proposal)) continue;
+    if (f.phase === "G2") {
+      const cfg = proposedAgentConfig(f.proposal, versions, defs, config.ruler);
+      jobs.push({ kind: "CHALLENGER_FORWARD", agentConfigHash: (f.proposal.newDef as { configHash: string }).configHash, role: "CHALLENGER", proposalId: f.proposal.proposalId, config: cfg });
+    } else if (f.phase === "OBSERVATION") {
+      // E5 Task 9: in observation the replaced configuration keeps reviewing (CHALLENGER, under the proposal's id) once the
+      // new one is in force, so the pair is new against previous; with the layer off before, the rule arm needs no review.
+      const promo = agentPromotion(records, f.proposal.proposalId);
+      if (promo !== null && promo.replaced !== null && promo.effectiveDate <= date) {
+        jobs.push({ kind: "CHALLENGER_FORWARD", agentConfigHash: promo.replaced, role: "CHALLENGER", proposalId: f.proposal.proposalId, config: defs.agentConfig(promo.replaced) });
+      }
+    }
   }
   const rank = (k: AgentJob["kind"]): number => {
     const i = a5.budgetOrder.indexOf(k);

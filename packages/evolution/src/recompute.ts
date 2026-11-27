@@ -5,13 +5,15 @@
 // every reader takes the labels of the version in force (labels.ts). Local evidence is a fold of the ledger (playbook day
 // scores, which do not depend on the state rules, filtered by labels), so recomputing it is relabelling plus refolding:
 // the result equals a run that had the new rules from the start. An allocation_config change leaves local statistics
-// alone; it still leaves an EvidenceRecomputed with days 0. Parts that depend on an LLM are recomputed in E5 from
-// recorded output.
+// alone; it still leaves an EvidenceRecomputed with days 0. Parts that depend on an LLM are recomputed from recorded output
+// (E5 Task 9): an in-flight agent-scope proposal gets an EvidenceRecomputed whose days are the decision days
+// agentInvalidations declares invalid (a changed review batch without a recording); stepDay lists them in a Notice.
 import type { IsoDate } from "#data/types.ts";
 import type { StateLabeler } from "#features/state-labeler.ts";
 import type { EvidenceRecomputed, LedgerRecord, MarketStateLabeled, Promotion, Rollback } from "#ledger/types.ts";
 import { countedDays } from "#evolution/challenger-arms.ts";
 import { foldInFlight } from "#evolution/gates.ts";
+import { agentInvalidations, isAgentProposal } from "#evolution/agent-gates.ts";
 import { labelsFor, ruleVersionOf } from "#evolution/labels.ts";
 import { foldVersions, isGlobalScope } from "#evolution/versions.ts";
 
@@ -45,7 +47,7 @@ export function relabelEvents(records: readonly LedgerRecord[], newRuleVersion: 
  * of decision days that entered or left the proposal's pair (after its registration in G2, after its promotion in
  * OBSERVATION) between the labels of the rules before and after the cause: 0 when the state rules did not change.
  */
-export function recomputeInFlight(records: readonly LedgerRecord[], cause: Promotion | Rollback, date: IsoDate): EvidenceRecomputed[] {
+export function recomputeInFlight(records: readonly LedgerRecord[], cause: Promotion | Rollback, date: IsoDate, k?: number): EvidenceRecomputed[] {
   if (!isGlobalScope(cause.scope)) throw new RecomputeError(`scope ${cause.scope} is not global: nothing to recompute`);
   const versions = foldVersions(records);
   const byId = (id: string) => {
@@ -55,8 +57,15 @@ export function recomputeInFlight(records: readonly LedgerRecord[], cause: Promo
   };
   const before = ruleVersionOf(byId(cause.fromVersionId)), after = ruleVersionOf(byId(cause.toVersionId));
   const reason = "cause" in cause ? "GLOBAL_ROLLBACK" : "GLOBAL_PROMOTION";
+  // E5 Task 9: an agent-scope proposal's evidence is recomputed by agentInvalidations; its days are the invalidated ones.
+  const agentInFlight = foldInFlight(records).some((f) => isAgentProposal(f.proposal) && (f.phase === "G2" || f.phase === "OBSERVATION"));
+  if (agentInFlight && k === undefined) throw new RecomputeError("an agent-scope proposal is in flight: recomputing it needs k");
+  const invalid = new Map(agentInFlight ? agentInvalidations(records, cause, k!).map((x) => [x.proposalId, x.invalidDays.length]) : []);
   return foldInFlight(records).flatMap((f): EvidenceRecomputed[] => {
-    if (isGlobalScope(f.proposal.scope) || (f.phase !== "G2" && f.phase !== "OBSERVATION")) return [];
+    if (f.phase !== "G2" && f.phase !== "OBSERVATION") return [];
+    const invalidCount = invalid.get(f.proposal.proposalId);
+    if (invalidCount !== undefined) return [{ proposalId: f.proposal.proposalId, date, reason, baseVersionId: cause.toVersionId, ruleVersion: after, days: invalidCount }];
+    if (isGlobalScope(f.proposal.scope)) return [];
     let days = 0;
     if (before !== after) {
       const from = f.phase === "G2" ? f.registeredOn : f.promotedOn!;

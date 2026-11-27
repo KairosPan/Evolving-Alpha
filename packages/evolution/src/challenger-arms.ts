@@ -35,7 +35,7 @@ export function challengerArmId(proposalId: string): string {
 type Kind = "ACTIVATION" | "LOCAL" | "GLOBAL";
 type PlaybookScope = Extract<ScopeDef, { kind: "playbook" }>;
 
-/** How a proposal's forward evidence is formed. Agent-scope proposals have none here (their G1 and G2 come with E5 Task 9). */
+/** How a proposal's forward evidence is formed. Agent-scope proposals have none here (agent-scoring.ts / agent-gates.ts, E5 Task 9). */
 export function seriesKind(p: Proposal): Kind {
   if (p.operator === "playbook_activate") return "ACTIVATION";
   if (p.operator === "state_rule_patch" || p.operator === "allocation_config_patch") return "GLOBAL";
@@ -367,7 +367,8 @@ export function challengerTables(records: readonly LedgerRecord[], f: InFlight, 
 export function challengerArmScores(records: readonly LedgerRecord[], f: InFlight, newDays: readonly PlaybookDayScore[],
   labelerFor: (ruleVersion: string) => StateLabeler, prevTradingDay: (d: IsoDate) => IsoDate | null, profile: SlippageProfile = "base"): ArmDayScore[] {
   const p = f.proposal;
-  if (!shadowing(f) || seriesKind(p) !== "GLOBAL") return []; // shadowing first: a finished agent-scope proposal has no series kind
+  // An agent-scope proposal has no series kind (agent-scoring.ts scores its arm); shadowing first for the rest.
+  if (!shadowing(f) || p.newDef.kind === "agent" || seriesKind(p) !== "GLOBAL") return [];
   const armId = challengerArmId(p.proposalId);
   const done = new Set<IsoDate>();
   const days = new Map<string, PlaybookDayScore>();

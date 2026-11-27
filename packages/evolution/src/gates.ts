@@ -9,8 +9,9 @@ import type { Decision, G2Config, Prediction } from "#evaluation/decide.ts";
 import type { ScreenResult } from "#evaluation/screens.ts";
 import type { SeqStat } from "#evaluation/sequential.ts";
 import type { StatsConfig } from "#evaluation/stats-config.ts";
-import type { DefinitionStored, GateName, GateOutcome, GateVerdict, LedgerEvent, LedgerRecord, Proposal, ScopeDef, ScopeId } from "#ledger/types.ts";
+import type { AgentConfig, DefinitionStored, GateName, GateOutcome, GateVerdict, LedgerEvent, LedgerRecord, Proposal, ScopeDef, ScopeId } from "#ledger/types.ts";
 import { challengerSeries, g2Entry, g2Screens } from "#evolution/challenger-arms.ts";
+import { agentG2Series } from "#evolution/agent-scoring.ts";
 import type { G2Series } from "#evolution/challenger-arms.ts";
 import { isGlobalScope, promoteScope, rollbackScope } from "#evolution/versions.ts";
 import type { VersionIndex } from "#evolution/versions.ts";
@@ -76,6 +77,30 @@ export interface GateContext {
    */
   definitionFor?: (p: Proposal) => DefinitionStored | null;
   nextTradingDay: (d: IsoDate) => IsoDate; gatesPaused: boolean; promotionsPaused: boolean; slowLoopFrozen: boolean;
+  /**
+   * E5 Task 9: the agent configuration an agent-scope proposal puts forward (its model cutoff keeps unclean days out of its
+   * pair). Required once such a proposal is in G2 or OBSERVATION; stepDay always passes it.
+   */
+  agentConfigFor?: (p: Proposal) => AgentConfig;
+}
+
+/** The MONITOR-rollback reason that ends an observation (E5 Task 9 ruling). */
+export const MONITOR_ROLLBACK = "MONITOR_ROLLBACK";
+
+const isAgentScope = (p: Proposal): boolean => p.scope === "agent" && p.newDef.kind === "agent";
+
+/**
+ * The forward pair and screens of a proposal: an agent-scope one from agent-scoring.ts (agentPair with its configuration;
+ * challengerSeries has no agent kind), any other from challenger-arms.ts. `after` is the registration day in G2, the
+ * promotion day in OBSERVATION (the agent pair takes its days from the promotion's effective date).
+ */
+function forwardOf(f: InFlight, ctx: GateContext, phase: "G2" | "OBSERVATION", after: IsoDate): { s: G2Series; screens: ScreenResult | null } {
+  if (isAgentScope(f.proposal)) {
+    if (ctx.agentConfigFor === undefined) throw new GateStateError(`proposal ${f.proposal.proposalId}: an agent-scope pair needs agentConfigFor`);
+    const r = agentG2Series(ctx.records, f.proposal.proposalId, phase, ctx.agentConfigFor(f.proposal), ctx.stats);
+    return { s: r.series, screens: r.screens };
+  }
+  return { s: challengerSeries(f, ctx.records, after), screens: phase === "G2" ? g2Screens(f, ctx.records, after, ctx.stats) : null };
 }
 
 /** True while `date` is within `days` trading days from effectiveDate (inclusive), or before the effective date. */
@@ -190,7 +215,13 @@ export function advanceGates(ctx: GateContext): LedgerEvent[] {
   for (const f of inflight) {
     if (f.phase !== "OBSERVATION") continue;
     if (ctx.gatesPaused) { write(f, "OBSERVATION", "PAUSED", ["GATES_PAUSED"]); continue; }
-    const s = challengerSeries(f, ctx.records, f.promotedOn!);
+    // Ruling (E5 Task 9): a monitor that rolled the proposal's definition back (AGENT_VS_RULE switching the agent off) ends
+    // its observation at once, ROLLBACK MONITOR_ROLLBACK with no version change: the definition it watched is gone.
+    if (ctx.records.some((r) => r.type === "Rollback" && r.payload.cause === "MONITOR" && r.payload.proposalId === f.proposal.proposalId)) {
+      write(f, "OBSERVATION", "ROLLBACK", [MONITOR_ROLLBACK]);
+      continue;
+    }
+    const { s } = forwardOf(f, ctx, "OBSERVATION", f.promotedOn!);
     const d = observationDecide(s.challenger, s.incumbent, stats.observation);
     const st = statFields(d.stat?.n ?? null, d.stat, d.look);
     if (d.verdict !== "ROLLBACK") {
@@ -222,8 +253,7 @@ export function advanceGates(ctx: GateContext): LedgerEvent[] {
     if (!slot.ok) { write(f, "G2", "CONTINUE", [slot.reason]); continue; }
     admitted.push(f);
 
-    const s = challengerSeries(f, ctx.records, f.registeredOn);
-    const screens = g2Screens(f, ctx.records, f.registeredOn, stats);
+    const fw = forwardOf(f, ctx, "G2", f.registeredOn), s = fw.s, screens = fw.screens!;
     const { d, alpha, extra } = g2Verdict(f, s, screens, stats);
     const st = statFields(d.n, d.stat, d.look, { boundary: d.boundary, diffSignals: s.diffSignals, signalsPerDay: s.observed.signalsPerDay, fillRate: s.observed.fillRate, ...extra });
     if (d.verdict !== "PROMOTE") { write(f, "G2", d.verdict, [d.reason], st, alpha); continue; }

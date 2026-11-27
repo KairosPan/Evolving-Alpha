@@ -1,7 +1,7 @@
 // E5 Task 7: `daily [--live-agent]` with the agent phase, through the real CLI process. No test makes a model request or
 // needs a key: the reviewer is a stub script set through LUNHUI_REVIEWER_CLI (test-only), and DEEPSEEK_API_KEY is absent
-// or fake. The agent layer is switched on by rewriting the genesis segment (the gates cannot promote an agent before E5
-// Task 9; a genesis is chain-read only).
+// or fake. The agent layer is switched on by rewriting the genesis segment (a genesis is chain-read only; agent-gates.test.ts
+// covers a promotion through the gates). E5 Task 9 adds the `agent-g1` challenger path at the end.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -24,6 +24,8 @@ import { AGENT_UNAVAILABLE } from "#evolution/agent-phase.ts";
 import { addendumHash, e3AddendumInitial, e4AddendumInitial, e5AddendumInitial } from "#evolution/config.ts";
 import type { E4Addendum } from "#evolution/config.ts";
 import { PROPOSER_PIN } from "#evolution/proposer.ts";
+import { AGENT_ARCHIVE_REVIEWS, AWAITING_RECORDINGS } from "#evolution/agent-gates.ts";
+import { writeProposerStub } from "./proposer-stub.ts";
 import { genesisVersion } from "#evolution/versions.ts";
 import { writeStoreDir } from "../../data/test/helpers.ts";
 import { BATCH, CALENDAR, FORWARD, GENESIS, ROWS, SECS } from "./runner-fixture.ts";
@@ -159,8 +161,9 @@ function cli(e: Env, ...args: string[]): { status: number | null; stdout: string
 const nsDir = (e: Env) => join(e.store, "evolution", "main");
 const segDir = (e: Env) => join(nsDir(e), "segments");
 
-/** init, then the genesis rewritten with both playbooks active and the agent layer on with CFG_A. */
-function initWithAgent(e: Env): void {
+/** init, then the genesis rewritten with both playbooks active and the agent layer on with `cfg` (CFG_A). */
+function initWithAgent(e: Env, cfg: AgentConfig = CFG_A): void {
+  const hash = agentConfigHash(cfg);
   const r = cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS);
   assert.equal(r.status, 0, r.stderr);
   const path = join(segDir(e), `${GENESIS}.jsonl`);
@@ -169,9 +172,9 @@ function initWithAgent(e: Env): void {
     if (ev.type !== "VersionRegistered") return [ev];
     const scopes = structuredClone(ev.payload.scopes);
     for (const [k, s] of Object.entries(scopes)) if (s.kind === "playbook") scopes[k] = { ...s, status: "active" };
-    scopes.agent = { kind: "agent", configHash: A };
+    scopes.agent = { kind: "agent", configHash: hash };
     return [
-      { type: "DefinitionStored", payload: { defHash: A, kind: "agent", body: structuredClone(CFG_A) } },
+      { type: "DefinitionStored", payload: { defHash: hash, kind: "agent", body: structuredClone(cfg) } },
       { type: "VersionRegistered", payload: genesisVersion({ scopes, rulerHash: ev.payload.rulerHash, riskPolicyVersion: ev.payload.riskPolicyVersion, effectiveDate: ev.payload.effectiveDate }) },
     ];
   });
@@ -371,5 +374,110 @@ test("--live-agent refuses a store inside a git work tree; a plain daily runs th
   assert.match(r.stderr, /--live-agent refused: the store .* is inside a git work tree/);
   assert.equal(existsSync(join(segDir(e), `${FORWARD[0]!}.jsonl`)), false);
   assert.equal(daily(e, FORWARD[0]!).status, 0);
+  assert.deepEqual(reviewerCalls(e.worker), []);
+});
+
+/** Signs an r1-e5 whose archive minimums this small world can meet (1 clean sealed week, 1 reviewed signal). */
+function signSmallE5(e: Env): void {
+  const add5 = { ...e5AddendumInitial(addendumHash(e.add4)), archive: { minCleanSealedWeeks: 1, minReviewedSignals: 1 } };
+  w(e.rulers, "r1-e5.json", add5);
+  w(e.rulers, "r1-e5.signature.json", { addendum: "r1-e5", addendumHash: addendumHash(add5), parentAddendumHash: addendumHash(e.add4), signedBy: "test-signer", signedOn: "2027-01-01" });
+}
+
+test("carry (Task 9): the end-to-end challenger path — an LLM agent_patch waits in G1, agent-g1 --live records its archive reviews, G1 judges, verify passes", () => {
+  // The proposer stub drafts an agent_patch on the weekly day 2027-02-12, after the forward-sealed decision week
+  // 2027-02-01..05 has been archived (agent layer on from the genesis): its lane is WITH_REPLAY. The incumbent has no
+  // prompt section, so the month-end subtraction scan proposes no agent ablate that would hold the agent scope in flight.
+  const draft = {
+    scope: "agent", operator: "agent_patch", diff: { config: { maxSteps: 3 } },
+    hypothesis: { text: "a shorter reviewer run is enough", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: ["P0001"] },
+  };
+  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY });
+  signSmallE5(e);
+  e.env["LUNHUI_PROPOSER_CLI"] = writeProposerStub(join(e.worker, "proposer"), "ok", [draft]);
+  initWithAgent(e, { ...CFG_A, sections: [] });
+  const FRI = "2027-02-12";
+  const upToFri = FORWARD.filter((d) => d <= FRI);
+  runDays(e, upToFri.slice(0, -1), "--live-agent");
+  assert.equal(daily(e, FRI, "--live-agent", "--live-proposer").status, 0);
+  const all = () => readSegments(segDir(e)).records;
+  const sub = all().find((r) => r.type === "ProposalSubmitted" && r.payload.proposal.scope === "agent");
+  assert.ok(sub?.type === "ProposalSubmitted", "the proposer's agent_patch was submitted");
+  const p = sub.payload.proposal;
+  assert.equal(p.channel, "WITH_REPLAY");
+  const verdicts = () => all().flatMap((r) => (r.type === "GateVerdict" && r.payload.proposalId === p.proposalId ? [r.payload] : []));
+  assert.deepEqual(verdicts().map((v) => [v.gate, v.outcome]), [["G0", "PASS"]], JSON.stringify(verdicts()));
+
+  // The next day: G1 waits for the archive reviews (no trial, nothing sealed read).
+  const [M1, M2] = FORWARD.filter((d) => d > FRI) as [IsoDate, IsoDate];
+  assert.equal(daily(e, M1, "--live-agent").status, 0);
+  const waiting = verdicts().at(-1)!;
+  assert.deepEqual([waiting.gate, waiting.outcome, waiting.reasons, waiting.trialIndex], ["G1", "CONTINUE", [AWAITING_RECORDINGS], null]);
+  const planned = waiting.stats.waiting!;
+  assert.ok(planned >= 1);
+  const callsBefore = reviewerCalls(e.worker).length;
+  // Status only: no reviewer, nothing written.
+  const status = cli(e, "agent-g1", "--proposal", p.proposalId);
+  assert.equal(status.status, 0, status.stderr);
+  assert.deepEqual(JSON.parse(status.stdout), { proposalId: p.proposalId, planned, ledgered: 0, stored: 0, missing: planned });
+  // No key: refused before any call.
+  const keyless = { ...e, env: { ...e.env } };
+  delete keyless.env["DEEPSEEK_API_KEY"];
+  const nokey = JSON.parse(cli(keyless, "agent-g1", "--proposal", p.proposalId, "--live").stdout) as { stopped: string; segment: string | null };
+  assert.deepEqual([nokey.stopped, nokey.segment], ["NO_CREDENTIAL", null]);
+  // An llm-runs trace of the day without a stored recording is spend of unknown size: no run.
+  const runs = join(nsDir(e), "llm-runs"), fake = join(runs, `${M1}-agent-crashed.input.json`);
+  mkdirSync(runs, { recursive: true });
+  writeFileSync(fake, JSON.stringify({ schema: "agent-run/1", agentConfigHash: "f".repeat(64), snapshotHash: "f".repeat(64), role: "CHALLENGER", proposalId: null }));
+  const over = JSON.parse(cli(e, "agent-g1", "--proposal", p.proposalId, "--live").stdout) as { stopped: string; segment: string | null };
+  assert.deepEqual([over.stopped, over.segment], ["LLM_BUDGET", null]);
+  rmSync(fake);
+  assert.equal(reviewerCalls(e.worker).length, callsBefore);
+  // Live: capture → call → record, as a manual segment of the last runner day.
+  const live = cli(e, "agent-g1", "--proposal", p.proposalId, "--live");
+  assert.equal(live.status, 0, live.stderr);
+  const done = JSON.parse(live.stdout) as { recorded: number; unavailable: number; missing: number; stopped: string | null; segment: string };
+  assert.deepEqual([done.recorded, done.unavailable, done.missing, done.stopped], [planned, 0, 0, null]);
+  const calls = reviewerCalls(e.worker).slice(callsBefore);
+  assert.equal(calls.length, planned);
+  assert.ok(calls.every((c) => c.key === FAKE_KEY && c.requestedModel === "deepseek-flash" && c.items > 0));
+  const seg = readFileSync(done.segment, "utf8").trim().split("\n").map((l) => JSON.parse(l) as LedgerRecord);
+  assert.equal(seg[0]!.type === "Notice" && seg[0]!.payload.code, AGENT_ARCHIVE_REVIEWS);
+  const ledgered = seg.flatMap((r) => (r.type === "LlmRunRecorded" ? [r.payload] : []));
+  assert.equal(ledgered.length, planned);
+  assert.ok(ledgered.every((r) => r.role === "AGENT" && r.date === M1 && r.costCny !== null && r.recording.startsWith(`llm/agent/${(p.newDef as { configHash: string }).configHash}/`)));
+  // Nothing left to do: a second --live starts no reviewer and writes no segment.
+  const again = JSON.parse(cli(e, "agent-g1", "--proposal", p.proposalId, "--live").stdout) as { recorded: number; segment: string | null };
+  assert.deepEqual([again.recorded, again.segment], [0, null]);
+  assert.equal(reviewerCalls(e.worker).length, callsBefore + planned);
+
+  // The next daily judges G1: one sealed read, a trial, archived evidence.
+  assert.equal(daily(e, M2, "--live-agent").status, 0);
+  const g1 = verdicts().at(-1)!;
+  assert.equal(g1.gate, "G1");
+  assert.ok(g1.outcome === "PASS" || g1.outcome === "VETO");
+  assert.equal(g1.trialIndex, 1);
+  assert.equal(all().filter((r) => r.type === "SealedAccessed" && r.payload.proposalId === p.proposalId).length, 1);
+  assert.ok(existsSync(join(nsDir(e), "g1", p.proposalId, "evidence.json")));
+  // Same-date idempotency, then verify (with and without a key) from the ledger, the recordings and the archive alone.
+  const callsAfter = reviewerCalls(e.worker).length;
+  assert.match(daily(e, M2, "--live-agent").stdout, /already processed/);
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+  assert.equal(cli(keyless, "verify").stdout.trim(), "ok");
+  assert.equal(reviewerCalls(e.worker).length, callsAfter, "verify never starts the reviewer");
+  // agent-g1 refuses a proposal no longer in G1.
+  const late = cli(e, "agent-g1", "--proposal", p.proposalId, "--live");
+  assert.equal(late.status, 1);
+  assert.match(late.stderr, /not G1/);
+});
+
+test("carry (Task 9): agent-g1 --live refuses a store inside a git work tree before reading anything", () => {
+  const repo = join(root, `repo-${n++}`);
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, root: repo });
+  const r = cli(e, "agent-g1", "--proposal", "x", "--live");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /agent-g1 --live refused: the store .* is inside a git work tree/);
+  assert.match(cli(e, "agent-g1", "--proposal", "x").stderr, /no evolution ledger/);
   assert.deepEqual(reviewerCalls(e.worker), []);
 });

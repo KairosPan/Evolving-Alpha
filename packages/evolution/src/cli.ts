@@ -22,6 +22,8 @@
 // the agent segment is written and is stored under <namespace>/llm/agent/<configHash>/<snapshotHash>/. A refusal or a
 // worker failure is an AgentUnavailable in the agent segment. A crash between the two segments is resumed by running
 // `daily` again for the same date. `verify` replays agent segments from the recordings and never runs the reviewer.
+// `agent-g1 --proposal <id> [--live]` (E5 Task 9) records the archive reviews an agent-scope proposal's G1 waits for, as a
+// manual segment of the last runner day, under the same live rules (see agentG1).
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -32,7 +34,7 @@ import { loadStore } from "#data/store.ts";
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import { buildSplit } from "#data/split.ts";
 import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
-import { LedgerWriter, manualSegmentPath, readLedger, readSegments, segmentFiles, segmentPath, validateEvent } from "#ledger/ledger.ts";
+import { LedgerValidationError, LedgerWriter, manualSegmentPath, readLedger, readSegments, segmentFiles, segmentPath, validateEvent } from "#ledger/ledger.ts";
 import type { FreezeKind, LedgerEvent, LedgerRecord, LlmRunRecorded } from "#ledger/types.ts";
 import { readLock, verifyLock } from "#playbooks/freeze.ts";
 import type { PlaybookLock } from "#playbooks/freeze.ts";
@@ -57,7 +59,8 @@ import { buildProposal } from "#evolution/proposals.ts";
 import { VersionError } from "#evolution/versions.ts";
 import { daysBefore, LOOKBACK_DAYS, pinStore, runnerPorts, sensitivityRows } from "#evolution/runner-ports.ts";
 import { encodeSegment, verifyEvolution } from "#evolution/verify.ts";
-import { AGENT_LLM_DIR, AGENT_SNAPSHOT_DIR, agentPhaseNeeded, agentWork, reservedAhead, reviewCeiling, stepAgentPhase } from "#evolution/agent-phase.ts";
+import { AGENT_LLM_DIR, AGENT_SNAPSHOT_DIR, agentPhaseNeeded, agentWork, proposedAgentConfig, reservedAhead, reviewCeiling, stepAgentPhase } from "#evolution/agent-phase.ts";
+import { AGENT_ARCHIVE_REVIEWS, AGENT_ARCHIVE_UNAVAILABLE, archiveReplayPlan, isAgentProposal } from "#evolution/agent-gates.ts";
 import type { AgentJob, AgentPhasePorts, AgentSkip, AgentWho } from "#evolution/agent-phase.ts";
 import { AgentPortError, agentRecordingPath, agentRecordingsPort } from "#evolution/agent-port.ts";
 import { snapshotHash } from "#evolution/agent-snapshot.ts";
@@ -347,11 +350,12 @@ function runTraces(store: string, namespace: string, date: IsoDate): RunTrace[] 
  * atomically into <namespace>/llm/agent/<configHash>/<snapshotHash>/, with run.costCny = 0 for an empty batch, else
  * costOf(usage) when worker.json says the usage is complete (else null). Anything else stores nothing: ERROR.
  */
-function liveReview(i: { store: string; namespace: string; date: IsoDate; job: AgentJob; snapshot: AgentSnapshot; hash: string; key: string | null; cfg: EvolutionConfig }):
+function liveReview(i: { store: string; namespace: string; date: IsoDate; job: Pick<AgentJob, "agentConfigHash" | "role" | "proposalId" | "config">; snapshot: AgentSnapshot;
+  hash: string; key: string | null; cfg: EvolutionConfig; tag?: string }):
   { ok: true; costCny: number | null } | { ok: false; skip: AgentSkip } {
   const work = runsDir(i.store, i.namespace);
   mkdirSync(work, { recursive: true, mode: 0o700 });
-  const stamp = `${i.date}-agent-${i.job.role.toLowerCase()}-${i.job.agentConfigHash.slice(0, 16)}-${process.pid}-${Date.now()}`;
+  const stamp = `${i.date}-agent-${i.tag ?? i.job.role.toLowerCase()}-${i.job.agentConfigHash.slice(0, 16)}-${process.pid}-${Date.now()}`;
   const runDir = join(work, stamp), snapPath = join(work, `${stamp}.snapshot.json`), cfgPath = join(work, `${stamp}.config.json`);
   // Written before the spawn and kept: the day's spend marker (a retry sees it).
   writeFileSync(join(work, `${stamp}.input.json`), JSON.stringify({
@@ -453,6 +457,121 @@ function runAgentPhase(i: { store: string; namespace: string; date: IsoDate; cfg
   }
   const events = stepAgentPhase(i.records, i.date, i.cfg, { ...ports, skipped: (who) => skips.get(whoKey(who)) ?? null });
   return { head: writeSegment(segmentPath(dir, i.date, "agent"), events, i.records), events };
+}
+
+/**
+ * `agent-g1 --proposal <id> [--live]` (E5 Task 9): the archive reviews an agent-scope proposal in G1 needs
+ * (archiveReplayPlan: every snapshot of the clean sealed weeks before its submission). Without --live it only reports what
+ * is ledgered, stored and missing. With --live it records the missing ones, as daily records the agent phase: refused in a
+ * store inside a git work tree; capture (the archived snapshot, checked against its hash) → call (liveReview: the reviewer
+ * preset hash computed in-process, the key passed only to the child and masked in its stderr, never printed) → record; each
+ * run only while the day's spend — the ledger's for the last runner day, plus any trace under llm-runs without a stored
+ * recording (unknown: no more runs) — plus its ceiling fits r1-e4's daily budget, with a signed price and a key. The runs
+ * are written as a manual segment of the last runner day (AGENT_ARCHIVE_REVIEWS, then an LlmRunRecorded per stored
+ * recording, so the spend is on the ledger at once): a worker that fails is an AGENT_ARCHIVE_UNAVAILABLE notice (that day
+ * is unavailable in G1, never retried), never a thrown error. A recording stored by a run whose segment was never written
+ * is ledgered without a new call. The next daily's G1 reads only ledgered recordings; verify never calls the reviewer.
+ */
+function agentG1(argv: string[]): void {
+  const { values } = parseArgs({ args: argv, options: { store: { type: "string" }, proposal: { type: "string" }, namespace: { type: "string", default: "main" }, live: { type: "boolean", default: false } } });
+  const { store, proposal: proposalId, namespace } = values;
+  if (!store || !proposalId) return fail("usage: agent-g1 --store <dir> --proposal <id> [--namespace main] [--live]");
+  if (values.live && insideGitWorkTree(store)) {
+    return fail(`agent-g1 --live refused: the store ${store} is inside a git work tree, and <namespace>/llm-runs keeps model prose; move the store outside any repository`);
+  }
+  const dir = segDir(store, namespace);
+  const runnerDays = segmentFiles(dir).filter((f) => f.kind === "main");
+  const last = runnerDays[runnerDays.length - 1];
+  if (last === undefined) return fail(`no evolution ledger in ${dir}; run init first`, EXIT_ORDER);
+  const cfg = config(store, namespace);
+  if (cfg.addendum5 === null) return fail("agent-g1 needs the signed r1-e5 addendum (rulers/r1-e5.json and its signature)");
+  const { records } = readSegments(dir);
+  refuseIfAgentPending(dir, records);
+  const f = foldInFlight(records).find((x) => x.proposal.proposalId === proposalId);
+  if (f === undefined) return fail(`no proposal ${proposalId} on the ledger`);
+  if (!isAgentProposal(f.proposal)) return fail(`proposal ${proposalId} is not an agent-scope proposal`);
+  if (f.phase !== "G1") return fail(`proposal ${proposalId} is in phase ${f.phase}, not G1`);
+  const p = f.proposal, L = last.date;
+  const acfg = proposedAgentConfig(p, foldVersions(records), foldDefinitions(records, cfg.ruler), cfg.ruler);
+  const hash = (p.newDef as { configHash: string }).configHash;
+  const s = loadStore(store, { from: daysBefore(L, LOOKBACK_DAYS) });
+  const plan = archiveReplayPlan(records, p, acfg, buildSplit(s.tradingDays(), cfg.ruler.split));
+  const recordingOf = (snap: string): string => `${AGENT_LLM_DIR}/${agentRecordingPath(hash, snap)}`;
+  const ledgered = new Set(records.flatMap((r) => (r.type === "LlmRunRecorded" && r.payload.role === "AGENT" ? [r.payload.recording] : [])));
+  for (const r of records) {
+    if (r.type === "Notice" && r.payload.code === AGENT_ARCHIVE_UNAVAILABLE) {
+      const n = JSON.parse(r.payload.text) as { agentConfigHash: string; snapshotHash: string };
+      if (n.agentConfigHash === hash) ledgered.add(recordingOf(n.snapshotHash));
+    }
+  }
+  const stored = (snap: string): boolean => existsSync(agentRecordingDir(store, namespace, { agentConfigHash: hash, role: "CHALLENGER", proposalId }, snap));
+  const todo = plan.filter((x) => !ledgered.has(recordingOf(x.snapshotHash)));
+  if (!values.live) {
+    out({ proposalId, planned: plan.length, ledgered: plan.length - todo.length, stored: todo.filter((x) => stored(x.snapshotHash)).length, missing: todo.filter((x) => !stored(x.snapshotHash)).length });
+    return;
+  }
+  const key = process.env["DEEPSEEK_API_KEY"] === undefined || process.env["DEEPSEEK_API_KEY"] === "" ? null : process.env["DEEPSEEK_API_KEY"]!;
+  const { prices, dailyBudgetCny } = cfg.addendum4.llm;
+  const traces = runTraces(store, namespace, L);
+  let spent = traces.some((t) => !t.stored) ? Number.POSITIVE_INFINITY : spentOn(records, L);
+  const agents = agentRecordingsPort(agentLlmDir(store, namespace));
+  const events: LedgerEvent[] = [];
+  const unavailable = (snap: string, detail: string): void => {
+    events.push({ type: "Notice", payload: { date: L, level: "WARN", code: AGENT_ARCHIVE_UNAVAILABLE, text: canonicalJson({ proposalId, agentConfigHash: hash, snapshotHash: snap, detail }) } });
+  };
+  /** Record: the stored recording's run as an LlmRunRecorded of the last runner day (unusable: unavailable). */
+  const record = (snap: string): void => {
+    let rec;
+    try {
+      rec = agents.lookup(hash, snap);
+    } catch (e) {
+      if (!(e instanceof AgentPortError)) throw e;
+      rec = null;
+    }
+    const event: LedgerEvent | null = rec === null ? null : { type: "LlmRunRecorded", payload: { ...structuredClone(rec.run), date: L, recording: recordingOf(snap) } as LlmRunRecorded };
+    try {
+      if (event !== null) validateEvent(event);
+    } catch (e) {
+      if (!(e instanceof LedgerValidationError)) throw e;
+      return unavailable(snap, "UNUSABLE_RECORDING");
+    }
+    if (event === null) return unavailable(snap, "UNUSABLE_RECORDING");
+    events.push(event);
+    spent += (event.payload as LlmRunRecorded).costCny ?? Number.POSITIVE_INFINITY;
+  };
+  let stopped: string | null = null;
+  for (const x of todo) {
+    if (stored(x.snapshotHash)) { record(x.snapshotHash); continue; } // a run whose segment was never written: no new call
+    if (stopped !== null) continue;
+    // Capture: the archived snapshot, exactly as the agent phase froze it.
+    const snapRec = records.find((r) => r.type === "AgentSnapshotArchived" && r.payload.snapshotHash === x.snapshotHash);
+    if (snapRec?.type !== "AgentSnapshotArchived") return fail(`snapshot ${x.snapshotHash} is not on the ledger`);
+    const file = join(baseDir(store, namespace), snapRec.payload.path);
+    const text = existsSync(file) ? readFileSync(file, "utf8") : null;
+    if (text === null || sha256Hex(text) !== x.snapshotHash) return fail(`archived snapshot ${file} is missing or differs from its content hash`);
+    const snapshot = JSON.parse(text) as AgentSnapshot;
+    const ceiling = reviewCeiling(snapshot, acfg, prices);
+    const tried = traces.some((t) => t.agent !== null && !t.stored && t.agent.agentConfigHash === hash && t.agent.snapshotHash === x.snapshotHash);
+    if (tried) { unavailable(x.snapshotHash, "ALREADY_TRIED"); continue; }
+    if (ceiling === null) { stopped = LLM_NO_PRICE; continue; }
+    if (key === null) { stopped = "NO_CREDENTIAL"; continue; }
+    if (!(spent + ceiling <= dailyBudgetCny + 1e-9)) { stopped = LLM_BUDGET; continue; }
+    // Call, then record.
+    const r = liveReview({ store, namespace, date: L, job: { agentConfigHash: hash, role: "CHALLENGER", proposalId, config: acfg }, snapshot, hash: x.snapshotHash, key, cfg, tag: "archive" });
+    if (r.ok) record(x.snapshotHash);
+    else {
+      unavailable(x.snapshotHash, r.skip.detail ?? r.skip.reason);
+      spent = Number.POSITIVE_INFINITY; // its spend is unknown: no more runs today
+    }
+  }
+  let segment: string | null = null;
+  if (events.length > 0) {
+    const n = segmentFiles(dir).filter((x) => x.date === L && x.manual !== null).length + 1;
+    segment = manualSegmentPath(dir, L, n);
+    writeSegment(segment, [{ type: "Notice", payload: { date: L, level: "INFO", code: AGENT_ARCHIVE_REVIEWS, text: canonicalJson({ proposalId }) } }, ...events], records);
+  }
+  const recorded = events.filter((e) => e.type === "LlmRunRecorded").length, failed = events.length - recorded;
+  out({ proposalId, planned: plan.length, recorded, unavailable: failed, missing: todo.length - events.length, stopped, segment });
 }
 
 function agentSummary(events: readonly LedgerEvent[]): { reviewed: number; unavailable: { role: string; proposalId: string | null; reason: string }[] } {
@@ -579,9 +698,9 @@ function daily(argv: string[]): void {
   const events = stepDay(records, date, cfg, ports);
   const needsAgent = !events.some((e) => e.type === "ExecutionRef");
   // Second check, on the day's own events. Unlike the check on the prior records above it can follow a live proposer run,
-  // but only when today's own main segment moves an agent-scope proposal into G1/G2: impossible before E5 Task 9 (the
-  // gates hold every agent-scope proposal at BACKLOG AGENT_GATES_NOT_AVAILABLE), and the agent layer itself can only come
-  // on through a promotion written on an earlier day (seen by the first check).
+  // but only when today's own main segment moves an agent-scope proposal into G1/G2 (E5 Task 9: a G0 PASS today); the
+  // agent layer itself can only come on through a promotion written on an earlier day (seen by the first check). Nothing
+  // is written then; the proposer's recording is stored, so a rerun after signing r1-e5 makes no second call.
   if (needsAgent && cfg.addendum5 === null) return fail(`${date} needs an agent phase, which needs the signed r1-e5 addendum (rulers/r1-e5.json and its signature)`);
   const head = writeSegment(segmentPath(dir, date), events, records);
   const wr = events.find((e) => e.type === "WeeklyReportWritten");
@@ -806,13 +925,13 @@ function report(argv: string[]): void {
 }
 
 const COMMANDS: Record<string, (argv: string[]) => void> = {
-  init, daily, status, verify, report, propose, repin, freeze: (a) => setFreeze(a, true), unfreeze: (a) => setFreeze(a, false),
+  init, daily, status, verify, report, propose, repin, "agent-g1": agentG1, freeze: (a) => setFreeze(a, true), unfreeze: (a) => setFreeze(a, false),
 };
 
 const [command, ...rest] = process.argv.slice(2);
 try {
   const run = command === undefined ? undefined : COMMANDS[command];
-  if (run === undefined) fail("usage: cli.ts init|daily|status|freeze|unfreeze|verify|report|propose|repin ...");
+  if (run === undefined) fail("usage: cli.ts init|daily|status|freeze|unfreeze|verify|report|propose|repin|agent-g1 ...");
   else run(rest);
 } catch (e) {
   process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);
