@@ -14,6 +14,7 @@ import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
 import { buildR1Candidate, rulerV1Hash } from "#evaluation/ruler-v1.ts";
 import { loadCalibratedOrInitial } from "#evaluation/stats-config.ts";
 import { generateWorld } from "#evaluation/synth.ts";
+import type { ScreenConfig } from "#evaluation/screens.ts";
 import type { SynthConfig, SynthPlaybook, SynthWorld } from "#evaluation/synth.ts";
 import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
 import { GENESIS_HASH, segmentPath, validateEvent } from "#ledger/ledger.ts";
@@ -104,11 +105,17 @@ export function drillWorld(seed: number): { world: SynthWorld; cfg: SynthConfig 
 }
 
 /** Calibrated r1 stats and allocation (rulers/r1-stats.json) with the initial E3 addendum; an unsigned test-mode config. */
-export function drillConfig(): EvolutionConfig {
+/**
+ * Test-only override of the calibrated screens (e.g. to exercise activation, switch-off and revival while the absolute
+ * tail screens veto every G1). The committed drill (runDrillE3 without options) never uses it.
+ */
+export interface DrillOptions { screens?: Partial<ScreenConfig> }
+
+export function drillConfig(options: DrillOptions = {}): EvolutionConfig {
   const cal = loadCalibratedOrInitial();
   if (!cal.calibrated) throw new Error("the drill needs the calibrated r1 stats (packages/evaluation/rulers/r1-stats.json)");
   const ruler = buildR1Candidate({
-    base: RULER_R0_DRAFT, stats: cal.stats, certification: { certified: true, split_hash: splitHash(RULER_R0_DRAFT.split) }, calibrationReport: "drill-e3",
+    base: RULER_R0_DRAFT, stats: options.screens === undefined ? cal.stats : { ...cal.stats, screens: { ...cal.stats.screens, ...options.screens } }, certification: { certified: true, split_hash: splitHash(RULER_R0_DRAFT.split) }, calibrationReport: "drill-e3",
   });
   const rulerHash = rulerV1Hash(ruler), addendum = e3AddendumInitial(rulerHash);
   return testEvolutionConfig({ ruler, rulerHash, addendum, addendumHash: addendumHash(addendum), allocation: { ...cal.allocation }, namespace: "drill-e3" });
@@ -144,9 +151,9 @@ function devLedger(world: SynthWorld, cfg: SynthConfig, config: EvolutionConfig,
 
 interface Drill { records: LedgerRecord[]; verifyOk: boolean }
 
-function run(seed: number): Drill {
+function run(seed: number, options: DrillOptions): Drill {
   const { world, cfg } = drillWorld(seed);
-  const config = drillConfig();
+  const config = drillConfig(options);
   if (cfg.k !== config.ruler.slotsPerPlaybook) throw new Error(`drill k ${cfg.k} differs from the ruler's ${config.ruler.slotsPerPlaybook} slots`);
   const registry = buildRegistry(BATCH);
   const ruleVersion = stateRulesVersion(STATE_RULES_V1);
@@ -247,12 +254,12 @@ export function drillResult(records: readonly LedgerRecord[], verifyOk: boolean)
   return out;
 }
 
-export function runDrillE3(seed: number): DrillResult {
-  const d = run(seed);
+export function runDrillE3(seed: number, options: DrillOptions = {}): DrillResult {
+  const d = run(seed, options);
   return drillResult(d.records, d.verifyOk);
 }
 
 /** The full drill ledger (for reports). */
-export function runDrillE3Records(seed: number): Drill {
-  return run(seed);
+export function runDrillE3Records(seed: number, options: DrillOptions = {}): Drill {
+  return run(seed, options);
 }
