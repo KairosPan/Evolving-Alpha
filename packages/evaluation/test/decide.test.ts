@@ -78,8 +78,19 @@ test("non-inferiority and observation", () => {
   assert.equal(nonInferiority(ds(rep(0, 30)), ds(rep(0, 30)), NON_INFERIORITY_INITIAL).verdict, "NONINFERIOR");   // upper 0 < 0.0005
   assert.equal(nonInferiority(ds(rep(0.001, 30)), ds(rep(0, 30)), NON_INFERIORITY_INITIAL).verdict, "NOT_SHOWN");
   assert.equal(nonInferiority(ds(rep(0, 10)), ds(rep(0, 10)), NON_INFERIORITY_INITIAL).verdict, "INSUFFICIENT");
+  // minLookDays 10: a clear worsening is not rolled back at the day-5 look, only from the day-10 look (look 2) on.
+  assert.equal(OBSERVATION_INITIAL.minLookDays, 10);
   assert.deepEqual([observationDecide(ds(rep(-0.01, 5)), ds(rep(0, 5)), OBSERVATION_INITIAL).verdict,
-    observationDecide(ds(rep(-0.01, 5)), ds(rep(0, 5)), OBSERVATION_INITIAL).look], ["ROLLBACK", 1]);
+    observationDecide(ds(rep(-0.01, 5)), ds(rep(0, 5)), OBSERVATION_INITIAL).look], ["CONTINUE", 1]);
+  assert.deepEqual([observationDecide(ds(rep(-0.01, 10)), ds(rep(0, 10)), OBSERVATION_INITIAL).verdict,
+    observationDecide(ds(rep(-0.01, 10)), ds(rep(0, 10)), OBSERVATION_INITIAL).look], ["ROLLBACK", 2]);
+  // minLookDays 5 restores the day-5 look; out-of-range values throw.
+  const early = { ...OBSERVATION_INITIAL, minLookDays: 5 };
+  assert.deepEqual([observationDecide(ds(rep(-0.01, 5)), ds(rep(0, 5)), early).verdict,
+    observationDecide(ds(rep(-0.01, 5)), ds(rep(0, 5)), early).look], ["ROLLBACK", 1]);
+  for (const bad of [0, 21, 7.5]) {
+    assert.throws(() => observationDecide(ds(rep(0, 5)), ds(rep(0, 5)), { ...OBSERVATION_INITIAL, minLookDays: bad }), RangeError);
+  }
   assert.equal(observationDecide(ds(rep(0, 20)), ds(rep(0, 20)), OBSERVATION_INITIAL).verdict, "PASSED");
   assert.equal(observationDecide(ds(rep(0, 7)), ds(rep(0, 7)), OBSERVATION_INITIAL).verdict, "CONTINUE");
 });

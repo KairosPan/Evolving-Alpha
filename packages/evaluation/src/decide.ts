@@ -158,12 +158,20 @@ export function nonInferiority(incumbent: readonly DailyScore[], challenger: rea
   return { verdict: upper < cfg.margin - MEAN_TOL ? "NONINFERIOR" : "NOT_SHOWN", upper, stat };
 }
 
-export interface ObservationConfig { days: number; checkInterval: number; alpha: number; nwLag: number; maxExcludedRatio: number }
-export const OBSERVATION_INITIAL: ObservationConfig = { days: 20, checkInterval: 5, alpha: 0.10, nwLag: 4, maxExcludedRatio: 0.1 };
+/**
+ * minLookDays: no rollback is decided before this many aligned days (E2 Task 11 ruling). The look schedule and its alpha
+ * spending are unchanged; looks before minLookDays simply do not reject, which is conservative. The reason: at n = 5 with
+ * nwLag 4 the Newey–West z is far heavier-tailed than normal, so an early look fires much more often than its boundary.
+ */
+export interface ObservationConfig { days: number; checkInterval: number; alpha: number; nwLag: number; maxExcludedRatio: number; minLookDays: number }
+export const OBSERVATION_INITIAL: ObservationConfig = { days: 20, checkInterval: 5, alpha: 0.10, nwLag: 4, maxExcludedRatio: 0.1, minLookDays: 10 };
 
 export function observationDecide(newDef: readonly DailyScore[], prevDef: readonly DailyScore[], cfg: ObservationConfig):
   { verdict: "ROLLBACK" | "CONTINUE" | "PASSED" | "PAUSED"; look: number | null; stat: SeqStat | null } {
   checkSchedule(cfg.days, cfg.checkInterval);
+  if (!Number.isInteger(cfg.minLookDays) || cfg.minLookDays < 1 || cfg.minLookDays > cfg.days) {
+    throw new RangeError(`minLookDays must be an integer in [1, ${cfg.days}], got ${cfg.minLookDays}`);
+  }
   const aligned = alignPaired(newDef, prevDef, cfg.maxExcludedRatio);
   if (aligned.paused) return { verdict: "PAUSED", look: null, stat: null };
   const n = aligned.diffs.length;
@@ -171,6 +179,6 @@ export function observationDecide(newDef: readonly DailyScore[], prevDef: readon
   // Beyond the horizon PASSED is terminal; the caller must have stopped at the first ROLLBACK.
   if (n > cfg.days) return { verdict: "PASSED", look: null, stat };
   const look = lookAt(boundarySchedule(cfg.days, cfg.checkInterval, cfg.alpha), n);
-  if (look !== null && zAtMostNeg(stat.z, look.z)) return { verdict: "ROLLBACK", look: look.look, stat };
+  if (look !== null && n >= cfg.minLookDays && zAtMostNeg(stat.z, look.z)) return { verdict: "ROLLBACK", look: look.look, stat };
   return { verdict: n >= cfg.days ? "PASSED" : "CONTINUE", look: look?.look ?? null, stat };
 }
