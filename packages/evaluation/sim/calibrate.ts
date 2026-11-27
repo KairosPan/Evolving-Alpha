@@ -24,8 +24,8 @@ export interface CalibrationResult {
 
 /** Grids of the procedure, in their declared order. */
 export const MONITOR_Z_GRID: readonly number[] = [1.645, 1.96, 2.326, 2.576, 2.807, 3.09, 3.291];
-/** Controller ruling (E2 Task 11): extended down to 0.005 together with observation.minLookDays = 10. */
-export const OBSERVATION_ALPHA_GRID: readonly number[] = [0.10, 0.05, 0.02, 0.01, 0.005];
+/** Controller rulings (E2 Task 11): extended down to 0.005 with observation.minLookDays = 10, then down to 0.001. */
+export const OBSERVATION_ALPHA_GRID: readonly number[] = [0.10, 0.05, 0.02, 0.01, 0.005, 0.003, 0.002, 0.001];
 export const GATE_ALPHA_GRID: readonly number[] = [0.05, 0.04, 0.03, 0.025, 0.02, 0.01];
 export const HALF_LIFE_GRID: readonly number[] = [40, 30, 20];
 export const SHRINK_GRID: readonly number[] = [10, 5];
@@ -180,7 +180,7 @@ export function renderCalibrationReport(r: CalibrationResult, notes: readonly st
     `- 档位：${r.profile}（重复次数：${repsRow}）`,
     `- 场景种子：${Object.entries(SEEDS).map(([k, v]) => `${k}=${v}`).join("; ")}；第 i 次重复用 种子 + i。`,
     "- 校准只用合成数据；未读取任何打法结果、验证段或封存段。流程固定：S5 监控 z → S5 观察期 alpha → S1/S2 的 G1 alpha 与 NO_REPLAY alpha → S6 的 halfLifeSignals / shrinkStrength → 全部重跑。",
-    "- 控制者裁决（Task 11 首轮之后）：观察期回滚从第 10 个对齐日起才可判定（`observation.minLookDays = 10`，查看日 10/15/20，不改 Newey–West 与其他闸门）；观察期 alpha 网格扩展为 0.10 → 0.05 → 0.02 → 0.01 → 0.005。",
+    "- 控制者裁决（Task 11 首轮之后）：观察期回滚从第 10 个对齐日起才可判定（`observation.minLookDays = 10`，查看日 10/15/20，不改 Newey–West 与其他闸门）；观察期 alpha 网格扩展为 0.10 → 0.05 → 0.02 → 0.01 → 0.005 → 0.003 → 0.002 → 0.001。",
     "",
     "## 发生器量级",
     "",

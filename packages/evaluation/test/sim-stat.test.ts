@@ -11,16 +11,14 @@ import { s1AA, s2BatchNull, s3Power, s4ForcedNegative, s5MonitorsNull, s6CellFli
 
 const L = loadCalibratedOrInitial();
 const C: Calibratable = { stats: L.stats, allocation: L.allocation };
-// 决定 6、7：S5 初值下预计不过（quick 档实测：三类滚动监控 ≈ 0.0046–0.0048、观察期 ≈ 0.0126 次/武装日，上限 0.002）。
-// S6：初值下不过（quick 档实测：成功率 0.65，翻负后 40 个信号内关闭 0.70，翻正后重开 0.94；中位关闭用时 32 个信号），
-// 由 Task 11 第 5 步校准 halfLifeSignals / shrinkStrength。
-const INITIAL_FAILS = new Set(["S5", "S6"]);
+// S5 / S6 failed at the initial values; Task 11's full calibration (rulers/r1-stats.json) makes them pass. Every scenario
+// is now a hard assertion against the calibrated configuration.
+test("the calibrated r1 statistics are loaded", () => { assert.equal(L.calibrated, true); });
 // Each scenario runs once; passing scenarios run a second time to check determinism. S3's result is reused below.
 const results = new Map<string, ScenarioResult>();
 for (const [name, run] of [["S1", s1AA], ["S2", s2BatchNull], ["S3", s3Power], ["S4", s4ForcedNegative], ["S5", s5MonitorsNull],
   ["S6", s6CellFlip], ["S10", s10Shrink], ["S11", s11Missing]] as const) {
-  const todo = !L.calibrated && INITIAL_FAILS.has(name) ? "awaiting Task 11 calibration" : false;
-  test(`${name} passes on the quick profile with fixed seeds`, { todo }, () => {
+  test(`${name} passes on the quick profile with fixed seeds`, () => {
     const r = run(C, "quick");
     results.set(name, r);
     assert.equal(r.pass, true, JSON.stringify(r.metrics));

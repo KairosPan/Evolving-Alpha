@@ -2,7 +2,7 @@
 // quick: prints the power table and the calibration report, writes nothing. full: also writes the report, the power table
 // and (only when every scenario passes) packages/evaluation/rulers/r1-stats.json. Exit code 1 when allPass is false.
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Hex } from "#data/hash.ts";
 import { buildSplit } from "#data/split.ts";
@@ -64,6 +64,7 @@ if (r.profile === "full") {
   writeFileSync(join(outDir, "r1-power-table.md"), power);
   if (r.allPass) {
     const file = { profile: r.profile, stats: r.calibrated.stats, allocation: r.calibrated.allocation, reportSha256: sha256Hex(report), magnitudes: m };
+    mkdirSync(dirname(STATS_PATH), { recursive: true });
     writeFileSync(STATS_PATH, `${JSON.stringify(file, null, 2)}\n`);
   } else {
     console.error(`allPass is false: ${STATS_PATH} was not written.`);

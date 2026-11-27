@@ -1,0 +1,106 @@
+{
+  "profile": "full",
+  "stats": {
+    "nwLag": 4,
+    "g1": {
+      "alpha": 0.04,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1,
+      "stateHarmZ": 1.6448536269514722,
+      "predictionDays": 10
+    },
+    "g2WithReplay": {
+      "mode": "WITH_REPLAY",
+      "alpha": 0.05,
+      "harmAlpha": 0.05,
+      "checkInterval": 5,
+      "minDays": 10,
+      "minDiffSignals": 15,
+      "maxDays": 60,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1
+    },
+    "g2NoReplay": {
+      "mode": "NO_REPLAY",
+      "alpha": 0.05,
+      "harmAlpha": 0.05,
+      "checkInterval": 5,
+      "minDays": 20,
+      "minDiffSignals": 0,
+      "maxDays": 120,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1
+    },
+    "observation": {
+      "days": 20,
+      "checkInterval": 5,
+      "alpha": 0.002,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1,
+      "minLookDays": 10
+    },
+    "monitor": {
+      "window": 60,
+      "minDays": 20,
+      "z": 2.326,
+      "nwLag": 4
+    },
+    "nonInferiority": {
+      "margin": 0.0005,
+      "alpha": 0.05,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1,
+      "minDays": 20
+    },
+    "screens": {
+      "tailQ": 0.05,
+      "relativeTailFactor": 1.1,
+      "absCvarMin": -0.03,
+      "absMaxDrawdown": 0.15,
+      "relativeBlockedPp": 0.05,
+      "absExitBlockedMax": 0.05
+    },
+    "rollbackAlarm": {
+      "count": 3,
+      "windowDays": 60
+    },
+    "incompleteAlarm": {
+      "window": 20,
+      "maxRatio": 0.1
+    },
+    "divergence": null,
+    "trials": {
+      "quarterlyBudget": 8,
+      "cooldownDays": 20,
+      "multiplicity": "HOLM_FIRST_STEP"
+    },
+    "concurrency": {
+      "local": 12,
+      "global": 1
+    },
+    "targets": {
+      "falsePromotionsPerQuarterMax": 0.5,
+      "monitorFalseTriggerPerArmedDayMax": 0.002
+    }
+  },
+  "allocation": {
+    "priorWeightCapSignals": 20,
+    "halfLifeSignals": 20,
+    "onThreshold": 0.6,
+    "offThreshold": 0.4,
+    "shareCap": 0.5,
+    "maxDailyShareChange": 0.1,
+    "shrinkStrength": 10,
+    "sdDefault": 0.06,
+    "sdFloor": 0.02,
+    "minSdSamples": 5,
+    "conservativeQuantile": 0.2
+  },
+  "reportSha256": "f9eb0a43ae9708066e3aed2b5af59121be5d306c9046634c66c2fb14841fd9c4",
+  "magnitudes": {
+    "signalSd": 0.06,
+    "sameDayRho": 0.3,
+    "tailDf": 5,
+    "source": "default"
+  }
+}
