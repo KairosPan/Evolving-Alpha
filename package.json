@@ -24,7 +24,8 @@
     "cross-check": "node packages/data/scripts/cross-check.ts",
     "shadow": "node packages/replay/src/cli.ts shadow",
     "freeze-playbooks": "node packages/replay/src/cli.ts freeze-playbooks",
-    "evolution": "node packages/evolution/src/cli.ts"
+    "evolution": "node packages/evolution/src/cli.ts",
+    "calibrate": "node packages/evaluation/scripts/calibrate.ts"
   },
   "dependencies": {
     "ajv": "8.20.0"
