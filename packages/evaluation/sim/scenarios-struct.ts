@@ -17,13 +17,13 @@ import { mulberry32 } from "#evaluation/prng.ts";
 import { visibleAggregate } from "#evaluation/visible-aggregate.ts";
 import { dayScores, generateWorld, pairedVariant } from "#evaluation/synth.ts";
 import type { SynthConfig, SynthPlaybook, SynthWorld } from "#evaluation/synth.ts";
-import type { LedgerEvent, LedgerRecord, MarketState, Outcome, Signal } from "#ledger/types.ts";
+import type { LedgerEvent, LedgerRecord, MarketState, Outcome, ScopeDef, Signal, VersionRegistered } from "#ledger/types.ts";
 import { readLedger } from "#ledger/ledger.ts";
 import { ReplayAbortedError, runReplay } from "#replay/driver.ts";
 import type { SignalSource } from "#replay/signal-source.ts";
 import { SEEDS } from "./criteria.ts";
 import type { Calibratable, ScenarioResult } from "./criteria.ts";
-import { armSeries, ScopeTableStub } from "./stub-versioning.ts";
+import { foldVersions, genesisVersion, promoteScope, rollbackScope } from "#evolution/versions.ts";
 import { synthStore } from "./store-gen.ts";
 
 const START: IsoDate = "2030-01-01";
@@ -54,11 +54,11 @@ function oneStateConfig(days: number, playbooks: readonly SynthPlaybook[]): Synt
 // ---------- S7: overlapping observation periods ----------
 
 const S7_DAYS = 160;
-const S7_PROMOTE_DAY: Record<string, number> = { A: 100, B: 105, C: 110 };
+const S7_PROMOTE_DAY: Record<string, number> = { A: 100, B: 105, C: 111 };
 const S7_WORSE_BY = 0.05;
 
 /**
- * Three local scopes promote new definitions on days 100/105/110. A and C keep the old daily scores (new hash, same
+ * Three local scopes promote new definitions on days 100/105/111 (one version per effective date, so none may share a rollback day; B rolls back on 110). A and C keep the old daily scores (new hash, same
  * numbers); B loses 5 percentage points per filled signal. Each day every scope in its observation period is judged;
  * a rollback takes effect the next day. Only B may roll back, and from the rollback day on the arm series must equal
  * the series of an arm in which B never promoted, day by day with ===.
@@ -80,26 +80,57 @@ export function s7OverlappingObservation(c: Calibratable): ScenarioResult {
     return d.score;
   };
 
-  const never = new ScopeTableStub(Object.fromEntries(scopes.map((s) => [s, `${s}0`])));
-  for (const s of scopes) if (s !== "B") never.promote(s, `${s}1`, S7_PROMOTE_DAY[s]!);
-  // Walk the days and judge every scope still under observation; a rollback is effective the next day.
-  const live = new ScopeTableStub(Object.fromEntries(scopes.map((s) => [s, `${s}0`])));
-  for (const s of scopes) live.promote(s, `${s}1`, S7_PROMOTE_DAY[s]!);
+  const dates = weekdays(START, S7_DAYS + 1); // day S7_DAYS only exists so that a last-day rollback still has an effective date
+  const def = (id: string, n: 0 | 1): ScopeDef => ({ kind: "playbook", playbookId: id, playbookHash: `${id}${n}`, status: "active" });
+  const genesis = (): VersionRegistered => genesisVersion({
+    scopes: Object.fromEntries(scopes.map((s) => [`playbook:${s}`, def(s, 0)])), rulerHash: "r", riskPolicyVersion: "risk-paper-v0", effectiveDate: dates[0]!,
+  });
+  const asLedger = (vs: VersionRegistered[]): LedgerRecord[] =>
+    vs.map((v, i) => ({ type: "VersionRegistered", payload: v, seq: i + 1, prevHash: "", hash: "" }));
+  const promotions = Object.entries(S7_PROMOTE_DAY).sort((x, y) => x[1] - y[1]);
+  const build = (skip: string | null): VersionRegistered[] => {
+    const vs = [genesis()];
+    for (const [s, day] of promotions) if (s !== skip) vs.push(promoteScope(vs[vs.length - 1]!, `playbook:${s}`, def(s, 1), { proposalId: `p-${s}`, effectiveDate: dates[day]! }));
+    return vs;
+  };
+  const never = foldVersions(asLedger(build("B")));
+  // Walk the days and judge every scope still under observation; a rollback is effective the next day. The live version chain
+  // grows as the days go: a promotion on its day, a rollback the day after the verdict.
+  const live: VersionRegistered[] = [genesis()];
   const rolledBack: Record<string, number> = {};
-  const active = new Set(scopes);
+  const active = new Set<string>();
+  const pendingRollback: string[] = [];
+  const append = (v: VersionRegistered): void => { live.push(v); };
   for (let day = 0; day < S7_DAYS; day++) {
+    for (const [s, d] of promotions) if (d === day) { append(promoteScope(live[live.length - 1]!, `playbook:${s}`, def(s, 1), { proposalId: `p-${s}`, effectiveDate: dates[day]! })); active.add(s); }
+    for (const s of pendingRollback.splice(0)) {
+      if (live[live.length - 1]!.effectiveDate === dates[day]!) throw new Error(`scenario S7: rollback of ${s} collides with another version on day ${day}`);
+      append(rollbackScope(live[live.length - 1]!, `playbook:${s}`, { effectiveDate: dates[day]!, proposalId: `p-${s}` }));
+      rolledBack[s] = day;
+    }
     for (const s of [...active]) {
       const from = S7_PROMOTE_DAY[s]!;
       if (day < from) continue;
       const v = observationDecide(scoresByHash.get(`${s}1`)!.slice(from, day + 1), scoresByHash.get(`${s}0`)!.slice(from, day + 1), c.stats.observation);
-      if (v.verdict === "ROLLBACK") { live.rollback(`${s}`, day + 1); rolledBack[s] = day + 1; active.delete(s); }
+      if (v.verdict === "ROLLBACK") { pendingRollback.push(s); active.delete(s); }
       else if (v.verdict === "PASSED") active.delete(s);
     }
   }
+  if (pendingRollback.length > 0) { // a verdict on the very last day: its rollback lands on the extra trailing date
+    for (const s of pendingRollback.splice(0)) { append(rollbackScope(live[live.length - 1]!, `playbook:${s}`, { effectiveDate: dates[S7_DAYS]!, proposalId: `p-${s}` })); rolledBack[s] = S7_DAYS; }
+  }
+  const liveIndex = foldVersions(asLedger(live));
 
-  const shares = Object.fromEntries(scopes.map((s) => [s, 1 / scopes.length]));
-  const got = armSeries(live, shares, scoreOf, S7_DAYS);
-  const want = armSeries(never, shares, scoreOf, S7_DAYS);
+  const share = 1 / scopes.length;
+  const series = (idx: ReturnType<typeof foldVersions>): number[] =>
+    Array.from({ length: S7_DAYS }, (_, day) => {
+      const v = idx.at(dates[day]!);
+      let sum = 0;
+      for (const s of scopes) sum += share * scoreOf((v.scopes[`playbook:${s}`] as { playbookHash: string }).playbookHash, day);
+      return sum;
+    });
+  const got = series(liveIndex);
+  const want = series(never);
   const from = rolledBack.B;
   const onlyB = Object.keys(rolledBack).join(",") === "B" && rolledBack.B! < S7_DAYS;
   const equal = from !== undefined && got.slice(from).every((x, i) => x === want[from + i]);
@@ -117,6 +148,18 @@ const S8_DAYS = 200;
 const S8_ALLOWED: ReadonlySet<MarketState> = new Set<MarketState>(["EXPANSION"]);
 const oldRule = (f: number): MarketState => (f < 0.5 ? "EXPANSION" : "RETREAT");
 const newRule = (f: number): MarketState => (f < 0.65 ? "EXPANSION" : "RETREAT");
+const RULE_OF_VERSION: Record<string, (f: number) => MarketState> = { "state-rules-v1:old": oldRule, "state-rules-v1:new": newRule };
+/** The global promotion at day 200 as the version registry records it; the rule to relabel with is read from the version in force. */
+function s8RuleInForce(): (f: number) => MarketState {
+  const g = genesisVersion({
+    scopes: { state_rules: { kind: "state_rules", ruleVersion: "state-rules-v1:old" } }, rulerHash: "r", riskPolicyVersion: "risk-paper-v0", effectiveDate: START,
+  });
+  const promoted = promoteScope(g, "state_rules", { kind: "state_rules", ruleVersion: "state-rules-v1:new" }, { proposalId: "p-state", effectiveDate: weekdays(START, S8_DAYS + 1)[S8_DAYS]! });
+  const idx = foldVersions([g, promoted].map((v, i) => ({ type: "VersionRegistered" as const, payload: v, seq: i + 1, prevHash: "", hash: "" })));
+  const def = idx.current().scopes.state_rules;
+  if (def?.kind !== "state_rules") throw new Error("scenario S8: state_rules scope missing");
+  return RULE_OF_VERSION[def.ruleVersion]!;
+}
 /** Local evidence is capped at 100 days so the compared decision comes from a real look day of the 120-day horizon. */
 const S8_EVIDENCE_DAYS = 100;
 
@@ -164,7 +207,7 @@ export function s8GlobalRecompute(c: Calibratable): ScenarioResult {
   const decide = (i: LocalInput): Decision => g2Decide({ ...i, screens: PASS }, c.stats.g2NoReplay);
   const same = (x: LocalInput, y: LocalInput): boolean => canonicalJson(x) === canonicalJson(y) && canonicalJson(decide(x)) === canonicalJson(decide(y));
   const archive = s8Archive(seed);
-  const recomputed = recomputeOnArchive(archive, newRule);
+  const recomputed = recomputeOnArchive(archive, s8RuleInForce());
   const scratch = runFromScratch(seed);
   const a = decide(recomputed);
   const equal = same(recomputed, scratch);
