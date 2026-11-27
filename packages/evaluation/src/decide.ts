@@ -45,12 +45,9 @@ function checkSchedule(maxDays: number, interval: number): void {
   if (!Number.isInteger(interval) || interval < 1) throw new RangeError(`checkInterval must be a positive integer, got ${interval}`);
 }
 
-/** The look scheduled for day n; days beyond the horizon use the final look. null when n is not a look day. */
+/** The look scheduled for day n; null when n is not a look day (including any day beyond the horizon). */
 function lookAt(schedule: readonly Look[], n: number): Look | null {
-  const exact = schedule.find((l) => l.day === n);
-  if (exact !== undefined) return exact;
-  const last = schedule[schedule.length - 1]!;
-  return n > last.day ? last : null;
+  return schedule.find((l) => l.day === n) ?? null;
 }
 
 export function g2Decide(input: G2Input, cfg: G2Config): Decision {
@@ -59,6 +56,9 @@ export function g2Decide(input: G2Input, cfg: G2Config): Decision {
   const aligned = alignPaired(input.challenger, input.incumbent, cfg.maxExcludedRatio);
   const n = aligned.diffs.length;
   if (aligned.paused) return { verdict: "PAUSED", n, look: null, stat: null, boundary: null, reason: "EXCLUDED_RATIO" };
+
+  // Beyond the horizon the verdict is terminal: the series ran out without a decision and is not re-tested at the final boundary.
+  if (n > cfg.maxDays) return { verdict: "INSUFFICIENT", n, look: null, stat: seqStat(aligned.diffs, cfg.nwLag), boundary: null, reason: "BEYOND_HORIZON" };
 
   const promote = boundarySchedule(cfg.maxDays, cfg.checkInterval, cfg.alpha);
   const look = lookAt(promote, n);
@@ -83,6 +83,8 @@ export function g2Decide(input: G2Input, cfg: G2Config): Decision {
   return n >= cfg.maxDays ? make("INSUFFICIENT", "MAX_DAYS") : make("CONTINUE", "NOT_YET");
 }
 
+/** Minimum usable paired validation days; a shorter segment can show a degenerate se of 0 (z = +Infinity). */
+export const G1_MIN_VAL_DAYS = 10;
 export interface G1Config { alpha: number; nwLag: number; maxExcludedRatio: number; stateHarmZ: number; predictionDays: number }
 export const G1_INITIAL: G1Config = { alpha: 0.05, nwLag: 4, maxExcludedRatio: 0.1, stateHarmZ: 1.6448536269514722, predictionDays: 10 };
 export interface G1Input {
@@ -102,6 +104,7 @@ export function g1Decide(input: G1Input, cfg: G1Config): G1Decision {
   const val = alignPaired(input.val.challenger, input.val.incumbent, cfg.maxExcludedRatio);
   const stat = seqStat(val.diffs, cfg.nwLag);
   if (val.paused) reasons.push("VAL_PAUSED");
+  else if (stat.n < G1_MIN_VAL_DAYS) reasons.push("VAL_TOO_SHORT");
   else if (!zAtLeast(stat.z, -normInv(alphaUsed))) reasons.push("VAL_NOT_SIGNIFICANT");
 
   // A sealed or conservative-cost segment that is paused cannot confirm the direction, so it fails its check.
@@ -109,6 +112,7 @@ export function g1Decide(input: G1Input, cfg: G1Config): G1Decision {
     const a = alignPaired(p.challenger, p.incumbent, cfg.maxExcludedRatio);
     return { mean: seqStat(a.diffs, cfg.nwLag).mean, paused: a.paused };
   };
+  if (input.sealed.length === 0) reasons.push("SEALED_MISSING");
   if (input.sealed.some((p) => { const m = meanOf(p); return m.paused || m.mean <= MEAN_TOL; })) reasons.push("SEALED_DIRECTION");
   const cons = meanOf(input.valConservative);
   if (cons.paused || cons.mean < -MEAN_TOL) reasons.push("CONSERVATIVE_NEGATIVE");
@@ -134,7 +138,7 @@ export function g1Decide(input: G1Input, cfg: G1Config): G1Decision {
     prediction: {
       mean: [stat.mean - half, stat.mean + half],
       signalsPerDay: [Math.max(0, lambda - lamHalf), lambda + lamHalf],
-      fillRate: [clamp01(p - pHalf), clamp01(p + pHalf)],
+      fillRate: denom > 0 ? [clamp01(p - pHalf), clamp01(p + pHalf)] : [0, 1],
     },
   };
 }
@@ -164,6 +168,8 @@ export function observationDecide(newDef: readonly DailyScore[], prevDef: readon
   if (aligned.paused) return { verdict: "PAUSED", look: null, stat: null };
   const n = aligned.diffs.length;
   const stat = seqStat(aligned.diffs, cfg.nwLag);
+  // Beyond the horizon PASSED is terminal; the caller must have stopped at the first ROLLBACK.
+  if (n > cfg.days) return { verdict: "PASSED", look: null, stat };
   const look = lookAt(boundarySchedule(cfg.days, cfg.checkInterval, cfg.alpha), n);
   if (look !== null && zAtMostNeg(stat.z, look.z)) return { verdict: "ROLLBACK", look: look.look, stat };
   return { verdict: n >= cfg.days ? "PASSED" : "CONTINUE", look: look?.look ?? null, stat };

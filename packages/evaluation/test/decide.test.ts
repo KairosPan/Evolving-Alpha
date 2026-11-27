@@ -99,3 +99,20 @@ test("boundaries are compared with tolerance: a statistic exactly on its boundar
     observed: { signalsPerDay: 2, fillRate: 0.8 } }, G2_WITH_REPLAY_INITIAL);
   assert.equal(z.verdict, "PROMOTE");
 });
+
+test("fix round 1: empty sealed, short validation, zero fill denominators, terminal verdicts beyond the horizon", () => {
+  const good: Pair = { challenger: ds([...X, ...X].map((x) => x + 0.005)), incumbent: ds(rep(0, 20)) };
+  const input: G1Input = { val: good, valConservative: good, sealed: [good], trialIndex: 1, neighborMeans: [],
+    byState: [], screens: PASS, valCounts: { days: 20, signals: 40, filled: 30, unfillable: 10 } };
+  assert.deepEqual(g1Decide({ ...input, sealed: [] }, G1_INITIAL).reasons, ["SEALED_MISSING"]);
+  const short: Pair = { challenger: ds(rep(0.01, 9)), incumbent: ds(rep(0, 9)) };   // se 0 -> z +Infinity must not pass
+  const s = g1Decide({ ...input, val: short }, G1_INITIAL);
+  assert.deepEqual([s.verdict, s.reasons], ["VETO", ["VAL_TOO_SHORT"]]);
+  assert.equal(g1Decide({ ...input, val: { challenger: ds(rep(0.01, 10)), incumbent: ds(rep(0, 10)) } }, G1_INITIAL).verdict, "PASS");
+  const none = g1Decide({ ...input, valCounts: { days: 20, signals: 40, filled: 0, unfillable: 0 } }, G1_INITIAL);
+  assert.deepEqual(none.prediction!.fillRate, [0, 1]);
+  const beyond = g2Decide({ challenger: ds(rep(0.01, 130)), incumbent: ds(rep(0, 130)), diffSignals: 99, screens: PASS }, G2_NO_REPLAY_INITIAL);
+  assert.deepEqual([beyond.verdict, beyond.reason], ["INSUFFICIENT", "BEYOND_HORIZON"]);
+  assert.equal(g2Decide({ challenger: ds(rep(-0.01, 130)), incumbent: ds(rep(0, 130)), diffSignals: 99, screens: PASS }, G2_NO_REPLAY_INITIAL).verdict, "INSUFFICIENT");
+  assert.equal(observationDecide(ds(rep(-0.01, 25)), ds(rep(0, 25)), OBSERVATION_INITIAL).verdict, "PASSED");
+});
