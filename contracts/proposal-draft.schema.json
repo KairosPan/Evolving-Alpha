@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lunhui.invalid/contracts/proposal-draft.schema.json",
+  "title": "ProposalDraftList",
+  "type": "array",
+  "minItems": 1,
+  "maxItems": 5,
+  "items": {
+    "type": "object",
+    "properties": {
+      "scope": {
+        "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+      },
+      "operator": {
+        "enum": [
+          "param_patch",
+          "predicate_add",
+          "predicate_remove",
+          "allowed_states_patch",
+          "exit_policy_patch",
+          "playbook_activate",
+          "playbook_retire",
+          "state_rule_patch",
+          "allocation_config_patch",
+          "agent_patch",
+          "ablate"
+        ]
+      },
+      "diff": {
+        "type": "object"
+      },
+      "hypothesis": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "direction": {
+            "enum": [
+              "UP",
+              "NONINFERIOR"
+            ]
+          },
+          "magnitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "states": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "UNKNOWN",
+                "CHAOS",
+                "IGNITION",
+                "EXPANSION",
+                "CLIMAX",
+                "RETREAT",
+                "REPAIR"
+              ]
+            }
+          }
+        },
+        "required": [
+          "text",
+          "direction",
+          "magnitude",
+          "states"
+        ],
+        "additionalProperties": false
+      },
+      "basis": {
+        "type": "object",
+        "properties": {
+          "ledgerRefs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "passages": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^P\\d{4}$"
+            }
+          }
+        },
+        "required": [
+          "ledgerRefs",
+          "tags",
+          "passages"
+        ],
+        "additionalProperties": false
+      },
+      "preregistration": {
+        "type": "object",
+        "properties": {
+          "minDays": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minDiffSignals": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxDays": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "minDays",
+          "minDiffSignals",
+          "maxDays"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "scope",
+      "operator",
+      "diff",
+      "hypothesis",
+      "basis"
+    ],
+    "additionalProperties": false,
+    "allOf": [
+      {
+        "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/OperatorDiff"
+      }
+    ]
+  }
+}

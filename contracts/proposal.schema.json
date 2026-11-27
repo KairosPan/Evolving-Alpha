@@ -300,6 +300,785 @@
         "fillRate"
       ],
       "additionalProperties": false
+    },
+    "MarketStateEnum": {
+      "enum": [
+        "UNKNOWN",
+        "CHAOS",
+        "IGNITION",
+        "EXPANSION",
+        "CLIMAX",
+        "RETREAT",
+        "REPAIR"
+      ]
+    },
+    "Term": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "feature": {
+              "enum": [
+                "pct_change",
+                "is_limit_up_close",
+                "is_one_word_limit_up",
+                "is_broken_board",
+                "is_limit_down_close",
+                "consecutive_boards",
+                "max_boards_within",
+                "upper_shadow_pct",
+                "close_to_ma",
+                "drawdown_from_peak",
+                "rel_strength",
+                "amount",
+                "mkt_limit_up",
+                "mkt_limit_down",
+                "mkt_broken_rate",
+                "mkt_max_height",
+                "mkt_breadth",
+                "mkt_prev_strong_return"
+              ]
+            },
+            "n": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "lag": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "feature"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "const": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "const"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "param": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "param"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Expr": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "all": {
+              "type": "array",
+              "items": {
+                "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/Expr"
+              }
+            }
+          },
+          "required": [
+            "all"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "any": {
+              "type": "array",
+              "items": {
+                "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/Expr"
+              }
+            }
+          },
+          "required": [
+            "any"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "not": {
+              "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/Expr"
+            }
+          },
+          "required": [
+            "not"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "cmp": {
+              "enum": [
+                "gt",
+                "gte",
+                "lt",
+                "lte",
+                "eq"
+              ]
+            },
+            "left": {
+              "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/Term"
+            },
+            "right": {
+              "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/Term"
+            }
+          },
+          "required": [
+            "cmp",
+            "left",
+            "right"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ExitPolicyPatch": {
+      "type": "object",
+      "properties": {
+        "maxHoldDays": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stopLossPct": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "takeProfitPct": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "StateRulesPatch": {
+      "type": "object",
+      "properties": {
+        "warmupDays": {
+          "type": "number"
+        },
+        "minWindowDays": {
+          "type": "number"
+        },
+        "minUniverse": {
+          "type": "number"
+        },
+        "confirmDays": {
+          "type": "number"
+        },
+        "immediate": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "UNKNOWN",
+              "CHAOS",
+              "IGNITION",
+              "EXPANSION",
+              "CLIMAX",
+              "RETREAT",
+              "REPAIR"
+            ]
+          }
+        },
+        "conflict": {
+          "type": "object",
+          "properties": {
+            "strongMa3Min": {
+              "type": "number"
+            },
+            "limitDownMin": {
+              "type": "number"
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "retreat": {
+          "type": "object",
+          "properties": {
+            "strongMa3Max": {
+              "type": "number"
+            },
+            "limitDownMin": {
+              "type": "number"
+            },
+            "brokenRateMin": {
+              "type": "number"
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "climax": {
+          "type": "object",
+          "properties": {
+            "limitUpMin": {
+              "type": "number"
+            },
+            "heightMin": {
+              "type": "number"
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "repair": {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "UNKNOWN",
+                  "CHAOS",
+                  "IGNITION",
+                  "EXPANSION",
+                  "CLIMAX",
+                  "RETREAT",
+                  "REPAIR"
+                ]
+              }
+            },
+            "strongMin": {
+              "type": "number"
+            },
+            "limitDownMax": {
+              "type": "number"
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "ignition": {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "UNKNOWN",
+                  "CHAOS",
+                  "IGNITION",
+                  "EXPANSION",
+                  "CLIMAX",
+                  "RETREAT",
+                  "REPAIR"
+                ]
+              }
+            },
+            "limitUpMin": {
+              "type": "number"
+            },
+            "strongMin": {
+              "type": "number"
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "expansion": {
+          "type": "object",
+          "properties": {
+            "strongMa3Min": {
+              "type": "number"
+            },
+            "heightMin": {
+              "type": "number"
+            },
+            "brokenRateMax": {
+              "type": "number"
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "chaos": {
+          "type": "object",
+          "properties": {
+            "heightMax": {
+              "type": "number"
+            },
+            "limitUpMax": {
+              "type": "number"
+            },
+            "strongMa3AbsMax": {
+              "type": "number"
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "AllocationConfigPatch": {
+      "type": "object",
+      "properties": {
+        "priorWeightCapSignals": {
+          "type": "number"
+        },
+        "halfLifeSignals": {
+          "type": "number"
+        },
+        "onThreshold": {
+          "type": "number"
+        },
+        "offThreshold": {
+          "type": "number"
+        },
+        "shareCap": {
+          "type": "number"
+        },
+        "maxDailyShareChange": {
+          "type": "number"
+        },
+        "shrinkStrength": {
+          "type": "number"
+        },
+        "sdDefault": {
+          "type": "number"
+        },
+        "sdFloor": {
+          "type": "number"
+        },
+        "minSdSamples": {
+          "type": "number"
+        },
+        "conservativeQuantile": {
+          "type": "number"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "AblateTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "predicate"
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "index"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "playbook"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "prompt_section"
+            },
+            "sectionId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind",
+            "sectionId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "OperatorDiff": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "operator": {
+              "const": "param_patch"
+            },
+            "diff": {
+              "type": "object",
+              "properties": {
+                "params": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "minProperties": 1
+                }
+              },
+              "required": [
+                "params"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "operator",
+            "diff"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operator": {
+              "const": "predicate_add"
+            },
+            "diff": {
+              "type": "object",
+              "properties": {
+                "expr": {
+                  "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/Expr"
+                },
+                "removeIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "expr"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "operator",
+            "diff"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operator": {
+              "const": "predicate_remove"
+            },
+            "diff": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "index"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "operator",
+            "diff"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operator": {
+              "const": "allowed_states_patch"
+            },
+            "diff": {
+              "type": "object",
+              "properties": {
+                "add": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "UNKNOWN",
+                      "CHAOS",
+                      "IGNITION",
+                      "EXPANSION",
+                      "CLIMAX",
+                      "RETREAT",
+                      "REPAIR"
+                    ]
+                  }
+                },
+                "remove": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "UNKNOWN",
+                      "CHAOS",
+                      "IGNITION",
+                      "EXPANSION",
+                      "CLIMAX",
+                      "RETREAT",
+                      "REPAIR"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "add",
+                "remove"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "operator",
+            "diff"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operator": {
+              "const": "exit_policy_patch"
+            },
+            "diff": {
+              "type": "object",
+              "properties": {
+                "exit": {
+                  "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ExitPolicyPatch"
+                }
+              },
+              "required": [
+                "exit"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "operator",
+            "diff"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operator": {
+              "const": "playbook_activate"
+            },
+            "diff": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "object",
+                  "properties": {
+                    "from": {
+                      "enum": [
+                        "shadow",
+                        "active",
+                        "retired"
+                      ]
+                    },
+                    "to": {
+                      "enum": [
+                        "shadow",
+                        "active",
+                        "retired"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "operator",
+            "diff"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operator": {
+              "const": "playbook_retire"
+            },
+            "diff": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "object",
+                  "properties": {
+                    "from": {
+                      "enum": [
+                        "shadow",
+                        "active",
+                        "retired"
+                      ]
+                    },
+                    "to": {
+                      "enum": [
+                        "shadow",
+                        "active",
+                        "retired"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "operator",
+            "diff"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operator": {
+              "const": "state_rule_patch"
+            },
+            "diff": {
+              "type": "object",
+              "properties": {
+                "rules": {
+                  "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/StateRulesPatch"
+                }
+              },
+              "required": [
+                "rules"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "operator",
+            "diff"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operator": {
+              "const": "allocation_config_patch"
+            },
+            "diff": {
+              "type": "object",
+              "properties": {
+                "config": {
+                  "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/AllocationConfigPatch"
+                }
+              },
+              "required": [
+                "config"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "operator",
+            "diff"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operator": {
+              "const": "agent_patch"
+            },
+            "diff": {
+              "type": "object",
+              "properties": {
+                "config": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "config"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "operator",
+            "diff"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operator": {
+              "const": "ablate"
+            },
+            "diff": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/AblateTarget"
+                }
+              },
+              "required": [
+                "target"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "operator",
+            "diff"
+          ]
+        }
+      ]
     }
-  }
+  },
+  "allOf": [
+    {
+      "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/OperatorDiff"
+    }
+  ]
 }

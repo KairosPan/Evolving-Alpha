@@ -1,4 +1,5 @@
 import type { Code, IsoDate } from "#data/types.ts";
+import type { DataRole } from "#data/split.ts";
 import type { Prediction } from "#evaluation/decide.ts";
 import type { AllocationState } from "#evaluation/allocation.ts";
 
@@ -109,7 +110,7 @@ export interface PlaybookRegistered {
   playbookId: string; playbookHash: string; family: string; title: string; sources: string[];
   dataTier: DataTier; allowedStates: MarketState[]; lifecycle: Lifecycle; batchId: string; batchHash: string;
 }
-export type ArmKind = "CASH" | "REFERENCE_POOL" | "LITERAL" | "INCUMBENT" | "ADAPTIVE" | "STATIC";
+export type ArmKind = "CASH" | "REFERENCE_POOL" | "LITERAL" | "INCUMBENT" | "ADAPTIVE" | "STATIC" | "CHALLENGER";
 export interface ArmShareRow { state: MarketState; playbookId: string; share: number }
 export interface ArmRegistered { armId: string; kind: ArmKind; shares: ArmShareRow[]; holdDays: number | null }
 
@@ -166,6 +167,22 @@ export interface SegmentStarted { date: IsoDate; rulerHash: string; addendumHash
 export interface ExecutionRef { date: IsoDate; port: "SHADOW" | "PAPER"; receipt: string; instructionHash: string }
 export interface Notice { date: IsoDate; level: "INFO" | "WARN"; code: string; text: string }
 
+export type LlmRole = "PROPOSER" | "AGENT" | "ATTRIBUTOR";
+export interface LlmUsage { inputTokens: number; outputTokens: number; cacheReadTokens: number; reasoningTokens: number }
+export interface LlmRunRecorded {
+  runId: string; role: LlmRole; date: IsoDate; inputHash: string; presetHash: string; harnessVersion: string;
+  requestedModel: string; responseModels: string[] | null; usage: LlmUsage; costCny: number | null;
+  outcome: "SUBMITTED" | "NO_SUBMISSION" | "ERROR"; outputHash: string | null; recording: string; // 录制目录相对路径
+}
+export interface HiddenReplayGranted { grantId: string; proposalId: string; playbookHashes: string[]; roles: DataRole[]; date: IsoDate }
+export interface ChallengerTableFrozen { proposalId: string; effectiveDate: IsoDate; table: AllocationState }
+export interface EvidenceRecomputed {
+  proposalId: string; date: IsoDate; reason: "GLOBAL_PROMOTION" | "GLOBAL_ROLLBACK"; baseVersionId: string; ruleVersion: string; days: number;
+}
+export interface WeeklyReportWritten { isoWeek: string; sha256: string; path: string }
+/** What the LLM proposer submits: the system fills in the rest of Proposal. */
+export type ProposalDraft = Pick<Proposal, "scope" | "operator" | "diff" | "hypothesis" | "basis"> & { preregistration?: Preregistration };
+
 export type LedgerEvent =
   | { type: "RunStarted"; payload: RunStarted }
   | { type: "SignalEmitted"; payload: Signal }
@@ -189,5 +206,10 @@ export type LedgerEvent =
   | { type: "SealedAccessed"; payload: SealedAccessed }
   | { type: "SegmentStarted"; payload: SegmentStarted }
   | { type: "ExecutionRef"; payload: ExecutionRef }
-  | { type: "Notice"; payload: Notice };
+  | { type: "Notice"; payload: Notice }
+  | { type: "LlmRunRecorded"; payload: LlmRunRecorded }
+  | { type: "HiddenReplayGranted"; payload: HiddenReplayGranted }
+  | { type: "ChallengerTableFrozen"; payload: ChallengerTableFrozen }
+  | { type: "EvidenceRecomputed"; payload: EvidenceRecomputed }
+  | { type: "WeeklyReportWritten"; payload: WeeklyReportWritten };
 export type LedgerRecord = LedgerEvent & { seq: number; prevHash: string; hash: string };
