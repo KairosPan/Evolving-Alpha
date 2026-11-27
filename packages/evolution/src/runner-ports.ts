@@ -1,10 +1,12 @@
 // The ports of one runner day over a D1 store directory: what the CLI's daily and verify commands use.
 import type { IsoDate } from "#data/types.ts";
 import type { DailyStore } from "#data/store.ts";
-import { buildSplit } from "#data/split.ts";
+import { VISIBLE_ROLES, buildSplit } from "#data/split.ts";
 import { loadStore } from "#data/store.ts";
 import { createStateLabeler } from "#features/state-labeler.ts";
 import type { LedgerRecord } from "#ledger/types.ts";
+import { emitDay } from "#replay/driver.ts";
+import { toSignalSource } from "#replay/playbook-source.ts";
 import type { PlaybookLock } from "#playbooks/freeze.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { SHADOW_EXECUTION } from "#evolution/execution-port.ts";
@@ -57,6 +59,15 @@ export function runnerPorts(i: {
   if (s.lastDate !== D) throw new RunnerPortsError(`the store has no day file for ${D}; its last day is ${s.lastDate}`);
   const calendar = s.tradingDays();
   const index = new Map(calendar.map((d, k) => [d, k]));
+  // The full history (from the split's start) is opened only when a G1 replay or a testability estimate needs it.
+  let full: { store: DailyStore; labeler: ReturnType<typeof createStateLabeler> } | null = null;
+  const loadFull = () => {
+    if (full === null) {
+      const store = pinStore(loadStore(storeDir, { from: config.ruler.split.historyStart, to: D }), D);
+      full = { store, labeler: createStateLabeler(store) };
+    }
+    return full;
+  };
   return {
     facts: storeFactsSource({
       store: s, ruler: config.ruler, rulerHash: config.rulerHash, profile: config.profile, labeler: createStateLabeler(s), env: "shadow",
@@ -64,11 +75,16 @@ export function runnerPorts(i: {
     }),
     replay: storeReplayEvidence({
       ruler: config.ruler, lock: i.lock, workDir: i.workDir, forwardSealedMinDays: config.addendum.forwardSealedMinDays,
-      load: () => {
-        const full = pinStore(loadStore(storeDir, { from: config.ruler.split.historyStart, to: D }), D);
-        return { store: full, labeler: createStateLabeler(full) };
-      },
+      load: loadFull,
     }),
+    visibleSignals: (def, signalDays) => {
+      const { store } = loadFull();
+      const split = buildSplit(store.tradingDays(), config.ruler.split), source = toSignalSource(def);
+      return signalDays.flatMap((t) => {
+        if (!VISIBLE_ROLES.has(split.roleOf(t))) throw new RunnerPortsError(`testability may not emit on ${t}, a ${split.roleOf(t)} day`);
+        return emitDay({ store, ruler: config.ruler, sources: [source], date: t, tag: { state: "UNKNOWN", ruleVersion: "none" }, env: "replay" }).signals;
+      });
+    },
     g1Archive: (proposalId) => readG1Archive(i.workDir, proposalId),
     execution: SHADOW_EXECUTION, split: buildSplit(calendar, config.ruler.split),
     nextTradingDay: (d) => {

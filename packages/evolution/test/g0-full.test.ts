@@ -9,7 +9,7 @@ import type { Expr, PlaybookDef } from "#playbooks/types.ts";
 import { e4AddendumInitial, testEvolutionConfig } from "#evolution/config.ts";
 import { defHashOf, foldDefinitions } from "#evolution/definitions.ts";
 import { genesisVersion } from "#evolution/versions.ts";
-import { L0_KEYS, buildProposal, g0Decide, proposalIdOf } from "#evolution/proposals.ts";
+import { L0_KEYS, activationProposal, buildProposal, g0Decide, proposalIdOf } from "#evolution/proposals.ts";
 import type { G0Context } from "#evolution/proposals.ts";
 
 // All data here is synthetic.
@@ -131,6 +131,8 @@ test("the same newDef rejected within 120 decision days is a duplicate unless th
     g0Decide(build(draft({ basis: { ledgerRefs: refs, tags: [], passages: [] } }), CAL[day]!), ctx({ records }));
   assert.deepEqual(pick(at(150)), { outcome: "VETO", reasons: ["DUPLICATE"] });
   assert.deepEqual(pick(at(110)), { outcome: "VETO", reasons: ["DUPLICATE", "COOLDOWN"] });
+  assert.equal(at(219).outcome, "VETO");
+  assert.equal(at(220).outcome, "PASS"); // 120 decision days after the rejection the window is over
   assert.equal(at(221).outcome, "PASS");
   assert.equal(at(150, [records[3]!.hash]).outcome, "PASS"); // cites a record newer than the rejection
   // a different newDef of the same scope is not a duplicate
@@ -191,4 +193,17 @@ test("a contract failure still reports the checks that do not need a valid diff,
   assert.deepEqual(pick(g0Decide(l0, ctx())).reasons, ["CONTRACT", "TOUCHES_L0", "PREREG_LOOSER"]);
   const garbage = { ...p, scope: 7, preregistration: null, basis: "x" } as unknown as Proposal;
   assert.deepEqual(pick(g0Decide(garbage, ctx())), { outcome: "VETO", reasons: ["CONTRACT"] });
+});
+
+test("a channel that does not follow from source and operator is vetoed", () => {
+  const p = build(draft());
+  const swapped = { ...p, channel: "NO_REPLAY" as const, preregistration: { minDays: 20, minDiffSignals: 15, maxDays: 60 } };
+  const q = { ...swapped, proposalId: proposalIdOf((({ proposalId: _x, ...r }) => r)(swapped)) };
+  assert.deepEqual(pick(g0Decide(q, ctx())), { outcome: "VETO", reasons: ["CHANNEL"] });
+  // activationProposal follows channelOf: a human activation is NO_REPLAY with the NO_REPLAY preregistration, and passes G0
+  const human = activationProposal({ scope: "playbook:s", version, submittedOn: CAL[150]!, source: "HUMAN", basis: { ledgerRefs: [], tags: [], passages: [] }, stats: STATS });
+  assert.deepEqual([human.channel, human.preregistration], ["NO_REPLAY", { minDays: 20, minDiffSignals: 0, maxDays: 120 }]);
+  assert.equal(g0Decide(human, ctx()).outcome, "PASS");
+  const scan = activationProposal({ scope: "playbook:s", version, submittedOn: CAL[150]!, source: "ACTIVATION_SCAN", basis: { ledgerRefs: [], tags: [], passages: [] }, stats: STATS });
+  assert.equal(scan.channel, "WITH_REPLAY");
 });

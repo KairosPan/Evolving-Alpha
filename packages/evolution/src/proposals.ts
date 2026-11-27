@@ -26,7 +26,7 @@ export function activationProposal(i: {
 }): Proposal {
   const cur = i.version.scopes[i.scope];
   if (cur === undefined || cur.kind !== "playbook") throw new VersionError(`${i.scope} is not a playbook scope of version ${i.version.versionId}`);
-  const g2 = i.stats.g2WithReplay;
+  const channel = channelOf(i.source, "playbook_activate"), g2 = laneOf(i.stats, channel);
   const body: Omit<Proposal, "proposalId"> = {
     scope: i.scope, operator: "playbook_activate",
     diff: { status: { from: cur.status, to: "active" } },
@@ -34,7 +34,7 @@ export function activationProposal(i: {
     basis: structuredClone(i.basis),
     preregistration: { minDays: g2.minDays, minDiffSignals: g2.minDiffSignals, maxDays: g2.maxDays },
     source: i.source, submittedOn: i.submittedOn, baseVersionId: i.version.versionId,
-    newDef: { ...cur, status: "active" }, channel: "WITH_REPLAY",
+    newDef: { ...cur, status: "active" }, channel,
   };
   return { proposalId: proposalIdOf(body), ...body };
 }
@@ -149,11 +149,12 @@ function bodyOf(a: Applied, nd: Extract<ScopeDef, { kind: "playbook" }>, defs: D
 }
 
 /**
- * The static gate. VETO reasons, all collected in this order: CONTRACT; OPERATOR:<message> (applyOperator fails, or the
+ * The static gate. VETO reasons, all collected in this order: CONTRACT; CHANNEL (channel is not channelOf(source,
+ * operator)); OPERATOR:<message> (applyOperator fails, or the
  * proposal's newDef is not what the diff yields on the current version); TOUCHES_L0; DATA_TIER; COMPLEXITY_BUDGET;
  * PREREG_LOOSER; IN_FLIGHT; DUPLICATE; COOLDOWN. When CONTRACT fails, the checks that need a valid diff (OPERATOR,
  * DATA_TIER, COMPLEXITY_BUDGET, DUPLICATE) are skipped; TOUCHES_L0, PREREG_LOOSER, IN_FLIGHT and COOLDOWN still run if
- * the fields they read are well typed, otherwise the verdict is CONTRACT alone. Without a veto, BACKLOG for TRIAL_BUDGET,
+ * the fields they read are well typed (CHANNEL too), otherwise the verdict is CONTRACT alone. Without a veto, BACKLOG for TRIAL_BUDGET,
  * then AGENT_LAYER_NOT_AVAILABLE (testability is not computed for the agent layer), then UNTESTABLE (expected days above
  * the preregistered maxDays, itself capped by the lane: 60 WITH_REPLAY, 120 NO_REPLAY); otherwise PASS.
  */
@@ -168,6 +169,7 @@ export function g0Decide(p: Proposal, ctx: G0Context & { addendum4: E4Addendum }
     reasons.push("CONTRACT");
     if (!envelopeOk(p)) return make("VETO", reasons);
   }
+  if (p.channel !== channelOf(p.source, p.operator)) reasons.push("CHANNEL");
 
   let applied: Applied | null = null, agentLayer = false;
   if (contract) {
@@ -205,6 +207,6 @@ export function g0Decide(p: Proposal, ctx: G0Context & { addendum4: E4Addendum }
   if (trialsThisQuarter(ctx.records, p.scope, p.submittedOn) >= ctx.stats.trials.quarterlyBudget) return make("BACKLOG", ["TRIAL_BUDGET"]);
   if (agentLayer) return make("BACKLOG", [AGENT_LAYER]);
   const { expectedDays } = ctx.testability(p);
-  if (expectedDays === null || expectedDays > pre.maxDays) return make("BACKLOG", ["UNTESTABLE"], expectedDays);
+  if (expectedDays === null || expectedDays > Math.min(pre.maxDays, lane.maxDays)) return make("BACKLOG", ["UNTESTABLE"], expectedDays);
   return make("PASS", [], expectedDays);
 }

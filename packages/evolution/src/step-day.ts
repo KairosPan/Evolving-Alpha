@@ -10,7 +10,7 @@ import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
 import type { StateRules } from "#features/state-rules.ts";
 import { GENESIS_HASH, chainHash, validateEvent } from "#ledger/ledger.ts";
 import type {
-  ArmDayScore, ArmRegistered, LedgerEvent, LedgerRecord, MarketState, PlaybookDayScore, Proposal, ScopeDef, VersionRegistered,
+  ArmDayScore, ArmRegistered, LedgerEvent, LedgerRecord, MarketState, PlaybookDayScore, Proposal, ScopeDef, Signal, VersionRegistered,
 } from "#ledger/types.ts";
 import type { CompiledPlaybook } from "#playbooks/compile.ts";
 import type { PlaybookLock } from "#playbooks/freeze.ts";
@@ -34,6 +34,7 @@ import { foldAllocationMode, foldFreezes, runMonitors } from "#evolution/monitor
 import { expectedDaysOf, g0Decide } from "#evolution/proposals.ts";
 import { runG1 } from "#evolution/replay-evidence.ts";
 import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
+import { proposalLambda } from "#evolution/testability.ts";
 import { trialIndex } from "#evolution/trials.ts";
 import { LOCAL_PREFIX, VersionError, foldVersions, genesisVersion } from "#evolution/versions.ts";
 
@@ -41,6 +42,11 @@ export interface Ports {
   facts: FactsSource; replay: ReplayEvidencePort; execution: ExecutionPort; split: Split;
   nextTradingDay: (d: IsoDate) => IsoDate; prevTradingDay: (d: IsoDate) => IsoDate | null;
   decisionDayIndex: (d: IsoDate) => number; devLedger: readonly LedgerRecord[]; datasetHash: string;
+  /**
+   * Signals a compiled definition emits on the given (visible) signal days, for the testability λ of a proposal that changes
+   * a playbook definition. Optional: stepDay throws if such a proposal reaches G0 without it.
+   */
+  visibleSignals?: (def: CompiledPlaybook, signalDays: readonly IsoDate[]) => readonly Signal[];
   /** Archived G1 evidence by proposal (verify reads it instead of replaying sealed data). Not used by stepDay. */
   g1Archive?: (proposalId: string) => G1Evidence | null;
 }
@@ -212,18 +218,6 @@ function fixedArmScores(records: readonly LedgerRecord[], newDays: readonly Play
 }
 
 /** λ: selected signals per visible base-profile decision day of this hash (dev ledger and evolution ledger). */
-function visibleLambda(hash: string, records: readonly LedgerRecord[], devLedger: readonly LedgerRecord[], split: Split): number {
-  const seen = new Map<IsoDate, number>();
-  for (const r of [...devLedger, ...records]) {
-    if (r.type !== "PlaybookDayScored" || r.payload.playbookHash !== hash || r.payload.profile !== "base") continue;
-    if (!VISIBLE_ROLES.has(split.roleOf(r.payload.decisionDate))) continue;
-    seen.set(r.payload.decisionDate, r.payload.selected.length);
-  }
-  let n = 0;
-  for (const v of seen.values()) n += v;
-  return seen.size === 0 ? 0 : n / seen.size;
-}
-
 /**
  * One trading day, events in this fixed order:
  * 1. SegmentStarted.
@@ -322,9 +316,18 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
         payload: g0Decide(p, {
           version, defs, records: chain.records, stats, ruler: config.ruler, addendum4: config.addendum4, decisionDayIndex: ports.decisionDayIndex,
           testability: (q) => {
-            const def = q.newDef;
-            if (def.kind !== "playbook") return { expectedDays: null };
-            return { expectedDays: expectedDaysOf(visibleLambda(def.playbookHash, chain.records, ports.devLedger, ports.split), q.preregistration) };
+            const records = [...ports.devLedger, ...chain.records];
+            const signalDay = new Map<IsoDate, IsoDate>();
+            for (const r of records) if (r.type === "SignalEmitted" && r.payload.decisionDate !== null) signalDay.set(r.payload.decisionDate, r.payload.signalDate);
+            const lambda = proposalLambda(q, {
+              version, defs, ruler: config.ruler, records, split: ports.split,
+              signalDayOf: (d) => signalDay.get(d) ?? ports.prevTradingDay(d),
+              signalsOf: (def, days) => {
+                if (ports.visibleSignals === undefined) throw new StepDayError(`proposal ${q.proposalId}: no visibleSignals port to estimate testability`);
+                return ports.visibleSignals(def, days);
+              },
+            });
+            return { expectedDays: expectedDaysOf(lambda, q.preregistration) };
           },
         }),
       });
@@ -339,6 +342,9 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
         chain.push({ type: "GateVerdict", payload: { proposalId: p.proposalId, gate: "G1", date, outcome: "PAUSED", reasons: ["GATES_PAUSED"], stats: {}, alphaUsed: null, trialIndex: null, prediction: null } });
         continue;
       }
+      // G1 evidence exists only for activations until the G1 work for the other operators lands (E4 Tasks 5/6): any other
+      // proposal that passed G0 is held in phase G1 with no verdict, and is never sent into activationEvidence.
+      if (p.operator !== "playbook_activate") continue;
       if (p.newDef.kind !== "playbook") throw new StepDayError(`proposal ${p.proposalId}: E3 only runs G1 for playbook activations`);
       const ev = ports.replay.activationEvidence(p, defs.playbook(p.newDef.playbookHash), chain.records, trialIndex(chain.records, p.scope));
       if (ev.sealedAccess.date !== date) {

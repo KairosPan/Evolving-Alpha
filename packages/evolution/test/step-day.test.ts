@@ -20,7 +20,8 @@ import { buildInstruction, instructionHash } from "#evolution/execution-port.ts"
 import { foldVersions, promoteScope } from "#evolution/versions.ts";
 import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
 import { devLedgerHead, genesisEvents, stepDay, StepDayError } from "#evolution/step-day.ts";
-import { activationProposal } from "#evolution/proposals.ts";
+import { activationProposal, buildProposal } from "#evolution/proposals.ts";
+import { foldDefinitions } from "#evolution/definitions.ts";
 import { pinStore } from "#evolution/runner-ports.ts";
 import { storeFactsSource } from "#evolution/facts.ts";
 import { createStateLabeler } from "#features/state-labeler.ts";
@@ -410,4 +411,21 @@ test("fix 1 (I4): a G2 verdict from advanceGates sits after the monitors and bef
   assert.ok(g2 >= 0, "advanceGates wrote a G2 verdict");
   assert.ok(types.lastIndexOf("MonitorChecked") < g2);
   assert.ok(g2 < types.indexOf("AllocationFrozen"));
+});
+
+test("fix round 1 (E4 T3): a non-activation proposal that passed G0 is held in G1 and never reaches activationEvidence", () => {
+  const k = 4, at = FORWARD[k]!, next = FORWARD[k + 1]!;
+  const records = main.records.filter((r) => r.seq <= main.segments.get(at)!.at(-1)!.seq);
+  const p = buildProposal({
+    scope: "playbook:R05-D-a", operator: "playbook_retire", diff: {}, hypothesis: { text: "retire", direction: "NONINFERIOR", magnitude: null, states: [] },
+    basis: { ledgerRefs: [], tags: [], passages: [] },
+  }, { source: "LLM", submittedOn: at, version: foldVersions(records).current(), defs: foldDefinitions(records, CONFIG.ruler), ruler: CONFIG.ruler, stats: CONFIG.ruler.stats });
+  appendTo(records, [{ type: "ProposalSubmitted", payload: { proposal: p } }, {
+    type: "GateVerdict", payload: { proposalId: p.proposalId, gate: "G0", date: at, outcome: "PASS", reasons: [], stats: {}, alphaUsed: null, trialIndex: null, prediction: null },
+  }]);
+  let calls = 0;
+  const replay: ReplayEvidencePort = { activationEvidence: () => { calls++; throw new Error("activation evidence for a retire"); } };
+  const events = stepDay(records, next, CONFIG, makePorts(CONFIG, next, { replay }));
+  assert.equal(calls, 0);
+  assert.ok(!events.some((e) => e.type === "SealedAccessed" || (e.type === "GateVerdict" && e.payload.proposalId === p.proposalId)));
 });
