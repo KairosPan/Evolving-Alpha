@@ -82,12 +82,16 @@ export function removeSection(c: AgentConfig, sectionId: string): AgentConfig {
 /**
  * Decision 5. The archive is the AgentSnapshotArchived records; the counted weeks are cleanSealedWeeks (agent-snapshot.ts,
  * the single source of decision 7's cleanliness: a forward-sealed week counts when every snapshot archived in it is clean);
- * their reviewed signals are the snapshots' signal ids. WITH_REPLAY when the counted weeks and their distinct signals reach
- * the signed minimums, NO_REPLAY otherwise.
+ * their reviewed signals are the signal ids of the snapshots some agent actually reviewed on the snapshot's day (an
+ * LlmRunRecorded of role AGENT, dated that day, whose input is the snapshot). A day on which every agent was unavailable
+ * (AgentUnavailable, no run) reviewed nothing, so its signals do not count (final review minor). WITH_REPLAY when the counted
+ * weeks and their distinct reviewed signals reach the signed minimums, NO_REPLAY otherwise.
  */
 export function agentChannel(records: readonly LedgerRecord[], cfg: AgentConfig, split: Split, addendum5: E5Addendum): "WITH_REPLAY" | "NO_REPLAY" {
   const counted = cleanSealedWeeks(records, cfg, split);
-  const signalsOf = new Map(records.flatMap((r) => (r.type === "AgentSnapshotArchived" ? [[r.payload.snapshotHash, r.payload.signalIds] as const] : [])));
+  const reviewed = new Set(records.flatMap((r) => (r.type === "LlmRunRecorded" && r.payload.role === "AGENT" ? [`${r.payload.date}|${r.payload.inputHash}`] : [])));
+  const signalsOf = new Map(records.flatMap((r) => (r.type === "AgentSnapshotArchived" && reviewed.has(`${r.payload.date}|${r.payload.snapshotHash}`)
+    ? [[r.payload.snapshotHash, r.payload.signalIds] as const] : [])));
   const signals = new Set(counted.flatMap((w) => w.snapshotHashes.flatMap((h) => signalsOf.get(h) ?? []))).size;
   const { minCleanSealedWeeks, minReviewedSignals } = addendum5.archive;
   return counted.length >= minCleanSealedWeeks && signals >= minReviewedSignals ? "WITH_REPLAY" : "NO_REPLAY";

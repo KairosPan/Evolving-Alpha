@@ -13,11 +13,13 @@ import type { DailyScore, PairedOptions, PairedResult } from "#evaluation/paired
 import type { RulerV1 } from "#evaluation/ruler-v1.ts";
 import { alignPaired } from "#evaluation/sequential.ts";
 import type { StatsConfig } from "#evaluation/stats-config.ts";
+import { REPORT_BOOTSTRAP_INITIAL } from "#evaluation/stats-config.ts";
+import { isEvidenceError } from "#evolution/evidence-errors.ts";
 import type { AgentAction, AgentConfig, AgentReviewed, LedgerRecord, LlmRole, MarketState, Operator, ScopeId, VersionRegistered } from "#ledger/types.ts";
 import { CASH_ARM_ID, LITERAL_ARM_ID } from "#replay/arms.ts";
 import { agentG2Series, agentValueAdd } from "#evolution/agent-scoring.ts";
 import { isAgentProposal } from "#evolution/agent-gates.ts";
-import { proposedAgentConfig } from "#evolution/agent-phase.ts";
+import { AgentPhaseError, proposedAgentConfig } from "#evolution/agent-phase.ts";
 import { INCUMBENT_ARM_ID, agentConfigHashOf } from "#evolution/allocation-layer.ts";
 import { fullNiche } from "#evolution/archive.ts";
 import { ChallengerError, g2Entry } from "#evolution/challenger-arms.ts";
@@ -47,11 +49,10 @@ export interface WeeklyReport {
 export interface WeeklyReportContext { ruler: RulerV1; stats: StatsConfig; split: Split; prevTradingDay: (d: IsoDate) => IsoDate | null }
 
 /**
- * The report's own bootstrap settings. They only shape a human-facing interval (never a gate), so they are fixed here rather
- * than signed: a week of daily blocks, 2000 resamples and a fixed seed (the interval is reproducible). `alpha` per tail and
- * the excluded-day ratio come from the ruler's statistics.
+ * The report's bootstrap settings come from the signed `stats.report` (final review I6; default a week of daily blocks,
+ * 2000 resamples and a fixed seed, so the interval is reproducible). `alpha` per tail and the excluded-day ratio come from
+ * the ruler's statistics too.
  */
-const BLOCK_LENGTH = 5, RESAMPLES = 2000, SEED = 20_270_101;
 const RULER_LABEL = "r1";
 
 /** Where the report of `isoWeek` lives, relative to `<store>/evolution/<namespace>/`. No absolute path enters the ledger. */
@@ -109,7 +110,8 @@ function armSeries(records: readonly LedgerRecord[], armId: string): DailyScore[
 }
 
 function paired(a: readonly DailyScore[], b: readonly DailyScore[], stats: StatsConfig): PairedResult & { days: number } {
-  const opts: PairedOptions = { alpha: stats.g2NoReplay.alpha, blockLength: BLOCK_LENGTH, resamples: RESAMPLES, seed: SEED, maxExcludedRatio: stats.g1.maxExcludedRatio };
+  const boot = stats.report ?? REPORT_BOOTSTRAP_INITIAL;
+  const opts: PairedOptions = { alpha: stats.g2NoReplay.alpha, blockLength: boot.blockLength, resamples: boot.resamples, seed: boot.seed, maxExcludedRatio: stats.g1.maxExcludedRatio };
   const r = pairedDailyDiff(a, b, opts);
   return { ...r, days: r.n + r.excluded };
 }
@@ -128,7 +130,11 @@ function shadowOf(f: InFlight, records: readonly LedgerRecord[], after: IsoDate 
     const a = alignPaired(s.challenger, s.incumbent, stats.g1.maxExcludedRatio);
     return { day: a.diffs.length, diffSignals: s.diffSignals, estimate: mean(a.diffs) };
   } catch (e) {
-    if (e instanceof ChallengerError) return { day: 0, diffSignals: null, estimate: null };
+    // Final review minor: the report is a reader, never a gate; a pair that cannot be built (a challenger error, an agent
+    // configuration that does not rebuild, agent scoring's own errors, a bad definition) is an empty row.
+    if (e instanceof ChallengerError || e instanceof AgentPhaseError || isEvidenceError(e) || (isAgentProposal(f.proposal) && e instanceof Error)) {
+      return { day: 0, diffSignals: null, estimate: null };
+    }
     throw e;
   }
 }

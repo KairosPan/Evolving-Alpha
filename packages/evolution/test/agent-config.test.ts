@@ -142,14 +142,22 @@ const split: Split = {
 function addDays(d: IsoDate, n: number): IsoDate {
   return new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 }
-/** One archived snapshot per sealed week (Monday signal, Tuesday decision), the signals split as evenly as possible. */
-function archive(weeks: number, signals: number, startMonday = 0): LedgerRecord[] {
+/**
+ * One archived snapshot per sealed week (Monday signal, Tuesday decision), the signals split as evenly as possible; each is
+ * reviewed that day (an AGENT run on the snapshot) unless `reviewed` is false.
+ */
+function archive(weeks: number, signals: number, startMonday = 0, reviewed = true): LedgerRecord[] {
   return Array.from({ length: weeks }, (_, k) => {
     const date = MONDAYS[startMonday + k]!, n = Math.floor(signals / weeks) + (k < signals % weeks ? 1 : 0);
-    return rec({ type: "AgentSnapshotArchived", payload: {
+    const snap = rec({ type: "AgentSnapshotArchived", payload: {
       date, decisionDate: addDays(date, 1), snapshotHash: `s${k}`, path: `agent/${k}.json`, signalIds: Array.from({ length: n }, (_, j) => `sig-${k}-${j}`),
     } });
-  });
+    if (!reviewed) return [snap, rec({ type: "AgentUnavailable", payload: { date, agentConfigHash: "a", role: "INCUMBENT", proposalId: null, reason: "BUDGET" } })];
+    return [snap, rec({ type: "LlmRunRecorded", payload: {
+      runId: `r${k}`, role: "AGENT", date, inputHash: `s${k}`, presetHash: "p", harnessVersion: "scripted", requestedModel: "deepseek-flash", responseModels: null,
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, reasoningTokens: 0 }, costCny: 0, outcome: "SUBMITTED", outputHash: null, recording: `llm/agent/a/s${k}`,
+    } })];
+  }).flat();
 }
 
 test("channel switches to WITH_REPLAY with eight clean sealed weeks and forty reviewed signals", () => {
@@ -158,6 +166,9 @@ test("channel switches to WITH_REPLAY with eight clean sealed weeks and forty re
   assert.equal(agentChannel(archive(8, 39), c, split, ADD5), "NO_REPLAY");
   assert.equal(agentChannel(archive(8, 40), c, split, ADD5), "WITH_REPLAY");
   assert.equal(agentChannel([], c, split, ADD5), "NO_REPLAY");
+  // final review minor: snapshots of days on which no agent reviewed (AgentUnavailable, no run) count no reviewed signals
+  assert.equal(agentChannel(archive(8, 40, 0, false), c, split, ADD5), "NO_REPLAY");
+  assert.equal(agentChannel([...archive(8, 40, 0, false).filter((r) => r.type !== "AgentUnavailable"), ...archive(8, 40).filter((r) => r.type === "LlmRunRecorded")], c, split, ADD5), "WITH_REPLAY");
   // a model cut off after the first weeks makes them unclean (decision 7): 8 weeks archived, 7 after the cutoff
   assert.equal(agentChannel(archive(8, 80), cfg({ modelCutoff: MONDAYS[0]! }), split, ADD5), "NO_REPLAY");
   assert.equal(agentChannel(archive(9, 90), cfg({ modelCutoff: MONDAYS[0]! }), split, ADD5), "WITH_REPLAY");
@@ -177,7 +188,7 @@ test("channel switches to WITH_REPLAY with eight clean sealed weeks and forty re
   assert.deepEqual(g0(p, []), { outcome: "VETO", reasons: ["CHANNEL"] });
   assert.equal(buildProposal(agentDraft({ maxSteps: 3 }), ctx("HUMAN")).channel, "NO_REPLAY");
   // snapshots archived on or after the submission day do not move the lane (G0 may run a day after the proposal is built)
-  const later = archive(1, 10, 10).map((r) => r.type === "AgentSnapshotArchived" ? { ...r, payload: { ...r.payload, date: "2027-03-01" as IsoDate } } as LedgerRecord : r);
+  const later = archive(1, 10, 10).map((r) => r.type === "AgentSnapshotArchived" || r.type === "LlmRunRecorded" ? { ...r, payload: { ...r.payload, date: "2027-03-01" as IsoDate } } as LedgerRecord : r);
   const short = archive(7, 40);
   assert.equal(buildProposal(agentDraft({ maxSteps: 3 }), { ...ctxWith(c), agent: { records: [...short, ...later], split, addendum5: ADD5 } }).channel, "NO_REPLAY");
   // channelOf: without the agent context the agent lane stays NO_REPLAY; other operators are unaffected

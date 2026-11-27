@@ -10,7 +10,7 @@ import { splitHash } from "#data/split.ts";
 import { ALLOCATION_CONFIG_INITIAL } from "#evaluation/allocation.ts";
 import type { AllocationConfig } from "#evaluation/allocation.ts";
 import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
-import { STATS_R1_INITIAL, loadCalibratedOrInitial } from "#evaluation/stats-config.ts";
+import { STATS_R1_INITIAL, StatsConfigError, bootstrapProblem, loadCalibratedOrInitial, statsConfigProblem } from "#evaluation/stats-config.ts";
 import { UnsignedRulerError, buildR1Candidate, loadSignedRuler, rulerV1Hash } from "#evaluation/ruler-v1.ts";
 import type { RulerV1 } from "#evaluation/ruler-v1.ts";
 import type { SlippageProfile } from "#ledger/types.ts";
@@ -132,6 +132,9 @@ export function loadEvolutionConfig(i: { rulersDir: string; storeDir: string; na
   }
   const cal = loadCalibratedOrInitial();
   if (!cal.calibrated) throw new UnsignedRulerError("allocation config is not calibrated (rulers/r1-stats.json missing)");
+  // A typo in the signed r1 that would hang a loop (an interval or block length ≤ 0) is refused at load (final review minor).
+  const problem = statsConfigProblem(ruler.stats) ?? bootstrapProblem(ruler.bootstrap);
+  if (problem !== null) throw new StatsConfigError(`r1: ${problem}`);
   return {
     mode: "live", ruler, rulerHash, addendum, addendumHash: addendumHash(addendum), addendum4, addendum4Hash: addendumHash(addendum4),
     addendum5, addendum5Hash: addendum5 === null ? null : addendumHash(addendum5),

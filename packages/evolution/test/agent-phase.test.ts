@@ -429,7 +429,12 @@ test("carry: the agent lane context (split, r1-e5) reaches G0 in stepDay and the
   runDays(w, FORWARD.slice(0, 5));
   const records = [...w.records];
   const sealed = FORWARD[0]!; // decision day FORWARD[1], a FORWARD_SEALED day of this split
-  appendTo(records, [{ type: "AgentSnapshotArchived", payload: { date: sealed, decisionDate: FORWARD[1]!, snapshotHash: "f".repeat(64), path: `${AGENT_SNAPSHOT_DIR}/x.json`, signalIds: ["x"] } }]);
+  appendTo(records, [{ type: "AgentSnapshotArchived", payload: { date: sealed, decisionDate: FORWARD[1]!, snapshotHash: "f".repeat(64), path: `${AGENT_SNAPSHOT_DIR}/x.json`, signalIds: ["x"] } },
+    // Reviewed that day (final review minor: an unreviewed snapshot counts no signals).
+    { type: "LlmRunRecorded", payload: {
+      runId: "r-x", role: "AGENT", date: sealed, inputHash: "f".repeat(64), presetHash: "p", harnessVersion: "scripted", requestedModel: "deepseek-flash", responseModels: null,
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, reasoningTokens: 0 }, costCny: 0, outcome: "SUBMITTED", outputHash: null, recording: `llm/agent/a/${"f".repeat(64)}`,
+    } }]);
   const D = FORWARD[5]!, ports = makePorts(config, D);
   const draft = {
     scope: "agent", operator: "agent_patch", diff: { config: CFG_A }, hypothesis: { text: "a reviewer helps", direction: "UP", magnitude: null, states: [] },

@@ -10,7 +10,7 @@ import { ALLOCATION_CONFIG_INITIAL } from "#evaluation/allocation.ts";
 import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
 import { RulerFreezeError, buildR1Candidate, rulerV1Hash } from "#evaluation/ruler-v1.ts";
 import type { RulerV1 } from "#evaluation/ruler-v1.ts";
-import { STATS_R1_INITIAL } from "#evaluation/stats-config.ts";
+import { STATS_R1_INITIAL, statsConfigProblem, withStatsDefaults } from "#evaluation/stats-config.ts";
 import type { StatsConfig } from "#evaluation/stats-config.ts";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -87,7 +87,10 @@ const LIMITS = `## 4. 已知局限
 - 判定用 Newey–West 近似（固定滞后 4），不是精确的小样本分布；观察期回滚的查看从第 10 个对齐日起（第 3 节），是对此局限的已记录处理。
 - 成交按日线近似（一字板不可成交、T+1、费用表 \`cn-a-2015-08\`），不含盘中成交细节。
 - 背离监控未武装：\`stats.divergence = null\`，在 E5 有实盘样本之前不会触发。
-- 校准只用合成数据。若第 1 节所列"量级来源"是默认值，则校准值只对默认量级成立，须在 D 层认证后用开发段参考池重估并重新校准。`;
+- 校准只用合成数据。若第 1 节所列"量级来源"是默认值，则校准值只对默认量级成立，须在 D 层认证后用开发段参考池重估并重新校准。
+- **E2 校准时第 8.6 节的筛查（screens）一律按通过处理**：所有统计与结构场景都传入 \`screens: PASS\`（\`evaluation/sim/scenarios-stat.ts\`、\`scenarios-struct.ts\`）。功效表与"全部场景通过"描述的是没有筛查的机器，**不包含第 8.6 节筛查的影响**。
+- **筛查在环时，启用的功效为 0**：在每信号标准差 6% 的量级下，E3 演练里经校准的筛查（尾部筛查 SCREEN:TAIL）否决了每一次启用（见 \`drill-e3.test.ts\` 的 todo 与 E3 task-13 报告）。签字前须先决定尾部筛查的去留，并在筛查在环的情况下重新校准。
+- **观察期 alpha 被校准降到 0.002**（初值 0.10；监控 z = 2.326）：零效应下误回滚可控，但植入每笔 −2% 负效应并强制晋级后，20 日观察期内被回滚的概率只有约 0.154（校准报告 S4）。回滚这张安全网的功效很低，晋级后的风险主要由滚动监控承担。本条只是说明，未改动任何校准值。`;
 
 export function renderSignoff(e: SignoffEvidence | null): string {
   const head = `# 尺子 r1 签字文件
@@ -203,7 +206,14 @@ export function freezeRuler(p: FreezePaths, opts: { force?: boolean } = {}): { h
   if (isObject(statsFile)) {
     if (statsFile.profile !== "full") problems.push(`r1-stats.json 的 profile 必须是 full（现为 ${String(statsFile.profile)}）`);
     if (!isObject(statsFile.stats) || !isObject(statsFile.allocation)) problems.push("r1-stats.json 缺少 stats 或 allocation");
-    else { stats = statsFile.stats as unknown as StatsConfig; allocation = statsFile.allocation; }
+    else {
+      // Final review I6: the post-calibration fields (g1.minValDays, g1.predictionZ, report) are written into r1 explicitly,
+      // so the signature covers them; a value that would hang is refused.
+      stats = withStatsDefaults(statsFile.stats as unknown as StatsConfig);
+      allocation = statsFile.allocation;
+      const problem = statsConfigProblem(stats);
+      if (problem !== null) problems.push(`r1-stats.json 的统计参数${problem}`);
+    }
     const src = isObject(statsFile.magnitudes) ? statsFile.magnitudes.source : undefined;
     magnitudesSource = String(src);
     if (src === "default") problems.push("校准用的是默认量级（回退值），不是从开发段参考池估计的：认证后须用 --store 重新运行 calibrate --profile full");

@@ -83,10 +83,23 @@ export function g2Decide(input: G2Input, cfg: G2Config): Decision {
   return n >= cfg.maxDays ? make("INSUFFICIENT", "MAX_DAYS") : make("CONTINUE", "NOT_YET");
 }
 
-/** Minimum usable paired validation days; a shorter segment can show a degenerate se of 0 (z = +Infinity). */
+/**
+ * Minimum usable paired validation days; a shorter segment can show a degenerate se of 0 (z = +Infinity). Since the final
+ * review (I6) it is the signed `g1.minValDays`; this is its default for a StatsConfig written before the field existed.
+ */
 export const G1_MIN_VAL_DAYS = 10;
-export interface G1Config { alpha: number; nwLag: number; maxExcludedRatio: number; stateHarmZ: number; predictionDays: number }
-export const G1_INITIAL: G1Config = { alpha: 0.05, nwLag: 4, maxExcludedRatio: 0.1, stateHarmZ: 1.6448536269514722, predictionDays: 10 };
+/** Default of the signed `g1.predictionZ` (final review I6): the normal quantile behind the G2 prediction intervals. */
+export const G1_PREDICTION_Z = 1.96;
+/**
+ * `minValDays` and `predictionZ` (final review I6) are optional so a calibrated r1-stats.json written before them stays
+ * valid; withStatsDefaults fills them, and a frozen r1 carries them explicitly.
+ */
+export interface G1Config {
+  alpha: number; nwLag: number; maxExcludedRatio: number; stateHarmZ: number; predictionDays: number; minValDays?: number; predictionZ?: number;
+}
+export const G1_INITIAL: G1Config = {
+  alpha: 0.05, nwLag: 4, maxExcludedRatio: 0.1, stateHarmZ: 1.6448536269514722, predictionDays: 10, minValDays: G1_MIN_VAL_DAYS, predictionZ: G1_PREDICTION_Z,
+};
 export interface G1Input {
   val: Pair; valConservative: Pair; sealed: readonly Pair[]; trialIndex: number; neighborMeans: readonly number[];
   byState: readonly (Pair & { state: MarketState })[]; screens: ScreenResult;
@@ -104,7 +117,7 @@ export function g1Decide(input: G1Input, cfg: G1Config): G1Decision {
   const val = alignPaired(input.val.challenger, input.val.incumbent, cfg.maxExcludedRatio);
   const stat = seqStat(val.diffs, cfg.nwLag);
   if (val.paused) reasons.push("VAL_PAUSED");
-  else if (stat.n < G1_MIN_VAL_DAYS) reasons.push("VAL_TOO_SHORT");
+  else if (stat.n < (cfg.minValDays ?? G1_MIN_VAL_DAYS)) reasons.push("VAL_TOO_SHORT");
   else if (!zAtLeast(stat.z, -normInv(alphaUsed))) reasons.push("VAL_NOT_SIGNIFICANT");
 
   // A sealed or conservative-cost segment that is paused cannot confirm the direction, so it fails its check.
@@ -136,14 +149,14 @@ export function g1Prediction(input: Pick<G1Input, "val" | "valCounts">, cfg: G1C
 }
 
 function predictionOf(stat: SeqStat, counts: G1Input["valCounts"], cfg: G1Config): Prediction {
-  const d = cfg.predictionDays;
-  const half = 1.96 * (stat.se * Math.sqrt(stat.n)) / Math.sqrt(d);
+  const d = cfg.predictionDays, z = cfg.predictionZ ?? G1_PREDICTION_Z;
+  const half = z * (stat.se * Math.sqrt(stat.n)) / Math.sqrt(d);
   const { days, signals, filled, unfillable } = counts;
   const lambda = days > 0 ? signals / days : 0;
-  const lamHalf = 1.96 * Math.sqrt(lambda / d);
+  const lamHalf = z * Math.sqrt(lambda / d);
   const denom = filled + unfillable;
   const p = denom > 0 ? filled / denom : 0;
-  const pHalf = lambda * d > 0 ? 1.96 * Math.sqrt((p * (1 - p)) / (lambda * d)) : Infinity;
+  const pHalf = lambda * d > 0 ? z * Math.sqrt((p * (1 - p)) / (lambda * d)) : Infinity;
   return {
     mean: [stat.mean - half, stat.mean + half],
     signalsPerDay: [Math.max(0, lambda - lamHalf), lambda + lamHalf],

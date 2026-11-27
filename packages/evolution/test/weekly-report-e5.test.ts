@@ -163,3 +163,32 @@ test("the weekly report stays out of the proposer's reach: the agent code it imp
   const src = fileURLToPath(new URL("../src/", import.meta.url));
   for (const f of ["agent-scoring.ts", "agent-gates.ts", "agent-phase.ts"]) assert.doesNotMatch(readFileSync(`${src}${f}`, "utf8"), /weekly-report/, f);
 });
+
+test("final review minor: an agent-scope proposal whose pair cannot be built degrades to an empty in-flight row, not a thrown report", () => {
+  const records = chain(true);
+  const P = "L4-broken";
+  const proposal: Proposal = {
+    proposalId: P, scope: "agent", operator: "agent_patch", diff: { systemPrompt: "x" },
+    hypothesis: { text: "stricter", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: [] },
+    preregistration: { minDays: 20, minDiffSignals: 0, maxDays: 120 }, source: "HUMAN", submittedOn: "2027-01-19", baseVersionId: "not-on-the-ledger",
+    newDef: { kind: "agent", configHash: "c".repeat(64) }, channel: "NO_REPLAY",
+  };
+  appendTo(records, [
+    { type: "ProposalSubmitted", payload: { proposal } },
+    { type: "GateVerdict", payload: { proposalId: P, gate: "G0", date: "2027-01-19", outcome: "PASS", reasons: [], stats: {}, alphaUsed: null, trialIndex: null, prediction: null } },
+  ]);
+  const r = buildWeeklyReport(records, W, ctx()); // its configuration is neither stored nor rebuildable (AgentPhaseError)
+  assert.deepEqual(r.inFlight.map((f) => [f.proposalId, f.day, f.diffSignals, f.estimate]), [[P, 0, null, null]]);
+});
+
+test("final review I6: the weekly bootstrap comes from the signed stats.report (default 5 / 2000 / fixed seed)", () => {
+  const records = chain(true);
+  const events: LedgerEvent[] = [];
+  days("2027-01-19", "2027-02-05").forEach((d, i) => events.push(arm(INCUMBENT_ARM_ID, d, 0.003 + (i % 3) * 0.001 - (i % 2) * 0.0015), arm(RULE_ARM_ID, d, 0.001)));
+  appendTo(records, events);
+  assert.deepEqual(CONFIG.ruler.stats.report, { blockLength: 5, resamples: 2000, seed: 20_270_101 });
+  const base = buildWeeklyReport(records, W, ctx()).agent!.valueAdd;
+  const other = buildWeeklyReport(records, W, { ...ctx(), stats: { ...CONFIG.ruler.stats, report: { blockLength: 2, resamples: 300, seed: 7 } } }).agent!.valueAdd;
+  assert.equal(other.mean, base.mean);
+  assert.notDeepEqual([other.lower, other.upper], [base.lower, base.upper]);
+});

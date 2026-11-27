@@ -20,7 +20,18 @@ export interface StatsConfig {
   trials: { quarterlyBudget: number; cooldownDays: number; multiplicity: "HOLM_FIRST_STEP" };
   concurrency: { local: number; global: number };
   targets: { falsePromotionsPerQuarterMax: number; monitorFalseTriggerPerArmedDayMax: number };
+  /**
+   * Final review I6: the weekly report's block bootstrap (a human-facing interval, never a gate), signed like the rest.
+   * Optional so a calibrated r1-stats.json written before it stays valid; withStatsDefaults fills it.
+   */
+  report?: { blockLength: number; resamples: number; seed: number };
 }
+
+/** A StatsConfig value that would hang or break a statistic (zero or negative lengths, intervals, counts). */
+export class StatsConfigError extends Error {}
+
+/** Defaults of the fields added after calibration (final review I6), equal to the values the code used before. */
+export const REPORT_BOOTSTRAP_INITIAL = { blockLength: 5, resamples: 2000, seed: 20_270_101 } as const;
 
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
@@ -46,7 +57,59 @@ export const STATS_R1_INITIAL: Readonly<StatsConfig> = deepFreeze<StatsConfig>({
   trials: { quarterlyBudget: 8, cooldownDays: 20, multiplicity: "HOLM_FIRST_STEP" },
   concurrency: { local: 12, global: 1 },
   targets: { falsePromotionsPerQuarterMax: 0.5, monitorFalseTriggerPerArmedDayMax: 1 / 500 },
+  report: { ...REPORT_BOOTSTRAP_INITIAL },
 });
+
+/**
+ * `stats` with the post-calibration fields (g1.minValDays, g1.predictionZ, report) filled from their defaults when absent;
+ * every value already present is kept. A copy; the input is not changed.
+ */
+export function withStatsDefaults(stats: StatsConfig): StatsConfig {
+  const out = structuredClone(stats) as StatsConfig;
+  out.g1 = { ...out.g1, minValDays: out.g1.minValDays ?? G1_INITIAL.minValDays!, predictionZ: out.g1.predictionZ ?? G1_INITIAL.predictionZ! };
+  out.report = out.report ?? { ...REPORT_BOOTSTRAP_INITIAL };
+  return out;
+}
+
+/**
+ * Why `stats` cannot run, or null: values whose zero or negative setting hangs a loop (a boundary schedule's checkInterval,
+ * a bootstrap blockLength) or breaks a statistic (window, minimum and maximum days, lags, alphas outside (0, 1)).
+ */
+export function statsConfigProblem(stats: StatsConfig): string | null {
+  const int = (x: unknown, lo: number): boolean => typeof x === "number" && Number.isInteger(x) && x >= lo;
+  const prob = (x: unknown): boolean => typeof x === "number" && x > 0 && x < 1;
+  const pos = (x: unknown): boolean => typeof x === "number" && Number.isFinite(x) && x > 0;
+  const checks: [string, boolean][] = [["nwLag", int(stats.nwLag, 0)]];
+  for (const k of ["g2WithReplay", "g2NoReplay"] as const) {
+    const g = stats[k];
+    checks.push([`${k}.checkInterval`, int(g.checkInterval, 1)], [`${k}.minDays`, int(g.minDays, 1)], [`${k}.maxDays`, int(g.maxDays, 1) && g.maxDays >= g.minDays],
+      [`${k}.minDiffSignals`, int(g.minDiffSignals, 0)], [`${k}.nwLag`, int(g.nwLag, 0)], [`${k}.alpha`, prob(g.alpha)], [`${k}.harmAlpha`, prob(g.harmAlpha)]);
+  }
+  const o = stats.observation;
+  checks.push(["observation.days", int(o.days, 1)], ["observation.checkInterval", int(o.checkInterval, 1)], ["observation.minLookDays", int(o.minLookDays, 0)],
+    ["observation.nwLag", int(o.nwLag, 0)], ["observation.alpha", prob(o.alpha)]);
+  checks.push(["monitor.window", int(stats.monitor.window, 1)], ["monitor.minDays", int(stats.monitor.minDays, 1)], ["monitor.z", pos(stats.monitor.z)],
+    ["monitor.nwLag", int(stats.monitor.nwLag, 0)]);
+  const g1 = stats.g1;
+  checks.push(["g1.alpha", prob(g1.alpha)], ["g1.nwLag", int(g1.nwLag, 0)], ["g1.predictionDays", int(g1.predictionDays, 1)], ["g1.stateHarmZ", pos(g1.stateHarmZ)]);
+  if (g1.minValDays !== undefined) checks.push(["g1.minValDays", int(g1.minValDays, 1)]);
+  if (g1.predictionZ !== undefined) checks.push(["g1.predictionZ", pos(g1.predictionZ)]);
+  const ni = stats.nonInferiority;
+  checks.push(["nonInferiority.minDays", int(ni.minDays, 1)], ["nonInferiority.nwLag", int(ni.nwLag, 0)], ["nonInferiority.alpha", prob(ni.alpha)]);
+  checks.push(["rollbackAlarm.windowDays", int(stats.rollbackAlarm.windowDays, 1)], ["rollbackAlarm.count", int(stats.rollbackAlarm.count, 1)],
+    ["incompleteAlarm.window", int(stats.incompleteAlarm.window, 1)], ["trials.cooldownDays", int(stats.trials.cooldownDays, 0)],
+    ["trials.quarterlyBudget", int(stats.trials.quarterlyBudget, 0)]);
+  if (stats.divergence !== null) checks.push(["divergence.window", int(stats.divergence.window, 1)]);
+  if (stats.report !== undefined) checks.push(["report.blockLength", int(stats.report.blockLength, 1)], ["report.resamples", int(stats.report.resamples, 1)]);
+  const bad = checks.filter(([, ok]) => !ok).map(([k]) => k);
+  return bad.length === 0 ? null : `out of range: ${bad.join(", ")}`;
+}
+
+/** A ruler's own bootstrap (L0) must not hang: blockLength and resamples are integers ≥ 1. */
+export function bootstrapProblem(b: { blockLength: number; resamples: number }): string | null {
+  const int = (x: unknown): boolean => typeof x === "number" && Number.isInteger(x) && x >= 1;
+  return int(b.blockLength) && int(b.resamples) ? null : `bootstrap blockLength ${String(b.blockLength)} and resamples ${String(b.resamples)} must be integers >= 1`;
+}
 
 const DEFAULT_PATH = fileURLToPath(new URL("../rulers/r1-stats.json", import.meta.url));
 /** The calibration report the stats are bound to (repo root docs/calibration). */
@@ -77,8 +140,13 @@ export function loadCalibratedOrInitial(path: string = DEFAULT_PATH, reportPath:
     || t.monitorFalseTriggerPerArmedDayMax !== want.monitorFalseTriggerPerArmedDayMax) {
     throw new Error(`${path}: targets differ from the pinned values ${JSON.stringify(want)}`);
   }
+  // Final review I6 and the config-validation minor: post-calibration fields get their defaults; a value that would hang
+  // (an interval or block length ≤ 0) is refused at load.
+  const stats = withStatsDefaults(parsed.stats as unknown as StatsConfig);
+  const problem = statsConfigProblem(stats);
+  if (problem !== null) throw new StatsConfigError(`${path}: stats ${problem}`);
   return {
-    stats: deepFreeze(parsed.stats as unknown as StatsConfig),
+    stats: deepFreeze(stats),
     allocation: deepFreeze(parsed.allocation as unknown as AllocationConfig),
     calibrated: true,
   };

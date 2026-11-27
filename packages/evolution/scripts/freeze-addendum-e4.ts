@@ -70,6 +70,9 @@ const SPIKE = `## SPIKE 结论（\`apps/research-worker/proposer/SPIKE.md\`，ds
 4. **\`concludeTurn\` 与 \`frontend/harness\` 行为一致**：提交工具调用后该 turn 以 \`completed\` 结束，不再请求模型 step。
 5. 其他：\`turn_end\` 的错误文本被丢弃，stderr 只保留固定代码；profile 树不含 \`dsh-base\`，session log、package inventory 上传、shell、fs、web、MCP 与插件管理均不加载。`;
 
+/** The template's field values come from e4AddendumInitial itself (final review minor), never a second literal copy. */
+const T4: E4Addendum = e4AddendumInitial("template");
+
 export function renderAddendumE4Signoff(e: { addendum: E4Addendum; hash: string; e3Signed: boolean } | null): string {
   const status = e === null
     ? "TEMPLATE（尚未生成；运行 `npm run freeze-addendum-e4` 后填入哈希与字段）"
@@ -90,13 +93,13 @@ ${OPEN_ITEMS}
 |---|---|
 | id | \`r1-e4\` |
 | parentAddendumHash | （生成后填入：\`addendumHash(r1-e3)\`） |
-| complexity | maxActivePlaybooks 8、maxLeavesPerPlaybook 10、maxPromptChars 8000 |
-| duplicateWindowDays | 120 |
-| llm.dailyBudgetCny | 10 |
+| complexity | maxActivePlaybooks ${T4.complexity.maxActivePlaybooks}、maxLeavesPerPlaybook ${T4.complexity.maxLeavesPerPlaybook}、maxPromptChars ${T4.complexity.maxPromptChars} |
+| duplicateWindowDays | ${T4.duplicateWindowDays} |
+| llm.dailyBudgetCny | ${T4.llm.dailyBudgetCny} |
 | llm.prices | \`{}\`（签字时由用户按官方价目页填入） |
-| proposer.maxProposals | 5 |
-| proposer.minDaysBetweenRuns | 3 |
-| proposer.lossCluster | minCount 5、maxMean −0.02 |
+| proposer.maxProposals | ${T4.proposer.maxProposals} |
+| proposer.minDaysBetweenRuns | ${T4.proposer.minDaysBetweenRuns} |
+| proposer.lossCluster | minCount ${T4.proposer.lossCluster.minCount}、maxMean ${T4.proposer.lossCluster.maxMean} |
 
 - addendumHash：（生成后填入）
 - 父 r1-e3 签字状态：（生成后填入）`

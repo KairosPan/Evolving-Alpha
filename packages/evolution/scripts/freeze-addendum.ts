@@ -67,6 +67,9 @@ const DECISIONS = `## 决定说明（决定 4、6、9、10、12）
 - **决定 10（现役对现金触发）**：产生 \`reason: "MONITOR"\` 的新版本，所有 \`active\` 作用域改为 \`shadow\`；被替换的定义记为各作用域的上一份定义。
 - **决定 12（签字）**：启用与复活扫描门槛不在 E2 的 r1 里，连同 \`riskPolicyVersion\`（日损 1%、回撤 5%、总敞口 30%）写入本附录，由用户签字。`;
 
+/** The template's field values come from e3AddendumInitial itself (final review minor), never a second literal copy. */
+const TEMPLATE: E3Addendum = e3AddendumInitial("template");
+
 export function renderAddendumSignoff(e: { addendum: E3Addendum; hash: string; r1Signed: boolean } | null): string {
   const status = e === null
     ? "TEMPLATE（尚未生成；运行 `npm run freeze-addendum` 后填入哈希与字段）"
@@ -89,12 +92,12 @@ ${OPEN_DECISION}
 | id | \`r1-e3\` |
 | parentRulerHash | （生成后填入：\`rulerV1Hash(r1)\`） |
 | riskPolicyVersion | \`${RISK_POLICY_PAPER_V0.id}\`（${policy}） |
-| scans.activation.minFilled | 30 |
-| scans.activation.pMin | 0.6 |
-| scans.revival.lastN | 20 |
-| scans.revival.pMin | 0.6 |
-| forwardSealedMinDays | 5 |
-| minPriorDaysForObservation | 20 |
+| scans.activation.minFilled | ${TEMPLATE.scans.activation.minFilled} |
+| scans.activation.pMin | ${TEMPLATE.scans.activation.pMin} |
+| scans.revival.lastN | ${TEMPLATE.scans.revival.lastN} |
+| scans.revival.pMin | ${TEMPLATE.scans.revival.pMin} |
+| forwardSealedMinDays | ${TEMPLATE.forwardSealedMinDays} |
+| minPriorDaysForObservation | ${TEMPLATE.minPriorDaysForObservation} |
 
 - addendumHash：（生成后填入）
 - 父 r1 签字状态：（生成后填入）`

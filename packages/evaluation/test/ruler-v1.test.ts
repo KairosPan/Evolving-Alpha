@@ -149,3 +149,12 @@ test("freeze-ruler reports a split mismatch as a refusal, protects an existing s
   } finally { rmSync(b.dir, { recursive: true, force: true }); }
   assert.ok(renderSignoff(null).includes("不在签字覆盖范围内"));
 });
+
+test("final review I7: the r1 sign-off states the screens were PASS in calibration, activation power is 0 with them, and the observation alpha", () => {
+  const committed = readFileSync(new URL("../../../docs/ruler/r1-signoff.md", import.meta.url), "utf8");
+  for (const t of [renderSignoff(null), committed]) {
+    assert.ok(t.includes("`screens: PASS`") && t.includes("不包含第 8.6 节筛查的影响"));
+    assert.ok(t.includes("启用的功效为 0") && t.includes("6%"));
+    assert.ok(t.includes("0.002") && t.includes("功效很低"));
+  }
+});

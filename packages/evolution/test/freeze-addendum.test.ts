@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { AddendumRefusal, freezeAddendum, renderAddendumSignoff } from "../scripts/freeze-addendum.ts";
-import { testEvolutionConfig } from "#evolution/config.ts";
+import { renderAddendumE4Signoff } from "../scripts/freeze-addendum-e4.ts";
+import { e3AddendumInitial, e4AddendumInitial, testEvolutionConfig } from "#evolution/config.ts";
 
 function paths() {
   const d = mkdtempSync(join(tmpdir(), "fa-"));
@@ -42,4 +43,16 @@ test("sign-off template carries the open decision and the M3 contract", () => {
   assert.match(t, /Open decision before signing/);
   assert.match(t, /drill-e3\.test\.ts/);
   assert.match(t, /M3 接入约定/);
+});
+
+test("final review minor: the r1-e3 and r1-e4 sign-off templates render their thresholds from the initial addenda, never literal copies", () => {
+  const e3 = renderAddendumSignoff(null), a = e3AddendumInitial("x");
+  for (const [k, v] of [["scans.activation.minFilled", a.scans.activation.minFilled], ["scans.activation.pMin", a.scans.activation.pMin],
+    ["scans.revival.lastN", a.scans.revival.lastN], ["scans.revival.pMin", a.scans.revival.pMin], ["forwardSealedMinDays", a.forwardSealedMinDays],
+    ["minPriorDaysForObservation", a.minPriorDaysForObservation]] as const) assert.ok(e3.includes(`| ${k} | ${v} |`), k);
+  const src3 = readFileSync(new URL("../scripts/freeze-addendum.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(src3, /\| scans\.(activation|revival)\.\w+ \| \d/);
+  const src4 = readFileSync(new URL("../scripts/freeze-addendum-e4.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(src4, /\| (duplicateWindowDays|llm\.dailyBudgetCny|proposer\.maxProposals|proposer\.minDaysBetweenRuns) \| \d/);
+  assert.ok(renderAddendumE4Signoff(null).includes(`| duplicateWindowDays | ${e4AddendumInitial("x").duplicateWindowDays} |`));
 });
