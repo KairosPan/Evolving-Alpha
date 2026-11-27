@@ -52,7 +52,15 @@ export interface MonitorContext {
   nextTradingDay: (d: IsoDate) => IsoDate; port: ExecutionPort; decisionDayIndex: (d: IsoDate) => number;
   /** The signal day of a decision day (AGENT_VS_RULE: which days had the agent layer on, as agentValueAdd reads them). */
   prevTradingDay: (d: IsoDate) => IsoDate | null;
+  /**
+   * §8.7 fix I2: on a ruler revision's effective day, the decision days scored before the revision. Their rescored points
+   * stay in the window, but a trigger on one is historical: a Notice{WARN, MONITOR_HISTORICAL_TRIGGER} and no action.
+   */
+  historical?: ReadonlySet<IsoDate>;
 }
+
+/** The notice of a trigger a ruler revision revealed on an earlier decision day (text: canonicalJson({ monitor, day, stat })). */
+export const MONITOR_HISTORICAL_TRIGGER = "MONITOR_HISTORICAL_TRIGGER";
 
 /** Emergency stop or its release by a person (cause MANUAL). Only a person can release a freeze, except GATES (INCOMPLETE_RATE). */
 export function manualFreeze(kind: FreezeKind, on: boolean, by: string, date: IsoDate): LedgerEvent {
@@ -104,25 +112,34 @@ function armSeries(records: readonly LedgerRecord[], armId: string): ArmPoint[] 
   return out;
 }
 
-interface Point { value: number | null; at: number }
+interface Point { value: number | null; at: number; date: IsoDate }
 
 /**
  * Rolling monitor over a series in ledger order (null = incomplete day, skipped by runMonitor). Only a trigger on a point
  * written after this monitor's previous check is new, so each trigger is acted on exactly once, even when several decision
  * days are scored at once or a check runs without new points.
  */
-function rolling(points: readonly Point[], cfg: MonitorConfig, since: number): { status: "UNARMED" | "ARMED" | "TRIGGERED"; armedDays: number; stat: SeqStat | null } {
+function rolling(points: readonly Point[], cfg: MonitorConfig, since: number, h: { ctx: MonitorContext; monitor: MonitorId }):
+  { status: "UNARMED" | "ARMED" | "TRIGGERED"; armedDays: number; stat: SeqStat | null; notes: LedgerEvent[] } {
   const diffs = points.map((p) => p.value);
   const { triggers, armedDays } = runMonitor(diffs, cfg);
   const windowOf = (from: number, to: number) => diffs.slice(from, to).filter((d): d is number => d !== null);
+  const statAt = (i: number): SeqStat | null => {
+    const k = triggers.indexOf(i);
+    return monitorCheck(windowOf((triggers[k - 1] ?? -1) + 1, triggers[k]! + 1), cfg).stat;
+  };
   const fresh = triggers.filter((i) => points[i]!.at > since);
-  if (fresh.length > 0) {
-    const k = triggers.indexOf(fresh[fresh.length - 1]!);
-    const stat = monitorCheck(windowOf((triggers[k - 1] ?? -1) + 1, triggers[k]! + 1), cfg).stat;
-    return { status: "TRIGGERED", armedDays, stat };
-  }
+  // §8.7 fix I2: a fresh trigger on a decision day scored before a ruler revision is reported, never acted on.
+  const historical = h.ctx.historical;
+  const acting = historical === undefined ? fresh : fresh.filter((i) => !historical.has(points[i]!.date));
+  const notes: LedgerEvent[] = fresh.filter((i) => !acting.includes(i)).map((i): LedgerEvent => {
+    const s = statAt(i);
+    const stat = s === null || !Number.isFinite(s.mean) || !Number.isFinite(s.z) ? null : { n: s.n, mean: s.mean, z: s.z };
+    return { type: "Notice", payload: { date: h.ctx.date, level: "WARN", code: MONITOR_HISTORICAL_TRIGGER, text: canonicalJson({ monitor: h.monitor, day: points[i]!.date, stat, n: s?.n ?? null }) } };
+  });
+  if (acting.length > 0) return { status: "TRIGGERED", armedDays, stat: statAt(acting[acting.length - 1]!), notes };
   const c = monitorCheck(windowOf((triggers[triggers.length - 1] ?? -1) + 1, diffs.length), cfg);
-  return { status: c.armed ? "ARMED" : "UNARMED", armedDays, stat: c.stat };
+  return { status: c.armed ? "ARMED" : "UNARMED", armedDays, stat: c.stat, notes };
 }
 
 function notice(date: IsoDate, m: MonitorId, text: string): LedgerEvent {
@@ -185,13 +202,13 @@ function agentVsRule(ctx: MonitorContext): Result {
   const from = all[since]!.effectiveDate;
   const points = agentValueAdd(records, ctx.prevTradingDay)
     .filter((d) => { const t = ctx.prevTradingDay(d.date); return t !== null && t >= from; })
-    .map((d) => ({ value: d.complete ? d.score : null, at: Math.max(inc.get(d.date)!, rule.get(d.date)!) }))
+    .map((d) => ({ value: d.complete ? d.score : null, at: Math.max(inc.get(d.date)!, rule.get(d.date)!), date: d.date }))
     .sort((x, y) => x.at - y.at);
-  const r = rolling(points, stats.monitor, lastCheck(records, "AGENT_VS_RULE"));
-  if (r.status !== "TRIGGERED") return result(r.status, { armedDays: r.armedDays, seq: r.stat });
+  const r = rolling(points, stats.monitor, lastCheck(records, "AGENT_VS_RULE"), { ctx, monitor: "AGENT_VS_RULE" });
+  if (r.status !== "TRIGGERED") return result(r.status, { armedDays: r.armedDays, seq: r.stat, events: r.notes });
   const off: ScopeDef = { kind: "agent", configHash: null };
   const v = monitorVersion(cur, { agent: off }, ctx.nextTradingDay(date));
-  const events: LedgerEvent[] = [{ type: "VersionRegistered", payload: v }];
+  const events: LedgerEvent[] = [...r.notes, { type: "VersionRegistered", payload: v }];
   const observing = foldInFlight(records).find((f) => f.phase === "OBSERVATION" && f.proposal.scope === "agent"
     && canonicalJson(f.proposal.newDef) === canonicalJson(agent));
   if (observing !== undefined) {
@@ -215,10 +232,10 @@ function adaptiveVsStatic(ctx: MonitorContext): Result {
     if (a !== undefined) pairs.push({ date: s.date, a, s, at: Math.max(a.at, s.at) });
   }
   pairs.sort((x, y) => x.at - y.at);
-  const points = pairs.map((p) => ({ value: p.a.score !== null && p.s.score !== null ? p.a.score - p.s.score : null, at: p.at }));
+  const points = pairs.map((p) => ({ value: p.a.score !== null && p.s.score !== null ? p.a.score - p.s.score : null, at: p.at, date: p.date }));
   // runMonitor's window restarts after its last trigger, so after RECOVERED the rolling check resumes on the days since
   // that trigger (the static period included); triggers that fell while STATIC were consumed by those checks.
-  const r = rolling(points, stats.monitor, lastCheck(records, "ADAPTIVE_VS_STATIC"));
+  const r = rolling(points, stats.monitor, lastCheck(records, "ADAPTIVE_VS_STATIC"), { ctx, monitor: "ADAPTIVE_VS_STATIC" });
   if (foldAllocationMode(records) === "STATIC") {
     // Decision 9: after the switch, nonInferiority(static, adaptive) on the days scored since; NONINFERIOR switches back.
     const switchedAt = lastCheck(records, "ADAPTIVE_VS_STATIC", "TRIGGERED");
@@ -226,26 +243,26 @@ function adaptiveVsStatic(ctx: MonitorContext): Result {
     const daily = (p: ArmPoint): DailyScore => ({ date: p.date, score: p.score, complete: p.score !== null });
     const ni = nonInferiority(after.map((p) => daily(p.s)), after.map((p) => daily(p.a)), stats.nonInferiority);
     const seq = ni.stat;
-    if (ni.verdict === "NONINFERIOR") return result("RECOVERED", { armedDays: r.armedDays, seq, action: "ALLOCATION_ADAPTIVE" });
-    return result(ni.verdict === "NOT_SHOWN" ? "ARMED" : "UNARMED", { armedDays: r.armedDays, seq, action: "ALLOCATION_STATIC_HELD" });
+    if (ni.verdict === "NONINFERIOR") return result("RECOVERED", { armedDays: r.armedDays, seq, action: "ALLOCATION_ADAPTIVE", events: r.notes });
+    return result(ni.verdict === "NOT_SHOWN" ? "ARMED" : "UNARMED", { armedDays: r.armedDays, seq, action: "ALLOCATION_STATIC_HELD", events: r.notes });
   }
-  if (r.status !== "TRIGGERED") return result(r.status, { armedDays: r.armedDays, seq: r.stat });
+  if (r.status !== "TRIGGERED") return result(r.status, { armedDays: r.armedDays, seq: r.stat, events: r.notes });
   return result("TRIGGERED", {
     armedDays: r.armedDays, seq: r.stat, action: "ALLOCATION_STATIC",
-    events: [notice(date, "ADAPTIVE_VS_STATIC", "adaptive allocation significantly worse than static: applied table switches to static; adaptive keeps running in shadow")],
+    events: [...r.notes, notice(date, "ADAPTIVE_VS_STATIC", "adaptive allocation significantly worse than static: applied table switches to static; adaptive keeps running in shadow")],
   });
 }
 
 function incumbentVsCash(ctx: MonitorContext): Result {
   const { records, stats, date } = ctx;
-  const points = armSeries(records, INCUMBENT_ARM_ID).map((p) => ({ value: p.score, at: p.at }));
-  const r = rolling(points, stats.monitor, lastCheck(records, "INCUMBENT_VS_CASH"));
-  if (r.status !== "TRIGGERED") return result(r.status, { armedDays: r.armedDays, seq: r.stat });
+  const points = armSeries(records, INCUMBENT_ARM_ID).map((p) => ({ value: p.score, at: p.at, date: p.date }));
+  const r = rolling(points, stats.monitor, lastCheck(records, "INCUMBENT_VS_CASH"), { ctx, monitor: "INCUMBENT_VS_CASH" });
+  if (r.status !== "TRIGGERED") return result(r.status, { armedDays: r.armedDays, seq: r.stat, events: r.notes });
   // Decision 10: one MONITOR version moves every active playbook scope to shadow; `previous` keeps the active definitions.
   const cur = ctx.versions.current();
   const changes: Record<ScopeId, ScopeDef> = {};
   for (const [id, def] of Object.entries(cur.scopes)) if (def.kind === "playbook" && def.status === "active") changes[id] = { ...def, status: "shadow" };
-  const events: LedgerEvent[] = [];
+  const events: LedgerEvent[] = [...r.notes];
   if (Object.keys(changes).length > 0) events.push({ type: "VersionRegistered", payload: monitorVersion(cur, changes, ctx.nextTradingDay(date)) });
   events.push(notice(date, "INCUMBENT_VS_CASH", "incumbent significantly worse than cash: every active playbook returns to shadow; each must pass the activation gates again"));
   return result("TRIGGERED", {

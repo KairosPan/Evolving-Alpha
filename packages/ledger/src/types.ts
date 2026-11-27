@@ -121,6 +121,11 @@ export type ScopeDef =
   | { kind: "state_rules"; ruleVersion: string }
   | { kind: "allocation_config"; configHash: string }
   | { kind: "agent"; configHash: string | null }; // null = 代理层关闭；E5 之前恒为 null
+/**
+ * `rulerHash` is the genesis stamp: the r1 the version lineage was founded under, copied to every child version. It is not
+ * the ruler in force: that is bound per segment (SegmentStarted.rulerHash) and changed only by a RulerRevised (§8.7), which
+ * changes no scope definition and so registers no version.
+ */
 export interface VersionRegistered {
   versionId: string; ordinal: number; parentId: string | null; scopes: Record<ScopeId, ScopeDef>;
   previous: Record<ScopeId, ScopeDef | null>; changed: ScopeId[];
@@ -191,9 +196,14 @@ export interface RulerChain { rulerHash: string; addendumHash: string; addendum4
  * Design §8.7: the user's signed change of the ruler chain, written by `revise-ruler` as a manual segment of the last runner
  * day `date`. From `effectiveFrom` (the next trading day) segments run under `to`; that day's segment recomputes every
  * forward settlement and day score under it as revision records (old settlements stay). `signatureRef` is the archived
- * chain (bodies and signature files' content) under the namespace, `rulers/<chainKey>.json`.
+ * chain (bodies and signature files' content) under the namespace, `rulers/<chainKey>.json`. A later RulerRevised written
+ * before the next segment supersedes it (the last one wins; `to` equal to `from` withdraws a pending change).
  */
-export interface RulerRevised { date: IsoDate; from: RulerChain; to: RulerChain; signatureRef: string; effectiveFrom: IsoDate; by: string }
+export interface RulerRevised {
+  date: IsoDate; from: RulerChain; to: RulerChain; signatureRef: string; effectiveFrom: IsoDate; by: string;
+  /** Head of the development ledger replayed under `to` (or the one in force when r1 is unchanged); "none" without one. */
+  devLedgerHead: string;
+}
 export interface AgentConfig {
   schema: "agent-config/1"; systemPrompt: string; sections: { id: string; text: string }[];
   tools: string[]; requestedModel: string; modelCutoff: IsoDate | null; reasoningEffort: "low" | "medium" | "high";

@@ -35,7 +35,12 @@ import { pinStore } from "#evolution/runner-ports.ts";
 import { genesisEvents, stepDay } from "#evolution/step-day.ts";
 import { foldVersions, genesisVersion, promoteScope } from "#evolution/versions.ts";
 import { verifyEvolution } from "#evolution/verify.ts";
-import { BATCH, FORWARD, GENESIS, appendTo, makePorts, storeUpTo } from "./runner-fixture.ts";
+import { BATCH, FORWARD, GENESIS, appendTo, makePorts, revisedConfig, storeUpTo } from "./runner-fixture.ts";
+import { manualSegmentPath } from "#ledger/ledger.ts";
+import { HUMAN_PROPOSAL } from "#evolution/step-day.ts";
+import { RULER_REVISION, assertSingleCaliber, calibrated, chainKey, chainOf, rulerArchivePath } from "#evolution/revision.ts";
+import { challengerArmId } from "#evolution/challenger-arms.ts";
+import { foldInFlight } from "#evolution/gates.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "agent-phase-"));
 process.on("exit", () => rmSync(tmp, { recursive: true, force: true }));
@@ -131,14 +136,15 @@ function writeRecording(w: World, cfg: AgentConfig, s: AgentSnapshot, o: {
  * Runner days: each main segment, then (when it left the ExecutionRef out) the incumbent's recording — unless `skip(D)` —
  * and the agent segment. `mainOnly` stops after the main segment of the last day.
  */
-function runDays(w: World, days: readonly IsoDate[], o: { skip?: (D: IsoDate) => boolean; mainOnly?: boolean } = {}): void {
+function runDays(w: World, days: readonly IsoDate[], o: { skip?: (D: IsoDate) => boolean; mainOnly?: boolean; config?: EvolutionConfig } = {}): void {
+  const cfg = o.config ?? CONFIG;
   days.forEach((D, i) => {
-    commit(w, segmentPath(w.dir, D), stepDay(w.records, D, CONFIG, makePorts(CONFIG, D)));
+    commit(w, segmentPath(w.dir, D), stepDay(w.records, D, cfg, makePorts(cfg, D)));
     if (o.mainOnly === true && i === days.length - 1) return;
     if (!agentPhaseNeeded(w.records, D)) return;
-    const work = agentWork(w.records, D, CONFIG, pinStore(storeUpTo(D), D));
+    const work = agentWork(w.records, D, cfg, pinStore(storeUpTo(D), D));
     for (const j of work.jobs) if (j.role === "INCUMBENT" && o.skip?.(D) !== true) writeRecording(w, j.config, work.snapshot);
-    commit(w, segmentPath(w.dir, D, "agent"), stepAgentPhase(w.records, D, CONFIG, phasePorts(w, D)));
+    commit(w, segmentPath(w.dir, D, "agent"), stepAgentPhase(w.records, D, cfg, phasePorts(w, D)));
   });
 }
 
@@ -498,4 +504,49 @@ test("fix 1: verify checks the archived snapshot read-only: missing or forged is
   assert.notEqual(readFileSync(file, "utf8"), text); // and never overwrites a forged one
   writeFileSync(file, text);
   assert.deepEqual(verifyEvolution(w.dir, CONFIG, ports, agentPortsOf), { ok: true, firstMismatch: null, reason: null });
+});
+
+test("§8.7 fix I4: an agent G2 challenger and the agent phase continue across a ruler revision; verify replays it", () => {
+  const NEW = revisedConfig(CONFIG, { slippageBps: { base: 80, conservative: 120, extreme: 200 } });
+  const w = world();
+  runDays(w, upTo(T));
+  // A human agent_patch for the next day (manual segment), judged at G0 there: NO_REPLAY, so it enters G2.
+  const D1 = FORWARD[11]!;
+  const p = buildProposal({
+    scope: "agent", operator: "agent_patch", diff: { config: { maxSteps: 2 } }, hypothesis: { text: "a stricter reviewer helps", direction: "UP", magnitude: null, states: [] },
+    basis: { ledgerRefs: [], tags: [], passages: [] },
+  }, { source: "HUMAN", submittedOn: D1, version: foldVersions(w.records).current(), defs: foldDefinitions(w.records, CONFIG.ruler), ruler: CONFIG.ruler, stats: CONFIG.ruler.stats });
+  commit(w, manualSegmentPath(w.dir, T, 1), [
+    { type: "Notice", payload: { date: T, level: "INFO", code: HUMAN_PROPOSAL, text: canonicalJson({ by: "tester", proposalId: p.proposalId }) } },
+    { type: "ProposalSubmitted", payload: { proposal: p } },
+  ]);
+  const before = FORWARD.slice(11, 15);
+  runDays(w, before);
+  const phase = () => foldInFlight(w.records).find((f) => f.proposal.proposalId === p.proposalId)?.phase;
+  assert.equal(phase(), "G2");
+  const last = before.at(-1)!, E = FORWARD[15]!;
+  commit(w, manualSegmentPath(w.dir, last, 1), [{ type: "RulerRevised", payload: {
+    date: last, from: chainOf(CONFIG), to: chainOf(NEW), signatureRef: rulerArchivePath(chainOf(NEW)), effectiveFrom: E, by: "tester", devLedgerHead: "none",
+  } }]);
+  runDays(w, FORWARD.slice(15, 17), { config: NEW });
+  // The effective day recomputes; the challenger gets its EvidenceRecomputed and keeps its G2 on one caliber.
+  const rec = w.records.flatMap((r) => (r.type === "EvidenceRecomputed" && r.payload.proposalId === p.proposalId ? [r.payload] : []));
+  assert.equal(rec.length, 1);
+  assert.equal(rec[0]!.reason, "RULER_REVISION");
+  assert.equal(w.records.filter((r) => r.type === "Notice" && r.payload.code === RULER_REVISION).length, 1);
+  const view = calibrated(w.records, NEW.rulerHash);
+  assertSingleCaliber(view, NEW.rulerHash);
+  const armDays = view.flatMap((r) => (r.type === "ArmDayScored" && r.payload.armId === challengerArmId(p.proposalId) ? [r.payload.decisionDate] : []));
+  assert.ok(armDays.length > 0);
+  assert.equal(new Set(armDays).size, armDays.length, "one challenger row per decision day");
+  assert.equal(phase(), "G2");
+  // The agent phase ran on the effective day and the day after, under the new ruler.
+  for (const D of FORWARD.slice(15, 17)) {
+    const seg = w.records.filter((r) => r.type === "SegmentStarted" && r.payload.date === D);
+    assert.equal(seg.length, 2, `${D}: main and agent segment`);
+    assert.ok(seg.every((r) => r.type === "SegmentStarted" && r.payload.rulerHash === NEW.rulerHash));
+  }
+  const archive = (c: ReturnType<typeof chainOf>) => (chainKey(c) === chainKey(chainOf(CONFIG)) ? CONFIG : null);
+  const ports = (D: IsoDate, _r: readonly LedgerRecord[], c: EvolutionConfig) => makePorts(c, D);
+  assert.deepEqual(verifyEvolution(w.dir, NEW, ports, (D) => phasePorts(w, D), archive), { ok: true, firstMismatch: null, reason: null });
 });

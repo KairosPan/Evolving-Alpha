@@ -21,7 +21,7 @@ import { PROPOSER_PIN, PROPOSER_REFUSALS, ProposerError, checkRecording, parsePi
 import { G1ArchiveError } from "#evolution/replay-evidence.ts";
 import { AGENT_ARCHIVE_REVIEWS, AGENT_ARCHIVE_UNAVAILABLE } from "#evolution/agent-gates.ts";
 import type { Ports } from "#evolution/step-day.ts";
-import { RulerArchiveError, RulerDriftError, chainAdmits, chainOf, chainOfSegment } from "#evolution/revision.ts";
+import { RulerArchiveError, RulerDriftError, RulerRevisionError, chainAdmits, chainKey, chainOf, chainOfSegment, rulerInForce } from "#evolution/revision.ts";
 
 /** The records and file text the ledger writer produces for `events` continuing from `prevHash` at `firstSeq`. */
 export function encodeSegment(events: readonly LedgerEvent[], prevHash: string, firstSeq: number): { records: LedgerRecord[]; text: string } {
@@ -312,6 +312,9 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
       // A ruler revision: both chains must be recomputable (the one revised from, and the one revised to).
       for (const r of recs) {
         if (r.type !== "RulerRevised") continue;
+        // Its `from` must be the chain in force (fix M3): a revision of another chain is not a link of this history.
+        const inForce = rulerInForce(records).chain;
+        if (inForce !== null && chainKey(inForce) !== chainKey(r.payload.from)) return bad(seg.date, "CHAIN");
         if (resolvable(r.payload.from) !== true || resolvable(r.payload.to) !== true) return bad(seg.date, "RULER_ARCHIVE");
       }
       // agent-g1's runs: each recording it ledgered must still be there (read-only; the model is never called).
@@ -394,6 +397,7 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
         if (e instanceof MissingRecording) return bad(seg.date, "LLM_RECORDING");
         // The segment runs another chain than the ledger has in force (a change without RulerRevised, or a RulerRevised not honoured).
         if (e instanceof RulerDriftError) return bad(seg.date, "RULER_DRIFT");
+        if (e instanceof RulerRevisionError) return bad(seg.date, "LOGIC");
         throw e;
       }
       const want = encodeSegment(events, head, nextSeq);

@@ -70,12 +70,20 @@ export function chainAdmits(inForce: RulerChain, c: RulerChain): boolean {
     && (inForce.addendum5Hash === null || c.addendum5Hash === null || inForce.addendum5Hash === c.addendum5Hash);
 }
 
-/** The chain of the last SegmentStarted in `records`, and a RulerRevised written after it (pending until the next segment). */
+/**
+ * The chain in force after `records`: that of the last SegmentStarted, whose r1-e5 is the last non-null r1-e5 any segment
+ * bound (so X → unsigned → Y is a change that needs a RulerRevised; final review M1). `pending`: the last RulerRevised
+ * written after that segment (a later one supersedes an earlier one before it takes effect; the last one wins).
+ */
 export function rulerInForce(records: readonly LedgerRecord[]): { chain: RulerChain | null; pending: RulerRevised | null } {
-  let chain: RulerChain | null = null, pending: RulerRevised | null = null;
+  let chain: RulerChain | null = null, pending: RulerRevised | null = null, lastE5: string | null = null;
   for (const r of records) {
     if (r.type === "SegmentStarted") {
       chain = chainOfSegment(r.payload);
+      if (chain !== null) {
+        if (chain.addendum5Hash !== null) lastE5 = chain.addendum5Hash;
+        else chain = { ...chain, addendum5Hash: lastE5 };
+      }
       pending = null;
     } else if (r.type === "RulerRevised") {
       pending = r.payload;
@@ -86,12 +94,68 @@ export function rulerInForce(records: readonly LedgerRecord[]): { chain: RulerCh
 
 /**
  * The chain a segment of `date` must run under: a pending RulerRevised's `to` once `date` reaches its effectiveFrom,
- * else the chain of the last segment. Null when the ledger binds no full chain yet.
+ * else the chain of the last segment. Null when the ledger binds no full chain yet. A segment dated before a pending
+ * revision's effectiveFrom would drop it: refused (RulerRevisionError; final review M4).
  */
 export function expectedChain(records: readonly LedgerRecord[], date: IsoDate): { chain: RulerChain | null; revision: RulerRevised | null } {
   const { chain, pending } = rulerInForce(records);
-  if (pending !== null && pending.effectiveFrom <= date) return { chain: pending.to, revision: pending };
+  if (pending !== null && pending.effectiveFrom > date) {
+    throw new RulerRevisionError(`${date} is before the pending revision's effectiveFrom ${pending.effectiveFrom}; that segment would drop it`);
+  }
+  if (pending !== null) return { chain: pending.to, revision: pending };
   return { chain, revision: null };
+}
+
+/**
+ * The development ledger head in force for a segment of `date`: the genesis pin (its DEV_LEDGER notice), replaced by the
+ * `devLedgerHead` of each RulerRevised once it took effect (the DEV ledger replayed under the new r1, §8.7 fix I1).
+ */
+export function devLedgerHeadInForce(records: readonly LedgerRecord[], genesisNotice: string): string {
+  let head: string | null = null, pending: RulerRevised | null = null;
+  for (const r of records) {
+    if (r.type === "Notice" && r.payload.code === genesisNotice && head === null) head = r.payload.text;
+    else if (r.type === "SegmentStarted" && pending !== null) {
+      head = pending.devLedgerHead;
+      pending = null;
+    } else if (r.type === "RulerRevised") pending = r.payload;
+  }
+  if (pending !== null) head = pending.devLedgerHead;
+  if (head === null) throw new RulerRevisionError("the genesis segment pins no development ledger");
+  return head;
+}
+
+/** Indices of the RulerRevised records that take effect: the last one before each SegmentStarted, and the last pending one. */
+function effectiveRevisions(records: readonly LedgerRecord[]): number[] {
+  const out: number[] = [];
+  let pending = -1;
+  records.forEach((r, i) => {
+    if (r.type === "RulerRevised") pending = i;
+    else if (r.type === "SegmentStarted" && pending >= 0) {
+      out.push(pending);
+      pending = -1;
+    }
+  });
+  if (pending >= 0) out.push(pending);
+  return out;
+}
+
+/** Index of the last effective RulerRevised that changes r1 (the start of the current epoch), or −1. */
+export function epochStart(records: readonly LedgerRecord[]): number {
+  const changes = effectiveRevisions(records).filter((i) => {
+    const r = records[i]!;
+    return r.type === "RulerRevised" && r.payload.from.rulerHash !== r.payload.to.rulerHash;
+  });
+  return changes.at(-1) ?? -1;
+}
+
+/**
+ * After an r1 revision, the development ledger every reader concatenates with the forward records must be of the same
+ * caliber (§8.7 fix I1): each OutcomeSettled in it must carry `rulerHash`. Before any r1 revision the genesis pin stands.
+ */
+export function assertDevCaliber(records: readonly LedgerRecord[], devLedger: readonly LedgerRecord[], rulerHash: string): void {
+  if (epochStart(records) < 0) return;
+  const bad = devLedger.find((r) => r.type === "OutcomeSettled" && r.payload.rulerHash !== rulerHash);
+  if (bad !== undefined) throw new CaliberError(`the development ledger holds outcomes of ruler ${(bad.payload as Outcome).rulerHash}; after the revision it must be replayed under ${rulerHash}`);
 }
 
 /** Throws RulerDriftError unless `config` may run a segment of `date` after `records`. */
@@ -112,7 +176,7 @@ const SCORING = new Set<LedgerRecord["type"]>(["OutcomeSettled", "PlaybookDaySco
  * to a ruler used before (A → B → A) never mixes A's first records with A's revision.
  */
 function walk(records: readonly LedgerRecord[], f: (r: LedgerRecord, caliber: string | null, segmentRuler: string | null) => void): void {
-  const start = records.findLastIndex((r) => r.type === "RulerRevised" && r.payload.from.rulerHash !== r.payload.to.rulerHash);
+  const start = epochStart(records);
   let seg: string | null = null;
   records.forEach((r, i) => {
     if (r.type === "SegmentStarted") seg = r.payload.rulerHash;
@@ -275,13 +339,25 @@ function readJsonOrNull(path: string): unknown {
 /**
  * Archives the chain `config` runs (bodies and the signature files' content from `rulersDir`) under `nsDir`, unless it is
  * archived already; returns its path relative to `nsDir`. Never writes a signature file. An existing archive that does not
- * check is an error, never overwritten.
+ * check is an error (RulerArchiveError), unless `repair`: then it is renamed `<file>.corrupt-<n>` and rewritten from the
+ * signed config (whose hashes are the chain the file is filed under); `repaired` names the kept file.
  */
-export function archiveRulerChain(nsDir: string, config: EvolutionConfig, rulersDir: string): string {
+export function archiveRulerChain(nsDir: string, config: EvolutionConfig, rulersDir: string, o: { repair?: boolean } = {}): { rel: string; repaired: string | null } {
   const chain = chainOf(config), rel = rulerArchivePath(chain), path = join(nsDir, rel);
+  let repaired: string | null = null;
   if (existsSync(path)) {
-    if (loadArchivedChain(nsDir, chain) === null) throw new RulerArchiveError(`${path} vanished while it was read`);
-    return rel;
+    try {
+      if (loadArchivedChain(nsDir, chain) === null) throw new RulerArchiveError(`${path} vanished while it was read`);
+      return { rel, repaired: null };
+    } catch (e) {
+      // Fix M2: the archive of the chain the signed files define can be rebuilt from them (the config's hashes are the
+      // chain's key). The corrupt file is kept beside it, never deleted.
+      if (!(e instanceof RulerArchiveError) || o.repair !== true) throw e;
+      let n = 1;
+      while (existsSync(`${path}.corrupt-${n}`)) n += 1;
+      renameSync(path, `${path}.corrupt-${n}`);
+      repaired = `${rel}.corrupt-${n}`;
+    }
   }
   const sig = (id: string): unknown => readJsonOrNull(join(rulersDir, `${id}.signature.json`));
   const a: RulerArchive = {
@@ -291,7 +367,7 @@ export function archiveRulerChain(nsDir: string, config: EvolutionConfig, rulers
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(`${path}.tmp`, canonicalJson(a));
   renameSync(`${path}.tmp`, path);
-  return rel;
+  return { rel, repaired };
 }
 
 /** The archived chain filed under `chain`, checked against its hashes; null if none is archived. */

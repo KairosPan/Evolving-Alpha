@@ -58,7 +58,7 @@ import {
 } from "#evolution/proposer.ts";
 import type { ProposerSetup, Recording } from "#evolution/proposer.ts";
 import { buildArchive, searchArchive } from "#evolution/archive.ts";
-import { RULER_REVISION, assertSingleCaliber, calibrated, checkRulerInForce, revisionEvents } from "#evolution/revision.ts";
+import { RULER_REVISION, assertDevCaliber, assertSingleCaliber, calibrated, checkRulerInForce, devLedgerHeadInForce, revisionEvents } from "#evolution/revision.ts";
 import type { RevisionSource } from "#evolution/revision.ts";
 import { REVIVAL_NOT_EXPRESSIBLE, SCAN_SOURCE, isMonthlyDay, revivalScan, subtractionScan } from "#evolution/scans.ts";
 
@@ -435,8 +435,11 @@ export function stepDay(ledger: readonly LedgerRecord[], date: IsoDate, config: 
     throw new StepDayError(`stepDay: ${date} is not after the last segment ${lastStarted.payload.date}`);
   }
   const genesisDate = (prior.find((r) => r.type === "SegmentStarted") as Extract<LedgerRecord, { type: "SegmentStarted" }>).payload.date;
-  const pinned = pinnedDevLedgerHead(prior), given = devLedgerHead(ports.devLedger);
-  if (pinned !== given) throw new StepDayError(`the development ledger ends at ${given}, the genesis pinned ${pinned}`);
+  // The development ledger in force: the genesis pin, or the DEV replay a RulerRevised pinned (§8.7 fix I1); after an r1
+  // revision it must be of the day's caliber, since priors, scans and λ concatenate it with the forward view.
+  const pinned = devLedgerHeadInForce(ledger, DEV_LEDGER_NOTICE), given = devLedgerHead(ports.devLedger);
+  if (pinned !== given) throw new StepDayError(`the development ledger ends at ${given}, the ledger pins ${pinned}`);
+  assertDevCaliber(ledger, ports.devLedger, config.rulerHash);
   const stats = config.ruler.stats;
   let defs = foldDefinitions(prior, config.ruler);
   const priorVersions = foldVersions(prior);
@@ -565,9 +568,15 @@ export function stepDay(ledger: readonly LedgerRecord[], date: IsoDate, config: 
   if (rulerRevised) chain.push(...rulerRevisionRecomputed(chain.records, date, foldVersions(chain.records).at(date).versionId, inForce).map((payload): LedgerEvent => ({ type: "EvidenceRecomputed", payload })));
 
   // 3.
+  // §8.7 fix I2: on the effective day of an r1 revision, a trigger on a decision day scored before the revision is
+  // historical (Notice only); only days first scored from today act.
+  const historical = rulerRevised
+    ? new Set(ledger.flatMap((r) => (r.type === "ArmDayScored" || r.type === "PlaybookDayScored" ? [r.payload.decisionDate] : [])))
+    : undefined;
   chain.push(...runMonitors({
     records: chain.records, versions: foldVersions(chain.records), stats, date, nextTradingDay: ports.nextTradingDay,
     prevTradingDay: ports.prevTradingDay, port: ports.execution, decisionDayIndex: ports.decisionDayIndex,
+    ...(historical === undefined ? {} : { historical }),
   }));
 
   // 4.

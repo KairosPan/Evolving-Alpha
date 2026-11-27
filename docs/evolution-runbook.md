@@ -166,17 +166,33 @@ ledger; history is then recomputed as a revision, and no old settlement is rewri
    Each file is re-bound to its new parent (`r1-e3.parentRulerHash`, and so on). The user signs every changed file; no
    command writes a signature. Until the change is revised, `daily` refuses it ("ruler drift", exit 1), and `verify` reports
    `RULER_DRIFT` or `ADDENDUM_DRIFT` (exit 2).
-2. `npm run evolution -- revise-ruler --store <dir> --by <name> [--namespace main]`. It loads the new chain with the usual
-   signed loaders, so anything unsigned or changed after signing is refused. It also refuses when:
-   - the new chain equals the chain in force (signing `r1-e5` the first time is not a revision);
-   - another revision is pending (rerunning an identical one prints `alreadyRevised` and writes nothing);
+2. `npm run evolution -- revise-ruler --store <dir> --by <name> [--dev-ledger <path>] [--namespace main]`. It loads the new
+   chain with the usual signed loaders, so anything unsigned or changed after signing is refused. It also refuses when:
+   - the new chain equals the chain in force and nothing is pending (signing `r1-e5` the first time is not a revision);
    - the chain in force is not archived;
-   - the new `r1` changes the data split (that would re-designate hidden data, so start a new namespace);
+   - the new `r1` changes the data split (see "Spec deviation" below);
    - a stored playbook definition no longer compiles under the new `r1` (`maxHoldDays`).
 
-   Otherwise it archives the new chain and writes one `RulerRevised{date, from, to, signatureRef, effectiveFrom, by}` as a
-   manual segment of the last runner day. `effectiveFrom` is the next trading day. The archive is
-   `<ns>/rulers/<chainKey>.json`: the bodies plus the signature files' content. `signatureRef` names it.
+   Otherwise it archives the new chain and writes one
+   `RulerRevised{date, from, to, signatureRef, effectiveFrom, by, devLedgerHead}` as a manual segment of the last runner
+   day. `effectiveFrom` is the next trading day. The archive is `<ns>/rulers/<chainKey>.json`: the bodies plus the signature
+   files' content. `signatureRef` names it.
+
+   **The development ledger.** Allocation priors, the activation and revival scans, the proposer's view and the
+   testability λ concatenate the pinned development (DEV) replay ledger with the forward records. When `r1` changes,
+   `revise-ruler` replays that DEV ledger under the new `r1` with the same run parameters (range, profile, environment,
+   sources, arms, state rules). DEV is visible data, so this never needs hidden roles. The replay is stored as
+   `<ns>/dev-ledgers/<head>.jsonl` and its head is pinned in `devLedgerHead`. From `effectiveFrom` every reader gets that
+   ledger. `stepDay` refuses any other head, and after an `r1` revision it also refuses a DEV ledger whose outcomes are of
+   another ruler (`CaliberError`). `init` keeps a copy of the genesis DEV ledger under `<ns>/dev-ledgers/`. `daily`,
+   `verify` and `report` read the ledger the segment pins from there, so `--dev-ledger` may be omitted; given, it must end at
+   the pinned head. `verify` checks each day against the head in force on that day.
+
+   **A pending revision can be superseded.** Run `revise-ruler` again with other signed files before `effectiveFrom`, and
+   the last `RulerRevised` wins. Signing the chain in force again withdraws the pending change: the output shows
+   `withdrawn: true`, and the next `daily` writes a `RULER_REVISION` notice with zero counts. Rerunning an identical
+   revision prints `alreadyRevised` and writes nothing. A segment dated before a pending revision's `effectiveFrom` is
+   refused rather than allowed to drop it.
 3. Run `daily` for `effectiveFrom` as usual. Its segment runs under the new chain. If `r1` changed, step 1c (after
    `SegmentStarted` and any relabels) writes a `Notice{RULER_REVISION}` with counts, followed by the revision records:
    - an `OutcomeSettled` (new `rulerHash`) for every forward signal that was settled before, settled again over the full
@@ -206,17 +222,35 @@ never rerun.** A G1 verdict already issued is ruler-stamped history and stays, s
 `HiddenReplayGranted` or `SealedAccessed`, and `verify` keeps reading G1 from the archive. A proposal still waiting for its
 G1 is judged under the new chain when its G1 runs, which is its first sealed read.
 
-**Monitors.** After a revision, a trigger anywhere in a monitor's revised series counts as new on the effective day, and it
-is acted on once. That is the monitor seeing the history under the new caliber for the first time.
+**Monitors.** The revised series is the monitors' warm window; nothing is re-anchored. On the effective day, a trigger on a
+decision day that had been scored before the revision is historical. It writes a
+`Notice{WARN, MONITOR_HISTORICAL_TRIGGER}` with the monitor, the day and the statistic, and it takes no automatic action:
+no version, no freeze and no allocation switch. Only triggers on decision days first scored on or after `effectiveFrom`
+act.
+
+**Versions.** `VersionRegistered.rulerHash` is the genesis stamp: the `r1` the version lineage was founded under, copied to
+every child version. A revision changes no scope definition, so it registers no version. The ruler in force is the one
+`SegmentStarted.rulerHash` binds.
 
 **verify.** Each runner and agent segment is recomputed under the chain its `SegmentStarted` binds. That is the signed chain
 in `rulers/`, or, for history that a `RulerRevised` revised from, the archived chain under `<ns>/rulers/`. The effective
 day's revision records are recomputed by `stepDay` from the ledger and the store like any other event. A missing or altered
 archive of a revised chain is `RULER_ARCHIVE` (exit 2). A segment that does not run the chain the ledger has in force (a
-change without `RulerRevised`, or a `RulerRevised` not honoured) is `RULER_DRIFT`. `init` and `daily` archive the chain they
-run (write-once, checked on reuse). `report --week` regenerates a pre-revision week under its archived chain.
+change without `RulerRevised`, or a `RulerRevised` not honoured) is `RULER_DRIFT`. A `RulerRevised` whose `from` is not the
+chain in force is `CHAIN`. `r1-e5` is compared against the last non-null `r1-e5` the ledger bound, so signed X, then
+unsigned, then another signed Y needs a `RulerRevised`. `init` and `daily` archive the chain they run (write-once, checked
+on reuse). `report --week` regenerates a pre-revision week under its archived chain.
 
-**Do not** edit or delete anything under `<ns>/rulers/`. Do not edit a `RulerRevised`. To undo a revision, revise again:
+**A corrupt ruler archive.** If the archive of the chain in force (the one the signed files define) fails its hash check,
+`daily` rebuilds it from the signed files, whose hashes are the key the file is filed under. It keeps the bad file as
+`<file>.corrupt-<n>` and says so on stderr; nothing is deleted. The archive of a chain that is no longer signed cannot be
+rebuilt. `verify` reports it as `RULER_ARCHIVE` and `revise-ruler` refuses; restore it from a backup.
+
+**Spec deviation: data-split changes are refused.** §8.7 counts the data split rule as part of the ruler version, but a
+split change would re-designate hidden data, and recomputing history under it would mean reading SEALED again.
+`revise-ruler` refuses any `r1` whose split differs. A split change needs a new namespace started with `init`.
+
+**Do not** edit or delete anything under `<ns>/rulers/` or `<ns>/dev-ledgers/`. Do not edit a `RulerRevised`. To undo a revision, revise again:
 sign the old chain once more and run `revise-ruler`. A revision back to a chain archived earlier reuses that archive.
 
 ## Known gaps

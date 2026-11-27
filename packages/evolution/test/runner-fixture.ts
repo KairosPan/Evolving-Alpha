@@ -7,6 +7,9 @@ import { createStateLabeler } from "#features/state-labeler.ts";
 import type { LedgerEvent, LedgerRecord } from "#ledger/types.ts";
 import type { PlaybookBatch, PlaybookDef } from "#playbooks/types.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
+import { addendumHash } from "#evolution/config.ts";
+import { rulerV1Hash } from "#evaluation/ruler-v1.ts";
+import type { RulerV1 } from "#evaluation/ruler-v1.ts";
 import { SHADOW_EXECUTION } from "#evolution/execution-port.ts";
 import { storeFactsSource } from "#evolution/facts.ts";
 import type { ReplayEvidencePort } from "#evolution/replay-evidence.ts";
@@ -114,4 +117,17 @@ export function appendTo(records: LedgerRecord[], events: readonly LedgerEvent[]
   const { records: added } = encodeSegment(events, last?.hash ?? "0".repeat(64), (last?.seq ?? 0) + 1);
   records.push(...added);
   return added;
+}
+
+/** §8.7 tests: `base` with a changed r1 and its addenda chain re-bound to it (what the user signs). */
+export function revisedConfig(base: EvolutionConfig, patch: Partial<RulerV1>): EvolutionConfig {
+  const ruler = { ...structuredClone(base.ruler), ...patch } as RulerV1;
+  const rulerHash = rulerV1Hash(ruler);
+  const addendum = { ...base.addendum, parentRulerHash: rulerHash };
+  const addendum4 = { ...base.addendum4, parentAddendumHash: addendumHash(addendum) };
+  const addendum5 = base.addendum5 === null ? null : { ...base.addendum5, parentAddendumHash: addendumHash(addendum4) };
+  return {
+    ...base, ruler, rulerHash, addendum, addendumHash: addendumHash(addendum), addendum4, addendum4Hash: addendumHash(addendum4),
+    addendum5, addendum5Hash: addendum5 === null ? null : addendumHash(addendum5),
+  };
 }

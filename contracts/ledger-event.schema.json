@@ -2225,6 +2225,10 @@
           "type": "string",
           "minLength": 1,
           "pattern": "\\S"
+        },
+        "devLedgerHead": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{64}|none)$"
         }
       },
       "required": [
@@ -2233,7 +2237,8 @@
         "to",
         "signatureRef",
         "effectiveFrom",
-        "by"
+        "by",
+        "devLedgerHead"
       ],
       "additionalProperties": false
     }

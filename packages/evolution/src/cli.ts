@@ -32,7 +32,7 @@
 // `init`, `daily` and `revise-ruler` archive the chain they run under <namespace>/rulers/<chainKey>.json, so `verify` can
 // recompute history under the chain it was written with.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -53,7 +53,8 @@ import { loadEvolutionConfig, requireLiveConfig } from "#evolution/config.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { foldInFlight } from "#evolution/gates.ts";
 import { foldFreezes, manualFreeze } from "#evolution/monitor-wiring.ts";
-import { HUMAN_PROPOSAL, devLedgerHead, genesisEvents, pinnedDevLedgerHead, stepDay, weeklyReportText } from "#evolution/step-day.ts";
+import { DEV_LEDGER_NOTICE, HUMAN_PROPOSAL, devLedgerHead, genesisEvents, stepDay, weeklyReportText } from "#evolution/step-day.ts";
+import { replayDevLedger } from "#evolution/dev-revision.ts";
 import type { Ports } from "#evolution/step-day.ts";
 import {
   LLM_BUDGET, LLM_NO_PRICE, PROPOSER_NO_CREDENTIAL, PROPOSER_PIN, PROPOSER_PRESET_CHANGED, PROPOSER_WORKER_REFUSED, ProposerError, RECORDING_DIR, checkRecording,
@@ -80,7 +81,8 @@ import { foldVersions } from "#evolution/versions.ts";
 import { bestEffortSensitivity, driftReport, isoWeekRange, sensitivityPath } from "#evolution/weekly-report.ts";
 import { foldDefinitions } from "#evolution/definitions.ts";
 import {
-  RulerArchiveError, RulerDriftError, archiveRulerChain, archivedConfig, chainAdmits, chainKey, chainOf, chainOfSegment, checkRulerInForce, loadArchivedChain, rulerInForce,
+  RulerArchiveError, RulerDriftError, RulerRevisionError, archiveRulerChain, archivedConfig, chainAdmits, chainKey, chainOf, chainOfSegment, checkRulerInForce,
+  devLedgerHeadInForce, loadArchivedChain, rulerInForce,
 } from "#evolution/revision.ts";
 import type { RulerChain, RulerRevised } from "#ledger/types.ts";
 
@@ -127,14 +129,48 @@ function batchAndLock(batchId: string, ruler: PlaybookLimits): { registry: Regis
   return { registry, lock };
 }
 
-/** The development ledger named on the command line, which must be the one the genesis pinned. */
-function devLedgerFor(path: string | undefined, records: readonly LedgerRecord[]): LedgerRecord[] {
-  const devLedger = path === undefined ? [] : readLedger(path);
-  const pinned = pinnedDevLedgerHead(records), given = devLedgerHead(devLedger);
-  if (pinned !== given) {
-    fail(`--dev-ledger ${path ?? "(none)"} ends at ${given}, but init pinned ${pinned}; pass the same development ledger as at init`);
+/** §8.7 fix I1: development ledgers by head under the namespace (the genesis pin and each revision's DEV replay). */
+const devLedgersDir = (store: string, namespace: string): string => join(baseDir(store, namespace), "dev-ledgers");
+
+/** Copies the development ledger at `path` into the namespace archive under its head (write-once); returns the head. */
+function archiveDevLedger(store: string, namespace: string, path: string): string {
+  const head = devLedgerHead(readLedger(path));
+  if (head === "none") return head;
+  const target = join(devLedgersDir(store, namespace), `${head}.jsonl`);
+  if (!existsSync(target)) {
+    mkdirSync(devLedgersDir(store, namespace), { recursive: true });
+    writeFileSync(`${target}.tmp`, readFileSync(path));
+    renameSync(`${target}.tmp`, target);
   }
-  return devLedger;
+  return head;
+}
+
+/**
+ * The development ledger in force after `records` (the genesis pin, or the DEV replay the last effective RulerRevised
+ * pinned): read from the namespace archive, else from `path` (which must end at that head; it is then archived).
+ */
+function devLedgerFor(store: string, namespace: string, path: string | undefined, records: readonly LedgerRecord[]): LedgerRecord[] {
+  const pinned = devLedgerHeadInForce(records, DEV_LEDGER_NOTICE);
+  if (pinned === "none") {
+    if (path !== undefined && devLedgerHead(readLedger(path)) !== "none") fail(`--dev-ledger ${path}: the ledger pins no development ledger`);
+    return [];
+  }
+  if (path !== undefined && devLedgerHead(readLedger(path)) !== pinned) {
+    fail(`--dev-ledger ${path} ends at ${devLedgerHead(readLedger(path))}, but the ledger pinned ${pinned}; pass the same development ledger as at init (or after the last ruler revision), or none (the namespace keeps a copy)`);
+  }
+  const archived = join(devLedgersDir(store, namespace), `${pinned}.jsonl`);
+  if (existsSync(archived)) {
+    const dev = readLedger(archived);
+    if (devLedgerHead(dev) !== pinned) fail(`${archived} does not end at ${pinned}; it was changed`, EXIT_MISMATCH);
+    return dev;
+  }
+  const dev = path === undefined ? [] : readLedger(path);
+  const given = devLedgerHead(dev);
+  if (given !== pinned) {
+    fail(`--dev-ledger ${path ?? "(none)"} ends at ${given}, but the ledger pinned ${pinned}; pass the same development ledger as at init (or after the last ruler revision)`);
+  }
+  archiveDevLedger(store, namespace, path!);
+  return dev;
 }
 
 const genesisDateOf = (records: readonly LedgerRecord[]): IsoDate => {
@@ -756,6 +792,7 @@ function init(argv: string[]): void {
   });
   const head = writeSegment(segmentPath(dir, date), events, []);
   archiveRulerChain(baseDir(store, namespace), cfg, rulersDir());
+  if (values["dev-ledger"] !== undefined) archiveDevLedger(store, namespace, values["dev-ledger"]);
   out({ date, head, segment: segmentPath(dir, date) });
 }
 
@@ -800,9 +837,12 @@ function daily(argv: string[]): void {
     checkRulerInForce(records, date, cfg);
   } catch (e) {
     if (e instanceof RulerDriftError) return fail(`ruler drift: ${e.message}. Run \`revise-ruler --by <name>\` after signing, or restore the signed rulers in force`);
+    if (e instanceof RulerRevisionError) return fail(e.message, EXIT_ORDER);
     throw e;
   }
-  archiveRulerChain(baseDir(store, namespace), cfg, rulersDir());
+  // Fix M2: a corrupt archive of the signed chain in force is rebuilt from the signed files; the bad file is kept.
+  const repaired = archiveRulerChain(baseDir(store, namespace), cfg, rulersDir(), { repair: true }).repaired;
+  if (repaired !== null) process.stderr.write(`ruler archive rebuilt from the signed rulers; the corrupt file is kept as ${join(baseDir(store, namespace), repaired)}\n`);
   const s = loadStore(store, { from: daysBefore(date, LOOKBACK_DAYS) });
   if (s.lastDate !== date) fail(`--date ${date} must be the store's last day ${s.lastDate}`);
   const prev = s.prevTradingDay(date);
@@ -815,7 +855,7 @@ function daily(argv: string[]): void {
   // refused here, before any live run or segment (checked again on the day's own events below).
   if (cfg.addendum5 === null && agentPhaseNeeded(records, date)) return fail(`${date} needs an agent phase, which needs the signed r1-e5 addendum (rulers/r1-e5.json and its signature)`);
   const { lock } = batchAndLock(batchOf(records), cfg.ruler);
-  const devLedger = devLedgerFor(values["dev-ledger"], records);
+  const devLedger = devLedgerFor(store, namespace, values["dev-ledger"], records);
   // The proposer pin in force today, from the ledger. The first daily writes it (a manual segment of the previous day,
   // effective today) with the preset hash computed in-process; a different --model needs `repin`.
   let pin = foldPin(records, date);
@@ -963,13 +1003,14 @@ function verify(argv: string[]): void {
   // Only the genesis is read here: a damaged later segment is verifyEvolution's finding, not a read error.
   const genesis = readLedger(files[0]!.path);
   const { lock } = batchAndLock(batchOf(genesis), cfg.ruler);
-  const devLedger = devLedgerFor(values["dev-ledger"], genesis);
   // G1 days read the archived evidence under g1/ (checked against the recorded heads); sealed data is never replayed.
   // LLM proposer runs are re-read from their recordings under the pin in force on each day (from the ledger); the worker
   // never runs here and no file outside the ledger and the recordings is read.
   // §8.7: each segment is recomputed under the chain it binds (history revised from is read from <namespace>/rulers/).
+  // §8.7 fix I1: each day reads the development ledger the ledger pins for it (genesis, or a revision's DEV replay).
   const r = verifyEvolution(dir, cfg, (D, before, dayCfg) => {
     const pin = foldPin(before, D);
+    const devLedger = devLedgerFor(store, namespace, values["dev-ledger"], before);
     return runnerPorts({
       storeDir: store, date: D, config: dayCfg, lock, devLedger, workDir: baseDir(store, namespace), genesisDate: genesisDateOf(genesis),
       ...(pin === null ? {} : { proposer: proposerSetup(store, namespace, pin) }),
@@ -1095,7 +1136,7 @@ function report(argv: string[]): void {
     const segChain = chainOfSegment(date.payload);
     const cfg = segChain === null ? live : archivedChainConfig(store, namespace, live, segChain) ?? fail(`the ruler chain of ${date.payload.date} is not archived`);
     const { lock } = batchAndLock(batchOf(records), cfg.ruler);
-    const devLedger = devLedgerFor(values["dev-ledger"], records);
+    const devLedger = devLedgerFor(store, namespace, values["dev-ledger"], records.slice(0, records.indexOf(date)));
     const ports = runnerPorts({ storeDir: store, date: date.payload.date, config: cfg, lock, devLedger, workDir: baseDir(store, namespace), genesisDate: genesisDateOf(records) });
     text = weeklyReportText(records.slice(0, idx), date.payload.date, cfg, ports);
     if (sha256Hex(text) !== rec.payload.sha256) fail(`weekly report ${week} regenerated differently from the ledger's sha256 ${rec.payload.sha256}`, EXIT_MISMATCH);
@@ -1108,16 +1149,19 @@ function report(argv: string[]): void {
 
 /**
  * Design §8.7: records the user's signed change of the ruler chain. The rulers directory must hold the new r1 and its
- * addenda chain, each signed (the usual loaders refuse anything unsigned; this command never writes a signature). Refused
- * when the chain equals the one in force (signing r1-e5 the first time is not a revision either), while another revision
- * is pending (an identical one is a no-op), when the chain in force is not archived, when the split (hidden-data
- * designation) changes, or when a stored playbook definition no longer compiles under the new r1. Writes the new chain's
- * archive and a manual segment of the last runner day with one RulerRevised, effective the next trading day.
+ * addenda chain, each signed (the usual loaders refuse anything unsigned; this command never writes a signature).
+ * Refused when the chain equals the one in force and nothing is pending (signing r1-e5 the first time is not a revision),
+ * when the chain in force is not archived, when the split (hidden-data designation) changes, or when a stored playbook
+ * definition no longer compiles under the new r1. A pending revision (written, not yet in effect) is superseded by a new
+ * one, the last one wins; signing the chain in force again withdraws it (fix I3); an identical one is a no-op. When r1
+ * changes, the pinned development ledger is replayed under the new r1 (fix I1) into <ns>/dev-ledgers/<head>.jsonl.
+ * Writes the new chain's archive and a manual segment of the last runner day with one RulerRevised, effective the next
+ * trading day.
  */
 function reviseRuler(argv: string[]): void {
-  const { values } = parseArgs({ args: argv, options: { store: { type: "string" }, by: { type: "string" }, namespace: { type: "string", default: "main" } } });
+  const { values } = parseArgs({ args: argv, options: { store: { type: "string" }, by: { type: "string" }, "dev-ledger": { type: "string" }, namespace: { type: "string", default: "main" } } });
   const { store, by, namespace } = values;
-  if (!store || !by || by.trim() === "") return fail("usage: revise-ruler --store <dir> --by <name> [--namespace main]");
+  if (!store || !by || by.trim() === "") return fail("usage: revise-ruler --store <dir> --by <name> [--dev-ledger <path>] [--namespace main]");
   const dir = segDir(store, namespace);
   const files = segmentFiles(dir);
   const runnerDays = files.filter((f) => f.kind === "main");
@@ -1128,20 +1172,18 @@ function reviseRuler(argv: string[]): void {
   refuseIfAgentPending(dir, records);
   const to = chainOf(cfg);
   const { chain: from, pending } = rulerInForce(records);
-  if (pending !== null) {
-    if (chainKey(pending.to) === chainKey(to)) {
-      out({ alreadyRevised: true, effectiveFrom: pending.effectiveFrom, signatureRef: pending.signatureRef });
-      return;
-    }
-    return fail(`a ruler revision to ${pending.to.rulerHash} is pending (effective ${pending.effectiveFrom}); run \`daily\` for that day first`);
+  if (pending !== null && chainKey(pending.to) === chainKey(to)) {
+    out({ alreadyRevised: true, effectiveFrom: pending.effectiveFrom, signatureRef: pending.signatureRef });
+    return;
   }
   if (from === null) return fail("the ledger binds no full ruler chain (a ledger written before the r1-e4 binding); start a new namespace");
-  if (chainAdmits(from, to)) return fail(`nothing to revise: the signed rulers are the chain in force (${chainKey(from)})`);
+  const withdraw = chainAdmits(from, to);
+  if (withdraw && pending === null) return fail(`nothing to revise: the signed rulers are the chain in force (${chainKey(from)})`);
   const fromCfg = (() => {
     try {
       return archivedChainConfig(store, namespace, cfg, from);
     } catch (e) {
-      if (e instanceof RulerArchiveError) return fail(e.message, EXIT_MISMATCH);
+      if (e instanceof RulerArchiveError) return fail(`${e.message}; the archive of a chain no longer signed cannot be rebuilt: restore it from a backup, or start a new namespace`, EXIT_MISMATCH);
       throw e;
     }
   })();
@@ -1157,11 +1199,32 @@ function reviseRuler(argv: string[]): void {
   const s = loadStore(store, { from: daysBefore(last.date, LOOKBACK_DAYS) });
   const effectiveFrom = s.nextTradingDay(last.date);
   if (effectiveFrom === null) return fail(`the calendar has no trading day after ${last.date}; extend d1/calendar.csv`);
-  const signatureRef = archiveRulerChain(baseDir(store, namespace), cfg, rulersDir());
-  const revised: RulerRevised = { date: last.date, from, to, signatureRef, effectiveFrom, by };
+  // The development ledger: the one in force at the last segment, replayed under the new r1 when r1 changes.
+  const upToLast = records.slice(0, records.findLastIndex((r) => r.type === "SegmentStarted") + 1);
+  const oldDev = devLedgerFor(store, namespace, values["dev-ledger"], upToLast);
+  let devHead = devLedgerHead(oldDev);
+  if (to.rulerHash !== from.rulerHash && oldDev.length > 0) {
+    const rs = oldDev[0];
+    if (rs?.type !== "RunStarted") return fail("the development ledger does not start with RunStarted");
+    const { registry, lock } = batchAndLock(batchOf(records), cfg.ruler);
+    const devStore = loadStore(store, { from: daysBefore(rs.payload.start, LOOKBACK_DAYS), to: rs.payload.end });
+    mkdirSync(devLedgersDir(store, namespace), { recursive: true });
+    const staging = join(devLedgersDir(store, namespace), ".staging.jsonl");
+    rmSync(staging, { force: true });
+    rmSync(`${staging}.tmp`, { force: true });
+    const replayed = replayDevLedger({ old: oldDev, store: devStore, ruler: cfg.ruler, registry, lock, ledgerPath: staging });
+    devHead = devLedgerHead(replayed);
+    const target = join(devLedgersDir(store, namespace), `${devHead}.jsonl`);
+    if (existsSync(target)) rmSync(staging); else renameSync(staging, target);
+  }
+  const signatureRef = archiveRulerChain(baseDir(store, namespace), cfg, rulersDir(), { repair: true }).rel;
+  const revised: RulerRevised = { date: last.date, from, to, signatureRef, effectiveFrom, by, devLedgerHead: devHead };
   const n = files.filter((f) => f.date === last.date && f.manual !== null).length + 1;
   const path = manualSegmentPath(dir, last.date, n);
-  out({ segment: path, head: writeSegment(path, [{ type: "RulerRevised", payload: revised }], records), ...revised });
+  out({
+    segment: path, head: writeSegment(path, [{ type: "RulerRevised", payload: revised }], records), ...revised,
+    ...(pending === null ? {} : { supersedes: pending.to.rulerHash, withdrawn: withdraw }),
+  });
 }
 
 const COMMANDS: Record<string, (argv: string[]) => void> = {

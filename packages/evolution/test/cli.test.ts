@@ -192,17 +192,20 @@ test("fix 1 (I2): init pins the development ledger; daily and verify refuse anot
   const pinned = dev("dev.jsonl", 3), other = dev("other.jsonl", 2);
   assert.equal(cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS, "--dev-ledger", pinned).status, 0);
   writeDays(e.store, D1);
-  for (const args of [[], ["--dev-ledger", other]]) {
-    const r = cli(e, "daily", "--date", D1, ...args);
-    assert.equal(r.status, 1, r.stderr);
-    assert.match(r.stderr, /pinned/);
-  }
+  const r = cli(e, "daily", "--date", D1, "--dev-ledger", other);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /pinned/);
   assert.equal(existsSync(join(segments(e), `${D1}.jsonl`)), false);
-  const ok = cli(e, "daily", "--date", D1, "--dev-ledger", pinned);
+  // §8.7 fix I1: init keeps a copy of the pinned ledger under <ns>/dev-ledgers/, so later commands may omit the flag.
+  const ok = cli(e, "daily", "--date", D1);
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(cli(e, "verify", "--dev-ledger", other).status, 1);
-  assert.equal(cli(e, "verify").status, 1);
+  assert.equal(cli(e, "verify").status, 0);
   assert.equal(cli(e, "verify", "--dev-ledger", pinned).status, 0);
+  // A changed archive copy is refused.
+  const copy = join(e.store, "evolution", "main", "dev-ledgers", readdirSync(join(e.store, "evolution", "main", "dev-ledgers"))[0]!);
+  writeFileSync(copy, readFileSync(other));
+  assert.equal(cli(e, "verify").status, 2);
 });
 
 test("a manual GATES freeze is recorded, is never auto-released, and a manual unfreeze lifts it", () => {
