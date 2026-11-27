@@ -16,14 +16,9 @@ const DEFAULT_INDEX: Code = "sh000001";
 export function historyUntil(view: AsOfView, code: Code, date: IsoDate, n: number): DailyBar[] {
   view.bar(code, date); // enforces the as-of guard; the row itself may be absent
   if (n <= 0) return [];
-  let extra = 8;
-  for (;;) {
-    const rows = view.history(code, n + extra);
-    const upto = rows.filter((b) => b.date <= date);
-    // Enough rows survive, or the history is exhausted, or the window already starts at/before `date`.
-    if (upto.length >= n || rows.length < n + extra || (rows[0] as DailyBar).date <= date) return upto.slice(-n);
-    extra *= 2;
-  }
+  // Rows of `code` after `date` are at most the calendar days after `date`: over-fetch by that, then filter, in one read.
+  const after = view.tradingDays(Number.MAX_SAFE_INTEGER).filter((d) => d > date).length;
+  return view.history(code, n + after).filter((b) => b.date <= date).slice(-n);
 }
 
 function limitsOfBar(bar: DailyBar): Limits | null {
@@ -97,10 +92,9 @@ export function consecutiveBoards(view: AsOfView, code: Code, date: IsoDate): nu
 
 /** Max over the trailing `n` rows of the per-day streak; null if any traded row in the window has an unknown rule. */
 export function maxBoardsWithin(view: AsOfView, code: Code, date: IsoDate, n: number): number | null {
-  const window = historyUntil(view, code, date, n);
-  if (window.length === 0) return null;
   const rows = historyUntil(view, code, date, n + BOARD_LOOKBACK - 1);
-  const windowStart = rows.length - window.length;
+  const windowStart = rows.length - Math.min(n, rows.length);
+  if (windowStart === rows.length) return null;
   let streak: number | null = 0;
   let max = 0;
   for (let i = 0; i < rows.length; i++) {

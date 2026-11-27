@@ -115,3 +115,30 @@ test("Review Focus 1: features ignore bars after the as-of date", () => {
   assert.throws(() => maxBoardsWithin(early, "sh600010", D4, 2), FutureDataAccessError);
   assert.throws(() => relStrength(early, "sh600010", D4, 2), FutureDataAccessError);
 });
+
+test("long history with asOf after date matches asOf = date and reads history once", () => {
+  const days: IsoDate[] = [];
+  const rows: DailyBar[] = [];
+  let prev = 1000;
+  for (let i = 0; i < 30; i++) {
+    const d = `2025-04-${String(i + 1).padStart(2, "0")}` as IsoDate;
+    days.push(d);
+    const c = i % 7 === 3 ? Math.round(prev * 1.1) : prev + 3;
+    rows.push(bar("sh600010", d, { o: c, h: c, l: c, c, pc: prev }));
+    prev = c;
+  }
+  const idx = days.map((d, i) => bar("sh000001", d, { o: 300000 + i * 100, h: 300000 + i * 100, l: 300000 + i * 100, c: 300000 + i * 100, pc: 300000 + Math.max(0, i - 1) * 100 }));
+  const store = scenario([...rows, ...idx], { days, securities: [sec("sh600010"), sec("sh000001", "2010-01-04", null, "INDEX")] });
+  const date = days[24] as IsoDate;
+  const at = asOf(store, date);
+  const later = asOf(store, days[29] as IsoDate);
+  let calls = 0;
+  const counted = { ...later, history: (c: string, n: number) => (calls++, later.history(c, n)) };
+  assert.deepEqual(adjustedCloses(counted, "sh600010", date, 22), adjustedCloses(at, "sh600010", date, 22));
+  assert.equal(calls, 1);
+  assert.equal(maxBoardsWithin(counted, "sh600010", date, 21), maxBoardsWithin(at, "sh600010", date, 21));
+  assert.equal(calls, 2);
+  assert.equal(nDayReturn(later, "sh600010", date, 20), nDayReturn(at, "sh600010", date, 20));
+  assert.deepEqual(historyUntil(later, "sh600010", date, 21), historyUntil(at, "sh600010", date, 21));
+  assert.notEqual(adjustedCloses(at, "sh600010", date, 22), null);
+});
