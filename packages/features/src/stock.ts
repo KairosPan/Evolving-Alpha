@@ -17,8 +17,16 @@ export function historyUntil(view: AsOfView, code: Code, date: IsoDate, n: numbe
   view.bar(code, date); // enforces the as-of guard; the row itself may be absent
   if (n <= 0) return [];
   // Rows of `code` after `date` are at most the calendar days after `date`: over-fetch by that, then filter, in one read.
-  const after = view.tradingDays(Number.MAX_SAFE_INTEGER).filter((d) => d > date).length;
-  return view.history(code, n + after).filter((b) => b.date <= date).slice(-n);
+  return view.history(code, n + calendarDaysAfter(view, date)).filter((b) => b.date <= date).slice(-n);
+}
+
+/** Calendar days in (date, asOf]; zero on the hot path, otherwise a bounded read that grows with the distance. */
+function calendarDaysAfter(view: AsOfView, date: IsoDate): number {
+  if (date === view.asOf) return 0;
+  for (let k = 8; ; k *= 2) {
+    const days = view.tradingDays(k);
+    if (days.length < k || (days[0] as IsoDate) <= date) return days.filter((d) => d > date).length;
+  }
 }
 
 function limitsOfBar(bar: DailyBar): Limits | null {

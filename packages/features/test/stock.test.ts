@@ -142,3 +142,15 @@ test("long history with asOf after date matches asOf = date and reads history on
   assert.deepEqual(historyUntil(later, "sh600010", date, 21), historyUntil(at, "sh600010", date, 21));
   assert.notEqual(adjustedCloses(at, "sh600010", date, 22), null);
 });
+
+test("no calendar read when date equals asOf; bounded reads otherwise", () => {
+  const v = asOf(exDivStore(), D4);
+  let tdCalls = 0;
+  const spy = { ...v, tradingDays: (n: number) => (tdCalls++, v.tradingDays(n)) };
+  adjustedCloses(spy, "sh600010", D4, 3);
+  maxBoardsWithin(spy, "sh600010", D4, 3);
+  assert.equal(tdCalls, 0);
+  const later = asOf(exDivStore(), E[5] as IsoDate);
+  assert.deepEqual(historyUntil(later, "sh600010", D2, 5).map((b) => b.date), [D1, D2]);
+  assert.deepEqual(historyUntil(later, "sh600010", E[5] as IsoDate, 2).map((b) => b.date), [E[4], E[5]]);
+});
