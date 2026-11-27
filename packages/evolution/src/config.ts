@@ -34,8 +34,11 @@ export function addendumHash(a: E3Addendum): string {
   return sha256Hex(canonicalJson(a));
 }
 
+/** `live`: loaded from the signed files (loadEvolutionConfig); `test`: built by testEvolutionConfig. Runners refuse `test`. */
+export type ConfigMode = "live" | "test";
+
 export interface EvolutionConfig {
-  ruler: RulerV1; rulerHash: string; addendum: E3Addendum; addendumHash: string;
+  mode: ConfigMode; ruler: RulerV1; rulerHash: string; addendum: E3Addendum; addendumHash: string;
   allocation: AllocationConfig; profile: SlippageProfile; namespace: string; storeDir: string;
 }
 
@@ -72,7 +75,7 @@ export function loadEvolutionConfig(i: { rulersDir: string; storeDir: string; na
   const cal = loadCalibratedOrInitial();
   if (!cal.calibrated) throw new UnsignedRulerError("allocation config is not calibrated (rulers/r1-stats.json missing)");
   return {
-    ruler, rulerHash, addendum, addendumHash: addendumHash(addendum), allocation: cal.allocation,
+    mode: "live", ruler, rulerHash, addendum, addendumHash: addendumHash(addendum), allocation: cal.allocation,
     profile: "base", namespace: i.namespace, storeDir: i.storeDir,
   };
 }
@@ -85,7 +88,15 @@ export function testEvolutionConfig(over: Partial<EvolutionConfig> = {}): Evolut
   });
   const rulerHash = rulerV1Hash(ruler), addendum = e3AddendumInitial(rulerHash);
   return {
-    ruler, rulerHash, addendum, addendumHash: addendumHash(addendum),
+    mode: "test", ruler, rulerHash, addendum, addendumHash: addendumHash(addendum),
     allocation: { ...ALLOCATION_CONFIG_INITIAL }, profile: "base", namespace: "test", storeDir: "test-store", ...over,
   };
+}
+
+export class TestConfigError extends Error {}
+
+/** The daily runner and the other writing commands accept only a config loaded from the signed files. */
+export function requireLiveConfig(c: EvolutionConfig): EvolutionConfig {
+  if (c.mode !== "live") throw new TestConfigError(`refusing a ${String(c.mode)} config: real runs need the signed r1 and r1-e3 (loadEvolutionConfig)`);
+  return c;
 }

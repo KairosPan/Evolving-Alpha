@@ -291,7 +291,8 @@ function dayPaths(date: IsoDate): { csv: string; json: string } {
   return { csv: `${base}.csv`, json: `${base}.json` };
 }
 
-export function loadStore(dir: string, opts: { from?: IsoDate } = {}): DailyStore {
+/** `from` / `to` load only the day files inside [from, to]; the calendar and securities files are always read whole. */
+export function loadStore(dir: string, opts: { from?: IsoDate; to?: IsoDate } = {}): DailyStore {
   const calendarText = readText(dir, "d1/calendar.csv");
   const securitiesText = readText(dir, "d1/securities.csv");
   const days = parseCalendarCsv(calendarText, "d1/calendar.csv");
@@ -319,6 +320,7 @@ export function loadStore(dir: string, opts: { from?: IsoDate } = {}): DailyStor
   for (let di = 0; di < days.length; di++) {
     const date = days[di] as IsoDate;
     if (date < from) continue;
+    if (opts.to !== undefined && date > opts.to) break;
     const paths = dayPaths(date);
     const hasCsv = existsSync(join(dir, paths.csv));
     const hasJson = existsSync(join(dir, paths.json));

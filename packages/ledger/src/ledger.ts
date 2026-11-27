@@ -11,7 +11,7 @@ export class LedgerExistsError extends Error {}
 
 export const GENESIS_HASH = "0".repeat(64);
 
-function chainHash(prevHash: string, seq: number, event: LedgerEvent): string {
+export function chainHash(prevHash: string, seq: number, event: LedgerEvent): string {
   return sha256Hex(prevHash + canonicalJson({ seq, type: event.type, payload: event.payload }));
 }
 
@@ -79,7 +79,8 @@ export function readLedger(path: string): LedgerRecord[] {
   return readChain(path, GENESIS_HASH, 1);
 }
 
-function readChain(path: string, startHash: string, firstSeq: number): LedgerRecord[] {
+/** Reads one chained file that continues from `startHash` at `firstSeq`; throws LedgerIntegrityError naming the file. */
+export function readChain(path: string, startHash: string, firstSeq: number): LedgerRecord[] {
   const text = readFileSync(path, "utf8");
   if (text === "") return [];
   if (!text.endsWith("\n")) throw new LedgerIntegrityError(`ledger ${path}: truncated final line`);
@@ -115,28 +116,40 @@ function readChain(path: string, startHash: string, firstSeq: number): LedgerRec
   return records;
 }
 
-const SEGMENT_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
+const SEGMENT_FILE = /^(\d{4}-\d{2}-\d{2})(?:\.manual-([1-9]\d*))?\.jsonl$/;
 
 export function segmentPath(dir: string, date: IsoDate): string {
   return join(dir, `${date}.jsonl`);
 }
 
-/** Reads every `<date>.jsonl` segment of `dir` in date order as one chain; a broken link names the offending file. A missing directory reads as an empty ledger. */
+/** Path of the n-th (1-based) manual segment appended after the segment of `date`. */
+export function manualSegmentPath(dir: string, date: IsoDate, n: number): string {
+  return join(dir, `${date}.manual-${n}.jsonl`);
+}
+
+/**
+ * Segment files of `dir` in chain order: by date, the `<date>.jsonl` segment first, then its `<date>.manual-<n>.jsonl`
+ * segments by n. `manual` is n, or null for the date's own segment. A missing directory has no segments.
+ */
+export function segmentFiles(dir: string): { date: IsoDate; path: string; manual: number | null }[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).map((f) => SEGMENT_FILE.exec(f)).filter((m): m is RegExpExecArray => m !== null)
+    .map((m) => ({ date: m[1]!, path: join(dir, m[0]), manual: m[2] === undefined ? null : Number(m[2]) }))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.manual ?? 0) - (b.manual ?? 0)));
+}
+
+/** Reads every segment of `dir` (see segmentFiles) in order as one chain; a broken link names the offending file. A missing directory reads as an empty ledger. */
 export function readSegments(dir: string): { records: LedgerRecord[]; segments: { date: IsoDate; path: string; head: string }[] } {
-  if (!existsSync(dir)) return { records: [], segments: [] };
-  const files = readdirSync(dir).map((f) => SEGMENT_FILE.exec(f)).filter((m): m is RegExpExecArray => m !== null)
-    .sort((a, b) => (a[1]! < b[1]! ? -1 : 1));
   const records: LedgerRecord[] = [];
   const segments: { date: IsoDate; path: string; head: string }[] = [];
   let head = GENESIS_HASH, nextSeq = 1;
-  for (const m of files) {
-    const path = join(dir, m[0]);
+  for (const { date, path } of segmentFiles(dir)) {
     const recs = readChain(path, head, nextSeq);
     if (recs.length === 0) throw new LedgerIntegrityError(`ledger segment ${path}: empty segment`);
     head = recs[recs.length - 1]!.hash;
     nextSeq += recs.length;
     records.push(...recs);
-    segments.push({ date: m[1]!, path, head });
+    segments.push({ date, path, head });
   }
   return { records, segments };
 }
