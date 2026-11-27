@@ -10,6 +10,7 @@ import { canonicalJson, sha256Hex } from "../../../packages/data/src/hash.ts";
 import { HARNESS_VERSION, SUPPORTED_MODELS, classifyStderrLine, prepareRun, resolveHarnessRuntime, safeEvent } from "../lib/harness-run.mjs";
 import { PROPOSER_TOOLS } from "./tools.mjs";
 import { proposerPresetHash, PATCH_PATH, PLUGIN_PATH, PRESET_FILES } from "./cli.mjs";
+import { REPO_ROOT, presetFiles, presetHashOf } from "../lib/preset-hash.mjs";
 import { apply } from "./plugin.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -97,6 +98,9 @@ test("the cli refuses an input for another preset or model, and prints its prese
   assert.equal(printed.code, 0);
   assert.equal(printed.stdout.trim(), await proposerPresetHash());
   assert.match(printed.stdout.trim(), /^[0-9a-f]{64}$/);
+  // The engine computes the same hash in-process with lib/preset-hash.mjs (no process): it must be this exact value.
+  assert.equal(printed.stdout.trim(), presetHashOf());
+  assert.equal(printed.stdout.trim(), presetHashOf(presetFiles(REPO_ROOT)));
   for (const [over, code] of [[{ presetHash: "f".repeat(64) }, /PRESET_MISMATCH/], [{ requestedModel: "deepseek-v4-pro" }, /MODEL_MISMATCH/],
     [{ schema: "other" }, /INVALID_INPUT/]]) {
     const p = join(dir, `${Object.keys(over)[0]}.json`);

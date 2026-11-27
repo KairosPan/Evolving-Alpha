@@ -58,8 +58,53 @@ export const PROPOSER_TRIGGERED = "PROPOSER_TRIGGERED", PROPOSER_NO_RECORDING = 
  * exceeds the daily budget; the worker refused the input before launching (exit 2).
  */
 export const PROPOSER_NO_CREDENTIAL = "PROPOSER_NO_CREDENTIAL", LLM_NO_PRICE = "LLM_NO_PRICE", LLM_BUDGET = "LLM_BUDGET",
-  PROPOSER_WORKER_REFUSED = "PROPOSER_WORKER_REFUSED";
-export const PROPOSER_REFUSALS: ReadonlySet<string> = new Set([PROPOSER_NO_CREDENTIAL, LLM_NO_PRICE, LLM_BUDGET, PROPOSER_WORKER_REFUSED]);
+  PROPOSER_WORKER_REFUSED = "PROPOSER_WORKER_REFUSED", PROPOSER_PRESET_CHANGED = "PROPOSER_PRESET_CHANGED";
+/**
+ * PROPOSER_PRESET_CHANGED: the preset files hash to something other than the pin in force (re-pin with `repin`).
+ * PROPOSER_WORKER_REFUSED also covers a worker that crashed, timed out or left no readable recording.
+ */
+export const PROPOSER_REFUSALS: ReadonlySet<string> = new Set([PROPOSER_NO_CREDENTIAL, LLM_NO_PRICE, LLM_BUDGET, PROPOSER_WORKER_REFUSED, PROPOSER_PRESET_CHANGED]);
+
+// ---- the pin (E4 Task 13, fix round 1) ----
+
+/**
+ * The notice that pins the proposer's preset hash and model from `effectiveFrom` on. It is written in a manual segment
+ * (by the first daily that needs it, or by `repin`) and is the only source of the presetHash and requestedModel every
+ * proposer input of a runner day carries; daily and verify read it from the ledger with foldPin.
+ */
+export const PROPOSER_PIN = "PROPOSER_PIN";
+export interface ProposerPin { presetHash: string; requestedModel: string; by: string; effectiveFrom: IsoDate }
+
+/** The pin a PROPOSER_PIN notice text names, or null when the text is not a well-formed pin. */
+export function parsePin(text: string): ProposerPin | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const o = v as Record<string, unknown>;
+  const ok = typeof v === "object" && v !== null && typeof o.presetHash === "string" && HASH.test(o.presetHash)
+    && typeof o.requestedModel === "string" && o.requestedModel !== "" && typeof o.by === "string" && o.by.trim() !== ""
+    && typeof o.effectiveFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(o.effectiveFrom) && Object.keys(o).length === 4;
+  return ok ? { presetHash: o.presetHash as string, requestedModel: o.requestedModel as string, by: o.by as string, effectiveFrom: o.effectiveFrom as IsoDate } : null;
+}
+
+export function pinText(p: ProposerPin): string {
+  return canonicalJson(p);
+}
+
+/** The pin in force on `date`: the last PROPOSER_PIN notice (ledger order) whose effectiveFrom is on or before it, or null. */
+export function foldPin(records: readonly LedgerRecord[], date: IsoDate): ProposerPin | null {
+  let out: ProposerPin | null = null;
+  for (const r of records) {
+    if (r.type !== "Notice" || r.payload.code !== PROPOSER_PIN) continue;
+    const p = parsePin(r.payload.text);
+    if (p === null) throw new ProposerError(`malformed ${PROPOSER_PIN} notice of ${r.payload.date}`);
+    if (p.effectiveFrom <= date) out = p;
+  }
+  return out;
+}
 
 const TRIGGER_ORDER: readonly ProposerTrigger[] = ["WEEKLY", "LOSS_CLUSTER", "DRIFT_ALARM", "NICHE_GAP"];
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);

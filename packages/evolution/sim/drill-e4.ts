@@ -17,11 +17,16 @@
 //   differing signals are fader's selected ones (about 1.3 a day), so minDiffSignals 15 is met at the n = 15 look: it can
 //   be promoted around day 36 and is then observed for 20 days, to about day 56. `late` reaches its first possible
 //   promotion (n = 30) around day 41, and the subtraction scan's ablation of fader (submitted on the month end, day 19;
-//   non-inferiority minimum 20 days) around day 40: both inside that observation, so both are held (DEFERRED). The month
-//   end is placed (by the start date) after the global G1 and late enough that the fader retirement cannot be promoted
-//   before the global proposal, which it would otherwise pre-empt (it removes the patch's edge). The brief's "day 60"
-//   cannot overlap a global observation started by a day-20 submission without a longer preregistered global G2, which
-//   the fader retirement would then pre-empt.
+//   non-inferiority minimum 20 days) around day 40: both fall inside that observation and would be held (DEFERRED). The
+//   month end is placed (by the start date) after the global G1 and late enough that the fader retirement cannot be
+//   promoted before the global proposal, which it would otherwise pre-empt (it removes the patch's edge). The brief's
+//   "day 60" cannot overlap a global observation started by a day-20 submission without a longer preregistered global G2,
+//   which the fader retirement would then pre-empt.
+// What the fixed seed (SEED_E4) actually does: better passes G1 (day 11) and is promoted (day 21); worse and late are
+// vetoed at G1 (day 11; late VAL_NOT_SIGNIFICANT); the allocation patch is promoted on day 36 and observed until day 56;
+// the held proposal is the subtraction scan's retirement of fader (DEFERRED on days 39, 44, 49 and 54, GLOBAL_OBSERVATION;
+// promoted on day 59). Over 20 seeds (`npm run drill:e4:sweep`, task-13 report) the brief's assertions hold on 4: the
+// drill's 150-day validation segment gives a +1.5% variant much less G1 power than the E2 power table's 550-day one.
 // Thresholds are the calibrated r1 stats (rulers/r1-stats.json) and the initial E3/E4 addenda. All data is synthetic.
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

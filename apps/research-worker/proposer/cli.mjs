@@ -5,38 +5,24 @@
 // without date and recording). `cli.mjs --preset-hash` prints the preset hash an input must carry.
 // Exit codes: 0 run recorded (SUBMITTED or NO_SUBMISSION), 1 run recorded as ERROR, 2 refused before any run (nothing
 // launched; a refused --run-dir is left untouched).
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { canonicalJson, sha256Hex } from "../../../packages/data/src/hash.ts";
 import { DEFAULT_MODEL, HARNESS_VERSION, SUPPORTED_MODELS, prepareRun, runHeadless } from "../lib/harness-run.mjs";
 import { PROPOSER_TASK, PROPOSER_TOOLS } from "./tools.mjs";
+import { presetFiles, presetHashOf } from "../lib/preset-hash.mjs";
 
 export const PATCH_PATH = fileURLToPath(new URL("./cordis.patch.yml", import.meta.url));
 export const PLUGIN_PATH = fileURLToPath(new URL("./plugin.mjs", import.meta.url));
-const file = (rel) => fileURLToPath(new URL(rel, import.meta.url));
 
-/**
- * Every file that changes what the model sees or what is accepted, in hash order (documented in SPIKE.md): the profile
- * patch, the plugin, the tools (which hold the task text), the run library (env, timeout, event projection), the rulebook
- * passages, and the two contracts the submission is validated against.
- */
-export const PRESET_FILES = Object.freeze([
-  ["cordis.patch.yml", PATCH_PATH],
-  ["plugin.mjs", PLUGIN_PATH],
-  ["tools.mjs", file("./tools.mjs")],
-  ["lib/harness-run.mjs", file("../lib/harness-run.mjs")],
-  ["references/lunhui/extracted.txt", file("../../../references/lunhui/extracted.txt")],
-  ["contracts/proposal-draft.schema.json", file("../../../contracts/proposal-draft.schema.json")],
-  ["contracts/proposal.schema.json", file("../../../contracts/proposal.schema.json")],
-].map((entry) => Object.freeze(entry)));
+/** The preset files ([name, absolute path]) in hash order: lib/preset-hash.mjs, shared with the engine. */
+export const PRESET_FILES = presetFiles();
 
 /** SHA-256 of JSON.stringify([[name, text], …]) over PRESET_FILES (or `files`, same names, for tests), in that order. */
 export async function proposerPresetHash(files = PRESET_FILES) {
-  const parts = [];
-  for (const [name, path] of files) parts.push([name, await readFile(path, "utf8")]);
-  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+  return presetHashOf(files);
 }
 
 class Refusal extends Error {

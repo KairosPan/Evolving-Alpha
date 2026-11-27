@@ -8,7 +8,7 @@ import { GENESIS_HASH, LedgerIntegrityError, chainHash, readChain, segmentFiles 
 import type { LedgerEvent, LedgerRecord } from "#ledger/types.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { HUMAN_PROPOSAL, stepDay } from "#evolution/step-day.ts";
-import { PROPOSER_REFUSALS } from "#evolution/proposer.ts";
+import { PROPOSER_PIN, PROPOSER_REFUSALS, parsePin } from "#evolution/proposer.ts";
 import type { Ports } from "#evolution/step-day.ts";
 
 /** The records and file text the ledger writer produces for `events` continuing from `prevHash` at `firstSeq`. */
@@ -58,11 +58,17 @@ function refusalsIn(text: string): Map<string, string> {
 }
 
 /**
- * A manual segment holds only what a person wrote between two runner days: manual freezes of its date, or a human proposal
- * (a HUMAN_PROPOSAL notice naming who, then its ProposalSubmitted with source HUMAN, submitted for a later day).
+ * A manual segment holds only what was written between two runner days: manual freezes of its date, a proposer pin, or a
+ * human proposal (a HUMAN_PROPOSAL notice naming who, then its ProposalSubmitted with source HUMAN, submitted for a later day).
  */
 function manualOk(recs: readonly LedgerRecord[], date: IsoDate): boolean {
   if (recs.every((r) => r.type === "EvolutionFrozen" && r.payload.cause === "MANUAL" && r.payload.date === date)) return true;
+  // A proposer pin (daily's first pin, or `repin`): one well-formed PROPOSER_PIN notice taking effect on a later day.
+  const only = recs.length === 1 ? recs[0]! : null;
+  if (only?.type === "Notice" && only.payload.code === PROPOSER_PIN && only.payload.date === date) {
+    const pin = parsePin(only.payload.text);
+    return pin !== null && pin.effectiveFrom > date;
+  }
   const [n, sub, ...rest] = recs;
   return rest.length === 0 && n?.type === "Notice" && n.payload.code === HUMAN_PROPOSAL && n.payload.date === date
     && sub?.type === "ProposalSubmitted" && sub.payload.proposal.source === "HUMAN" && sub.payload.proposal.submittedOn > date;
@@ -86,9 +92,9 @@ function sealedIn(text: string): Set<string> {
  * replayed: G1 evidence comes only from `ports.g1Archive`, checked by the recomputed G1_EVIDENCE notice; a missing
  * archive is G1_ARCHIVE. LLM proposer runs come only from `ports.proposer`'s recordings: a segment that recorded a run whose
  * recording is gone, or any proposer event without a proposer port, is LLM_RECORDING. firstMismatch is the date of the
- * first failing segment.
+ * first failing segment. `ports` gets the records before the segment (e.g. for the proposer pin in force on its date).
  */
-export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (date: IsoDate) => Ports): VerifyResult {
+export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (date: IsoDate, records: readonly LedgerRecord[]) => Ports): VerifyResult {
   const records: LedgerRecord[] = [];
   let head = GENESIS_HASH, nextSeq = 1;
   const files = segmentFiles(dir);
@@ -115,7 +121,8 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
         return bad(seg.date, "CHAIN");
       }
       if (first.type !== "SegmentStarted" || first.payload.date !== seg.date) return bad(seg.date, "CHAIN");
-      const p = ports(seg.date);
+      // The ports of the day may depend on the ledger before it (the proposer pin in force).
+      const p = ports(seg.date, records);
       if (p.datasetHash !== first.payload.datasetHash) return bad(seg.date, "DATA_DRIFT");
       let missingArchive = false;
       const archived = (proposal: { proposalId: string }) => {

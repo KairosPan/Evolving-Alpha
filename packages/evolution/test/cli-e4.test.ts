@@ -20,11 +20,14 @@ import { buildRegistry } from "#playbooks/registry.ts";
 import { addendumHash, e3AddendumInitial, e4AddendumInitial } from "#evolution/config.ts";
 import type { E4Addendum } from "#evolution/config.ts";
 import { costOf } from "#evolution/llm-budget.ts";
-import { LLM_BUDGET, LLM_NO_PRICE, PROPOSER_NO_CREDENTIAL, PROPOSER_NO_RECORDING, PROPOSER_TRIGGERED, PROPOSER_WORKER_REFUSED } from "#evolution/proposer.ts";
+import {
+  LLM_BUDGET, LLM_NO_PRICE, PROPOSER_NO_CREDENTIAL, PROPOSER_NO_RECORDING, PROPOSER_PIN, PROPOSER_PRESET_CHANGED, PROPOSER_TRIGGERED, PROPOSER_WORKER_REFUSED,
+} from "#evolution/proposer.ts";
 import { HUMAN_PROPOSAL } from "#evolution/step-day.ts";
 import { writeStoreDir } from "../../data/test/helpers.ts";
 import { BATCH, CALENDAR, FORWARD, GENESIS, ROWS, SECS, SPLIT_DAYS } from "./runner-fixture.ts";
-import { STUB_PRESET, stubCalls, writeProposerStub } from "./proposer-stub.ts";
+import { stubCalls, writeProposerStub } from "./proposer-stub.ts";
+import { PRESET_FILE_PATHS, presetFiles, presetHashOf } from "../../../apps/research-worker/lib/preset-hash.mjs";
 import type { StubMode } from "./proposer-stub.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -46,8 +49,8 @@ function writeDays(store: string, upTo: IsoDate): void {
 }
 
 /** A store up to the genesis day, signed rulers (r1-e4's llm section as given), the frozen batch and a stub worker. */
-function setup(i: { llm?: Partial<E4Addendum["llm"]>; mode?: StubMode; drafts?: unknown[]; key?: string } = {}): Env {
-  const dir = join(root, `case-${n++}`);
+function setup(i: { llm?: Partial<E4Addendum["llm"]>; mode?: StubMode; drafts?: unknown[]; key?: string; presetRoot?: string; root?: string } = {}): Env {
+  const dir = join(i.root ?? root, `case-${n++}`);
   const store = join(dir, "store"), rulers = join(dir, "rulers"), pb = join(dir, "playbooks"), worker = join(dir, "worker");
   mkdirSync(rulers, { recursive: true });
   mkdirSync(pb, { recursive: true });
@@ -69,11 +72,15 @@ function setup(i: { llm?: Partial<E4Addendum["llm"]>; mode?: StubMode; drafts?: 
   const env: NodeJS.ProcessEnv = { ...process.env, LUNHUI_RULERS_DIR: rulers, LUNHUI_PLAYBOOK_DIR: pb, LUNHUI_PROPOSER_CLI: writeProposerStub(worker, i.mode ?? "ok", i.drafts) };
   delete env["DEEPSEEK_API_KEY"];
   if (i.key !== undefined) env["DEEPSEEK_API_KEY"] = i.key;
+  if (i.presetRoot !== undefined) env["LUNHUI_PRESET_ROOT"] = i.presetRoot;
   return { store, worker, env };
 }
 
+/** Everything any CLI process printed in this file (checked for the key). */
+const printed: string[] = [];
 function cli(e: Env, ...args: string[]): { status: number | null; stdout: string; stderr: string } {
   const r = spawnSync(process.execPath, [CLI, args[0]!, "--store", e.store, ...args.slice(1)], { env: e.env, encoding: "utf8" });
+  printed.push(r.stdout, r.stderr);
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -104,7 +111,8 @@ function bySegment(e: Env): Map<IsoDate, LedgerRecord[]> {
 }
 
 const notices = (recs: readonly LedgerRecord[], code: string): Notice[] => recs.flatMap((r) => (r.type === "Notice" && r.payload.code === code ? [r.payload] : []));
-const runCalls = (e: Env) => stubCalls(e.worker).filter((c) => c.argv[0] !== "--preset-hash");
+const runCalls = (e: Env) => stubCalls(e.worker);
+const pins = (e: Env) => notices(readSegments(segDir(e)).records, PROPOSER_PIN).map((n) => JSON.parse(n.text) as { presetHash: string; requestedModel: string; by: string; effectiveFrom: string });
 const recordingDirs = (e: Env): string[] => (existsSync(llmDir(e)) ? readdirSync(llmDir(e)).filter((f) => /^[0-9a-f]{64}$/.test(f)) : []);
 
 test("Review Focus 4: without a key or a recording the runner completes and records a notice", () => {
@@ -116,17 +124,19 @@ test("Review Focus 4: without a key or a recording the runner completes and reco
   assert.ok((JSON.parse(trig[0]!.text) as { triggers: string[] }).triggers.includes("WEEKLY"));
   assert.equal(none.length, 1);
   assert.match(none[0]!.text, /^[0-9a-f]{64}$/);
-  // No refusal notice without --live-proposer, and no worker run: the stub was only asked for the preset hash, once.
+  // No refusal notice without --live-proposer, and no subprocess at all: the preset hash is computed in-process.
   for (const code of [PROPOSER_NO_CREDENTIAL, LLM_BUDGET, LLM_NO_PRICE, PROPOSER_WORKER_REFUSED]) assert.equal(notices([...segs.values()].flat(), code).length, 0);
-  assert.deepEqual(stubCalls(e.worker).map((c) => c.argv), [["--preset-hash"]]);
+  assert.deepEqual(stubCalls(e.worker), []);
   assert.deepEqual(recordingDirs(e), []);
-  assert.deepEqual(JSON.parse(readFileSync(join(llmDir(e), "pin.json"), "utf8")), { presetHash: STUB_PRESET, requestedModel: "deepseek-flash" });
+  // The pin is on the ledger, written by the first daily (effective its day), with the worker's own preset hash.
+  assert.deepEqual(pins(e), [{ presetHash: presetHashOf(), requestedModel: "deepseek-flash", by: "daily", effectiveFrom: FORWARD[0]! }]);
+  assert.equal(existsSync(join(llmDir(e), "pin.json")), false);
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
   // The pin binds the namespace's model: another --model is refused before anything is written.
   writeDays(e.store, FORWARD[4]!);
   const other = cli(e, "daily", "--date", FORWARD[4]!, "--model", "deepseek-v4-pro");
   assert.equal(other.status, 1);
-  assert.match(other.stderr, /pinned to model deepseek-flash/);
+  assert.match(other.stderr, /pinned to model deepseek-flash.*repin/);
   assert.equal(existsSync(join(segDir(e), `${FORWARD[4]!}.jsonl`)), false);
 });
 
@@ -182,7 +192,7 @@ test("live proposer: capture, run and record before the segment; verify re-reads
     assert.equal(run.recording, `llm/${run.inputHash}`);
     assert.deepEqual(readdirSync(join(llmDir(e), run.inputHash)).sort(), ["drafts.json", "input.json", "run.json"]);
     assert.equal(run.costCny, costOf({ inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, reasoningTokens: 0 }, "deepseek-flash", PRICED));
-    assert.deepEqual([run.presetHash, run.requestedModel], [STUB_PRESET, "deepseek-flash"]);
+    assert.deepEqual([run.presetHash, run.requestedModel], [presetHashOf(), "deepseek-flash"]);
     const stored = JSON.parse(readFileSync(join(llmDir(e), run.inputHash, "run.json"), "utf8")) as { costCny: number };
     assert.equal(stored.costCny, run.costCny);
   }
@@ -262,4 +272,96 @@ test("propose: a human draft becomes a manual segment before the next day's segm
   const h = cli(e, "propose", "--file", hidden, "--by", "tester");
   assert.equal(h.status, 1);
   assert.match(h.stderr, /HIDDEN_DATE/);
+});
+
+test("the key never appears in anything the CLI prints", () => {
+  assert.ok(printed.length > 0);
+  for (const text of printed) assert.ok(!text.includes(FAKE_KEY));
+});
+
+test("a worker that crashes with no files: the day is still written with PROPOSER_WORKER_REFUSED; a retry that day is LLM_BUDGET without a spawn", () => {
+  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, mode: "crash" });
+  const segs = runDays(e, TO_FRIDAY, "--live-proposer");
+  const all = [...segs.values()].flat();
+  const refused = notices(all, PROPOSER_WORKER_REFUSED);
+  assert.ok(refused.length >= 1);
+  assert.equal(runCalls(e).length, refused.length);
+  assert.deepEqual(recordingDirs(e), []);
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+  // The daily process dies after the worker ran but before its segment: simulate by removing the last day's segment and
+  // running the same day again. The earlier attempt's trace in llm-runs makes the retry refuse (spend unknown).
+  const lastDay = [...segs.keys()].filter((d) => notices(segs.get(d)!, PROPOSER_WORKER_REFUSED).length > 0).at(-1)!;
+  assert.equal(lastDay, FRIDAY, "the refused run was on the last day run");
+  rmSync(join(segDir(e), `${FRIDAY}.jsonl`));
+  const before = runCalls(e).length;
+  const again = cli(e, "daily", "--date", FRIDAY, "--live-proposer");
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(runCalls(e).length, before, "no second spawn that day");
+  const retry = bySegment(e).get(FRIDAY)!;
+  assert.equal(notices(retry, LLM_BUDGET).length, 1);
+  assert.equal(notices(retry, PROPOSER_WORKER_REFUSED).length, 0);
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+});
+
+test("repin: a changed preset refuses live runs until re-pinned; later days use the new pin and earlier recordings still verify, without any pin file", () => {
+  // A copy of the 7 preset files, so the test can change one (the real ones are never touched).
+  const presetRoot = join(root, `preset-${n++}`);
+  for (const [, rel] of PRESET_FILE_PATHS) {
+    mkdirSync(join(presetRoot, rel, ".."), { recursive: true });
+    writeFileSync(join(presetRoot, rel), readFileSync(join(fileURLToPath(new URL("../../../", import.meta.url)), rel)));
+  }
+  const draft = {
+    scope: "playbook:R05-D-a", operator: "playbook_activate", diff: { status: { from: "shadow", to: "active" } },
+    hypothesis: { text: "activate R05", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: [] },
+  };
+  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, drafts: [draft], presetRoot });
+  runDays(e, TO_FRIDAY, "--live-proposer");
+  const first = presetHashOf(presetFiles(presetRoot));
+  const runsBefore = readSegments(segDir(e)).records.filter((r) => r.type === "LlmRunRecorded").length;
+  assert.ok(runsBefore >= 1);
+
+  // Edit a preset file without re-pinning: the next trigger day (the weekly 2027-01-29) refuses with a clear code.
+  const patch = join(presetRoot, PRESET_FILE_PATHS[0]![1]);
+  writeFileSync(patch, `${readFileSync(patch, "utf8")}\n# edited\n`);
+  const spawned = runCalls(e).length;
+  for (const d of FORWARD.slice(4, 9)) {
+    writeDays(e.store, d);
+    assert.equal(cli(e, "daily", "--date", d, "--live-proposer").status, 0);
+  }
+  const mid = readSegments(segDir(e)).records;
+  assert.ok(notices(mid, PROPOSER_PRESET_CHANGED).length >= 1);
+  assert.equal(runCalls(e).length, spawned, "no worker started on a changed preset");
+
+  // repin: effective the next trading day; later runs carry the new preset hash.
+  assert.equal(cli(e, "repin").status, 1, "--by is required");
+  const rp = cli(e, "repin", "--by", "tester");
+  assert.equal(rp.status, 0, rp.stderr);
+  const second = presetHashOf(presetFiles(presetRoot));
+  assert.notEqual(second, first);
+  assert.deepEqual(pins(e).map((p) => [p.presetHash, p.by, p.effectiveFrom]), [[first, "daily", FORWARD[0]!], [second, "tester", FORWARD[9]!]]);
+  for (const d of FORWARD.slice(9, 14)) {
+    writeDays(e.store, d);
+    assert.equal(cli(e, "daily", "--date", d, "--live-proposer").status, 0);
+  }
+  const runs = readSegments(segDir(e)).records.flatMap((r) => (r.type === "LlmRunRecorded" ? [r.payload] : []));
+  assert.ok(runs.length > runsBefore, "a run under the new pin");
+  for (const r of runs) assert.equal(r.presetHash, r.date >= FORWARD[9]! ? second : first);
+  // verify reads only the ledger's pins and the recordings: no pin file exists anywhere.
+  assert.ok(!JSON.stringify(readdirSync(join(e.store, "evolution"), { recursive: true })).includes("pin.json"));
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+});
+
+test("--live-proposer refuses a store inside a git work tree (llm-runs keeps model prose); a plain daily runs there", () => {
+  const repo = join(root, `repo-${n++}`);
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, root: repo });
+  const init = cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS);
+  assert.equal(init.status, 0, init.stderr);
+  writeDays(e.store, FORWARD[0]!);
+  const live = cli(e, "daily", "--date", FORWARD[0]!, "--live-proposer");
+  assert.equal(live.status, 1);
+  assert.match(live.stderr, /git work tree/);
+  assert.equal(existsSync(join(segDir(e), `${FORWARD[0]!}.jsonl`)), false);
+  assert.equal(cli(e, "daily", "--date", FORWARD[0]!).status, 0);
+  assert.deepEqual(runCalls(e), []);
 });

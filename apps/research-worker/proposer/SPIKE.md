@@ -76,7 +76,7 @@ adapter before any HTTP request.
 ## Preset hash (`presetHash`)
 
 `cli.mjs --preset-hash` prints the hash. It is `SHA-256(JSON.stringify([[name, text], …]))` over the files below, in
-this fixed order (`PRESET_FILES` in `cli.mjs`). Each one changes what the model sees or what is accepted.
+this fixed order (`PRESET_FILE_PATHS` in `lib/preset-hash.mjs`, shared with the engine, which computes the same hash in-process). Each one changes what the model sees or what is accepted.
 
 1. `proposer/cordis.patch.yml`: the profile tree and the persona.
 2. `proposer/plugin.mjs`: the guard and the budgets.

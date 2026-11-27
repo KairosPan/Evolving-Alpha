@@ -6,14 +6,16 @@
 // correct and the day is done; recover with `report --week <YYYY-Www>`, which regenerates the missing file.
 // `report --week` prints a weekly report after checking it against the ledger (2 on a mismatch).
 // The LLM proposer (E4 Task 13): every daily wires the namespace's recordings (<namespace>/llm/<inputHash>/) under the
-// preset hash and model pinned in <namespace>/llm/pin.json (written once, by the first daily, from the worker's
-// `--preset-hash`). Only `daily --live-proposer` with DEEPSEEK_API_KEY, a signed price for the model and room in the
-// daily budget runs the worker, once, BEFORE the day's segment is written; a refusal is a notice in that segment and
-// costs nothing. `verify` re-reads recordings and never runs the worker. `propose --file <draft.json> --by <name>` writes
-// a human proposal (source HUMAN) as a manual segment before the next day's segment, which judges it at G0.
+// pin in force that day: a PROPOSER_PIN notice on the ledger (preset hash, computed in-process from the worker's preset
+// files, and model). The first daily writes it; `repin --by <name> [--model m]` writes a new one from the next trading
+// day. No subprocess starts unless `daily --live-proposer` has DEEPSEEK_API_KEY, an unchanged preset, a signed price for
+// the model, room in the daily budget and no earlier attempt that day; it then runs the worker once, BEFORE the day's
+// segment is written. Any refusal or worker failure is a notice in that segment. `verify` re-reads recordings under the
+// ledger's pins and never runs the worker. `propose --file <draft.json> --by <name>` writes a human proposal (source
+// HUMAN) as a manual segment before the next day's segment, which judges it at G0.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { IsoDate } from "#data/types.ts";
@@ -21,7 +23,7 @@ import { loadStore } from "#data/store.ts";
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import { buildSplit } from "#data/split.ts";
 import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
-import { LedgerWriter, manualSegmentPath, readLedger, readSegments, segmentFiles, segmentPath } from "#ledger/ledger.ts";
+import { LedgerWriter, manualSegmentPath, readLedger, readSegments, segmentFiles, segmentPath, validateEvent } from "#ledger/ledger.ts";
 import type { FreezeKind, LedgerEvent, LedgerRecord } from "#ledger/types.ts";
 import { readLock, verifyLock } from "#playbooks/freeze.ts";
 import type { PlaybookLock } from "#playbooks/freeze.ts";
@@ -36,9 +38,11 @@ import { foldFreezes, manualFreeze } from "#evolution/monitor-wiring.ts";
 import { HUMAN_PROPOSAL, devLedgerHead, genesisEvents, pinnedDevLedgerHead, stepDay, weeklyReportText } from "#evolution/step-day.ts";
 import type { Ports } from "#evolution/step-day.ts";
 import {
-  LLM_BUDGET, LLM_NO_PRICE, PROPOSER_NO_CREDENTIAL, PROPOSER_WORKER_REFUSED, RECORDING_DIR, checkRecording, draftProblem, recordingsPort,
+  LLM_BUDGET, LLM_NO_PRICE, PROPOSER_NO_CREDENTIAL, PROPOSER_PIN, PROPOSER_PRESET_CHANGED, PROPOSER_WORKER_REFUSED, RECORDING_DIR, checkRecording,
+  draftProblem, foldPin, llmRunEvent, pinText, recordingsPort,
 } from "#evolution/proposer.ts";
-import type { ProposerInput, ProposerPort, ProposerSetup, Recording } from "#evolution/proposer.ts";
+import type { ProposerInput, ProposerPin, ProposerPort, ProposerSetup, Recording } from "#evolution/proposer.ts";
+import { REPO_ROOT, presetFiles, presetHashOf } from "../../../apps/research-worker/lib/preset-hash.mjs";
 import { canSpend, costOf } from "#evolution/llm-budget.ts";
 import { buildProposal } from "#evolution/proposals.ts";
 import { VersionError } from "#evolution/versions.ts";
@@ -134,53 +138,45 @@ const out = (v: unknown): void => { process.stdout.write(typeof v === "string" ?
 /** The worker's cli; LUNHUI_PROPOSER_CLI exists only so tests can use a stub script. */
 const workerCli = (): string => process.env["LUNHUI_PROPOSER_CLI"] ?? fileURLToPath(new URL("../../../apps/research-worker/proposer/cli.mjs", import.meta.url));
 const llmDir = (store: string, namespace: string): string => join(baseDir(store, namespace), RECORDING_DIR);
-const PIN_FILE = "pin.json", DEFAULT_MODEL = "deepseek-flash";
-const HEX64 = /^[0-9a-f]{64}$/;
+const runsDir = (store: string, namespace: string): string => join(baseDir(store, namespace), "llm-runs");
+const DEFAULT_MODEL = "deepseek-flash";
 /** The worker's own limits (plugin.mjs MAX_STEPS, cordis.patch.yml maxTokens): the upper bound of one run's cost. */
 const WORKER_MAX_STEPS = 8, WORKER_MAX_OUTPUT_TOKENS = 8192;
 
-interface Pin { presetHash: string; requestedModel: string }
+/**
+ * The preset hash of the worker files as they are now, computed in-process with the worker's own function
+ * (apps/research-worker/lib/preset-hash.mjs): no process is started. LUNHUI_PRESET_ROOT exists only so tests can hash a
+ * copy of the preset files.
+ */
+const presetHashNow = (): string => presetHashOf(presetFiles(process.env["LUNHUI_PRESET_ROOT"] ?? REPO_ROOT));
 
 /** A child environment with only what the worker needs: PATH and LANG, plus the key for a real run. */
-function workerEnv(key?: string): NodeJS.ProcessEnv {
+function workerEnv(key: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const k of ["PATH", "LANG"]) if (process.env[k] !== undefined) env[k] = process.env[k];
-  if (key !== undefined) env["DEEPSEEK_API_KEY"] = key;
+  env["DEEPSEEK_API_KEY"] = key;
   return env;
 }
 
-/** The pinned preset and model of the namespace, or null. `--model` must agree with the pin. */
-function readPin(store: string, namespace: string, model?: string): Pin | null {
-  const path = join(llmDir(store, namespace), PIN_FILE);
-  if (!existsSync(path)) return null;
-  const pin = JSON.parse(readFileSync(path, "utf8")) as Pin;
-  if (!HEX64.test(pin.presetHash) || typeof pin.requestedModel !== "string" || pin.requestedModel === "") fail(`${path}: malformed proposer pin`);
-  if (model !== undefined && model !== pin.requestedModel) fail(`namespace ${namespace} is pinned to model ${pin.requestedModel}; --model ${model} would change every later input hash`);
-  return pin;
+/** Writes a manual segment holding one PROPOSER_PIN notice after the last segment of `lastDate`. */
+function writePin(dir: string, records: readonly LedgerRecord[], lastDate: IsoDate, pin: ProposerPin): string {
+  const n = segmentFiles(dir).filter((f) => f.date === lastDate && f.manual !== null).length + 1;
+  const path = manualSegmentPath(dir, lastDate, n);
+  writeSegment(path, [{ type: "Notice", payload: { date: lastDate, level: "INFO", code: PROPOSER_PIN, text: pinText(pin) } }], records);
+  return path;
 }
 
-/**
- * The namespace's pin, written once from the worker's `--preset-hash` (no model, no key) with `--model` (default
- * deepseek-flash). Every input hash of the namespace depends on it, so it never changes: a new preset or model is a new
- * namespace.
- */
-function ensurePin(store: string, namespace: string, model?: string): Pin {
-  const found = readPin(store, namespace, model);
-  if (found !== null) return found;
-  const r = spawnSync(process.execPath, [workerCli(), "--preset-hash"], { env: workerEnv(), encoding: "utf8", timeout: 60_000 });
-  const presetHash = (r.stdout ?? "").trim();
-  if (r.status !== 0 || !HEX64.test(presetHash)) {
-    return fail(`cannot pin the proposer preset: ${workerCli()} --preset-hash failed (${(r.stderr ?? "").trim() || `exit ${String(r.status)}`}); install apps/research-worker (npm --prefix apps/research-worker ci)`);
-  }
-  const pin: Pin = { presetHash, requestedModel: model ?? DEFAULT_MODEL };
-  mkdirSync(llmDir(store, namespace), { recursive: true });
-  writeFileSync(join(llmDir(store, namespace), PIN_FILE), `${JSON.stringify(pin)}\n`, { flag: "wx" });
-  return pin;
-}
-
-const proposerSetup = (store: string, namespace: string, pin: Pin, refusal?: ProposerSetup["refusal"]): ProposerSetup => ({
+const proposerSetup = (store: string, namespace: string, pin: Pick<ProposerPin, "presetHash" | "requestedModel">, refusal?: ProposerSetup["refusal"]): ProposerSetup => ({
   port: recordingsPort(llmDir(store, namespace)), presetHash: pin.presetHash, requestedModel: pin.requestedModel, ...(refusal === undefined ? {} : { refusal }),
 });
+
+/** True when `path` lies inside a git work tree (a `.git` entry in it or any parent). */
+function insideGitWorkTree(path: string): boolean {
+  for (let d = resolve(path); ; d = dirname(d)) {
+    if (existsSync(join(d, ".git"))) return true;
+    if (dirname(d) === d) return false;
+  }
+}
 
 /**
  * Upper bound of one run's cost: every step reads at most the whole input (one token per character) and writes at most
@@ -192,39 +188,53 @@ function runCostCeiling(input: ProposerInput, model: string, prices: EvolutionCo
 }
 
 /**
- * One live proposer run for `input` (no recording exists): refused without DEEPSEEK_API_KEY, without a signed price for
- * the pinned model, or when the day's spend plus the run's ceiling exceeds the budget — each a refusal code and no
- * process. Otherwise the worker runs once in a fresh private directory under <namespace>/llm-runs (its dsh-home holds model
- * prose and stays there). Exit 2 = it refused before launching: nothing is stored. Exit 0/1 = input.json, drafts.json and
- * run.json (ERROR runs included) are copied into <namespace>/llm/<inputHash>/ (atomically), with run.costCny =
- * costOf(usage, requestedModel, prices) when worker.json says the usage is complete (else null: the day's spend becomes
- * unknown and no further run is allowed). Nothing else (worker.json, its absolute dsh-home path) is copied.
+ * One live proposer run for `input` (no recording exists), or the refusal code. Refused, with no process started: no
+ * DEEPSEEK_API_KEY (PROPOSER_NO_CREDENTIAL); the preset files no longer hash to the pin in force (PROPOSER_PRESET_CHANGED:
+ * run `repin`); no signed price for the pinned model (LLM_NO_PRICE); an earlier attempt of the same day left a trace in
+ * <namespace>/llm-runs (its spend is unknown, so no second run that day), or the day's spend plus the run's ceiling exceeds
+ * the budget (LLM_BUDGET). Otherwise the worker runs once in a fresh private directory under <namespace>/llm-runs (its
+ * input file and run directory stay there: the day's spend marker; the run's dsh-home holds model prose). Exit 0/1 with
+ * a readable recording that checks: input.json, drafts.json and run.json are copied into <namespace>/llm/<inputHash>/
+ * (atomically), with run.costCny = costOf(usage, requestedModel, prices) when worker.json says the usage is complete
+ * (else null). Anything else — exit 2 (refused before launching), a crash, a timeout, missing or unreadable files, a
+ * recording that fails checkRecording — stores nothing and is PROPOSER_WORKER_REFUSED; the day is written either way.
  */
-function liveRun(i: { store: string; namespace: string; date: IsoDate; inputHash: string; input: ProposerInput; pin: Pin; cfg: EvolutionConfig; records: readonly LedgerRecord[] }): string | null {
+function liveRun(i: { store: string; namespace: string; date: IsoDate; inputHash: string; input: ProposerInput; pin: ProposerPin; cfg: EvolutionConfig; records: readonly LedgerRecord[] }): string | null {
   const key = process.env["DEEPSEEK_API_KEY"];
   if (key === undefined || key === "") return PROPOSER_NO_CREDENTIAL;
+  if (presetHashNow() !== i.pin.presetHash) return PROPOSER_PRESET_CHANGED;
   const { prices, dailyBudgetCny } = i.cfg.addendum4.llm;
   const ceiling = runCostCeiling(i.input, i.pin.requestedModel, prices);
   if (ceiling === null) return LLM_NO_PRICE;
-  if (!canSpend(i.records, i.date, ceiling, dailyBudgetCny)) return LLM_BUDGET;
+  const work = runsDir(i.store, i.namespace);
+  const triedToday = existsSync(work) && readdirSync(work).some((f) => f.startsWith(`${i.date}-`));
+  if (triedToday || !canSpend(i.records, i.date, ceiling, dailyBudgetCny)) return LLM_BUDGET;
 
-  const work = join(baseDir(i.store, i.namespace), "llm-runs");
   mkdirSync(work, { recursive: true, mode: 0o700 });
   const stamp = `${i.date}-${i.inputHash.slice(0, 16)}-${process.pid}-${Date.now()}`;
   const inputPath = join(work, `${stamp}.input.json`), runDir = join(work, stamp);
+  // Written before the spawn and kept: a retry of the same day sees it and refuses (LLM_BUDGET).
   writeFileSync(inputPath, JSON.stringify(i.input), { mode: 0o600, flag: "wx" });
   const r = spawnSync(process.execPath, [workerCli(), "--input", inputPath, "--run-dir", runDir, "--model", i.pin.requestedModel], {
     env: workerEnv(key), encoding: "utf8", timeout: 15 * 60_000,
   });
-  rmSync(inputPath, { force: true });
   process.stderr.write(r.stderr ?? "");
-  if (r.status !== 0 && r.status !== 1) return PROPOSER_WORKER_REFUSED;
+  if (r.error !== undefined || (r.status !== 0 && r.status !== 1)) return PROPOSER_WORKER_REFUSED;
 
-  const read = (f: string): unknown => JSON.parse(readFileSync(join(runDir, f), "utf8"));
-  const worker = read("worker.json") as { usageComplete?: unknown };
-  const run = read("run.json") as Recording["run"];
-  const rec: Recording = { input: read("input.json") as ProposerInput, drafts: read("drafts.json"), run: { ...run, costCny: worker.usageComplete === true ? costOf(run.usage, run.requestedModel, prices) : null } };
-  checkRecording(rec, i.inputHash);
+  let rec: Recording;
+  try {
+    const read = (f: string): unknown => JSON.parse(readFileSync(join(runDir, f), "utf8"));
+    const worker = read("worker.json") as { usageComplete?: unknown };
+    const run = read("run.json") as Recording["run"];
+    rec = checkRecording({
+      input: read("input.json") as ProposerInput, drafts: read("drafts.json"),
+      run: { ...run, costCny: worker.usageComplete === true ? costOf(run.usage, run.requestedModel, prices) : null },
+    }, i.inputHash);
+    validateEvent({ type: "LlmRunRecorded", payload: llmRunEvent(rec, i.date, i.inputHash) });
+  } catch (e) {
+    process.stderr.write(`proposer: no usable recording (${(e as Error).message.split("\n")[0]})\n`);
+    return PROPOSER_WORKER_REFUSED;
+  }
   const dest = join(llmDir(i.store, i.namespace), i.inputHash), tmp = `${dest}.tmp-${process.pid}`;
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
   writeFileSync(join(tmp, "input.json"), `${JSON.stringify(rec.input)}\n`, { mode: 0o600 });
@@ -267,7 +277,9 @@ function daily(argv: string[]): void {
   const { store, date, namespace } = values;
   if (!store || !isDate(date) || values.model === "") return fail("usage: daily --store <dir> --date <YYYY-MM-DD> [--dev-ledger <path>] [--namespace main] [--live-proposer] [--model deepseek-flash]");
   const dir = segDir(store, namespace);
-  const { records, segments } = readSegments(dir);
+  const read = readSegments(dir);
+  let records = read.records;
+  const { segments } = read;
   if (segments.length === 0) fail(`no evolution ledger in ${dir}; run init first`, EXIT_ORDER);
   const own = segments.find((s) => s.path === segmentPath(dir, date));
   if (own !== undefined) {
@@ -284,7 +296,19 @@ function daily(argv: string[]): void {
   }
   const { lock } = batchAndLock(batchOf(records), cfg.ruler);
   const devLedger = devLedgerFor(values["dev-ledger"], records);
-  const pin = ensurePin(store, namespace, values.model);
+  // The proposer pin in force today, from the ledger. The first daily writes it (a manual segment of the previous day,
+  // effective today) with the preset hash computed in-process; a different --model needs `repin`.
+  let pin = foldPin(records, date);
+  if (pin === null) {
+    writePin(dir, records, lastDate, { presetHash: presetHashNow(), requestedModel: values.model ?? DEFAULT_MODEL, by: "daily", effectiveFrom: date });
+    records = readSegments(dir).records;
+    pin = foldPin(records, date)!;
+  } else if (values.model !== undefined && values.model !== pin.requestedModel) {
+    return fail(`namespace ${namespace} is pinned to model ${pin.requestedModel}; run \`repin --model ${values.model} --by <name>\` to change it from the next trading day`);
+  }
+  if (values["live-proposer"] && insideGitWorkTree(store)) {
+    return fail(`--live-proposer refused: the store ${store} is inside a git work tree, and <namespace>/llm-runs keeps model prose; move the store outside any repository`);
+  }
   const base = runnerPorts({ storeDir: store, date, config: cfg, lock, devLedger, workDir: baseDir(store, namespace), genesisDate: genesisDateOf(records) });
   // Capture → live call → record, all before the segment: a trigger day written without a recording has used its
   // triggers for good. The capture is stepDay itself with a port that remembers the input it is asked for (its events are
@@ -389,13 +413,15 @@ function verify(argv: string[]): void {
   const { lock } = batchAndLock(batchOf(genesis), cfg.ruler);
   const devLedger = devLedgerFor(values["dev-ledger"], genesis);
   // G1 days read the archived evidence under g1/ (checked against the recorded heads); sealed data is never replayed.
-  // LLM proposer runs are re-read from their recordings under the pinned preset and model; the worker never runs here.
-  const pin = readPin(store, namespace);
-  const proposer = pin === null ? undefined : proposerSetup(store, namespace, pin);
-  const r = verifyEvolution(dir, cfg, (D) => runnerPorts({
-    storeDir: store, date: D, config: cfg, lock, devLedger, workDir: baseDir(store, namespace), genesisDate: genesisDateOf(genesis),
-    ...(proposer === undefined ? {} : { proposer }),
-  }));
+  // LLM proposer runs are re-read from their recordings under the pin in force on each day (from the ledger); the worker
+  // never runs here and no file outside the ledger and the recordings is read.
+  const r = verifyEvolution(dir, cfg, (D, before) => {
+    const pin = foldPin(before, D);
+    return runnerPorts({
+      storeDir: store, date: D, config: cfg, lock, devLedger, workDir: baseDir(store, namespace), genesisDate: genesisDateOf(genesis),
+      ...(pin === null ? {} : { proposer: proposerSetup(store, namespace, pin) }),
+    });
+  });
   if (r.reason === "DATA_DRIFT") fail(`data drift ${r.firstMismatch}: the store's data as of that day changed since the segment was written`, EXIT_DRIFT);
   if (!r.ok) fail(`mismatch ${r.firstMismatch ?? "(no segments)"} (${r.reason ?? "EMPTY"})`, EXIT_MISMATCH);
   // A weekly report file that exists must be the one the ledger hashed; a missing one is regenerated by `report`.
@@ -454,6 +480,27 @@ function propose(argv: string[]): void {
   out({ segment: path, head: writeSegment(path, events, records), proposalId: id, submittedOn: next, channel: p.channel });
 }
 
+/**
+ * Re-pins the proposer (after a preset change, or to change the model): a manual segment of the last runner day holding a
+ * PROPOSER_PIN notice with the preset hash computed in-process now, `--model` (default: the model in force) and who,
+ * effective the next trading day. Earlier days keep their pin, so their recordings still verify.
+ */
+function repin(argv: string[]): void {
+  const { values } = parseArgs({ args: argv, options: { store: { type: "string" }, model: { type: "string" }, by: { type: "string" }, namespace: { type: "string", default: "main" } } });
+  const { store, by, namespace } = values;
+  if (!store || !by || by.trim() === "" || values.model === "") return fail("usage: repin --store <dir> --by <name> [--model deepseek-flash] [--namespace main]");
+  const dir = segDir(store, namespace);
+  const runnerDays = segmentFiles(dir).filter((f) => f.manual === null);
+  const last = runnerDays[runnerDays.length - 1];
+  if (last === undefined) return fail(`no evolution ledger in ${dir}; run init first`, EXIT_ORDER);
+  const s = loadStore(store, { from: daysBefore(last.date, LOOKBACK_DAYS) });
+  const next = s.nextTradingDay(last.date);
+  if (next === null) return fail(`the calendar has no trading day after ${last.date}; extend d1/calendar.csv`);
+  const { records } = readSegments(dir);
+  const pin: ProposerPin = { presetHash: presetHashNow(), requestedModel: values.model ?? foldPin(records, next)?.requestedModel ?? DEFAULT_MODEL, by, effectiveFrom: next };
+  out({ segment: writePin(dir, records, last.date, pin), ...pin });
+}
+
 const WEEK = /^\d{4}-W\d{2}$/;
 
 /** Prints the weekly report of an ISO week, after checking it against the sha256 the ledger recorded (a missing file is regenerated). */
@@ -495,13 +542,13 @@ function report(argv: string[]): void {
 }
 
 const COMMANDS: Record<string, (argv: string[]) => void> = {
-  init, daily, status, verify, report, propose, freeze: (a) => setFreeze(a, true), unfreeze: (a) => setFreeze(a, false),
+  init, daily, status, verify, report, propose, repin, freeze: (a) => setFreeze(a, true), unfreeze: (a) => setFreeze(a, false),
 };
 
 const [command, ...rest] = process.argv.slice(2);
 try {
   const run = command === undefined ? undefined : COMMANDS[command];
-  if (run === undefined) fail("usage: cli.ts init|daily|status|freeze|unfreeze|verify|report|propose ...");
+  if (run === undefined) fail("usage: cli.ts init|daily|status|freeze|unfreeze|verify|report|propose|repin ...");
   else run(rest);
 } catch (e) {
   process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);

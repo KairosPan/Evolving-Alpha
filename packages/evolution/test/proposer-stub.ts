@@ -5,14 +5,15 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const STUB_PRESET = "5".repeat(64);
-export type StubMode = "ok" | "refuse";
+export type StubMode = "ok" | "refuse" | "crash";
 
 const HASH_TS = pathToFileURL(fileURLToPath(new URL("../../data/src/hash.ts", import.meta.url))).href;
 
 /**
  * Writes the stub into `dir` and returns its path. `ok`: writes input.json, drafts.json (`drafts`), run.json (usage 1,000 /
  * 500 tokens, costCny null) and worker.json (usageComplete, an absolute dshHome) into a new --run-dir and exits 0.
- * `refuse`: exits 2 before creating anything, as the worker does on PRESET_MISMATCH and the like.
+ * `refuse`: exits 2 before creating anything, as the worker does on PRESET_MISMATCH and the like. `crash`: exits 1 and
+ * leaves no file at all (a worker that died before writing its recording).
  */
 export function writeProposerStub(dir: string, mode: StubMode, drafts: unknown[] = []): string {
   mkdirSync(dir, { recursive: true });
@@ -28,6 +29,7 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, key: process.env.D
 if (argv[0] === "--preset-hash") { process.stdout.write(${JSON.stringify(STUB_PRESET)} + "\\n"); process.exit(0); }
 const arg = (k) => argv[argv.indexOf(k) + 1];
 if (${JSON.stringify(mode)} === "refuse") { process.stderr.write("proposer: refused (PRESET_MISMATCH): stub\\n"); process.exit(2); }
+if (${JSON.stringify(mode)} === "crash") process.exit(1);
 const input = JSON.parse(readFileSync(arg("--input"), "utf8"));
 const runDir = arg("--run-dir");
 mkdirSync(runDir, { mode: 0o700 });

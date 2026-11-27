@@ -54,7 +54,7 @@ function setup(signed = true): Env {
   if (signed) w(rulers, "r1.signature.json", { ruler: "r1", rulerHash: h, signedBy: "test-signer", signedOn: "2027-01-01" });
   w(pb, `${BATCH.batchId}.json`, BATCH);
   w(pb, `${BATCH.batchId}.lock.json`, makeLock(buildRegistry(BATCH), stateRulesVersion(STATE_RULES_V1), "tester", GENESIS));
-  // Every daily pins the proposer preset (E4 Task 13): a stub worker answers --preset-hash without dsh or a model.
+  // A stub worker (E4 Task 13): plain dailies never start it; it is here so no test can reach the real one.
   return { store, env: { ...process.env, LUNHUI_RULERS_DIR: rulers, LUNHUI_PLAYBOOK_DIR: pb, LUNHUI_PROPOSER_CLI: writeProposerStub(join(dir, "worker"), "ok") } };
 }
 
@@ -142,7 +142,8 @@ test("manual freeze and unfreeze are recorded and continue the chain", () => {
 
   const { records, segments: segs } = readSegments(segments(e));
   assert.deepEqual(segs.map((s) => s.path.slice(s.path.lastIndexOf("/") + 1)),
-    [`${GENESIS}.jsonl`, `${D1}.jsonl`, `${D1}.manual-1.jsonl`, `${D2}.jsonl`, `${D2}.manual-1.jsonl`, `${D3}.jsonl`]);
+    // The first daily pins the proposer (a manual segment of the genesis day, effective D1).
+    [`${GENESIS}.jsonl`, `${GENESIS}.manual-1.jsonl`, `${D1}.jsonl`, `${D1}.manual-1.jsonl`, `${D2}.jsonl`, `${D2}.manual-1.jsonl`, `${D3}.jsonl`]);
   const manual = records.filter((r) => r.type === "EvolutionFrozen");
   assert.deepEqual(manual.map((r) => r.type === "EvolutionFrozen" && [r.payload.kind, r.payload.on, r.payload.cause, r.payload.by, r.payload.date]),
     [["ALLOCATION", true, "MANUAL", "tester", D1], ["ALLOCATION", false, "MANUAL", "tester", D2]]);
