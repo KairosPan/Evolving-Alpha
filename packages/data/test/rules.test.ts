@@ -25,7 +25,7 @@ test("main-board limit pct depends on date and risk warning", () => {
   assert.equal(limitPct("sh600000", "2026-07-03", true), 5);
   assert.equal(limitPct("sh600000", "2026-07-06", true), 10);
   assert.equal(limitPct("sz000001", "2026-07-03", true), 5);
-  // SZSE 2026 rules (3.3.13, effective 2026-07-06): main board 10%, no risk-warning carve-out.
+  // SZ branch is inferred from SZSE 2026 rules 3.3.13 (no risk-warning carve-out), effective per 10.9; see rules.ts.
   assert.equal(limitPct("sz000001", "2026-07-06", true), 10);
   assert.throws(() => limitPct("sz300750", "2025-03-03", false), UnknownRuleError);
   assert.throws(() => limitPct("sh600000", "2004-12-31", false), UnknownRuleError);
@@ -47,4 +47,6 @@ test("entry eligibility names every reason", () => {
   assert.deepEqual(isEntryEligible({ ...base, tradingDaysSinceListing: 5 }), { ok: false, reason: "NEW_LISTING" });
   assert.deepEqual(isEntryEligible({ ...base, tradingDaysSinceListing: 6 }), { ok: true });
   assert.deepEqual(isEntryEligible({ ...base, security: { ...sec, delistDate: "2025-03-03" } }), { ok: false, reason: "DELISTED" });
+  assert.deepEqual(isEntryEligible({ ...base, security: { ...sec, delistDate: "2024-12-31" } }), { ok: false, reason: "DELISTED" });
+  assert.deepEqual(isEntryEligible({ ...base, security: { ...sec, delistDate: "2025-03-04" } }), { ok: true });
 });

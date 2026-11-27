@@ -5,9 +5,13 @@ export class UnknownRuleError extends Error {}
 export const NEW_LISTING_EXCLUSION_DAYS = 5;
 
 const RULES_START: IsoDate = "2005-01-01";
-// SSE and SZSE main-board risk-warning stocks move to the 10% band on this date.
-// SSE: announced rule change. SZSE: 2026 trading rules, 3.3.13 (main board 10%, no
-// risk-warning carve-out), taking effect per 10.9 on 2026-07-06.
+// Main-board risk-warning stocks move from the 5% band to 10% on 2026-07-06.
+// SH branch: SSE 2026 trading-rules revision notice (上交所 2026 交易规则修订发布说明):
+//   https://www.sse.com.cn/aboutus/mediacenter/hotandd/c/c_20260424_10816474.shtml
+// SZ branch: INFERRED, not stated explicitly. SZSE Trading Rules (2026 revision), 3.3.13
+//   sets main-board limit at 10% with no risk-warning carve-out and no 5%->10% statement;
+//   10.9 makes the rules effective 2026-07-06:
+//   https://docs.static.szse.cn/www/lawrules/rule/trade/current/W020260424690713155663.pdf
 const RISK_WARNING_10PCT_FROM: IsoDate = "2026-07-06";
 
 export function boardOf(code: Code): Board {
