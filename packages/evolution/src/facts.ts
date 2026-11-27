@@ -63,11 +63,10 @@ export interface DayFacts {
 
 export interface FactsSource {
   /**
-   * `emitting` are the definitions that emit today. `prevEmitting` (default: `emitting`) are those that emitted on the
-   * previous trading day; only they owe a score of 0 for a decision day without signals, so pass it when a definition
-   * entered `emitting` today.
+   * `emitting` are the definitions that emit today. `prevEmitting` are those that emitted on the previous trading day;
+   * only they owe a score of 0 for a decision day without signals (a definition entering `emitting` today owes none).
    */
-  factsFor(date: IsoDate, emitting: readonly CompiledPlaybook[], pending: PendingBook, prevEmitting?: readonly CompiledPlaybook[]): DayFacts;
+  factsFor(date: IsoDate, emitting: readonly CompiledPlaybook[], pending: PendingBook, prevEmitting: readonly CompiledPlaybook[]): DayFacts;
 }
 
 export class FactsDateError extends Error {}
@@ -78,10 +77,8 @@ const byDayThenHash = (a: PlaybookDayKey, b: PlaybookDayKey): number =>
 export function storeFactsSource(i: { store: DailyStore; ruler: Ruler; rulerHash: string; profile: SlippageProfile; labeler: StateLabeler; env: Env }): FactsSource {
   const { store, ruler, profile, labeler, env } = i;
   const ctx: SettleContext = { store, ruler, rulerHash: i.rulerHash, profile };
-  // A reference-pool day stays PENDING until its pool settles; look back far enough for any hold to have resolved.
-  const refWindow = ruler.maxHoldDays + ruler.referenceHoldDays + 5;
   return {
-    factsFor(date, emitting, pending, prevEmitting = emitting) {
+    factsFor(date, emitting, pending, prevEmitting) {
       if (date !== store.lastDate) throw new FactsDateError(`facts are produced for the last stored day ${store.lastDate}, not ${date}`);
       const label = labeler.label(date);
       const sources = [...new Map(emitting.map((c) => [c.playbookHash, toSignalSource(c)])).values()]
@@ -119,7 +116,18 @@ export function storeFactsSource(i: { store: DailyStore; ruler: Ruler; rulerHash
       const referenceDays: ArmDayScore[] = [];
       const calendar = store.tradingDays();
       const end = calendar.lastIndexOf(date);
-      for (let k = Math.max(0, end - refWindow + 1); k <= end; k++) {
+      // Scan from the first scored reference day (or the first possible one), so a day that stays PENDING is retried
+      // every day and never ages out of a window.
+      const refPrefix = `${REFERENCE_ARM_ID}|`;
+      let firstScored: string | null = null;
+      for (const key of pending.scoredDays) {
+        if (key.startsWith(refPrefix)) {
+          const d = key.slice(refPrefix.length);
+          if (firstScored === null || d < firstScored) firstScored = d;
+        }
+      }
+      const startIdx = firstScored === null ? Math.max(0, calendar.findIndex((d) => d >= store.firstDate)) : calendar.indexOf(firstScored as IsoDate);
+      for (let k = Math.max(0, startIdx); k <= end; k++) {
         const D = calendar[k] as IsoDate;
         const t = store.prevTradingDay(D);
         if (t === null || t < store.firstDate || pending.scoredDays.has(`${REFERENCE_ARM_ID}|${D}`)) continue;

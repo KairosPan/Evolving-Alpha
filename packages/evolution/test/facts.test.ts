@@ -10,6 +10,7 @@ import type { Ruler } from "#evaluation/ruler.ts";
 import type { StateLabeler } from "#features/state-labeler.ts";
 import { LedgerWriter, readLedger } from "#ledger/ledger.ts";
 import type { LedgerEvent, LedgerRecord, MarketState } from "#ledger/types.ts";
+import { compilePlaybook } from "#playbooks/compile.ts";
 import { buildRegistry } from "#playbooks/registry.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
 import { registrySources } from "#replay/playbook-source.ts";
@@ -30,7 +31,8 @@ function weekdays(from: IsoDate, to: IsoDate): IsoDate[] {
 }
 const CALENDAR = weekdays("2025-02-26", "2025-12-31");
 const LAST = "2025-04-04";
-const DATA_DAYS = CALENDAR.filter((d) => d <= LAST);
+const LONG = "2025-04-30";
+const DATA_DAYS = CALENDAR.filter((d) => d <= LONG);
 const FIRST = DATA_DAYS[0] as IsoDate;
 const CUTOFF = "2025-03-24"; // signals up to here have every baseline resolved before LAST
 
@@ -46,7 +48,7 @@ function path(code: string, limitUpOn: IsoDate[] = []): DailyBar[] {
 }
 const ROWS = [
   ...path(A, ["2025-03-03", "2025-03-12", "2025-03-20"]),
-  ...path(B, ["2025-03-03", "2025-03-05", "2025-03-14", "2025-03-27"]),
+  ...path(B, ["2025-03-03", "2025-03-05", "2025-03-14", "2025-03-27", "2025-04-02"]),
   ...path(GEM),
 ];
 const SECS = [sec(A), sec(B), sec(GEM)];
@@ -85,7 +87,7 @@ function dailySteps(last: IsoDate, name: string): { records: LedgerRecord[]; per
   try {
     for (const D of DATA_DAYS.filter((d) => d <= last)) {
       const store = storeUpTo(D);
-      const f = source(store).factsFor(D, compiled, foldPending(records, (d) => store.nextTradingDay(d)));
+      const f = source(store).factsFor(D, compiled, foldPending(records, (d) => store.nextTradingDay(d)), compiled);
       perDay.set(D, f);
       const events: LedgerEvent[] = [
         ...f.signals.map((payload): LedgerEvent => ({ type: "SignalEmitted", payload })),
@@ -103,15 +105,19 @@ function dailySteps(last: IsoDate, name: string): { records: LedgerRecord[]; per
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-test("ten daily steps produce the same signals, outcomes and day scores as one replay", () => {
-  const replayPath = join(dir, "replay.jsonl");
+function replayLedger(last: IsoDate, name: string): LedgerRecord[] {
+  const replayPath = join(dir, `${name}.jsonl`);
   runReplay({
-    store: fullStore, ruler, sources: registrySources(reg), start: FIRST, end: LAST, profile: "base", ledgerPath: replayPath,
+    store: storeUpTo(last), ruler, sources: registrySources(reg), start: FIRST, end: last, profile: "base", ledgerPath: replayPath,
     env: "shadow", stateLabeler: labeler, referenceArm: true, allowHiddenRoles: true,
     lock: { schema: "playbook-lock/1", batchId: reg.batchId, batchHash: reg.batchHash, featureLibrary: "x", stateRulesVersion: "fixed-v1",
       playbooks: compiled.map((c) => ({ playbookId: c.playbookId, playbookHash: c.playbookHash })), confirmedBy: "t", confirmedOn: "2025-01-01" },
   });
-  const replay = readLedger(replayPath);
+  return readLedger(replayPath);
+}
+
+test("ten daily steps produce the same signals, outcomes and day scores as one replay", () => {
+  const replay = replayLedger(LAST, "replay");
   const { records: daily } = dailySteps(LAST, "daily");
 
   // The snapshot id names the dataset the signal was read from, so it legitimately differs under truncation.
@@ -150,8 +156,8 @@ test("ten daily steps produce the same signals, outcomes and day scores as one r
 
 test("facts refuse a date other than the last stored day", () => {
   const store = storeUpTo("2025-03-12");
-  assert.throws(() => source(store).factsFor(store.prevTradingDay(store.lastDate) as IsoDate, compiled, foldPending([])), FactsDateError);
-  assert.throws(() => source(store).factsFor("2025-03-13", compiled, foldPending([])), FactsDateError);
+  assert.throws(() => source(store).factsFor(store.prevTradingDay(store.lastDate) as IsoDate, compiled, foldPending([]), compiled), FactsDateError);
+  assert.throws(() => source(store).factsFor("2025-03-13", compiled, foldPending([]), compiled), FactsDateError);
 });
 
 test("a signal on the last day stays pending and is settled on a later day", () => {
@@ -167,10 +173,60 @@ test("a signal on the last day stays pending and is settled on a later day", () 
   assert.equal(new Set(settledOn.map(([, id]) => id)).size, ids.size);
 });
 
-test("foldPending drops signals that are settled and scored", () => {
-  const { records } = dailySteps("2025-03-20", "fold");
-  const book = foldPending(records, (d) => fullStore.nextTradingDay(d));
-  const all = records.filter((r) => r.type === "SignalEmitted").length;
-  assert.ok(book.signals.length < all);
-  assert.ok(book.signals.every((s) => !book.outcomes.has(s.signalId) || !book.scoredDays.has(`${s.playbookHash}|${s.decisionDate}`)));
+test("foldPending keeps what is unsettled or unscored and resolves a null decisionDate with nextDay", () => {
+  // Drop the latest day scores so some settled signals are still unscored.
+  const records = dailySteps("2025-03-20", "fold").records.filter((r) => !(r.type === "PlaybookDayScored" && r.payload.decisionDate >= "2025-03-13"));
+  const next = (d: IsoDate) => fullStore.nextTradingDay(d);
+  const book = foldPending(records, next);
+  const emittedSigs = records.flatMap((r) => (r.type === "SignalEmitted" ? [r.payload] : []));
+  const settledIds = new Set(records.flatMap((r) => (r.type === "OutcomeSettled" ? [r.payload.signalId] : [])));
+  const kept = new Set(book.signals.map((s) => s.signalId));
+  const scored = (s: (typeof emittedSigs)[number]) => book.scoredDays.has(`${s.playbookHash}|${s.decisionDate}`);
+  assert.ok(emittedSigs.some((s) => !settledIds.has(s.signalId)), "scenario has unsettled signals");
+  assert.ok(emittedSigs.some((s) => settledIds.has(s.signalId) && !scored(s)), "scenario has settled but unscored signals");
+  assert.ok(emittedSigs.some((s) => settledIds.has(s.signalId) && scored(s)), "scenario has fully done signals");
+  for (const s of emittedSigs) {
+    const done = settledIds.has(s.signalId) && scored(s);
+    assert.equal(kept.has(s.signalId), !done, `${s.signalId} retention`);
+    if (kept.has(s.signalId) && settledIds.has(s.signalId)) assert.ok(book.outcomes.has(s.signalId));
+  }
+  // Signals emitted with decisionDate null: only nextDay lets the fold see that they are done.
+  const nulled = records.map((r): LedgerRecord => (r.type === "SignalEmitted" ? { ...r, payload: { ...r.payload, decisionDate: null } } : r));
+  assert.deepEqual(foldPending(nulled, next).signals.map((s) => s.signalId), book.signals.map((s) => s.signalId));
+  assert.ok(foldPending(nulled).signals.length > book.signals.length);
+});
+
+test("a definition entering emitting today owes no zero score; an existing one without signals does", () => {
+  const D = "2025-03-07"; // no signal on 2025-03-06, so decision day D has no signals for anyone
+  const x = compilePlaybook(def("R07-D-x", { maxHoldDays: 2, stopLossPct: null, takeProfitPct: null }));
+  const before = dailySteps("2025-03-06", "enter");
+  const store = storeUpTo(D);
+  const f = source(store).factsFor(D, [...compiled, x], foldPending(before.records, (d) => store.nextTradingDay(d)), compiled);
+  const onD = f.playbookDays.filter((p) => p.decisionDate === D);
+  assert.deepEqual(onD.map((p) => p.playbookHash).sort(), compiled.map((c) => c.playbookHash).sort());
+  assert.ok(onD.every((p) => p.status === "SCORED" && p.score === 0));
+  assert.ok(!f.playbookDays.some((p) => p.playbookHash === x.playbookHash));
+});
+
+test("a reference day left unscored far back is still scored, never dropped", () => {
+  const store = fullStore;
+  const decisionDays = DATA_DAYS.filter((d) => d > FIRST && d <= LAST);
+  const old = "2025-03-05";
+  const scoredDays = new Set(decisionDays.filter((d) => d !== old).map((d) => `arm:reference-pool|${d}`));
+  const f = source(store).factsFor(LAST, compiled, { signals: [], outcomes: new Map(), scoredDays }, compiled);
+  assert.ok(decisionDays.indexOf(LAST) - decisionDays.indexOf(old) > ruler.maxHoldDays + ruler.referenceHoldDays + 5);
+  assert.deepEqual(f.referenceDays.map((r) => r.decisionDate), [old]);
+});
+
+test("outcomes held back at the tail are emitted later with the same b as a longer replay", () => {
+  const longReplay = replayLedger(LONG, "replay-long");
+  const outsOf = (rs: readonly LedgerRecord[]) => new Map(rs.flatMap((r) => (r.type === "OutcomeSettled" ? [[r.payload.signalId, r.payload] as const] : [])));
+  const atLast = outsOf(dailySteps(LAST, "tail-last").records);
+  const atLong = outsOf(dailySteps(LONG, "tail-long").records);
+  const expected = outsOf(longReplay);
+  const late = [...expected.keys()].filter((id) => !atLast.has(id));
+  assert.ok(late.length >= 2, "some outcomes are not final at LAST");
+  assert.ok(late.some((id) => expected.get(id)!.b !== null));
+  for (const id of late) assert.deepEqual(atLong.get(id), expected.get(id));
+  for (const [id, o] of atLast) assert.deepEqual(o, expected.get(id)); // already-emitted ones are never changed
 });
