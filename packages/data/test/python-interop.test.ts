@@ -30,3 +30,20 @@ test("rewriting the same fixture yields the same dataset hash", () => {
   });
   assert.equal(hashes[0], hashes[1]);
 });
+
+test("a failed backfill of an earlier range leaves a store Node still loads", () => {
+  const dir = mkdtempSync(join(tmpdir(), "d1-py-"));
+  const script = [
+    "import sys; sys.path.insert(0, 'tools/ingest')",
+    "from pathlib import Path",
+    "from export import backfill, DayWriteError",
+    "from make_fixture import FakeClient",
+    `store = Path(${JSON.stringify(dir)})`,
+    "backfill(FakeClient(), store, '2026-02-24', '2026-02-24')",
+    "bad = FakeClient(overrides={('sh.600010', '2026-02-13'): {'close': '10.0350'}})",
+    "try:\n    backfill(bad, store, '2026-02-12', '2026-02-13')\nexcept DayWriteError:\n    pass",
+  ].join("\n");
+  const r = spawnSync("python3", ["-c", script], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(loadStore(dir).tradingDays(), ["2026-02-12", "2026-02-24"]);
+});

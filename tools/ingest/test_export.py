@@ -18,7 +18,39 @@ def manifest(store: Path, date: str) -> dict:
     return json.loads(day_csv(store, date).with_suffix(".json").read_text())
 
 
+def assert_calendar_invariant(tc, store: Path):
+    """No calendar day without files may precede a day with files (what loadStore enforces)."""
+    days = (store / "d1/calendar.csv").read_text().split("\n")[1:-1]
+    have = [d for d in days if day_csv(store, d).with_suffix(".json").exists()]
+    tc.assertTrue(have)
+    tc.assertEqual([d for d in days if d <= have[-1]], [d for d in days if d <= have[-1] and d in have])
+
+
 class BackfillTests(unittest.TestCase):
+    def test_failed_earlier_backfill_keeps_calendar_loadable(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            backfill(FakeClient(), store, "2026-02-24", "2026-02-24")
+            client = FakeClient(overrides={("sh.600010", "2026-02-13"): {"close": "10.0350"}})
+            with self.assertRaises(DayWriteError):
+                backfill(client, store, "2026-02-12", "2026-02-13")
+            assert_calendar_invariant(self, store)
+            self.assertEqual((store / "d1/calendar.csv").read_text(), "date\n2026-02-12\n2026-02-24\n")
+
+    def test_start_after_end_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(ValueError):
+                backfill(FakeClient(), Path(d), "2026-02-24", "2026-02-12")
+            self.assertFalse((Path(d) / "d1").exists())
+
+    def test_bad_reference_row_is_surfaced(self):
+        with tempfile.TemporaryDirectory() as d:
+            client = FakeClient(calendar=["2025-12-31", "2026-01-05"],
+                                overrides={("sh.600010", "2025-12-31"): {"close": "10.0350"}})
+            with self.assertRaises(DayWriteError) as cm:
+                backfill(client, Path(d), "2026-01-05", "2026-01-05")
+            self.assertIn("10.0350", str(cm.exception))
+
     def test_backfill_writes_calendar_securities_and_days_from_fake_client(self):
         with tempfile.TemporaryDirectory() as d:
             store = Path(d)
@@ -88,6 +120,16 @@ class BackfillTests(unittest.TestCase):
 
 
 class CaptureTests(unittest.TestCase):
+    def test_failed_earlier_capture_keeps_calendar_loadable(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            capture(FakeClient(), store, "2026-02-24", now=datetime(2026, 2, 24, 19, 0, tzinfo=BJT))
+            client = FakeClient(overrides={("sh.600010", "2026-02-13"): {"close": "10.0350"}})
+            with self.assertRaises(DayWriteError):
+                capture(client, store, "2026-02-13", now=datetime(2026, 2, 13, 19, 0, tzinfo=BJT))
+            assert_calendar_invariant(self, store)
+            self.assertEqual((store / "d1/calendar.csv").read_text(), "date\n2026-02-24\n")
+
     def test_evening_capture_is_live_receipt(self):
         with tempfile.TemporaryDirectory() as d:
             store = Path(d)

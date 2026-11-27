@@ -3,6 +3,12 @@
   python3 tools/ingest/export.py backfill --store DIR --start YYYY-MM-DD --end YYYY-MM-DD [--force]
   python3 tools/ingest/export.py capture  --store DIR --date YYYY-MM-DD [--force]
 
+Re-running a day with --force rewrites it from the source: the CSV bytes and its sha256 stay the same for the same
+source data; only the manifest's fetched_at (and availability_basis, for capture) can change.
+
+The calendar only ever gains a day after that day's CSV and manifest are on disk, so an interrupted or failed run
+never leaves a calendar day without files in front of a day with files (which the Node loader rejects).
+
 Real runs need baostock: `uv run --with baostock python tools/ingest/export.py ...`. Unit tests use a fake client.
 """
 import argparse
@@ -69,14 +75,17 @@ def _collect(client: Client, secs: list, dates: list) -> tuple:
         for raw in sorted(client.k_daily(sec["code"], query_start, last), key=lambda r: r["date"]):
             day = raw["date"]
             try:
-                if day < first:  # reference row only
+                if day < first:  # reference row only; a blank close just means nothing to borrow
+                    if raw["close"].strip() == "":
+                        continue
                     last_close = normalize_k_row(raw, sec["kind"], last_close)["close"]
                 elif day in wanted:
                     row = normalize_k_row(raw, sec["kind"], last_close)
                     last_close = row["close"]
                     by_date[day].append(row)
             except ValueError as e:
-                errors.setdefault(day, str(e))
+                # a bad reference row would silently drop the suspension fill, so it fails the chunk's first day
+                errors.setdefault(first if day < first else day, str(e))
     return by_date, errors
 
 
@@ -92,17 +101,20 @@ def _write_chunk(store: Path, dates: list, todo: set, by_date: dict, errors: dic
             raise DayWriteError(f"{date}: the source returned no rows")
         write_day(store, date, by_date[date], source=SOURCE, source_version=source_version,
                   fetched_at=fetched_at, basis=basis)
+        write_calendar(store, [date])
         written.append(date)
     return written
 
 
 def backfill(client: Client, store: Path, start: str, end: str, *, force: bool = False, now=None) -> dict:
     """Writes every trading day in [start, end], one calendar year at a time; days with a manifest are skipped."""
+    if Date.fromisoformat(start) > Date.fromisoformat(end):
+        raise ValueError(f"start {start} is after end {end}")
     now = now or datetime.now(timezone.utc)
     dates = sorted(client.trade_dates(start, end))
     secs = _scoped(client.securities())
-    write_calendar(store, dates)
     write_securities(store, secs)
+    write_calendar(store, [d for d in dates if _has_manifest(store, d)])
     written, skipped = [], []
     for year in sorted({d[:4] for d in dates}):
         chunk = [d for d in dates if d[:4] == year]
@@ -113,7 +125,19 @@ def backfill(client: Client, store: Path, start: str, end: str, *, force: bool =
         by_date, errors = _collect(client, secs, chunk)
         written.extend(_write_chunk(store, chunk, todo, by_date, errors, source_version=client.source_version,
                                     fetched_at=_fetched_at(now), basis="BACKFILL"))
+    _merge_future_tail(store, dates)
     return {"written": written, "skipped": skipped}
+
+
+def _last_day_with_files(store: Path):
+    names = sorted(p.stem for p in (store / "d1" / "bars").glob("*/*.json") if not p.name.startswith("."))
+    return names[-1] if names else None
+
+
+def _merge_future_tail(store: Path, dates: list) -> None:
+    """After a successful run: calendar days past the last day file are allowed (a tail of future days)."""
+    last = _last_day_with_files(store)
+    write_calendar(store, [d for d in dates if last is None or d > last])
 
 
 def _basis_for(date: str, now: datetime) -> str:
@@ -129,9 +153,9 @@ def capture(client: Client, store: Path, date: str, *, now: datetime, force: boo
         raise ValueError(f"{date} is not a trading day")
     basis = _basis_for(date, now)
     secs = _scoped(client.securities())
-    write_calendar(store, [date])
     write_securities(store, secs)
     if _has_manifest(store, date) and not force:
+        write_calendar(store, [date])
         return {"written": [], "skipped": [date], "basis": basis}
     by_date, errors = _collect(client, secs, [date])
     written = _write_chunk(store, [date], {date}, by_date, errors, source_version=client.source_version,
