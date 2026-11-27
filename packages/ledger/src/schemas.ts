@@ -26,12 +26,15 @@ export function validateEvent(event: LedgerEvent): void {
   throw new LedgerValidationError(`invalid ${(event as { type: string }).type}: ${ajv.errorsText(branch.errors, { dataVar: "event" })}`);
 }
 
-const configAjv = new Ajv2020({ allErrors: true });
-// JSON Schema cannot say "unique by property": `uniqueBy: "id"` on an array of objects.
-configAjv.addKeyword({
-  keyword: "uniqueBy", type: "array", schemaType: "string", errors: false,
-  validate: (prop: string, data: unknown[]) => new Set(data.map((x) => (x as Record<string, unknown>)[prop])).size === data.length,
-});
+/** Registers the custom `uniqueBy` keyword (JSON Schema cannot say "unique by property": `uniqueBy: "id"` on an array of objects) that agent-config.schema.json uses. Every consumer that compiles that schema must call this. */
+export function registerAgentConfigKeywords(ajv: Ajv2020): Ajv2020 {
+  return ajv.addKeyword({
+    keyword: "uniqueBy", type: "array", schemaType: "string", errors: false,
+    validate: (prop: string, data: unknown[]) => new Set(data.map((x) => (x as Record<string, unknown>)[prop])).size === data.length,
+  });
+}
+
+const configAjv = registerAgentConfigKeywords(new Ajv2020({ allErrors: true }));
 const validateAgentConfigSchema = configAjv.compile(load("agent-config"));
 
 /** Throws LedgerValidationError unless `config` satisfies contracts/agent-config.schema.json. */

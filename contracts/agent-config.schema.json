@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lunhui.invalid/contracts/agent-config.schema.json",
   "title": "AgentConfig",
+  "$comment": "Custom keyword: \"uniqueBy\" (sections must have distinct values of the named property). A plain Ajv does not know it; compile with registerAgentConfigKeywords or validateAgentConfig from #ledger/ledger.ts.",
   "type": "object",
   "properties": {
     "schema": {

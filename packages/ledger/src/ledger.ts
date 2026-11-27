@@ -3,9 +3,9 @@ import { join } from "node:path";
 import type { IsoDate } from "#data/types.ts";
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import type { LedgerEvent, LedgerRecord } from "#ledger/types.ts";
-import { LedgerValidationError, validateAgentConfig, validateEvent } from "#ledger/schemas.ts";
+import { LedgerValidationError, registerAgentConfigKeywords, validateAgentConfig, validateEvent } from "#ledger/schemas.ts";
 
-export { LedgerValidationError, validateAgentConfig, validateEvent };
+export { LedgerValidationError, registerAgentConfigKeywords, validateAgentConfig, validateEvent };
 export class LedgerIntegrityError extends Error {}
 export class LedgerExistsError extends Error {}
 

@@ -86,7 +86,7 @@ function sealedIn(text: string): Set<string> {
 }
 
 /**
- * `dir` holds the segments (`<date>.jsonl`, `<date>.manual-<n>.jsonl`). The first segment is the genesis. For a runner
+ * `dir` holds the segments (`<date>.jsonl`, `<date>.agent.jsonl`, `<date>.manual-<n>.jsonl`); only the `<date>.jsonl` ones are replayed, the others are chain-read. The first segment is the genesis. For a runner
  * segment, the recorded SegmentStarted.datasetHash is compared first with the ports' (a difference is DATA_DRIFT: the
  * store changed, not the logic), then the segment is recomputed and compared byte for byte (LOGIC). Sealed data is never
  * replayed: G1 evidence comes only from `ports.g1Archive`, checked by the recomputed G1_EVIDENCE notice; a missing
@@ -100,7 +100,7 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
   const files = segmentFiles(dir);
   const bad = (date: IsoDate, reason: MismatchReason): VerifyResult => ({ ok: false, firstMismatch: date, reason });
   for (const [k, seg] of files.entries()) {
-    if (k === 0 || seg.manual !== null) {
+    if (k === 0 || seg.kind !== "main") {
       let recs: LedgerRecord[];
       try {
         recs = readChain(seg.path, head, nextSeq);
@@ -110,7 +110,7 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
       }
       if (recs.length === 0) return bad(seg.date, "CHAIN");
       if (k === 0 && !recs.some((r) => r.type === "VersionRegistered" && r.payload.reason === "GENESIS")) return bad(seg.date, "CHAIN");
-      if (seg.manual !== null && !manualOk(recs, seg.date)) return bad(seg.date, "CHAIN");
+      if (seg.kind === "manual" && !manualOk(recs, seg.date)) return bad(seg.date, "CHAIN");
       records.push(...recs);
     } else {
       const text = readFileSync(seg.path, "utf8");

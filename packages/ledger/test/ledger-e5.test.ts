@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import type { AgentConfig, ArmRegistered, LedgerEvent } from "#ledger/types.ts";
-import { LedgerIntegrityError, LedgerValidationError, LedgerWriter, manualSegmentPath, readLedger, readSegments, segmentFiles, segmentPath, validateAgentConfig, validateEvent } from "#ledger/ledger.ts";
+import { LedgerIntegrityError, LedgerValidationError, LedgerWriter, manualSegmentPath, registerAgentConfigKeywords, readLedger, readSegments, segmentFiles, segmentPath, validateAgentConfig, validateEvent } from "#ledger/ledger.ts";
 
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -95,4 +97,12 @@ test("agent-config contract", () => {
   no({ ...config, reasoningEffort: "max" });
   no({ ...config, schema: "agent-config/2" });
   no({ ...config, extra: 1 });
+});
+
+test("the agent-config schema needs its custom keyword: a plain Ajv2020 refuses to compile it", () => {
+  const schema = JSON.parse(readFileSync(new URL("../../../contracts/agent-config.schema.json", import.meta.url), "utf8"));
+  assert.throws(() => new Ajv2020({ allErrors: true }).compile(schema), /uniqueBy/);
+  const v = registerAgentConfigKeywords(new Ajv2020({ allErrors: true })).compile(schema);
+  assert.equal(v(config), true);
+  assert.equal(v({ ...config, sections: [{ id: "a", text: "x" }, { id: "a", text: "y" }] }), false);
 });

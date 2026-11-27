@@ -297,3 +297,36 @@ test("report --week: the runner writes the file on the last trading day, verify 
   assert.equal(readFileSync(file, "utf8"), text);
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
 });
+
+/** A hand-written, correctly chained `<date>.agent.jsonl` after everything now on the ledger. */
+function writeAgentSegment(e: Env, date: IsoDate): void {
+  const { records } = readSegments(segments(e));
+  const last = records[records.length - 1]!;
+  const w = LedgerWriter.create(join(segments(e), `${date}.agent.jsonl`), { prevHash: last.hash, firstSeq: last.seq + 1 });
+  w.append({ type: "Notice", payload: { date, level: "INFO", code: "AGENT_TEST", text: "t" } });
+  w.commit();
+}
+
+test("an agent segment is chain-read by verify, never replayed as a runner day", () => {
+  const e = setup();
+  assert.equal(cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS).status, 0);
+  writeDays(e.store, D1);
+  assert.equal(cli(e, "daily", "--date", D1).status, 0);
+  writeAgentSegment(e, D1);
+  assert.equal(cli(e, "verify").stdout.trim(), "ok"); // a replay would fail: it has no SegmentStarted
+  writeDays(e.store, D2);
+  assert.equal(cli(e, "daily", "--date", D2).status, 0); // the next daily chains after the agent segment
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+});
+
+test("an agent file alone does not make its date a runner day (freeze) and repin ignores it", () => {
+  const e = setup();
+  assert.equal(cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS).status, 0);
+  writeDays(e.store, D1);
+  assert.equal(cli(e, "daily", "--date", D1).status, 0);
+  writeAgentSegment(e, D2);
+  const frz = cli(e, "freeze", "--kind", "ALLOCATION", "--by", "tester", "--date", D2);
+  assert.equal(frz.status, 5, frz.stderr);
+  const rp = JSON.parse(cli(e, "repin", "--by", "tester").stdout) as { effectiveFrom: string };
+  assert.equal(rp.effectiveFrom, D2); // the day after the last runner day D1, not after D2's agent file
+});

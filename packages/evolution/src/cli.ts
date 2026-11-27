@@ -391,7 +391,7 @@ function setFreeze(argv: string[], on: boolean): void {
   const dir = segDir(store, namespace);
   const files = segmentFiles(dir);
   const last = files[files.length - 1];
-  if (last === undefined || last.date !== date || !files.some((f) => f.date === date && f.manual === null)) {
+  if (last === undefined || last.date !== date || !files.some((f) => f.date === date && f.kind === "main")) {
     fail(`--date ${date} must be the day of the last segment (${last?.date ?? "none"})`, EXIT_ORDER);
   }
   const n = files.filter((f) => f.date === date && f.manual !== null).length + 1;
@@ -444,7 +444,7 @@ function propose(argv: string[]): void {
   if (!store || !file || !by || by.trim() === "") return fail("usage: propose --store <dir> --file <draft.json> --by <name> [--namespace main]");
   const dir = segDir(store, namespace);
   const files = segmentFiles(dir);
-  const runnerDays = files.filter((f) => f.manual === null);
+  const runnerDays = files.filter((f) => f.kind === "main");
   const last = runnerDays[runnerDays.length - 1];
   if (last === undefined) return fail(`no evolution ledger in ${dir}; run init first`, EXIT_ORDER);
   const cfg = config(store, namespace);
@@ -490,7 +490,7 @@ function repin(argv: string[]): void {
   const { store, by, namespace } = values;
   if (!store || !by || by.trim() === "" || values.model === "") return fail("usage: repin --store <dir> --by <name> [--model deepseek-flash] [--namespace main]");
   const dir = segDir(store, namespace);
-  const runnerDays = segmentFiles(dir).filter((f) => f.manual === null);
+  const runnerDays = segmentFiles(dir).filter((f) => f.kind === "main");
   const last = runnerDays[runnerDays.length - 1];
   if (last === undefined) return fail(`no evolution ledger in ${dir}; run init first`, EXIT_ORDER);
   const s = loadStore(store, { from: daysBefore(last.date, LOOKBACK_DAYS) });
