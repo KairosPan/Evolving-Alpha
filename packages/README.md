@@ -36,6 +36,11 @@ All take `--store <dir>` and `--namespace` (default `main`).
 - `npm run evolution -- status --store S`: current version, in-flight proposals, observation, freezes, the frozen allocation table, monitors. The first terminal verdict (G1 `VETO`, or G2 `PROMOTE` / `REJECT` / `INSUFFICIENT`) appears here; "insufficient evidence" is a valid conclusion.
 - `npm run evolution -- verify --store S [--dev-ledger P]`: recomputes every day from genesis and compares byte for byte. Exit 0 prints `ok`.
 
+- `npm run evolution -- report --store S --week <YYYY-Www>`: checks or regenerates the weekly report file against the ledger and prints it (exit 2 if the file was changed). `daily` writes it on the last trading day of the ISO week.
+- `npm run evolution -- propose --store S --file <draft.json> --by <name>`: a human proposal (HUMAN / NO_REPLAY), judged at G0 by the next day's `daily`.
+- `npm run evolution -- repin --store S --by <name> [--model <m>]`: pins a new proposer preset hash / model on the ledger from the next trading day (needed after any change to a worker preset file).
+- `npm run evolution -- daily ... --live-proposer`: the only way a model is ever called; see "E4" below.
+
 Daily routine: capture, then `evolution daily`, then `evolution status`. Scheduling is the operator's decision; nothing here creates a scheduled task.
 
 ### Freeze and unfreeze
@@ -70,3 +75,12 @@ Shadow results are the playbooks' signals settled on daily bars under the ruler'
 ### M3 integration contract
 
 `packages/evolution/src/execution-port.ts` defines `ExecutionPort`; only the shadow implementation exists today. The header comment of that file is canonical. The contract is stated in the section above ("M3 integration contract (execution port)"); the monitors that depend on M3 (`PAPER_RISK_GATE`, `DIVERGENCE`) stay unarmed until M3 is connected and `stats.divergence` is set in an L0 change signed by the user.
+
+## E4: the full slow loop (LLM proposer, weekly report)
+
+The full runbook for the proposer, recordings, offline recompute, human proposals and the weekly report is `docs/evolution-runbook.md`; read it before any live run. In short:
+
+- Plain `daily`, `verify`, `npm test` and `npm --prefix apps/research-worker test` never start a worker or need a key. A real call needs the explicit `--live-proposer` flag and `DEEPSEEK_API_KEY`, a signed price for the model in `r1-e4`, a store outside any git work tree, and room in the daily budget (`llm.dailyBudgetCny`).
+- Real runs refuse an unsigned `r1-e4` (addendum chain: `r1` -> `r1-e3` -> `r1-e4`). Sign-off material is produced by `npm run freeze-addendum-e4` (see `docs/ruler/r1-e4-signoff.md`, which also lists the open items before signing and before the first live run). It refuses until `r1-e3.json` exists, never overwrites a signed addendum without `--force`, and never writes a signature file. The user fills `llm.prices` and signs.
+- Recordings under `<store>/evolution/<ns>/llm/<inputHash>/` make `verify` independent of the key and the worker.
+- **No scheduled task is created by any of this.** Running `daily` (with or without `--live-proposer`) is the operator's decision, by hand, after each day's capture.

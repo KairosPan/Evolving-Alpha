@@ -1,4 +1,6 @@
-# Evolution runner runbook (weekly report)
+# Evolution runner runbook (weekly report, LLM proposer)
+
+This file covers the E4 additions (weekly report, proposer, human proposals). The base commands (`init`, `daily`, `status`, `verify`, freezes, exit codes, crash recovery) are in `packages/README.md` (E3 runbook and E4 section); the sign-off material for `r1-e4` is `docs/ruler/r1-e4-signoff.md`, including the open items before signing and before the first live run.
 
 - On the last trading day of an ISO week `daily` writes the segment, then `reports/<isoWeek>.md` (hashed by the ledger's
   `WeeklyReportWritten`) and, best effort, `reports/<isoWeek>.sensitivity.md` (DEV-only diagnostic, not hashed, not in the ledger,
@@ -32,3 +34,7 @@
   contract and refuses any hidden-role date; it does not check `basis.passages` (only LLM drafts are checked against the
   passages their run was given). The proposal is HUMAN / NO_REPLAY and is judged at G0 by the next day's `daily`.
 - No step creates a scheduled task: run `daily` by hand after each day's capture.
+- Before the first live run, the addendum chain `r1` -> `r1-e3` -> `r1-e4` must be signed, `llm.prices` in `r1-e4` filled by the user from the official price page, the store moved outside the git repository, and `npm --prefix apps/research-worker audit` run with network (see the sign-off file's open items).
+- Cost: only the proposer spends the daily budget (`llm.dailyBudgetCny`, suggested CNY 10 per day); a run is skipped when it would not fit, and `costOf` is null (run refused) while the price is empty.
+- Offline recompute: `verify` rebuilds every day from the recordings and the ledger's pins, never runs the worker, and passes without `DEEPSEEK_API_KEY`.
+- Weekly report location: `<store>/evolution/<ns>/reports/<isoWeek>.md` (`<isoWeek>.sensitivity.md` beside it).

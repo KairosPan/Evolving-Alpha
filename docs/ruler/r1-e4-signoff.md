@@ -1,0 +1,83 @@
+# E4 附录 r1-e4 签字文件
+
+Status: TEMPLATE（尚未生成；运行 `npm run freeze-addendum-e4` 后填入哈希与字段）。
+**签字栏与价目表只能由用户填写。工程侧不填、不代签、不创建签字文件。**
+
+## 签字前 / 首次真实运行前的待办（Open items before signing / before first live run）
+
+**以下事项均未决定或未完成；工程侧不替用户做决定，也不代为完成。**
+
+- (a) **价目表必须填写。** `llm.prices` 现为空对象；须由用户按 DeepSeek 官方价目页填入 `deepseek-flash` 的
+  `inputPerMTok`、`outputPerMTok`、`cacheReadPerMTok`（单位与币种以价目页为准，附录按人民币计）。价目为空时 `costOf` 返回 null，
+  `--live-proposer` 拒绝运行（`LLM_NO_PRICE`）。填写后 `r1-e4.json` 的哈希改变，须在填写完成后再签字。
+- (b) **依赖审计。** 联网运行 `npm --prefix apps/research-worker audit`；位于 provider 字节路径上的 high 级公告
+  （HTTP 客户端、SSE 解析器、YAML 加载器、ajv）必须修复后再做首次真实运行。
+- (c) **market-store 移出 git 仓库。** `--live-proposer` 拒绝位于 git 工作树内的 store（worker 的 session 日志含模型文本，
+  不得被误提交）；真实运行前把 market-store 放到任何仓库之外。
+- (d) **E3 演练的绝对尾部筛查决定（r1 的 L0 层）仍未决。** 见 `docs/ruler/r1-e3-signoff.md` 的 Open decision；在它定下之前，
+  真实运行中的 G1 很可能全部 `VETO`。
+- (e) **E4 演练的简报断言只在 20 个种子中的 4 个成立**（更好者晋级 5/20；更差者淘汰 20/20；verify 20/20；
+  经 `GLOBAL_OBSERVATION` 顺延 11/20）。演练的 G1 功效远低于 E2 功效表（验证段 150 天对 550 天）。固定种子通过，未做任何调参。
+  详见 `.superpowers/sdd/2026-11-27-e4-full-slow-loop/task-13-report.md` 的扫描一节。
+- (f) **首次真实运行时核对 DeepSeek 缓存命中 token 的口径。** 若 `/anthropic` 端点的 `input_tokens` 并未排除缓存命中，
+  `costOf` 会把命中部分重复计价（高估成本，向安全方向失败）。需对照官方账单核对。
+
+在 (a)–(c) 完成前不得执行首次真实提案者运行；(d)、(e) 是对结果可信度的前提，由用户裁定。
+
+## 1. 冻结对象
+
+`packages/evaluation/rulers/r1-e4.json`，字段（生成后以文件为准；值取自 `e4AddendumInitial`）：
+
+| 字段 | 值 |
+|---|---|
+| id | `r1-e4` |
+| parentAddendumHash | （生成后填入：`addendumHash(r1-e3)`） |
+| complexity | maxActivePlaybooks 8、maxLeavesPerPlaybook 10、maxPromptChars 8000 |
+| duplicateWindowDays | 120 |
+| llm.dailyBudgetCny | 10 |
+| llm.prices | `{}`（签字时由用户按官方价目页填入） |
+| proposer.maxProposals | 5 |
+| proposer.minDaysBetweenRuns | 3 |
+| proposer.lossCluster | minCount 5、maxMean −0.02 |
+
+- addendumHash：（生成后填入）
+- 父 r1-e3 签字状态：（生成后填入）
+
+## 决定说明（决定 1、8、9、10、11、12）
+
+取自 E4 计划"本计划替设计做的决定"（`docs/superpowers/plans/2026-11-27-e4-full-slow-loop.md`）。带"签字"的是决定 1 与 11；其余是行为约定，列出供知情，可被用户推翻（推翻即改代码或改附录，并重新验证）。
+
+- **决定 1（复杂度预算，签字）**：启用打法 ≤ 8，单个打法的比较叶子 ≤ 10，提示词 ≤ 8,000 字（E5 使用）。超出预算的 `predicate_add` 必须在同一 diff 中带 `removeIndex`；`playbook_activate` 超出时 `VETO`，由减法扫描腾位。
+- **决定 8（给提案者的档案）**：只含算子、diff、假设、到达的闸门、结论与原因码；隐藏角色上算出的数字（G1 统计、登记后的前向统计）一律剥离。
+- **决定 9（提案者触发）**：每周日运行；另有三种事件触发——可见数据上新出现的亏损聚类（同打法、同状态、同标签最近 ≥ 5 个、均值 ≤ −2%）、新的监控触发、生态位空行；两次运行至少相隔 3 个交易日。
+- **决定 10（单轮上限）**：8 个模型 step、16 次工具调用、每次响应 8,192 token、300 秒、至多 5 个提案；provider 重试 0。
+- **决定 11（LLM 日预算，签字）**：建议 ¥10/日，价目表在签字时按官方价目页填入；E4 只有提案者消耗它，超限即跳过本次运行。
+- **决定 12（服务端模型标识）**：先核实 rc.2 能否取得；取不到时记为 `null` 并在附录中写明限制（`docs/dsh-integration.md` 第 6 节允许）。结论见下一节：取不到，`responseModels` 为 `null`。
+
+## SPIKE 结论（`apps/research-worker/proposer/SPIKE.md`，dsh 0.2.0-rc.2，未使用密钥、未发起任何 provider 请求）
+
+1. **`ctx.on("*")` 不触发**：Cordis 没有通配事件；会话事件走 `ctx.on("session/event", …)`。
+2. **服务端模型标识取不到，`responseModels` 记 `null`（决定 12）**：`request/context.model` 与 `assistant/message.message.source.model` 都是请求的模型；DeepSeek 适配器丢弃了 provider 返回的 `message.model`。附录因此记录此限制。
+3. **`step_end` 的 usage 字段**：`inputTokens`、`outputTokens`（含推理）、`cacheReadTokens`（可选）、`cacheWriteTokens`（可选）、`totalTokens`；`reasoningTokens` 在 rc.2 从不设置。任一 attempt 无 usage 时该 step 无 usage，worker 写 `usageComplete: false`，成本视为未知。`inputTokens` 是否排除缓存命中无法在无密钥时观察到，见待办 (f)。
+4. **`concludeTurn` 与 `frontend/harness` 行为一致**：提交工具调用后该 turn 以 `completed` 结束，不再请求模型 step。
+5. 其他：`turn_end` 的错误文本被丢弃，stderr 只保留固定代码；profile 树不含 `dsh-base`，session log、package inventory 上传、shell、fs、web、MCP 与插件管理均不加载。
+
+## 签字栏
+
+| 项 | 内容 |
+|---|---|
+| 签字人 | |
+| 日期 | |
+| 价目表来源与取价日期 | |
+| 日预算（确认或修改） | |
+| 结论（签字 / 退回） | |
+
+价目表与预算确认后，由用户创建 `packages/evaluation/rulers/r1-e4.signature.json`：
+
+```json
+{ "addendum": "r1-e4", "addendumHash": "<addendumHash>", "parentAddendumHash": "<r1-e3 哈希>", "signedBy": "<姓名>", "signedOn": "YYYY-MM-DD" }
+```
+
+`loadEvolutionConfig` 要求：该文件存在、`signedBy` 非空、`addendumHash` 与 `r1-e4.json` 当前内容的哈希一致、`parentAddendumHash` 与已签字 r1-e3 的哈希一致。附录、r1-e3 或 r1 签字后有任何改动，签字作废。
+
+**签字之前不得执行首次真实提案者运行。**
