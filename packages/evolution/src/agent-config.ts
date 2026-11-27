@@ -8,6 +8,7 @@ import type { Split } from "#data/split.ts";
 import { LedgerValidationError, validateAgentConfig } from "#ledger/ledger.ts";
 import type { AgentConfig, LedgerRecord } from "#ledger/types.ts";
 import type { E5Addendum } from "#evolution/config.ts";
+import { goLiveDate, isClean } from "#evolution/agent-snapshot.ts";
 
 export type { E5Addendum };
 
@@ -97,13 +98,12 @@ function weekKey(date: IsoDate): string {
 export function agentChannel(records: readonly LedgerRecord[], cfg: AgentConfig, split: Split, addendum5: E5Addendum): "WITH_REPLAY" | "NO_REPLAY" {
   const snaps = records.flatMap((r) => (r.type === "AgentSnapshotArchived" ? [r.payload] : []));
   if (snaps.length === 0) return "NO_REPLAY";
-  const goLive = snaps[0]!.date, cutoff = cfg.modelCutoff;
-  const clean = (d: IsoDate): boolean => (cutoff !== null ? d > cutoff : d >= goLive);
+  const goLive = goLiveDate(records);
   const weeks = new Map<string, { clean: boolean; signalIds: string[] }>();
   for (const s of snaps) {
     if (split.roleOf(s.decisionDate) !== "FORWARD_SEALED") continue;
     const key = weekKey(s.decisionDate), w = weeks.get(key) ?? { clean: true, signalIds: [] };
-    w.clean &&= clean(s.date);
+    w.clean &&= isClean(s.date, cfg, goLive);
     w.signalIds.push(...s.signalIds);
     weeks.set(key, w);
   }
