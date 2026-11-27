@@ -1,16 +1,13 @@
 // The forward shadow runner, run by hand after each day's capture (no scheduled task). Data lives under
 // <store>/evolution/<namespace>/: segments/ holds the segmented evolution ledger, g1/ the G1 replay ledgers.
 // Exit codes: 1 usage or refused input, 2 verify mismatch, 3 playbook lock missing or stale, 4 already initialised,
-// 5 segments out of order (run the missing days first).
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+// 5 segments out of order (run the missing days first), 6 verify found the store's data changed (not the logic).
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { IsoDate } from "#data/types.ts";
-import { buildSplit } from "#data/split.ts";
 import { loadStore } from "#data/store.ts";
-import { createStateLabeler } from "#features/state-labeler.ts";
 import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
 import { LedgerWriter, manualSegmentPath, readLedger, readSegments, segmentFiles, segmentPath } from "#ledger/ledger.ts";
 import type { FreezeKind, LedgerEvent, LedgerRecord } from "#ledger/types.ts";
@@ -21,19 +18,14 @@ import type { Registry } from "#playbooks/registry.ts";
 import { dormantPlaybooks } from "#evolution/allocation-layer.ts";
 import { loadEvolutionConfig, requireLiveConfig } from "#evolution/config.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
-import { SHADOW_EXECUTION } from "#evolution/execution-port.ts";
-import { storeFactsSource } from "#evolution/facts.ts";
 import { foldInFlight } from "#evolution/gates.ts";
 import { foldFreezes, manualFreeze } from "#evolution/monitor-wiring.ts";
-import { storeReplayEvidence } from "#evolution/replay-evidence.ts";
-import { genesisEvents, stepDay } from "#evolution/step-day.ts";
-import type { Ports } from "#evolution/step-day.ts";
+import { devLedgerHead, genesisEvents, pinnedDevLedgerHead, stepDay } from "#evolution/step-day.ts";
+import { daysBefore, LOOKBACK_DAYS, pinStore, runnerPorts } from "#evolution/runner-ports.ts";
 import { verifyEvolution } from "#evolution/verify.ts";
 import { foldVersions } from "#evolution/versions.ts";
 
-const EXIT_MISMATCH = 2, EXIT_LOCK = 3, EXIT_EXISTS = 4, EXIT_ORDER = 5;
-/** Calendar days of history loaded before the run day (state-label warm-up and pending settlements). */
-const LOOKBACK_DAYS = 400;
+const EXIT_MISMATCH = 2, EXIT_LOCK = 3, EXIT_EXISTS = 4, EXIT_ORDER = 5, EXIT_DRIFT = 6;
 
 class CliExit extends Error {
   readonly code: number;
@@ -49,9 +41,6 @@ const rulersDir = (): string => process.env["LUNHUI_RULERS_DIR"] ?? fileURLToPat
 const playbookDir = (): string => process.env["LUNHUI_PLAYBOOK_DIR"] ?? fileURLToPath(new URL("../../playbooks/data", import.meta.url));
 
 const isDate = (d: string | undefined): d is IsoDate => d !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(d);
-function daysBefore(date: IsoDate, n: number): IsoDate {
-  return new Date(Date.parse(`${date}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
-}
 
 const baseDir = (store: string, namespace: string): string => join(store, "evolution", namespace);
 const segDir = (store: string, namespace: string): string => join(baseDir(store, namespace), "segments");
@@ -72,28 +61,25 @@ function batchAndLock(batchId: string): { registry: Registry; lock: PlaybookLock
   return { registry, lock };
 }
 
+/** The development ledger named on the command line, which must be the one the genesis pinned. */
+function devLedgerFor(path: string | undefined, records: readonly LedgerRecord[]): LedgerRecord[] {
+  const devLedger = path === undefined ? [] : readLedger(path);
+  const pinned = pinnedDevLedgerHead(records), given = devLedgerHead(devLedger);
+  if (pinned !== given) {
+    fail(`--dev-ledger ${path ?? "(none)"} ends at ${given}, but init pinned ${pinned}; pass the same development ledger as at init`);
+  }
+  return devLedger;
+}
+
+const genesisDateOf = (records: readonly LedgerRecord[]): IsoDate => {
+  const r = records.find((x) => x.type === "SegmentStarted");
+  return r?.type === "SegmentStarted" ? r.payload.date : fail("the genesis segment has no SegmentStarted");
+};
+
 function batchOf(records: readonly LedgerRecord[]): string {
   const r = records.find((x) => x.type === "PlaybookRegistered");
   if (r?.type !== "PlaybookRegistered") return fail("the genesis segment registers no playbook");
   return r.payload.batchId;
-}
-
-/** Ports of day D: the store as it was on D (day files up to D, the same lookback), the shadow executor. */
-function portsFor(store: string, D: IsoDate, cfg: EvolutionConfig, lock: PlaybookLock, devLedger: readonly LedgerRecord[], workDir: string): Ports {
-  const s = loadStore(store, { from: daysBefore(D, LOOKBACK_DAYS), to: D });
-  if (s.lastDate !== D) fail(`the store has no day file for ${D}; its last day is ${s.lastDate}`);
-  const labeler = createStateLabeler(s);
-  const calendar = s.tradingDays();
-  const index = new Map(calendar.map((d, i) => [d, i]));
-  return {
-    facts: storeFactsSource({ store: s, ruler: cfg.ruler, rulerHash: cfg.rulerHash, profile: cfg.profile, labeler, env: "shadow" }),
-    replay: storeReplayEvidence({ store: s, ruler: cfg.ruler, lock, workDir, labeler, forwardSealedMinDays: cfg.addendum.forwardSealedMinDays }),
-    execution: SHADOW_EXECUTION, split: buildSplit(calendar, cfg.ruler.split),
-    nextTradingDay: (d) => s.nextTradingDay(d) ?? fail(`the calendar has no trading day after ${d}; extend d1/calendar.csv`),
-    prevTradingDay: (d) => s.prevTradingDay(d),
-    decisionDayIndex: (d) => index.get(d) ?? fail(`${d} is not in the calendar`),
-    devLedger, datasetHash: s.datasetHash,
-  };
 }
 
 function writeSegment(path: string, events: readonly LedgerEvent[], prior: readonly LedgerRecord[]): string {
@@ -113,9 +99,12 @@ function writeSegment(path: string, events: readonly LedgerEvent[], prior: reado
 const out = (v: unknown): void => { process.stdout.write(typeof v === "string" ? `${v}\n` : `${JSON.stringify(v)}\n`); };
 
 function init(argv: string[]): void {
-  const { values } = parseArgs({ args: argv, options: { store: { type: "string" }, batch: { type: "string" }, date: { type: "string" }, namespace: { type: "string", default: "main" } } });
+  const { values } = parseArgs({
+    args: argv,
+    options: { store: { type: "string" }, batch: { type: "string" }, date: { type: "string" }, "dev-ledger": { type: "string" }, namespace: { type: "string", default: "main" } },
+  });
   const { store, batch, date, namespace } = values;
-  if (!store || !batch || !isDate(date)) return fail("usage: init --store <dir> --batch <id> --date <YYYY-MM-DD> [--namespace main]");
+  if (!store || !batch || !isDate(date)) return fail("usage: init --store <dir> --batch <id> --date <YYYY-MM-DD> [--dev-ledger <path>] [--namespace main]");
   const cfg = config(store, namespace);
   const { registry, lock } = batchAndLock(batch);
   const s = loadStore(store, { from: daysBefore(date, LOOKBACK_DAYS) });
@@ -123,7 +112,11 @@ function init(argv: string[]): void {
   const dir = segDir(store, namespace);
   if (segmentFiles(dir).length > 0) fail(`already initialised: ${dir}`, EXIT_EXISTS);
   mkdirSync(dir, { recursive: true });
-  const events = genesisEvents({ registry, lock, config: cfg, effectiveDate: date, stateRuleVersion: stateRulesVersion(STATE_RULES_V1), datasetHash: s.datasetHash });
+  const devHead = devLedgerHead(values["dev-ledger"] === undefined ? [] : readLedger(values["dev-ledger"]));
+  const events = genesisEvents({
+    registry, lock, config: cfg, effectiveDate: date, stateRuleVersion: stateRulesVersion(STATE_RULES_V1),
+    datasetHash: pinStore(s, date).datasetHash, devLedgerHead: devHead,
+  });
   out({ date, head: writeSegment(segmentPath(dir, date), events, []), segment: segmentPath(dir, date) });
 }
 
@@ -148,8 +141,9 @@ function daily(argv: string[]): void {
     fail(`the segment of the previous trading day ${String(prev)} is missing (last segment ${lastDate}); run the days in order`, EXIT_ORDER);
   }
   const { lock } = batchAndLock(batchOf(records));
-  const devLedger = values["dev-ledger"] === undefined ? [] : readLedger(values["dev-ledger"]);
-  const events = stepDay(records, date, cfg, portsFor(store, date, cfg, lock, devLedger, baseDir(store, namespace)));
+  const devLedger = devLedgerFor(values["dev-ledger"], records);
+  const ports = runnerPorts({ storeDir: store, date, config: cfg, lock, devLedger, workDir: baseDir(store, namespace), genesisDate: genesisDateOf(records) });
+  const events = stepDay(records, date, cfg, ports);
   const head = writeSegment(segmentPath(dir, date), events, records);
 
   const all = readSegments(dir).records;
@@ -215,17 +209,16 @@ function verify(argv: string[]): void {
   if (files.length === 0) fail(`no evolution ledger in ${dir}; run init first`, EXIT_ORDER);
   const cfg = config(store, namespace);
   // Only the genesis is read here: a damaged later segment is verifyEvolution's finding, not a read error.
-  const { lock } = batchAndLock(batchOf(readLedger(files[0]!.path)));
-  const devLedger = values["dev-ledger"] === undefined ? [] : readLedger(values["dev-ledger"]);
-  // G1 is recomputed from scratch, so its replay ledgers go to a scratch directory instead of the run's g1/.
-  const work = mkdtempSync(join(tmpdir(), "evolution-verify-"));
-  try {
-    const r = verifyEvolution(dir, cfg, (D) => portsFor(store, D, cfg, lock, devLedger, work));
-    if (!r.ok) fail(`mismatch ${r.firstMismatch ?? "(no segments)"}`, EXIT_MISMATCH);
-    out("ok");
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
+  const genesis = readLedger(files[0]!.path);
+  const { lock } = batchAndLock(batchOf(genesis));
+  const devLedger = devLedgerFor(values["dev-ledger"], genesis);
+  // G1 days read the archived evidence under g1/ (checked against the recorded heads); sealed data is never replayed.
+  const r = verifyEvolution(dir, cfg, (D) => runnerPorts({
+    storeDir: store, date: D, config: cfg, lock, devLedger, workDir: baseDir(store, namespace), genesisDate: genesisDateOf(genesis),
+  }));
+  if (r.reason === "DATA_DRIFT") fail(`data drift ${r.firstMismatch}: the store's data as of that day changed since the segment was written`, EXIT_DRIFT);
+  if (!r.ok) fail(`mismatch ${r.firstMismatch ?? "(no segments)"} (${r.reason ?? "EMPTY"})`, EXIT_MISMATCH);
+  out("ok");
 }
 
 const COMMANDS: Record<string, (argv: string[]) => void> = {

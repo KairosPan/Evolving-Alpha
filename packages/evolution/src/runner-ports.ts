@@ -1,0 +1,87 @@
+// The ports of one runner day over a D1 store directory: what the CLI's daily and verify commands use.
+import type { IsoDate } from "#data/types.ts";
+import type { DailyStore } from "#data/store.ts";
+import { buildSplit } from "#data/split.ts";
+import { loadStore } from "#data/store.ts";
+import { createStateLabeler } from "#features/state-labeler.ts";
+import type { LedgerRecord } from "#ledger/types.ts";
+import type { PlaybookLock } from "#playbooks/freeze.ts";
+import type { EvolutionConfig } from "#evolution/config.ts";
+import { SHADOW_EXECUTION } from "#evolution/execution-port.ts";
+import { storeFactsSource } from "#evolution/facts.ts";
+import { readG1Archive, storeReplayEvidence } from "#evolution/replay-evidence.ts";
+import type { Ports } from "#evolution/step-day.ts";
+
+/** Calendar days of history loaded before the run day (state-label warm-up and pending settlements). */
+export const LOOKBACK_DAYS = 400;
+
+export class RunnerPortsError extends Error {}
+
+export function daysBefore(date: IsoDate, n: number): IsoDate {
+  return new Date(Date.parse(`${date}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * `store` with datasetHash replaced by its hash as of `date` (store.datasetHashAsOf), so the signals' snapshot ids and the
+ * segment's datasetHash do not change when later capture extends the calendar or the securities file.
+ */
+export function pinStore(store: DailyStore, date: IsoDate): DailyStore {
+  if (store.datasetHashAsOf === undefined) throw new RunnerPortsError("the store cannot hash itself as of a date");
+  const datasetHash = store.datasetHashAsOf(date);
+  return {
+    datasetHash, firstDate: store.firstDate, lastDate: store.lastDate, certified: store.certified,
+    tradingDays: () => store.tradingDays(),
+    nextTradingDay: (d) => store.nextTradingDay(d),
+    prevTradingDay: (d) => store.prevTradingDay(d),
+    bar: (code, d) => store.bar(code, d),
+    barsBetween: (code, from, to) => store.barsBetween(code, from, to),
+    lastBarBefore: (code, d) => store.lastBarBefore(code, d),
+    lastBars: (code, to, n) => store.lastBars(code, to, n),
+    codesOn: (d) => store.codesOn(d),
+    security: (code) => store.security(code),
+    availability: (d) => store.availability(d),
+    datasetHashAsOf: (d) => store.datasetHashAsOf!(d),
+  };
+}
+
+/**
+ * Ports of day D. Facts read the store as it was on D (day files from D − LOOKBACK_DAYS to D). G1 replays need the
+ * hidden VAL and SEALED segments, years earlier: their store is loaded from the split's history start, and only when a
+ * proposal is in G1 without an archived evidence. Reference-pool days stop at the genesis day.
+ */
+export function runnerPorts(i: {
+  storeDir: string; date: IsoDate; config: EvolutionConfig; lock: PlaybookLock; devLedger: readonly LedgerRecord[]; workDir: string; genesisDate: IsoDate;
+}): Ports {
+  const { storeDir, date: D, config } = i;
+  const s = pinStore(loadStore(storeDir, { from: daysBefore(D, LOOKBACK_DAYS), to: D }), D);
+  if (s.lastDate !== D) throw new RunnerPortsError(`the store has no day file for ${D}; its last day is ${s.lastDate}`);
+  const calendar = s.tradingDays();
+  const index = new Map(calendar.map((d, k) => [d, k]));
+  return {
+    facts: storeFactsSource({
+      store: s, ruler: config.ruler, rulerHash: config.rulerHash, profile: config.profile, labeler: createStateLabeler(s), env: "shadow",
+      referenceAfter: i.genesisDate,
+    }),
+    replay: storeReplayEvidence({
+      ruler: config.ruler, lock: i.lock, workDir: i.workDir, forwardSealedMinDays: config.addendum.forwardSealedMinDays,
+      load: () => {
+        const full = pinStore(loadStore(storeDir, { from: config.ruler.split.historyStart, to: D }), D);
+        return { store: full, labeler: createStateLabeler(full) };
+      },
+    }),
+    g1Archive: (proposalId) => readG1Archive(i.workDir, proposalId),
+    execution: SHADOW_EXECUTION, split: buildSplit(calendar, config.ruler.split),
+    nextTradingDay: (d) => {
+      const n = s.nextTradingDay(d);
+      if (n === null) throw new RunnerPortsError(`the calendar has no trading day after ${d}; extend d1/calendar.csv`);
+      return n;
+    },
+    prevTradingDay: (d) => s.prevTradingDay(d),
+    decisionDayIndex: (d) => {
+      const k = index.get(d);
+      if (k === undefined) throw new RunnerPortsError(`${d} is not in the calendar`);
+      return k;
+    },
+    devLedger: i.devLedger, datasetHash: s.datasetHash,
+  };
+}

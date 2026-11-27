@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { DailyBar, IsoDate } from "#data/types.ts";
@@ -21,7 +21,7 @@ import type { PlaybookDef } from "#playbooks/types.ts";
 import { UnfrozenPlaybooksError } from "#replay/driver.ts";
 import { activationProposal } from "#evolution/proposals.ts";
 import { genesisVersion } from "#evolution/versions.ts";
-import { neighborDefs, runG1, SealedReuseError, storeReplayEvidence } from "#evolution/replay-evidence.ts";
+import { G1ArchiveError, neighborDefs, readG1Archive, runG1, SealedReuseError, StoreCoverageError, storeReplayEvidence } from "#evolution/replay-evidence.ts";
 import type { G1Evidence } from "#evolution/replay-evidence.ts";
 import { bar, sec } from "../../data/test/helpers.ts";
 import { scenario } from "../../replay/test/fixtures.ts";
@@ -72,7 +72,7 @@ test("G1 passes a good pair at trial 1 and tightens at trial 2", () => {
   const ev = (trialIndex: number): G1Evidence => ({
     input: { ...input, trialIndex },
     sealedAccess: { proposalId: p.proposalId, scope: p.scope, roles: ["SEALED"], ranges: [["2026-01-05", "2026-01-30"]], date: "2026-02-02" },
-    ledgers: [],
+    ledgers: [], heads: {},
   });
   const v1 = runG1(p, ev(1), STATS_R1_INITIAL, "2026-02-02");
   assert.equal(v1.gate, "G1");
@@ -160,7 +160,7 @@ test("the store port replays VAL and SEALED with the lock and never without it",
   const dir = join(workDir, "g1", p.proposalId);
   assert.deepEqual(ev.ledgers.map((l) => basename(l)).sort(), ["sealed-base.jsonl", "val-base.jsonl", "val-conservative.jsonl"]);
   assert.ok(ev.ledgers.every((l) => existsSync(l) && l.startsWith(dir)));
-  assert.deepEqual(readdirSync(dir).sort(), ["sealed-base.jsonl", "val-base.jsonl", "val-conservative.jsonl"]);
+  assert.deepEqual(readdirSync(dir).sort(), ["evidence.json", "sealed-base.jsonl", "val-base.jsonl", "val-conservative.jsonl"]);
 
   // Validation decision days: the day after each signal day from the first VAL day to maxHoldDays before the last.
   const valSignalDays = VAL.slice(0, VAL.length - ruler.maxHoldDays);
@@ -241,4 +241,32 @@ test("neighbors perturb integers by one and reals by ten percent", () => {
   assert.ok(Math.abs(reals[1]! - -0.045) < 1e-15);
   // Only params change.
   for (const d of n) assert.deepEqual({ ...d, params: {} }, { ...def(), params: {} });
+});
+
+test("fix 1 (I5): sealed data is read once — a later call returns the archive and replays nothing", () => {
+  const p = proposal(), workDir = tmp();
+  const ev = port(workDir).activationEvidence(p, compiled, [], 1);
+  assert.deepEqual(Object.keys(ev.heads).sort(), ["sealed-base.jsonl", "val-base.jsonl", "val-conservative.jsonl"]);
+  const dir = join(workDir, "g1", p.proposalId);
+  const files = readdirSync(dir).sort().map((f) => [f, readFileSync(join(dir, f), "utf8")]);
+  // A retry (crash before the segment commit) or a recomputation: the store is never opened, nothing is rewritten.
+  const again = storeReplayEvidence({ ruler, lock: LOCK, workDir, forwardSealedMinDays: 5, load: () => { throw new Error("replayed"); } })
+    .activationEvidence(p, compiled, [], 1);
+  assert.deepEqual(again, ev);
+  assert.deepEqual(readG1Archive(workDir, p.proposalId), ev);
+  assert.deepEqual(readdirSync(dir).sort().map((f) => [f, readFileSync(join(dir, f), "utf8")]), files);
+  // An archived replay ledger that changed is refused.
+  const ledger = join(dir, "sealed-base.jsonl");
+  const lines = readFileSync(ledger, "utf8").split("\n").filter((l) => l !== "");
+  assert.ok(lines.length > 1);
+  writeFileSync(ledger, lines.slice(0, -1).join("\n") + "\n");
+  assert.throws(() => readG1Archive(workDir, p.proposalId), G1ArchiveError);
+});
+
+test("fix 1 (C1): a store that does not reach back over VAL and SEALED is refused before any replay", () => {
+  const late = scenario([...path(A, 5, 1), ...path(B, 7, 3)].filter((b) => b.date >= "2025-05-01"), { securities: [sec(A), sec(B)], days: CALENDAR });
+  const workDir = tmp();
+  assert.throws(() => storeReplayEvidence({ store: late, ruler, lock: LOCK, workDir, labeler, forwardSealedMinDays: 5 }).activationEvidence(proposal(), compiled, [], 1),
+    StoreCoverageError);
+  assert.deepEqual(readdirSync(workDir), []);
 });

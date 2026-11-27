@@ -19,10 +19,16 @@ import { manualFreeze } from "#evolution/monitor-wiring.ts";
 import { buildInstruction, instructionHash } from "#evolution/execution-port.ts";
 import { foldVersions, promoteScope } from "#evolution/versions.ts";
 import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
-import { genesisEvents, stepDay, StepDayError } from "#evolution/step-day.ts";
+import { devLedgerHead, genesisEvents, stepDay, StepDayError } from "#evolution/step-day.ts";
+import { activationProposal } from "#evolution/proposals.ts";
+import { pinStore } from "#evolution/runner-ports.ts";
+import { storeFactsSource } from "#evolution/facts.ts";
+import { createStateLabeler } from "#features/state-labeler.ts";
+import { storeFromBars } from "#data/store.ts";
+import { sec } from "../../data/test/helpers.ts";
 import type { Ports } from "#evolution/step-day.ts";
 import { encodeSegment, verifyEvolution } from "#evolution/verify.ts";
-import { BATCH, DAYS, GENESIS, appendTo, makePorts, storeUpTo } from "./runner-fixture.ts";
+import { BATCH, CALENDAR, FORWARD, GENESIS, ROWS, SECS, appendTo, makePorts, storeUpTo } from "./runner-fixture.ts";
 
 const reg = buildRegistry(BATCH);
 const lock = makeLock(reg, stateRulesVersion(STATE_RULES_V1), "t", GENESIS);
@@ -32,8 +38,11 @@ const tmp = mkdtempSync(join(tmpdir(), "stepday-"));
 process.on("exit", () => rmSync(tmp, { recursive: true, force: true }));
 let dirs = 0;
 
-function genesis(config: EvolutionConfig = CONFIG): LedgerEvent[] {
-  return genesisEvents({ registry: reg, lock, config, effectiveDate: GENESIS, stateRuleVersion: stateRulesVersion(STATE_RULES_V1), datasetHash: storeUpTo(GENESIS).datasetHash });
+function genesis(config: EvolutionConfig = CONFIG, devHead = "none"): LedgerEvent[] {
+  return genesisEvents({
+    registry: reg, lock, config, effectiveDate: GENESIS, stateRuleVersion: stateRulesVersion(STATE_RULES_V1),
+    datasetHash: pinStore(storeUpTo(GENESIS), GENESIS).datasetHash, devLedgerHead: devHead,
+  });
 }
 
 function writeSegment(dir: string, date: IsoDate, events: readonly LedgerEvent[], after: readonly LedgerRecord[]): LedgerRecord[] {
@@ -59,12 +68,11 @@ function run(days: readonly IsoDate[], config: EvolutionConfig = CONFIG, over: (
   return { dir, records, segments };
 }
 
-const FORWARD = DAYS.slice(1);
 const main = run(FORWARD);
 
 test("Review Focus 3: replaying stepDay from genesis reproduces every segment byte for byte", () => {
   assert.deepEqual(readSegments(main.dir).records, main.records);
-  assert.deepEqual(verifyEvolution(main.dir, CONFIG, (D) => makePorts(CONFIG, D)), { ok: true, firstMismatch: null });
+  assert.deepEqual(verifyEvolution(main.dir, CONFIG, (D) => makePorts(CONFIG, D)), { ok: true, firstMismatch: null, reason: null });
 
   // Tamper with one allocation table and re-chain that segment so the file itself is internally consistent.
   const D = FORWARD[10]!;
@@ -77,7 +85,7 @@ test("Review Focus 3: replaying stepDay from genesis reproduces every segment by
       return { type: "AllocationFrozen", payload: { ...r.payload, adaptive: { on: {}, shares: { "R05-D-a": { UNKNOWN: 0.1 } } } } };
     });
     writeFileSync(path, encodeSegment(events, recs[0]!.prevHash, recs[0]!.seq).text);
-    assert.deepEqual(verifyEvolution(main.dir, CONFIG, (d) => makePorts(CONFIG, d)), { ok: false, firstMismatch: D });
+    assert.deepEqual(verifyEvolution(main.dir, CONFIG, (d) => makePorts(CONFIG, d)), { ok: false, firstMismatch: D, reason: "LOGIC" });
   } finally {
     writeFileSync(path, original);
   }
@@ -127,6 +135,7 @@ test("the genesis segment registers every playbook as shadow, the definitions an
   assert.equal(types.filter((t) => t === "PlaybookRegistered").length, 2);
   assert.equal(types.filter((t) => t === "DefinitionStored").length, 4);
   assert.equal(types.filter((t) => t === "ArmRegistered").length, 6);
+  assert.equal(types[1], "Notice", "the development ledger is pinned right after SegmentStarted");
   const v = main.records.find((r) => r.type === "VersionRegistered");
   assert.ok(v?.type === "VersionRegistered");
   assert.equal(v.payload.reason, "GENESIS");
@@ -152,6 +161,24 @@ test("carry: arm day scores carry the configured profile, dynamic arms included"
   const arms = r.records.flatMap((x) => (x.type === "ArmDayScored" ? [x.payload] : []));
   assert.ok(arms.some((a) => a.armId === INCUMBENT_ARM_ID) && arms.some((a) => a.armId === ADAPTIVE_ARM_ID) && arms.some((a) => a.armId === STATIC_ARM_ID));
   assert.ok(arms.every((a) => a.profile === "conservative"));
+});
+
+test("fix 1 (I3): no reference-pool day at or before the genesis is written, even when the facts offer them", () => {
+  const refs = (rs: readonly LedgerRecord[]) => rs.flatMap((r) => (r.type === "ArmDayScored" && r.payload.armId === REFERENCE_ARM_ID ? [r.payload.decisionDate] : []));
+  assert.ok(refs(main.records).length >= 20);
+  assert.ok(refs(main.records).every((d) => d > GENESIS));
+  // Facts without the clamp (the store holds ten days before the genesis): stepDay still writes none of them.
+  const unclamped = (D: IsoDate): Partial<Ports> => {
+    const store = pinStore(storeUpTo(D), D);
+    return { facts: storeFactsSource({ store, ruler: CONFIG.ruler, rulerHash: CONFIG.rulerHash, profile: "base", labeler: createStateLabeler(store), env: "shadow" }) };
+  };
+  assert.ok(storeFactsSource({
+    store: pinStore(storeUpTo(FORWARD[0]!), FORWARD[0]!), ruler: CONFIG.ruler, rulerHash: CONFIG.rulerHash, profile: "base",
+    labeler: createStateLabeler(storeUpTo(FORWARD[0]!)), env: "shadow",
+  }).factsFor(FORWARD[0]!, [], { signals: [], outcomes: new Map(), scoredDays: new Set() }, []).referenceDays.some((d) => d.decisionDate <= GENESIS),
+  "the unclamped facts do offer pre-genesis days");
+  const r = run(FORWARD.slice(0, 3), CONFIG, unclamped);
+  assert.deepEqual(refs(r.records), refs(FORWARD.slice(0, 3).flatMap((d) => main.segments.get(d)!)));
 });
 
 test("carry: reference-pool days are written only when the reference arm is registered", () => {
@@ -210,7 +237,8 @@ const DEV_LEDGER: LedgerRecord[] = (() => {
   return out.map(fake);
 })();
 
-const FRIDAY = "2027-01-08", MONDAY = "2027-01-11";
+const DEV_HEAD = devLedgerHead(DEV_LEDGER);
+const FRIDAY = "2027-01-22", MONDAY = "2027-01-25";
 const toMonday = FORWARD.filter((d) => d <= MONDAY);
 
 function evidence(date: IsoDate, trialIdx = 1): ReplayEvidencePort & { calls: number } {
@@ -227,7 +255,7 @@ function evidence(date: IsoDate, trialIdx = 1): ReplayEvidencePort & { calls: nu
           valCounts: { days: 0, signals: 0, filled: 0, unfillable: 0 },
         },
         sealedAccess: { proposalId: p.proposalId, scope: p.scope, roles: ["SEALED"], ranges: [["2026-01-05", "2026-03-02"]], date },
-        ledgers: [],
+        ledgers: [], heads: { "val-base.jsonl": "h-val", "sealed-base.jsonl": "h-sealed" },
       };
     },
   };
@@ -235,8 +263,15 @@ function evidence(date: IsoDate, trialIdx = 1): ReplayEvidencePort & { calls: nu
 }
 
 test("carry: the weekly scan writes ProposalSubmitted before its G0 verdict; G1 writes SealedAccessed before its verdict", () => {
-  const ports = (D: IsoDate): Partial<Ports> => ({ devLedger: DEV_LEDGER, replay: evidence(D) });
-  const r = run(toMonday, CONFIG, ports);
+  const archive = new Map<string, G1Evidence>();
+  const ports = (D: IsoDate): Partial<Ports> => {
+    const stub = evidence(D);
+    return {
+      devLedger: DEV_LEDGER,
+      replay: { activationEvidence: (...a) => { const ev = stub.activationEvidence(...a); archive.set(a[0].proposalId, ev); return ev; } },
+    };
+  };
+  const r = run(toMonday, CONFIG, ports, genesis(CONFIG, DEV_HEAD));
   const friday = r.segments.get(FRIDAY)!.map((x) => x.type);
   const submitted = friday.indexOf("ProposalSubmitted");
   assert.ok(submitted > friday.lastIndexOf("MonitorChecked"), "scan runs after the monitors");
@@ -255,19 +290,37 @@ test("carry: the weekly scan writes ProposalSubmitted before its G0 verdict; G1 
   assert.ok(g1.type === "GateVerdict");
   assert.deepEqual([g1.payload.gate, g1.payload.outcome, g1.payload.trialIndex], ["G1", "VETO", 1]);
   assert.ok(g1.payload.reasons.includes("SEALED_MISSING"));
-  assert.deepEqual(verifyEvolution(r.dir, CONFIG, (D) => makePorts(CONFIG, D, ports(D))), { ok: true, firstMismatch: null });
+  // The replay-ledger heads follow the verdict.
+  const notice = r.segments.get(MONDAY)![sealed + 2]!;
+  assert.ok(notice.type === "Notice" && notice.payload.code === "G1_EVIDENCE");
+  assert.deepEqual((JSON.parse(notice.payload.text) as { heads: unknown }).heads, { "sealed-base.jsonl": "h-sealed", "val-base.jsonl": "h-val" });
+
+  // Fix 1 (I5): verify reads the archived evidence and never calls the replay port.
+  let replays = 0;
+  const noReplay: ReplayEvidencePort = { activationEvidence: () => { replays++; throw new Error("sealed data replayed"); } };
+  const verifyPorts = (archived: boolean) => (D: IsoDate) =>
+    makePorts(CONFIG, D, { devLedger: DEV_LEDGER, replay: noReplay, ...(archived ? { g1Archive: (id: string) => archive.get(id) ?? null } : {}) });
+  assert.deepEqual(verifyEvolution(r.dir, CONFIG, verifyPorts(true)), { ok: true, firstMismatch: null, reason: null });
+  assert.deepEqual(verifyEvolution(r.dir, CONFIG, verifyPorts(false)), { ok: false, firstMismatch: MONDAY, reason: "G1_ARCHIVE" });
+  // An archive that differs from what was recorded is a logic mismatch.
+  const changed = (D: IsoDate) => makePorts(CONFIG, D, {
+    devLedger: DEV_LEDGER, replay: noReplay,
+    g1Archive: (id) => { const ev = archive.get(id); return ev === undefined ? null : { ...ev, heads: { "val-base.jsonl": "other" } }; },
+  });
+  assert.deepEqual(verifyEvolution(r.dir, CONFIG, changed), { ok: false, firstMismatch: MONDAY, reason: "LOGIC" });
+  assert.equal(replays, 0);
 });
 
 test("carry: a sealed access dated other than the G1 day is refused", () => {
   const ports = (D: IsoDate): Partial<Ports> => ({ devLedger: DEV_LEDGER, replay: evidence(D) });
-  const r = run(toMonday.slice(0, -1), CONFIG, ports);
+  const r = run(toMonday.slice(0, -1), CONFIG, ports, genesis(CONFIG, DEV_HEAD));
   assert.throws(() => stepDay(r.records, MONDAY, CONFIG, makePorts(CONFIG, MONDAY, { devLedger: DEV_LEDGER, replay: evidence(FRIDAY) })), StepDayError);
 });
 
 test("carry: gate flags come from the freezes — neither a frozen slow loop nor paused gates run the scan", () => {
   const frozenFrom = (kind: "SLOW_LOOP" | "GATES") => {
     const dir = join(tmp, `frz-${dirs++}`);
-    const records = writeSegment(dir, GENESIS, genesis(), []);
+    const records = writeSegment(dir, GENESIS, genesis(CONFIG, DEV_HEAD), []);
     appendTo(records, [manualFreeze(kind, true, "tester", GENESIS)]);
     for (const D of FORWARD.filter((d) => d <= FRIDAY)) appendTo(records, stepDay(records, D, CONFIG, makePorts(CONFIG, D, { devLedger: DEV_LEDGER })));
     return records;
@@ -290,8 +343,10 @@ test("segments are canonical and the head of one is the prevHash of the next", (
 
 test("carry: the budget instruction takes playbook hashes from the version, so an active playbook with a share is executed", () => {
   // Promote R05-D-a by hand (effective the next day) on top of the main run, with development priors that switch it on.
-  const upTo = FORWARD[4]!, D = FORWARD[5]!, E = FORWARD[6]!;
-  const records = main.records.filter((r) => r.seq <= main.segments.get(upTo)!.at(-1)!.seq);
+  // Up to Thursday; the promotion takes effect on Friday, so the weekly scan finds no shadow playbook with results.
+  const upTo = FORWARD[2]!, D = FORWARD[3]!, E = FORWARD[4]!;
+  const base = run(FORWARD.slice(0, 3), CONFIG, () => ({ devLedger: DEV_LEDGER }), genesis(CONFIG, DEV_HEAD));
+  const records = base.records.filter((r) => r.seq <= base.segments.get(upTo)!.at(-1)!.seq);
   const cur = foldVersions(records).current();
   const scope = "playbook:R05-D-a", was = cur.scopes[scope]!;
   assert.ok(was.kind === "playbook");
@@ -311,4 +366,48 @@ test("carry: the budget instruction takes playbook hashes from the version, so a
   assert.ok(ref?.type === "ExecutionRef");
   assert.equal(ref.payload.instructionHash, want);
   assert.equal(ref.payload.receipt, `shadow:${want}`);
+});
+
+test("fix 1 (I2): the genesis pins the development ledger and every day refuses another one", () => {
+  assert.throws(() => stepDay(main.records, "2027-03-02", CONFIG, makePorts(CONFIG, FORWARD.at(-1)!, { devLedger: DEV_LEDGER })), /development ledger/);
+  const pinned = run(FORWARD.slice(0, 1), CONFIG, () => ({ devLedger: DEV_LEDGER }), genesis(CONFIG, DEV_HEAD));
+  assert.throws(() => stepDay(pinned.records, FORWARD[1]!, CONFIG, makePorts(CONFIG, FORWARD[1]!)), StepDayError);
+  assert.throws(() => stepDay(pinned.records, FORWARD[1]!, CONFIG, makePorts(CONFIG, FORWARD[1]!, { devLedger: DEV_LEDGER.slice(0, -1) })), StepDayError);
+  assert.doesNotThrow(() => stepDay(pinned.records, FORWARD[1]!, CONFIG, makePorts(CONFIG, FORWARD[1]!, { devLedger: DEV_LEDGER })));
+});
+
+test("fix 1 (I1): verify reports a changed dataset as data drift before comparing the logic", () => {
+  const D = FORWARD[7]!;
+  const drift = (d: IsoDate) => (d === D ? { ...makePorts(CONFIG, d), datasetHash: "f".repeat(64) } : makePorts(CONFIG, d));
+  assert.deepEqual(verifyEvolution(main.dir, CONFIG, drift), { ok: false, firstMismatch: D, reason: "DATA_DRIFT" });
+  // The as-of hash ignores later calendar days and later listings; the plain datasetHash does not.
+  const store = storeUpTo(D);
+  const later = storeFromBars(ROWS.filter((r) => r.date <= D), [...SECS, sec("sh600999", "2027-06-01")], [...CALENDAR, "2028-01-03"]);
+  assert.equal(later.datasetHashAsOf!(D), store.datasetHashAsOf!(D));
+  assert.notEqual(later.datasetHash, store.datasetHash);
+  const listedBefore = storeFromBars(ROWS.filter((r) => r.date <= D), [...SECS, sec("sh600999", "2027-01-04")], CALENDAR);
+  assert.notEqual(listedBefore.datasetHashAsOf!(D), store.datasetHashAsOf!(D));
+});
+
+test("fix 1 (I4): a G2 verdict from advanceGates sits after the monitors and before the allocation table", () => {
+  const k = 4, at = FORWARD[k]!, next = FORWARD[k + 1]!;
+  const records = main.records.filter((r) => r.seq <= main.segments.get(at)!.at(-1)!.seq);
+  const p = activationProposal({
+    scope: "playbook:R05-D-a", version: foldVersions(records).current(), submittedOn: at, source: "HUMAN",
+    basis: { ledgerRefs: [], tags: [], passages: [] }, stats: CONFIG.ruler.stats,
+  });
+  const verdict = (gate: "G0" | "G1"): LedgerEvent => ({
+    type: "GateVerdict",
+    payload: {
+      proposalId: p.proposalId, gate, date: at, outcome: "PASS", reasons: [], stats: {}, alphaUsed: null, trialIndex: gate === "G1" ? 1 : null,
+      prediction: gate === "G1" ? { mean: [0, 0.01], signalsPerDay: [0.5, 2], fillRate: [0.5, 1] } : null,
+    },
+  });
+  appendTo(records, [{ type: "ProposalSubmitted", payload: { proposal: p } }, verdict("G0"), verdict("G1")]);
+  const events = stepDay(records, next, CONFIG, makePorts(CONFIG, next));
+  const types = events.map((e) => e.type);
+  const g2 = events.findIndex((e) => e.type === "GateVerdict" && e.payload.gate === "G2");
+  assert.ok(g2 >= 0, "advanceGates wrote a G2 verdict");
+  assert.ok(types.lastIndexOf("MonitorChecked") < g2);
+  assert.ok(g2 < types.indexOf("AllocationFrozen"));
 });

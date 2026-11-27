@@ -12,6 +12,7 @@ import { storeFactsSource } from "#evolution/facts.ts";
 import type { ReplayEvidencePort } from "#evolution/replay-evidence.ts";
 import type { Ports } from "#evolution/step-day.ts";
 import { encodeSegment } from "#evolution/verify.ts";
+import { pinStore } from "#evolution/runner-ports.ts";
 import { bar, sec } from "../../data/test/helpers.ts";
 
 export const A = "sh600010", B = "sh600011", GEM = "sz300750";
@@ -25,10 +26,11 @@ export function weekdays(from: IsoDate, to: IsoDate): IsoDate[] {
   return out;
 }
 
-/** Forward days (after r0's historyEnd 2026-11-27): the genesis day is the first data day, then 30 runner days. */
+/** Forward days (after r0's historyEnd 2026-11-27): ten data days before the genesis day, then 30 runner days. */
 export const CALENDAR = weekdays("2027-01-04", "2027-12-31");
-export const DAYS = CALENDAR.slice(0, 31);
-export const GENESIS = DAYS[0]!;
+export const DAYS = CALENDAR.slice(0, 41);
+export const GENESIS = DAYS[10]!; // 2027-01-18
+export const FORWARD = DAYS.slice(11);
 /** Split calendar reaching back over the r0 history, so DEV dates resolve to a role. */
 export const SPLIT_DAYS = weekdays("2018-01-02", "2027-12-31");
 
@@ -43,8 +45,8 @@ function path(code: string, limitUpOn: IsoDate[] = []): DailyBar[] {
   });
 }
 export const ROWS: DailyBar[] = [
-  ...path(A, ["2027-01-05", "2027-01-12", "2027-01-20", "2027-02-02"]),
-  ...path(B, ["2027-01-06", "2027-01-07", "2027-01-14", "2027-01-27", "2027-02-04"]),
+  ...path(A, ["2027-01-05", "2027-01-12", "2027-01-20", "2027-02-02", "2027-02-10", "2027-02-22"]),
+  ...path(B, ["2027-01-06", "2027-01-07", "2027-01-14", "2027-01-27", "2027-02-04", "2027-02-16"]),
   ...path(GEM),
 ];
 export const SECS = [sec(A), sec(B), sec(GEM)];
@@ -74,14 +76,14 @@ export const NO_REPLAY: ReplayEvidencePort = {
 };
 
 export function makePorts(config: EvolutionConfig, D: IsoDate, over: Partial<Ports> = {}): Ports {
-  const store = storeUpTo(D);
+  const store = pinStore(storeUpTo(D), D);
   const next = (d: IsoDate): IsoDate => {
     const n = store.nextTradingDay(d);
     if (n === null) throw new Error(`no trading day after ${d}`);
     return n;
   };
   return {
-    facts: storeFactsSource({ store, ruler: config.ruler, rulerHash: config.rulerHash, profile: config.profile, labeler: createStateLabeler(store), env: "shadow" }),
+    facts: storeFactsSource({ store, ruler: config.ruler, rulerHash: config.rulerHash, profile: config.profile, labeler: createStateLabeler(store), env: "shadow", referenceAfter: GENESIS }),
     replay: NO_REPLAY, execution: SHADOW_EXECUTION, split: buildSplit(SPLIT_DAYS, config.ruler.split),
     nextTradingDay: next, prevTradingDay: (d) => store.prevTradingDay(d), decisionDayIndex: (d) => CALENDAR.indexOf(d),
     devLedger: [], datasetHash: store.datasetHash, ...over,

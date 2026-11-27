@@ -74,7 +74,9 @@ export class FactsDateError extends Error {}
 const byDayThenHash = (a: PlaybookDayKey, b: PlaybookDayKey): number =>
   a.decisionDate < b.decisionDate ? -1 : a.decisionDate > b.decisionDate ? 1 : a.playbookHash < b.playbookHash ? -1 : a.playbookHash > b.playbookHash ? 1 : 0;
 
-export function storeFactsSource(i: { store: DailyStore; ruler: Ruler; rulerHash: string; profile: SlippageProfile; labeler: StateLabeler; env: Env }): FactsSource {
+/** `referenceAfter`: reference-pool days are produced only for decision dates after it (the evolution genesis day). */
+export function storeFactsSource(i: { store: DailyStore; ruler: Ruler; rulerHash: string; profile: SlippageProfile; labeler: StateLabeler; env: Env;
+  referenceAfter?: IsoDate }): FactsSource {
   const { store, ruler, profile, labeler, env } = i;
   const ctx: SettleContext = { store, ruler, rulerHash: i.rulerHash, profile };
   return {
@@ -118,8 +120,10 @@ export function storeFactsSource(i: { store: DailyStore; ruler: Ruler; rulerHash
       const end = calendar.lastIndexOf(date);
       // Scan every day since the first data day (a Set lookup per scored day), so a day that stays PENDING is retried
       // every day even when a later day is already scored, and never ages out.
-      const startIdx = Math.max(0, calendar.findIndex((d) => d >= store.firstDate));
-      for (let k = Math.max(0, startIdx); k <= end; k++) {
+      // Nothing at or before `referenceAfter` is produced; nothing after it ages out.
+      const firstIdx = calendar.findIndex((d) => d >= store.firstDate && (i.referenceAfter === undefined || d > i.referenceAfter));
+      const startIdx = firstIdx < 0 ? calendar.length : firstIdx;
+      for (let k = startIdx; k <= end; k++) {
         const D = calendar[k] as IsoDate;
         const t = store.prevTradingDay(D);
         if (t === null || t < store.firstDate || pending.scoredDays.has(`${REFERENCE_ARM_ID}|${D}`)) continue;

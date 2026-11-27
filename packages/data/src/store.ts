@@ -29,6 +29,12 @@ export interface DailyStore {
   codesOn(date: IsoDate): Code[]; // codes with a row that day, ascending
   security(code: Code): Security | undefined;
   availability(date: IsoDate): AvailabilityBasis | undefined;
+  /**
+   * Hash of the data as it stood on `date`: loaded day files up to `date`, calendar days up to the next trading day,
+   * securities listed by `date` (a later delisting date reads as none). Unlike datasetHash it does not change when later
+   * capture extends the calendar or the securities file. Optional so read-only views need not provide it.
+   */
+  datasetHashAsOf?(date: IsoDate): string;
 }
 
 /** One code's history as typed columns; `day` holds calendar indices, strictly ascending. */
@@ -235,6 +241,20 @@ class ColumnarStore implements DailyStore {
   availability(date: IsoDate): AvailabilityBasis | undefined {
     const di = this.dayIndex.get(date);
     return di === undefined ? undefined : this.dayData.get(di)?.basis;
+  }
+
+  datasetHashAsOf(date: IsoDate): string {
+    const dayLines = [...this.dayData.keys()]
+      .sort((a, b) => a - b)
+      .filter((di) => (this.days[di] as IsoDate) <= date)
+      .map((di) => `${this.days[di]}:${(this.dayData.get(di) as DayData).sha256}\n`)
+      .join("");
+    const next = this.nextTradingDay(date);
+    const calendar = this.days.filter((d) => d <= date || d === next);
+    const securities = [...this.secs.values()]
+      .filter((s) => s.listDate <= date)
+      .map((s) => ({ ...s, delistDate: s.delistDate !== null && s.delistDate <= date ? s.delistDate : null }));
+    return sha256Hex(`${dayLines}${sha256Hex(formatCalendarCsv(calendar))}${sha256Hex(formatSecuritiesCsv(securities))}`);
   }
 }
 

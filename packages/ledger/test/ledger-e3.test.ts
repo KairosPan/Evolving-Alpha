@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AllocationFrozen, LedgerEvent, Proposal, ScopeDef } from "#ledger/types.ts";
-import { GENESIS_HASH, LedgerIntegrityError, LedgerValidationError, LedgerWriter, readLedger, readSegments, segmentPath } from "#ledger/ledger.ts";
+import { GENESIS_HASH, LedgerIntegrityError, LedgerValidationError, LedgerWriter, manualSegmentPath, readLedger, readSegments, segmentFiles, segmentPath } from "#ledger/ledger.ts";
 
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -137,4 +137,18 @@ test("create rejects a malformed prevHash", () => {
 test("the #evolution subpath import maps to packages/evolution", async () => {
   const missing = "#evolution/does-not-exist.ts";
   await assert.rejects(import(missing), /Cannot find module|ERR_MODULE_NOT_FOUND/);
+});
+
+test("manual segments follow their day's segment in numeric order (manual-2 before manual-10)", () => {
+  const dir = tmpDir();
+  const paths = [segmentPath(dir, "2026-12-01"), ...[1, 2, 10].map((n) => manualSegmentPath(dir, "2026-12-01", n)), segmentPath(dir, "2026-12-02")];
+  let prev: { hash: string; seq: number } | null = null;
+  // Written in chain order; segmentFiles must restore exactly this order from the directory listing.
+  for (const path of paths) {
+    const w = LedgerWriter.create(path, prev === null ? undefined : { prevHash: prev.hash, firstSeq: prev.seq + 1 });
+    prev = w.append(notice("2026-12-01", "X"));
+    w.commit();
+  }
+  assert.deepEqual(segmentFiles(dir).map((f) => [f.path, f.manual]), paths.map((p, k) => [p, k === 0 || k === 4 ? null : [1, 2, 10][k - 1]!]));
+  assert.equal(readSegments(dir).records.length, 5);
 });

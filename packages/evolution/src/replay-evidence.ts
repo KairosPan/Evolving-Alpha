@@ -2,9 +2,10 @@
 // (allowHiddenRoles with the freeze lock; never without it) and assembles g1Decide's input. Sealed data is read once per
 // proposal: a proposal with a SealedAccessed record is refused, and the returned `sealedAccess` is what the caller
 // appends (Task 12: SealedAccessed before GateVerdict). The statistics are E2's g1Decide and screenAbsolute only.
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import type { IsoDate } from "#data/types.ts";
+import { canonicalJson } from "#data/hash.ts";
 import type { DailyStore } from "#data/store.ts";
 import { buildSplit } from "#data/split.ts";
 import type { DataRole, Split } from "#data/split.ts";
@@ -25,11 +26,16 @@ import type { PlaybookDef } from "#playbooks/types.ts";
 import { emitDay, runReplay, scoreDecisionDays, settlePending, UnfrozenPlaybooksError } from "#replay/driver.ts";
 import { toSignalSource } from "#replay/playbook-source.ts";
 
-export interface G1Evidence { input: G1Input; sealedAccess: SealedAccessed; ledgers: string[] }
+/** `heads`: last record hash of each replay ledger, by file name; the archive and the evolution ledger record them. */
+export interface G1Evidence { input: G1Input; sealedAccess: SealedAccessed; ledgers: string[]; heads: Record<string, string> }
 export interface ReplayEvidencePort {
   activationEvidence(p: Proposal, def: CompiledPlaybook, records: readonly LedgerRecord[], trialIndex: number): G1Evidence;
 }
 export class SealedReuseError extends Error {}
+/** The store given to the port does not reach back to the hidden segments it must replay. */
+export class StoreCoverageError extends Error {}
+/** An archived G1 evidence whose replay ledgers no longer match the recorded heads. */
+export class G1ArchiveError extends Error {}
 
 /** One neighbour per parameter step: integers ±1, other values ×0.9 and ×1.1; params in key order. */
 export function neighborDefs(def: PlaybookDef): PlaybookDef[] {
@@ -74,8 +80,61 @@ const againstZero = (days: readonly DailyScore[]): Pair =>
 
 interface ReplayRead { days: PlaybookDayScore[]; records: LedgerRecord[] }
 
-export function storeReplayEvidence(i: { store: DailyStore; ruler: RulerV1; lock: PlaybookLock; workDir: string;
-  labeler: StateLabeler; forwardSealedMinDays: number }): ReplayEvidencePort {
+const EVIDENCE_FILE = "evidence.json";
+const g1Dir = (workDir: string, proposalId: string): string => join(workDir, "g1", proposalId);
+
+/**
+ * The archived evidence of a proposal (`<workDir>/g1/<proposalId>/evidence.json`), or null if there is none. Every
+ * replay ledger it names must still end at its recorded head; otherwise G1ArchiveError.
+ */
+export function readG1Archive(workDir: string, proposalId: string): G1Evidence | null {
+  const dir = g1Dir(workDir, proposalId), path = join(dir, EVIDENCE_FILE);
+  if (!existsSync(path)) return null;
+  const a = JSON.parse(readFileSync(path, "utf8")) as Pick<G1Evidence, "input" | "sealedAccess" | "heads"> & { files: string[] };
+  const ledgers: string[] = [];
+  if (canonicalJson([...a.files].sort()) !== canonicalJson(Object.keys(a.heads).sort())) throw new G1ArchiveError(`${path}: files and heads disagree`);
+  for (const file of a.files) {
+    const head = a.heads[file]!, ledgerPath = join(dir, file);
+    if (!existsSync(ledgerPath)) throw new G1ArchiveError(`${ledgerPath}: archived replay ledger missing`);
+    if ((readLedger(ledgerPath).at(-1)?.hash ?? "") !== head) throw new G1ArchiveError(`${ledgerPath}: does not end at the recorded head ${head}`);
+    ledgers.push(ledgerPath);
+  }
+  if (a.sealedAccess.proposalId !== proposalId) throw new G1ArchiveError(`${path}: archived for ${a.sealedAccess.proposalId}`);
+  return { input: a.input, sealedAccess: a.sealedAccess, heads: a.heads, ledgers };
+}
+
+type PortCommon = { ruler: RulerV1; lock: PlaybookLock; workDir: string; forwardSealedMinDays: number };
+type StoreAndLabeler = { store: DailyStore; labeler: StateLabeler };
+
+/**
+ * Sealed data is read once per proposal. The first call replays and archives the evidence with the heads of its replay
+ * ledgers; any later call (a retry after a crash, or a recomputation) returns the archive and replays nothing. `load`
+ * defers opening the store until a replay is really needed; it must reach back over the VAL and SEALED segments.
+ */
+export function storeReplayEvidence(i: PortCommon & (StoreAndLabeler | { load: () => StoreAndLabeler })): ReplayEvidencePort {
+  let port: ReturnType<typeof replayingPort> | null = null;
+  return {
+    activationEvidence(p, def, records, trialIndex) {
+      if (records.some((r) => r.type === "SealedAccessed" && r.payload.proposalId === p.proposalId)) {
+        throw new SealedReuseError(`proposal ${p.proposalId} already read sealed data`);
+      }
+      const archived = readG1Archive(i.workDir, p.proposalId);
+      if (archived !== null) return archived;
+      port ??= replayingPort({ ...i, ...("load" in i ? i.load() : { store: i.store, labeler: i.labeler }) });
+      const ev = port.activationEvidence(p, def, records, trialIndex);
+      const heads: Record<string, string> = {};
+      for (const path of ev.ledgers) heads[basename(path)] = readLedger(path).at(-1)?.hash ?? "";
+      const dir = g1Dir(i.workDir, p.proposalId);
+      mkdirSync(dir, { recursive: true });
+      const tmp = join(dir, `${EVIDENCE_FILE}.tmp`);
+      writeFileSync(tmp, canonicalJson({ input: ev.input, sealedAccess: ev.sealedAccess, heads, files: ev.ledgers.map((l) => basename(l)) }));
+      renameSync(tmp, join(dir, EVIDENCE_FILE));
+      return { ...ev, heads };
+    },
+  };
+}
+
+function replayingPort(i: PortCommon & StoreAndLabeler): { activationEvidence: (...a: Parameters<ReplayEvidencePort["activationEvidence"]>) => Omit<G1Evidence, "heads"> } {
   const { store, ruler, lock, labeler } = i;
   const calendar = store.tradingDays();
   const split = buildSplit(calendar, ruler.split);
@@ -115,6 +174,11 @@ export function storeReplayEvidence(i: { store: DailyStore; ruler: RulerV1; lock
 
       const valRange = roleRange(calendar, split, "VAL", ruler.maxHoldDays);
       const sealedRange = roleRange(calendar, split, "SEALED", ruler.maxHoldDays);
+      for (const r of [valRange, sealedRange]) {
+        if (r !== null && r.start < store.firstDate) {
+          throw new StoreCoverageError(`the store starts on ${store.firstDate} but G1 must replay from ${r.start}; load it from the split's history start`);
+        }
+      }
       const dir = join(i.workDir, "g1", p.proposalId);
       const ledgers: string[] = [];
       const replay = (role: "val" | "sealed", profile: SlippageProfile, range: RoleRange | null): ReplayRead => {

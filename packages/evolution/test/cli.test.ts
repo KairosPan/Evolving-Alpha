@@ -15,8 +15,9 @@ import { readSegments } from "#ledger/ledger.ts";
 import { makeLock } from "#playbooks/freeze.ts";
 import { buildRegistry } from "#playbooks/registry.ts";
 import { addendumHash, e3AddendumInitial } from "#evolution/config.ts";
-import { writeStoreDir } from "../../data/test/helpers.ts";
-import { BATCH, CALENDAR, DAYS, GENESIS, ROWS, SECS } from "./runner-fixture.ts";
+import { LedgerWriter } from "#ledger/ledger.ts";
+import { sec, writeStoreDir } from "../../data/test/helpers.ts";
+import { BATCH, CALENDAR, FORWARD, GEM, GENESIS, ROWS, SECS } from "./runner-fixture.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "evo-cli-"));
@@ -70,7 +71,7 @@ function snapshot(dir: string): Record<string, string> {
   return outMap;
 }
 
-const [D1, D2, D3] = [DAYS[1]!, DAYS[2]!, DAYS[3]!];
+const [D1, D2, D3] = [FORWARD[0]!, FORWARD[1]!, FORWARD[2]!];
 const segments = (e: Env) => join(e.store, "evolution", "main", "segments");
 
 test("daily refuses a gap and is a no-op when repeated", () => {
@@ -152,10 +153,48 @@ test("manual freeze and unfreeze are recorded and continue the chain", () => {
   assert.equal(status.allocation.mode, "ADAPTIVE");
   assert.equal(Object.keys(status.monitors).length, 8);
 
+  // Fix 1 (I1): capture that extends the calendar and adds a later listing is not drift.
+  writeStoreDir(e.store, { calendar: [...CALENDAR, "2028-01-03"], securities: [...SECS, sec("sh600999", "2027-06-01")], days: {} });
+  const extended = cli(e, "verify");
+  assert.equal(extended.status, 0, extended.stderr);
+  // A rewritten past day file is reported as data drift (exit 6) on the first day that saw it.
+  const d2Bars = ROWS.filter((r) => r.date === D2).map((r) => (r.code === GEM ? { ...r, volume: r.volume + 1, amount: (r.volume + 1) * r.close } : r));
+  writeStoreDir(e.store, { calendar: [...CALENDAR, "2028-01-03"], securities: [...SECS, sec("sh600999", "2027-06-01")], days: { [D2]: d2Bars } });
+  const drift = cli(e, "verify");
+  assert.equal(drift.status, 6, drift.stderr);
+  assert.match(drift.stderr, new RegExp(`data drift ${D2}`));
+  writeStoreDir(e.store, { calendar: [...CALENDAR, "2028-01-03"], securities: [...SECS, sec("sh600999", "2027-06-01")], days: { [D2]: ROWS.filter((r) => r.date === D2) } });
+  assert.equal(cli(e, "verify").status, 0);
+
   // Tampering with a runner segment is reported with exit code 2 and its date.
   const path = join(segments(e), `${D2}.jsonl`);
   writeFileSync(path, readFileSync(path, "utf8").replace(`"mode":"FROZEN"`, `"mode":"STATIC"`));
   const bad = cli(e, "verify");
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, new RegExp(`mismatch ${D2}`));
+});
+
+test("fix 1 (I2): init pins the development ledger; daily and verify refuse another one", () => {
+  const e = setup();
+  const dev = (name: string, n: number): string => {
+    const path = join(e.store, "..", name);
+    const w = LedgerWriter.create(path);
+    for (let k = 0; k < n; k++) w.append({ type: "Notice", payload: { date: "2019-01-02", level: "INFO", code: "DEV", text: String(k) } });
+    w.commit();
+    return path;
+  };
+  const pinned = dev("dev.jsonl", 3), other = dev("other.jsonl", 2);
+  assert.equal(cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS, "--dev-ledger", pinned).status, 0);
+  writeDays(e.store, D1);
+  for (const args of [[], ["--dev-ledger", other]]) {
+    const r = cli(e, "daily", "--date", D1, ...args);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /pinned/);
+  }
+  assert.equal(existsSync(join(segments(e), `${D1}.jsonl`)), false);
+  const ok = cli(e, "daily", "--date", D1, "--dev-ledger", pinned);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(cli(e, "verify", "--dev-ledger", other).status, 1);
+  assert.equal(cli(e, "verify").status, 1);
+  assert.equal(cli(e, "verify", "--dev-ledger", pinned).status, 0);
 });

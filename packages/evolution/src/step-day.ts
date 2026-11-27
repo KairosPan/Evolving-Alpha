@@ -2,6 +2,7 @@
 // record and the day's ports it returns the events of that day's segment in a fixed order. The runner only writes them;
 // verifyEvolution recomputes every segment from genesis with the same function.
 import type { IsoDate } from "#data/types.ts";
+import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import type { Split } from "#data/split.ts";
 import { VISIBLE_ROLES } from "#data/split.ts";
 import { armDayScore } from "#evaluation/day-score.ts";
@@ -32,7 +33,7 @@ import type { InFlight } from "#evolution/gates.ts";
 import { foldAllocationMode, foldFreezes, runMonitors } from "#evolution/monitor-wiring.ts";
 import { expectedDaysOf, g0Decide } from "#evolution/proposals.ts";
 import { runG1 } from "#evolution/replay-evidence.ts";
-import type { ReplayEvidencePort } from "#evolution/replay-evidence.ts";
+import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
 import { trialIndex } from "#evolution/trials.ts";
 import { LOCAL_PREFIX, VersionError, foldVersions, genesisVersion } from "#evolution/versions.ts";
 
@@ -40,6 +41,22 @@ export interface Ports {
   facts: FactsSource; replay: ReplayEvidencePort; execution: ExecutionPort; split: Split;
   nextTradingDay: (d: IsoDate) => IsoDate; prevTradingDay: (d: IsoDate) => IsoDate | null;
   decisionDayIndex: (d: IsoDate) => number; devLedger: readonly LedgerRecord[]; datasetHash: string;
+  /** Archived G1 evidence by proposal (verify reads it instead of replaying sealed data). Not used by stepDay. */
+  g1Archive?: (proposalId: string) => G1Evidence | null;
+}
+
+export const DEV_LEDGER_NOTICE = "DEV_LEDGER", G1_EVIDENCE_NOTICE = "G1_EVIDENCE";
+
+/** Head of a development ledger as the genesis records it; "none" without one. */
+export function devLedgerHead(devLedger: readonly LedgerRecord[]): string {
+  return devLedger.at(-1)?.hash ?? "none";
+}
+
+/** The development-ledger head pinned by the genesis segment. */
+export function pinnedDevLedgerHead(records: readonly LedgerRecord[]): string {
+  const n = records.find((r) => r.type === "Notice" && r.payload.code === DEV_LEDGER_NOTICE);
+  if (n?.type !== "Notice") throw new StepDayError("the genesis segment pins no development ledger");
+  return n.payload.text;
 }
 
 export class StepDayError extends Error {}
@@ -52,11 +69,13 @@ const KNOWN_STATE_RULES: readonly StateRules[] = [STATE_RULES_V1];
 /**
  * The genesis segment: SegmentStarted, DefinitionStored + PlaybookRegistered per playbook of the batch, the state rules and
  * the allocation config as DefinitionStored, VersionRegistered{GENESIS} and every ArmRegistered. Every compiled playbook
- * is a `shadow` scope; the agent scope is null. `datasetHash` (not in the plan's signature) names the store the genesis
- * was written against; the SegmentStarted date is `effectiveDate`, the init day.
+ * is a `shadow` scope; the agent scope is null. Not in the plan's signature: `datasetHash` names the store as of the init
+ * day, and `devLedgerHead` pins the development ledger (a Notice right after SegmentStarted) that every later day must use.
+ * The SegmentStarted date is `effectiveDate`, the init day.
  */
 export function genesisEvents(i: {
-  registry: Registry; lock: PlaybookLock; config: EvolutionConfig; effectiveDate: IsoDate; stateRuleVersion: string; datasetHash?: string;
+  registry: Registry; lock: PlaybookLock; config: EvolutionConfig; effectiveDate: IsoDate; stateRuleVersion: string; datasetHash: string;
+  devLedgerHead: string;
 }): LedgerEvent[] {
   const { registry, lock, config, effectiveDate } = i;
   if (lock.batchId !== registry.batchId || lock.batchHash !== registry.batchHash) throw new StepDayError(`lock ${lock.batchId} does not belong to batch ${registry.batchId}`);
@@ -68,10 +87,10 @@ export function genesisEvents(i: {
   const events: LedgerEvent[] = [{
     type: "SegmentStarted",
     payload: {
-      date: effectiveDate, rulerHash: config.rulerHash, addendumHash: config.addendumHash, datasetHash: i.datasetHash ?? `batch:${registry.batchHash}`,
+      date: effectiveDate, rulerHash: config.rulerHash, addendumHash: config.addendumHash, datasetHash: i.datasetHash,
       stateRuleVersion: i.stateRuleVersion, env: "shadow",
     },
-  }];
+  }, { type: "Notice", payload: { date: effectiveDate, level: "INFO", code: DEV_LEDGER_NOTICE, text: i.devLedgerHead } }];
   const scopes: Record<string, ScopeDef> = {};
   const registrations = toRegistrations(registry);
   registry.entries.forEach((e, k) => {
@@ -212,7 +231,8 @@ function visibleLambda(hash: string, records: readonly LedgerRecord[], devLedger
  *    pool, cash and literal arms, then the three dynamic arms (only registered arms).
  * 3. runMonitors (each action right after its MonitorChecked).
  * 4. advanceGates, with freeze flags from foldFreezes after step 3.
- * 5. Unless the slow loop is frozen: G0 for proposals in G0, G1 (SealedAccessed, then GateVerdict) for proposals in G1, and
+ * 5. Unless the slow loop is frozen: G0 for proposals in G0, G1 (SealedAccessed, GateVerdict, then a G1_EVIDENCE Notice
+ *    with the replay-ledger heads) for proposals in G1, and
  *    on the weekly day the activation scan (ProposalSubmitted, then its G0). With GATES frozen, G0/G1 write PAUSED and no
  *    scan runs.
  * 6. AllocationFrozen, effective nextTradingDay(date).
@@ -225,6 +245,9 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   if (lastStarted.type === "SegmentStarted" && lastStarted.payload.date >= date) {
     throw new StepDayError(`stepDay: ${date} is not after the last segment ${lastStarted.payload.date}`);
   }
+  const genesisDate = (prior.find((r) => r.type === "SegmentStarted") as Extract<LedgerRecord, { type: "SegmentStarted" }>).payload.date;
+  const pinned = pinnedDevLedgerHead(prior), given = devLedgerHead(ports.devLedger);
+  if (pinned !== given) throw new StepDayError(`the development ledger ends at ${given}, the genesis pinned ${pinned}`);
   const stats = config.ruler.stats;
   const defs = foldDefinitions(prior);
   const priorVersions = foldVersions(prior);
@@ -259,7 +282,8 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   chain.push(...facts.playbookDays.map((payload): LedgerEvent => ({ type: "PlaybookDayScored", payload })));
 
   const registered = new Set(prior.flatMap((r) => (r.type === "ArmRegistered" ? [r.payload.armId] : [])));
-  if (registered.has(REFERENCE_ARM_ID)) chain.push(...facts.referenceDays.map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
+  // Reference days: only decision dates after the genesis (nothing before it is written, nothing after it ages out).
+  if (registered.has(REFERENCE_ARM_ID)) chain.push(...facts.referenceDays.filter((d) => d.decisionDate > genesisDate).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
   const labels = new Map<IsoDate, MarketState>();
   for (const r of prior) if (r.type === "MarketStateLabeled") labels.set(r.payload.date, r.payload.state);
   chain.push(...fixedArmScores(prior, facts.playbookDays, labels, date, ports, config.profile).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
@@ -322,6 +346,14 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
       }
       chain.push({ type: "SealedAccessed", payload: ev.sealedAccess });
       chain.push({ type: "GateVerdict", payload: runG1(p, ev, stats, date) });
+      // The replay ledgers behind the sealed read and the evidence hash, so the archive can be checked and reused.
+      chain.push({
+        type: "Notice",
+        payload: {
+          date, level: "INFO", code: G1_EVIDENCE_NOTICE,
+          text: canonicalJson({ proposalId: p.proposalId, heads: ev.heads, evidence: sha256Hex(canonicalJson({ input: ev.input, sealedAccess: ev.sealedAccess })) }),
+        },
+      });
     }
     if (!freezes.gates && isWeeklyDay(date, ports.nextTradingDay(date))) {
       const version = foldVersions(chain.records).current();
