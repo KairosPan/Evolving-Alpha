@@ -1,0 +1,147 @@
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from export import DayWriteError, backfill, capture
+from make_fixture import FakeClient
+
+BJT = timezone(timedelta(hours=8))
+
+
+def day_csv(store: Path, date: str) -> Path:
+    return store / "d1/bars" / date[:4] / f"{date}.csv"
+
+
+def manifest(store: Path, date: str) -> dict:
+    return json.loads(day_csv(store, date).with_suffix(".json").read_text())
+
+
+class BackfillTests(unittest.TestCase):
+    def test_backfill_writes_calendar_securities_and_days_from_fake_client(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            result = backfill(FakeClient(), store, "2026-02-12", "2026-02-24")
+            self.assertEqual(result["written"], ["2026-02-12", "2026-02-13", "2026-02-24"])
+            self.assertEqual((store / "d1/calendar.csv").read_text(), "date\n2026-02-12\n2026-02-13\n2026-02-24\n")
+            secs = (store / "d1/securities.csv").read_text()
+            self.assertIn("sh000001,INDEX,", secs)
+            self.assertIn("sz000020,STOCK,", secs)
+            self.assertNotIn("bj", secs)
+            self.assertNotIn("sh900", secs)
+            csv = day_csv(store, "2026-02-13").read_text().split("\n")
+            self.assertEqual(csv[0], "code,open,high,low,close,preclose,volume,amount,status,risk_warning")
+            susp = [l for l in csv if l.startswith("sz000020,")][0]
+            self.assertEqual(susp, "sz000020,1530,1530,1530,1530,1530,0,0,S,0")
+            st = [l for l in day_csv(store, "2026-02-12").read_text().split("\n") if l.startswith("sh600030,")][0]
+            self.assertTrue(st.endswith(",T,1"))
+            index = [l for l in csv if l.startswith("sh000001,")][0]
+            self.assertTrue(index.startswith("sh000001,324513,"))
+            self.assertEqual(manifest(store, "2026-02-12")["availability_basis"], "BACKFILL")
+            self.assertEqual(manifest(store, "2026-02-12")["source"], "baostock")
+            self.assertNotIn("bj430047", day_csv(store, "2026-02-12").read_text())
+
+    def test_backfill_skips_existing_days_unless_forced(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            backfill(FakeClient(), store, "2026-02-12", "2026-02-24")
+            before = day_csv(store, "2026-02-12").read_bytes()
+            day_csv(store, "2026-02-12").write_bytes(b"tampered\n")  # a skipped day is never re-read
+            again = backfill(FakeClient(), store, "2026-02-12", "2026-02-24")
+            self.assertEqual(again["written"], [])
+            self.assertEqual(again["skipped"], ["2026-02-12", "2026-02-13", "2026-02-24"])
+            self.assertEqual(day_csv(store, "2026-02-12").read_bytes(), b"tampered\n")
+            forced = backfill(FakeClient(), store, "2026-02-12", "2026-02-24", force=True)
+            self.assertEqual(forced["written"], ["2026-02-12", "2026-02-13", "2026-02-24"])
+            self.assertEqual(day_csv(store, "2026-02-12").read_bytes(), before)
+
+    def test_rewrite_is_byte_identical(self):
+        fixed = datetime(2026, 3, 1, 0, 0, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            for d in (a, b):
+                backfill(FakeClient(), Path(d), "2026-02-12", "2026-02-24", now=fixed)
+            for rel in ("d1/calendar.csv", "d1/securities.csv", "d1/bars/2026/2026-02-13.csv", "d1/bars/2026/2026-02-13.json"):
+                self.assertEqual((Path(a) / rel).read_bytes(), (Path(b) / rel).read_bytes())
+
+    def test_non_cent_stock_price_fails_the_day_with_code_and_value(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            client = FakeClient(overrides={("sh.600010", "2026-02-13"): {"close": "10.0350"}})
+            with self.assertRaises(DayWriteError) as cm:
+                backfill(client, store, "2026-02-12", "2026-02-24")
+            msg = str(cm.exception)
+            self.assertIn("2026-02-13", msg)
+            self.assertIn("sh.600010", msg)
+            self.assertIn("10.0350", msg)
+            self.assertTrue(day_csv(store, "2026-02-12").exists())  # earlier day stays
+            self.assertFalse(day_csv(store, "2026-02-13").exists())
+            self.assertFalse(day_csv(store, "2026-02-24").exists())
+
+    def test_cross_year_chunks_seed_last_close_from_previous_trading_day(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            client = FakeClient(calendar=["2025-12-31", "2026-01-05"], suspended={("sz.000020", "2026-01-05")})
+            backfill(client, store, "2025-12-31", "2026-01-05")
+            line = [l for l in day_csv(store, "2026-01-05").read_text().split("\n") if l.startswith("sz000020,")][0]
+            self.assertEqual(line, "sz000020,1530,1530,1530,1530,1530,0,0,S,0")
+
+
+class CaptureTests(unittest.TestCase):
+    def test_evening_capture_is_live_receipt(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            now = datetime(2026, 2, 13, 19, 0, tzinfo=BJT)
+            capture(FakeClient(), store, "2026-02-13", now=now)
+            m = manifest(store, "2026-02-13")
+            self.assertEqual(m["availability_basis"], "LIVE_RECEIPT")
+            self.assertEqual(m["fetched_at"], "2026-02-13T11:00:00Z")
+            self.assertEqual((store / "d1/calendar.csv").read_text(), "date\n2026-02-13\n")
+
+    def test_late_capture_is_backfill(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            capture(FakeClient(), store, "2026-02-13", now=datetime(2026, 2, 14, 10, 0, tzinfo=BJT))
+            self.assertEqual(manifest(store, "2026-02-13")["availability_basis"], "BACKFILL")
+
+    def test_window_edges(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            capture(FakeClient(), store, "2026-02-13", now=datetime(2026, 2, 13, 18, 0, tzinfo=BJT))
+            self.assertEqual(manifest(store, "2026-02-13")["availability_basis"], "LIVE_RECEIPT")
+            capture(FakeClient(), store, "2026-02-13", now=datetime(2026, 2, 14, 9, 0, tzinfo=BJT), force=True)
+            self.assertEqual(manifest(store, "2026-02-13")["availability_basis"], "BACKFILL")
+            capture(FakeClient(), store, "2026-02-13", now=datetime(2026, 2, 13, 17, 59, tzinfo=BJT), force=True)
+            self.assertEqual(manifest(store, "2026-02-13")["availability_basis"], "BACKFILL")
+
+    def test_capture_uses_previous_trading_day_for_suspension_fill(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            capture(FakeClient(), store, "2026-02-13", now=datetime(2026, 2, 13, 19, 0, tzinfo=BJT))
+            line = [l for l in day_csv(store, "2026-02-13").read_text().split("\n") if l.startswith("sz000020,")][0]
+            self.assertEqual(line, "sz000020,1530,1530,1530,1530,1530,0,0,S,0")
+
+    def test_existing_day_is_skipped_unless_forced(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            now = datetime(2026, 2, 13, 19, 0, tzinfo=BJT)
+            capture(FakeClient(), store, "2026-02-13", now=now)
+            res = capture(FakeClient(), store, "2026-02-13", now=datetime(2026, 2, 14, 10, 0, tzinfo=BJT))
+            self.assertEqual(res["skipped"], ["2026-02-13"])
+            self.assertEqual(manifest(store, "2026-02-13")["availability_basis"], "LIVE_RECEIPT")
+
+    def test_non_trading_day_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            with self.assertRaises(ValueError):
+                capture(FakeClient(), store, "2026-02-14", now=datetime(2026, 2, 14, 19, 0, tzinfo=BJT))
+            self.assertFalse((store / "d1").exists())
+
+    def test_naive_now_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(ValueError):
+                capture(FakeClient(), Path(d), "2026-02-13", now=datetime(2026, 2, 13, 19, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()
