@@ -1,14 +1,11 @@
 // calibrate --profile quick|full [--store <dir>] [--out docs/calibration]
 // quick: prints the power table and the calibration report, writes nothing. full: also writes the report, the power table
 // and (only when every scenario passes) packages/evaluation/rulers/r1-stats.json. Exit code 1 when allPass is false.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sha256Hex } from "#data/hash.ts";
 import { buildSplit } from "#data/split.ts";
 import { loadStore } from "#data/store.ts";
 import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
-import { calibrate, renderCalibrationReport } from "../sim/calibrate.ts";
+import { calibrate, renderCalibrationReport, writeFullOutputs } from "../sim/calibrate.ts";
 import type { Magnitudes } from "../sim/calibrate.ts";
 import { BASE_MAGNITUDES } from "../sim/criteria.ts";
 import type { Profile } from "../sim/criteria.ts";
@@ -59,16 +56,7 @@ const sourceLine = m.source === "default"
 const power = `工程报告：合成检定，不含任何真实打法结果\n\n# r1 功效表（${r.profile} 档，校准值）\n\n${sourceLine}\n\n${renderPowerTable(s3.table)}`;
 
 if (r.profile === "full") {
-  mkdirSync(outDir, { recursive: true });
-  writeFileSync(join(outDir, "r1-calibration.md"), report);
-  writeFileSync(join(outDir, "r1-power-table.md"), power);
-  if (r.allPass) {
-    const file = { profile: r.profile, stats: r.calibrated.stats, allocation: r.calibrated.allocation, reportSha256: sha256Hex(report), magnitudes: m };
-    mkdirSync(dirname(STATS_PATH), { recursive: true });
-    writeFileSync(STATS_PATH, `${JSON.stringify(file, null, 2)}\n`);
-  } else {
-    console.error(`allPass is false: ${STATS_PATH} was not written.`);
-  }
+  for (const msg of writeFullOutputs(r, report, power, { outDir, statsPath: STATS_PATH })) console.error(msg);
 }
 console.error(`calibration (${r.profile}) took ${((performance.now() - t0) / 1000).toFixed(0)} s`);
 process.stdout.write(`${power}\n${report}`);

@@ -1,9 +1,13 @@
 import { test } from "node:test";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { sha256Hex } from "#data/hash.ts";
 import assert from "node:assert/strict";
 import { buildSplit } from "#data/split.ts";
 import { storeFromBars } from "#data/store.ts";
 import type { SplitConfig } from "#evaluation/ruler.ts";
-import { calibrate, gridSearch, renderCalibrationReport } from "../sim/calibrate.ts";
+import { calibrate, gridSearch, renderCalibrationReport, writeFullOutputs } from "../sim/calibrate.ts";
 import type { CalibrationResult } from "../sim/calibrate.ts";
 import { BASE_MAGNITUDES } from "../sim/criteria.ts";
 import { estimateMagnitudes } from "../sim/estimate.ts";
@@ -75,4 +79,21 @@ test("magnitudes are estimated from DEV reference-pool returns only", () => {
   // Rewriting DEV bars does move it (the estimator is not blind).
   const devSwapped = [...other.bars.filter((b) => b.date < firstHidden), ...base.bars.filter((b) => b.date >= firstHidden)];
   assert.notDeepEqual(estimateMagnitudes(storeFromBars(devSwapped, base.securities, days), split), est);
+});
+
+test("a full run writes r1-stats.json only when every scenario passes, and removes a stale one otherwise", async () => {
+  const [r] = await quickPair();
+  const dir = mkdtempSync(join(tmpdir(), "calib-out-"));
+  const statsPath = join(dir, "rulers", "r1-stats.json");
+  const full = { ...r, profile: "full" as const };
+  const passing = writeFullOutputs({ ...full, allPass: true }, "report\nallPass: true\n", "power", { outDir: dir, statsPath });
+  const written = JSON.parse(readFileSync(statsPath, "utf8"));
+  assert.equal(written.profile, "full");
+  assert.equal(written.reportSha256, sha256Hex("report\nallPass: true\n"));
+  assert.equal(readFileSync(join(dir, "r1-calibration.md"), "utf8"), "report\nallPass: true\n");
+  assert.deepEqual(passing, []);
+  const failing = writeFullOutputs({ ...full, allPass: false }, "report\nallPass: false\n", "power", { outDir: dir, statsPath });
+  assert.equal(existsSync(statsPath), false);
+  assert.match(failing.join("\n"), /Removed the stale/);
+  assert.match(writeFullOutputs({ ...full, allPass: false }, "r", "p", { outDir: dir, statsPath }).join("\n"), /not written/);
 });

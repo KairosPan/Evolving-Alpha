@@ -96,7 +96,7 @@
     "minSdSamples": 5,
     "conservativeQuantile": 0.2
   },
-  "reportSha256": "f9eb0a43ae9708066e3aed2b5af59121be5d306c9046634c66c2fb14841fd9c4",
+  "reportSha256": "ac480c81e8ae7a554fdca0ad521c998154dfa9da7870c778ad3b2f3d595f6dd1",
   "magnitudes": {
     "signalSd": 0.06,
     "sameDayRho": 0.3,

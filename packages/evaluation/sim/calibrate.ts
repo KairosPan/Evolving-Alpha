@@ -2,6 +2,9 @@
 // parameters named in the procedure, only through their declared grids, and only on synthetic scenarios: no real
 // playbook result is ever read. If the final rerun still fails a scenario it stops (allPass = false) and does not adjust
 // anything further; the report goes to the user.
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { sha256Hex } from "#data/hash.ts";
 import { ALLOCATION_CONFIG_INITIAL } from "#evaluation/allocation.ts";
 import { STATS_R1_INITIAL } from "#evaluation/stats-config.ts";
 import { BASE_MAGNITUDES, MONITOR_FALSE_TRIGGER_PER_ARMED_DAY_MAX, REPS, SEEDS } from "./criteria.ts";
@@ -143,6 +146,59 @@ export function calibrate(profile: Profile, magnitudes: Magnitudes): Calibration
 
 // ---------- report ----------
 
+/**
+ * The observation grid was not fixed in advance: it was extended twice by controller rulings after earlier grids failed
+ * (full profile, fallback magnitudes). This history is part of the record; the rates are the measured S5 observation
+ * false triggers per armed day (limit 0.002) of each round.
+ */
+const OBSERVATION_GRID_HISTORY: readonly string[] = [
+  "第 1 轮（原流程，第 5 日起即可回滚）：alpha 0.10 / 0.08 / 0.06 / 0.04 / 0.03 / 0.02 → 0.0124 / 0.0111 / 0.0098 / 0.0081 / 0.0071 / 0.0060，全部不过。",
+  "控制者裁决 1：观察期回滚从第 10 个对齐日起才可判定（`observation.minLookDays = 10`，查看日 10/15/20；不改 Newey–West 与其他闸门），网格改为 0.10 / 0.05 / 0.02 / 0.01 / 0.005 → 0.00913 / 0.00672 / 0.00449 / 0.00341 / 0.00258，全部不过。",
+  "控制者裁决 2：网格再向下扩展 0.003 / 0.002 / 0.001 → 0.00212（不过）/ 0.00185（通过，选定 0.002）。本报告的校准步骤即按扩展后的完整网格重跑。",
+];
+
+/** The ruling section: grid history, the S4 cost of the lower alpha, and what nominal alpha means here. */
+function rulingSection(r: CalibrationResult): string[] {
+  const s4 = r.results.find((x) => x.id === "S4");
+  const obsAlpha = r.calibrated.stats.observation.alpha;
+  const out = [
+    "- **观察期网格两次扩展（事后，不是预先登记的网格）**：",
+    ...OBSERVATION_GRID_HISTORY.map((h) => `  - ${h}`),
+  ];
+  if (s4 !== undefined) {
+    out.push(
+      `- **S4 的代价**：植入每笔 −2% 的负效应并强制晋级后，20 日观察期内被回滚的概率从第 1 轮初值下的 0.539（中位第 10 日）降到现在的 ${s4.metrics["rollback@-0.02"]}（中位第 ${s4.metrics["medianDays@-0.02"]} 日）。观察期已经很难抓住晋级后的退化，晋级后的风险主要由滚动监控（z = ${fmtNum(r.calibrated.stats.monitor.z)}）承担。`,
+      `- **名义 alpha 与实际误回滚**：观察期名义 alpha = ${fmtNum(obsAlpha)}，但零效应下每个 20 日观察期的实际误回滚率是 ${s4.metrics["rollback@0"]}（S4 δ = 0）。原因是短样本（n = 10–20、滞后 4）的 Newey–West z 远比正态厚尾，O'Brien–Fleming 边界按正态给出，名义值严重低估了实际误触发；这里的 alpha 只是一个刻度旋钮，不能按字面解读。`,
+    );
+  }
+  return out;
+}
+
+const fmtNum = (v: number): string => String(Number(v.toPrecision(12)));
+
+/**
+ * Full-profile outputs: the report and power table always; r1-stats.json (bound to the report by its sha256) only when
+ * every scenario passes. A failing run deletes any existing r1-stats.json, so a stale file can never stay "calibrated".
+ * Returns messages for the operator.
+ */
+export function writeFullOutputs(r: CalibrationResult, report: string, power: string, paths: { outDir: string; statsPath: string }): string[] {
+  mkdirSync(paths.outDir, { recursive: true });
+  writeFileSync(join(paths.outDir, "r1-calibration.md"), report);
+  writeFileSync(join(paths.outDir, "r1-power-table.md"), power);
+  if (r.allPass) {
+    const file = { profile: r.profile, stats: r.calibrated.stats, allocation: r.calibrated.allocation, reportSha256: sha256Hex(report), magnitudes: r.magnitudes };
+    mkdirSync(dirname(paths.statsPath), { recursive: true });
+    writeFileSync(paths.statsPath, `${JSON.stringify(file, null, 2)}\n`);
+    return [];
+  }
+  const messages = [`allPass is false: ${paths.statsPath} was not written.`];
+  if (existsSync(paths.statsPath)) {
+    rmSync(paths.statsPath);
+    messages.push(`Removed the stale ${paths.statsPath}; the statistics fall back to their initial values.`);
+  }
+  return messages;
+}
+
 /** Leaf paths whose values differ between two configs. */
 function diffPaths(a: unknown, b: unknown, path = ""): { path: string; from: unknown; to: unknown }[] {
   if (a !== null && b !== null && typeof a === "object" && typeof b === "object") {
@@ -180,7 +236,7 @@ export function renderCalibrationReport(r: CalibrationResult, notes: readonly st
     `- 档位：${r.profile}（重复次数：${repsRow}）`,
     `- 场景种子：${Object.entries(SEEDS).map(([k, v]) => `${k}=${v}`).join("; ")}；第 i 次重复用 种子 + i。`,
     "- 校准只用合成数据；未读取任何打法结果、验证段或封存段。流程固定：S5 监控 z → S5 观察期 alpha → S1/S2 的 G1 alpha 与 NO_REPLAY alpha → S6 的 halfLifeSignals / shrinkStrength → 全部重跑。",
-    "- 控制者裁决（Task 11 首轮之后）：观察期回滚从第 10 个对齐日起才可判定（`observation.minLookDays = 10`，查看日 10/15/20，不改 Newey–West 与其他闸门）；观察期 alpha 网格扩展为 0.10 → 0.05 → 0.02 → 0.01 → 0.005 → 0.003 → 0.002 → 0.001。",
+    ...rulingSection(r),
     "",
     "## 发生器量级",
     "",

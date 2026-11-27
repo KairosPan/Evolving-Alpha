@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { sha256Hex } from "#data/hash.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadCalibratedOrInitial, STATS_R1_INITIAL } from "#evaluation/stats-config.ts";
@@ -69,16 +70,37 @@ test("loadCalibratedOrInitial falls back to the initial values and reads a calib
   assert.deepEqual(missing.allocation, ALLOCATION_CONFIG_INITIAL);
   const stats = { ...STATS_R1_INITIAL, monitor: { ...STATS_R1_INITIAL.monitor, z: 3.09 } };
   const allocation = { ...ALLOCATION_CONFIG_INITIAL, halfLifeSignals: 30 };
-  const file = join(dir, "r1-stats.json");
-  writeFileSync(file, JSON.stringify({ profile: "full", stats, allocation, reportSha256: "x" }));
-  const read = loadCalibratedOrInitial(file);
+  const file = join(dir, "r1-stats.json"), report = join(dir, "r1-calibration.md");
+  writeFileSync(report, "工程报告\nallPass: true\n");
+  const sha = sha256Hex(readFileSync(report));
+  writeFileSync(file, JSON.stringify({ profile: "full", stats, allocation, reportSha256: sha }));
+  const read = loadCalibratedOrInitial(file, report);
   assert.equal(read.calibrated, true);
   assert.equal(read.stats.monitor.z, 3.09);
   assert.equal(read.allocation.halfLifeSignals, 30);
-  writeFileSync(file, JSON.stringify({ profile: "full", stats }));
-  assert.throws(() => loadCalibratedOrInitial(file), /allocation/);
+  writeFileSync(file, JSON.stringify({ profile: "full", stats, reportSha256: sha }));
+  assert.throws(() => loadCalibratedOrInitial(file, report), /allocation/);
   for (const targets of [{ ...stats.targets, falsePromotionsPerQuarterMax: 1 }, { ...stats.targets, monitorFalseTriggerPerArmedDayMax: 0.01 }, undefined]) {
-    writeFileSync(file, JSON.stringify({ profile: "full", stats: { ...stats, targets }, allocation, reportSha256: "x" }));
-    assert.throws(() => loadCalibratedOrInitial(file), /targets/);
+    writeFileSync(file, JSON.stringify({ profile: "full", stats: { ...stats, targets }, allocation, reportSha256: sha }));
+    assert.throws(() => loadCalibratedOrInitial(file, report), /targets/);
   }
+});
+
+test("loadCalibratedOrInitial rejects a file that is not full-profile or not bound to the calibration report", () => {
+  const dir = mkdtempSync(join(tmpdir(), "r1-stats-"));
+  const file = join(dir, "r1-stats.json"), report = join(dir, "r1-calibration.md");
+  writeFileSync(report, "工程报告\nallPass: true\n");
+  const sha = sha256Hex(readFileSync(report));
+  const ok = { profile: "full", stats: STATS_R1_INITIAL, allocation: ALLOCATION_CONFIG_INITIAL, reportSha256: sha };
+  for (const profile of ["quick", undefined]) {
+    writeFileSync(file, JSON.stringify({ ...ok, profile }));
+    assert.throws(() => loadCalibratedOrInitial(file, report), /profile/);
+  }
+  writeFileSync(file, JSON.stringify({ ...ok, reportSha256: "0".repeat(64) }));
+  assert.throws(() => loadCalibratedOrInitial(file, report), /reportSha256/);
+  writeFileSync(file, JSON.stringify(ok));
+  assert.equal(loadCalibratedOrInitial(file, report).calibrated, true);
+  writeFileSync(report, "工程报告\nallPass: true\nedited\n"); // the report changed after the stats were written
+  assert.throws(() => loadCalibratedOrInitial(file, report), /reportSha256/);
+  assert.throws(() => loadCalibratedOrInitial(file, join(dir, "absent.md")), /report/);
 });

@@ -2,6 +2,7 @@
 // may only change through the fixed calibration procedure (E2 Task 11), whose output is rulers/r1-stats.json.
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { sha256Hex } from "#data/hash.ts";
 import { ALLOCATION_CONFIG_INITIAL } from "#evaluation/allocation.ts";
 import type { AllocationConfig } from "#evaluation/allocation.ts";
 import { G1_INITIAL, G2_NO_REPLAY_INITIAL, G2_WITH_REPLAY_INITIAL, NON_INFERIORITY_INITIAL, OBSERVATION_INITIAL } from "#evaluation/decide.ts";
@@ -48,16 +49,28 @@ export const STATS_R1_INITIAL: Readonly<StatsConfig> = deepFreeze<StatsConfig>({
 });
 
 const DEFAULT_PATH = fileURLToPath(new URL("../rulers/r1-stats.json", import.meta.url));
+/** The calibration report the stats are bound to (repo root docs/calibration). */
+const DEFAULT_REPORT_PATH = fileURLToPath(new URL("../../../docs/calibration/r1-calibration.md", import.meta.url));
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
-/** Reads rulers/r1-stats.json (`{ profile, stats, allocation, reportSha256 }`); without it, the initial values. */
-export function loadCalibratedOrInitial(path: string = DEFAULT_PATH): { stats: StatsConfig; allocation: AllocationConfig; calibrated: boolean } {
+/**
+ * Reads rulers/r1-stats.json (`{ profile, stats, allocation, reportSha256 }`); without it, the initial values. A file that
+ * is not from the full profile, or whose reportSha256 is not the sha256 of the calibration report, is rejected.
+ */
+export function loadCalibratedOrInitial(path: string = DEFAULT_PATH, reportPath: string = DEFAULT_REPORT_PATH):
+  { stats: StatsConfig; allocation: AllocationConfig; calibrated: boolean } {
   if (!existsSync(path)) return { stats: STATS_R1_INITIAL, allocation: deepFreeze({ ...ALLOCATION_CONFIG_INITIAL }), calibrated: false };
   const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
   if (!isObject(parsed)) throw new Error(`${path}: expected an object`);
   if (!isObject(parsed.stats)) throw new Error(`${path}: missing stats`);
   if (!isObject(parsed.allocation)) throw new Error(`${path}: missing allocation`);
+  if (parsed.profile !== "full") throw new Error(`${path}: profile must be "full", got ${JSON.stringify(parsed.profile)}`);
+  if (!existsSync(reportPath)) throw new Error(`${path}: calibration report ${reportPath} is missing`);
+  const reportSha = sha256Hex(readFileSync(reportPath));
+  if (parsed.reportSha256 !== reportSha) {
+    throw new Error(`${path}: reportSha256 ${JSON.stringify(parsed.reportSha256)} does not match ${reportPath} (${reportSha})`);
+  }
   // Targets are pass conditions, not calibratable parameters: a file that moves them is rejected.
   const t = parsed.stats.targets, want = STATS_R1_INITIAL.targets;
   if (!isObject(t) || t.falsePromotionsPerQuarterMax !== want.falsePromotionsPerQuarterMax
