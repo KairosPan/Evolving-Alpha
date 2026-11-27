@@ -51,7 +51,7 @@ export interface Ports {
   g1Archive?: (proposalId: string) => G1Evidence | null;
 }
 
-export const DEV_LEDGER_NOTICE = "DEV_LEDGER", G1_EVIDENCE_NOTICE = "G1_EVIDENCE";
+export const DEV_LEDGER_NOTICE = "DEV_LEDGER", G1_EVIDENCE_NOTICE = "G1_EVIDENCE", G1_NOT_AVAILABLE_NOTICE = "G1_NOT_AVAILABLE";
 
 /** Head of a development ledger as the genesis records it; "none" without one. */
 export function devLedgerHead(devLedger: readonly LedgerRecord[]): string {
@@ -219,6 +219,25 @@ function fixedArmScores(records: readonly LedgerRecord[], newDays: readonly Play
 
 /** λ: selected signals per visible base-profile decision day of this hash (dev ledger and evolution ledger). */
 /**
+ * Testability λ of a proposal in G0 over the visible days of the development ledger plus `records` (testability.ts).
+ * Signal days come from SignalEmitted, else the calendar; a definition the ledgers do not hold is emitted by
+ * `ports.visibleSignals`.
+ */
+export function g0Lambda(q: Proposal, i: { version: VersionRegistered; defs: DefinitionLibrary; ruler: EvolutionConfig["ruler"]; records: readonly LedgerRecord[]; ports: Ports }): number {
+  const { ports } = i, records = [...ports.devLedger, ...i.records];
+  const signalDay = new Map<IsoDate, IsoDate>();
+  for (const r of records) if (r.type === "SignalEmitted" && r.payload.decisionDate !== null) signalDay.set(r.payload.decisionDate, r.payload.signalDate);
+  return proposalLambda(q, {
+    version: i.version, defs: i.defs, ruler: i.ruler, records, split: ports.split,
+    signalDayOf: (d) => signalDay.get(d) ?? ports.prevTradingDay(d),
+    signalsOf: (def, days) => {
+      if (ports.visibleSignals === undefined) throw new StepDayError(`proposal ${q.proposalId}: no visibleSignals port to estimate testability`);
+      return ports.visibleSignals(def, days);
+    },
+  });
+}
+
+/**
  * One trading day, events in this fixed order:
  * 1. SegmentStarted.
  * 2. MarketStateLabeled; SignalEmitted, SignalRejected; OutcomeSettled; PlaybookDayScored; ArmDayScored of the reference
@@ -315,20 +334,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
         type: "GateVerdict",
         payload: g0Decide(p, {
           version, defs, records: chain.records, stats, ruler: config.ruler, addendum4: config.addendum4, decisionDayIndex: ports.decisionDayIndex,
-          testability: (q) => {
-            const records = [...ports.devLedger, ...chain.records];
-            const signalDay = new Map<IsoDate, IsoDate>();
-            for (const r of records) if (r.type === "SignalEmitted" && r.payload.decisionDate !== null) signalDay.set(r.payload.decisionDate, r.payload.signalDate);
-            const lambda = proposalLambda(q, {
-              version, defs, ruler: config.ruler, records, split: ports.split,
-              signalDayOf: (d) => signalDay.get(d) ?? ports.prevTradingDay(d),
-              signalsOf: (def, days) => {
-                if (ports.visibleSignals === undefined) throw new StepDayError(`proposal ${q.proposalId}: no visibleSignals port to estimate testability`);
-                return ports.visibleSignals(def, days);
-              },
-            });
-            return { expectedDays: expectedDaysOf(lambda, q.preregistration) };
-          },
+          testability: (q) => ({ expectedDays: expectedDaysOf(g0Lambda(q, { version, defs, ruler: config.ruler, records: chain.records, ports }), q.preregistration) }),
         }),
       });
     };
@@ -343,8 +349,13 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
         continue;
       }
       // G1 evidence exists only for activations until the G1 work for the other operators lands (E4 Tasks 5/6): any other
-      // proposal that passed G0 is held in phase G1 with no verdict, and is never sent into activationEvidence.
-      if (p.operator !== "playbook_activate") continue;
+      // proposal that passed G0 is held in phase G1 with no verdict, and is never sent into activationEvidence. The first
+      // day it waits, a G1_NOT_AVAILABLE Notice (text = proposalId) makes the hold visible.
+      if (p.operator !== "playbook_activate") {
+        const noted = chain.records.some((r) => r.type === "Notice" && r.payload.code === G1_NOT_AVAILABLE_NOTICE && r.payload.text === p.proposalId);
+        if (!noted) chain.push({ type: "Notice", payload: { date, level: "INFO", code: G1_NOT_AVAILABLE_NOTICE, text: p.proposalId } });
+        continue;
+      }
       if (p.newDef.kind !== "playbook") throw new StepDayError(`proposal ${p.proposalId}: E3 only runs G1 for playbook activations`);
       const ev = ports.replay.activationEvidence(p, defs.playbook(p.newDef.playbookHash), chain.records, trialIndex(chain.records, p.scope));
       if (ev.sealedAccess.date !== date) {

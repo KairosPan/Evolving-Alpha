@@ -428,4 +428,12 @@ test("fix round 1 (E4 T3): a non-activation proposal that passed G0 is held in G
   const events = stepDay(records, next, CONFIG, makePorts(CONFIG, next, { replay }));
   assert.equal(calls, 0);
   assert.ok(!events.some((e) => e.type === "SealedAccessed" || (e.type === "GateVerdict" && e.payload.proposalId === p.proposalId)));
+  // The hold is visible once: a G1_NOT_AVAILABLE Notice on the first waiting day only; a re-run of the day writes the same events.
+  const held = (es: readonly LedgerEvent[]) => es.filter((e) => e.type === "Notice" && e.payload.code === "G1_NOT_AVAILABLE");
+  assert.deepEqual(held(events).map((e) => e.payload), [{ date: next, level: "INFO", code: "G1_NOT_AVAILABLE", text: p.proposalId }]);
+  assert.deepEqual(stepDay(records, next, CONFIG, makePorts(CONFIG, next, { replay })), events);
+  appendTo(records, events);
+  const after = FORWARD[k + 2]!, later = stepDay(records, after, CONFIG, makePorts(CONFIG, after, { replay }));
+  assert.equal(held(later).length, 0);
+  assert.equal(calls, 0);
 });

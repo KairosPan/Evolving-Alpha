@@ -57,7 +57,10 @@ export function runnerPorts(i: {
   const { storeDir, date: D, config } = i;
   const s = pinStore(loadStore(storeDir, { from: daysBefore(D, LOOKBACK_DAYS), to: D }), D);
   if (s.lastDate !== D) throw new RunnerPortsError(`the store has no day file for ${D}; its last day is ${s.lastDate}`);
+  // loadStore always reads d1/calendar.csv whole, so this is the full trading calendar back to the split's history start,
+  // not the facts window: the one split every consumer (λ, scans, visibleSignals) shares.
   const calendar = s.tradingDays();
+  const split = buildSplit(calendar, config.ruler.split);
   const index = new Map(calendar.map((d, k) => [d, k]));
   // The full history (from the split's start) is opened only when a G1 replay or a testability estimate needs it.
   let full: { store: DailyStore; labeler: ReturnType<typeof createStateLabeler> } | null = null;
@@ -79,14 +82,14 @@ export function runnerPorts(i: {
     }),
     visibleSignals: (def, signalDays) => {
       const { store } = loadFull();
-      const split = buildSplit(store.tradingDays(), config.ruler.split), source = toSignalSource(def);
+      const source = toSignalSource(def);
       return signalDays.flatMap((t) => {
         if (!VISIBLE_ROLES.has(split.roleOf(t))) throw new RunnerPortsError(`testability may not emit on ${t}, a ${split.roleOf(t)} day`);
         return emitDay({ store, ruler: config.ruler, sources: [source], date: t, tag: { state: "UNKNOWN", ruleVersion: "none" }, env: "replay" }).signals;
       });
     },
     g1Archive: (proposalId) => readG1Archive(i.workDir, proposalId),
-    execution: SHADOW_EXECUTION, split: buildSplit(calendar, config.ruler.split),
+    execution: SHADOW_EXECUTION, split,
     nextTradingDay: (d) => {
       const n = s.nextTradingDay(d);
       if (n === null) throw new RunnerPortsError(`the calendar has no trading day after ${d}; extend d1/calendar.csv`);
