@@ -182,7 +182,8 @@ export function datesIn(json: string): IsoDate[] {
   return [...seen];
 }
 
-function assertVisible(view: VisibleView, split: Split): void {
+/** Refuses (ViewLeakError) any date in `view`'s canonical JSON whose role is not visible, or that has none. */
+export function assertVisible(view: unknown, split: Split): void {
   for (const d of datesIn(canonicalJson(view))) {
     let role: DataRole;
     try {

@@ -7,7 +7,6 @@
 // (views.ts) produces: no statistics, no dates (an age in decision days), whitelisted reason codes, and no number that comes
 // from a hidden role. Nothing in views.ts imports this file, so the all-roles functions are not reachable from the proposer's view.
 import type { IsoDate } from "#data/types.ts";
-import { VISIBLE_ROLES } from "#data/split.ts";
 import type { Split } from "#data/split.ts";
 import type { AllocationConfig } from "#evaluation/allocation.ts";
 import type {
@@ -18,7 +17,7 @@ import type { PlaybookDef } from "#playbooks/types.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
 import { labelsAsOfDay, labelsFor, ruleVersionOf } from "#evolution/labels.ts";
 import { foldVersions } from "#evolution/versions.ts";
-import { ViewLeakError, datesIn, sanitizeReason, stripForProposer, visibleNiche } from "#evolution/views.ts";
+import { ViewLeakError, assertVisible, stripForProposer, visibleNiche } from "#evolution/views.ts";
 import type { ArchiveHit, NicheCell, VisibleOutcome } from "#evolution/views.ts";
 
 export interface ArchiveEntry {
@@ -151,61 +150,56 @@ export function buildArchive(records: readonly LedgerRecord[], recentN: number):
 }
 
 export interface ArchiveQuery { scope?: ScopeId; operator?: Operator; outcome?: GateOutcome; text?: string; limit?: number }
-export interface ArchiveSearchContext {
-  decisionDayIndex: (d: IsoDate) => number; today: IsoDate;
-  /** When given, a PROPOSER result is refused (ViewLeakError) if any date inside it is not of a visible role. */
-  split?: Split;
-}
+export interface ArchiveSearchContext { decisionDayIndex: (d: IsoDate) => number; today: IsoDate }
+/** The proposer's search needs the split: every result is date-checked against it (fail closed). */
+export interface ProposerSearchContext extends ArchiveSearchContext { split: Split }
 const DEFAULT_LIMIT = 20;
 
-function toHit(e: ArchiveEntry, age: number): (ArchiveHit & { stats?: unknown }) | null {
-  const v = e.verdicts[e.verdicts.length - 1];
+/** The hit of a decided entry as of `today`: only verdicts dated on or before it count (no lookahead); null when none. */
+function toHit(e: ArchiveEntry, age: number, today: IsoDate): ArchiveHit | null {
+  const v = e.verdicts.filter((x) => x.date <= today).at(-1);
   if (v === undefined) return null; // not decided at any gate yet: nothing for a proposer to learn from
   const p = e.proposal;
-  return {
+  return stripForProposer({
     scope: p.scope, operator: p.operator, diff: p.diff, hypothesis: p.hypothesis.text, source: p.source,
-    reached: v.gate as GateName, outcome: e.finalOutcome ?? v.outcome, reasons: v.reasons, ageDecisionDays: age,
-  };
+    reached: v.gate as GateName, outcome: v.outcome, reasons: v.reasons, ageDecisionDays: age,
+  });
 }
 
 /**
  * Filters by scope, operator, final outcome and `text` (case-insensitive substring of the hypothesis text or of the reason
- * codes of any verdict), youngest first (`ageDecisionDays` ascending, ties by proposalId), at most `limit` (default 20).
- * HUMAN gets the entries whole. PROPOSER gets, per decided entry, only `stripForProposer` of its last verdict: the text
- * filter then sees the sanitized reason codes the proposer would see, so a search cannot probe codes it is not shown.
+ * codes), youngest first (`ageDecisionDays` ascending, ties by proposalId), at most `limit` (default 20).
+ * HUMAN gets the entries whole. PROPOSER gets, per decided entry, only `stripForProposer` of its last verdict dated on or
+ * before `today`; `outcome` and `text` are matched against that hit alone (what the proposer receives), so no filter can
+ * reveal a hidden reason or a later verdict; entries submitted after `today` are dropped. The result is date-checked
+ * against `ctx.split` (assertVisible, as buildVisibleView does); a PROPOSER search without a split throws.
  */
 export function searchArchive(index: ArchiveIndex, q: ArchiveQuery, audience: "HUMAN", ctx: ArchiveSearchContext): ArchiveEntry[];
-export function searchArchive(index: ArchiveIndex, q: ArchiveQuery, audience: "PROPOSER", ctx: ArchiveSearchContext): ArchiveHit[];
-export function searchArchive(index: ArchiveIndex, q: ArchiveQuery, audience: "HUMAN" | "PROPOSER", ctx: ArchiveSearchContext): (ArchiveEntry | ArchiveHit)[];
-export function searchArchive(index: ArchiveIndex, q: ArchiveQuery, audience: "HUMAN" | "PROPOSER", ctx: ArchiveSearchContext): (ArchiveEntry | ArchiveHit)[] {
+export function searchArchive(index: ArchiveIndex, q: ArchiveQuery, audience: "PROPOSER", ctx: ProposerSearchContext): ArchiveHit[];
+export function searchArchive(index: ArchiveIndex, q: ArchiveQuery, audience: "HUMAN" | "PROPOSER", ctx: ProposerSearchContext | ArchiveSearchContext): (ArchiveEntry | ArchiveHit)[];
+export function searchArchive(index: ArchiveIndex, q: ArchiveQuery, audience: "HUMAN" | "PROPOSER", ctx: ProposerSearchContext | ArchiveSearchContext): (ArchiveEntry | ArchiveHit)[] {
+  const split = "split" in ctx ? ctx.split : undefined;
+  if (audience === "PROPOSER" && split === undefined) throw new ViewLeakError("a PROPOSER archive search needs the split to check its result");
   const now = ctx.decisionDayIndex(ctx.today), needle = q.text?.toLowerCase();
+  const matches = (strings: string[]): boolean => needle === undefined || strings.some((s) => s.toLowerCase().includes(needle));
   const rows = index.entries.flatMap((e): { e: ArchiveEntry; age: number; hit: ArchiveHit | null }[] => {
     const p = e.proposal;
     if ((q.scope !== undefined && p.scope !== q.scope) || (q.operator !== undefined && p.operator !== q.operator)) return [];
-    if (q.outcome !== undefined && e.finalOutcome !== q.outcome) return [];
     const age = now - ctx.decisionDayIndex(p.submittedOn);
     if (audience === "HUMAN") {
-      if (needle !== undefined && ![p.hypothesis.text, ...e.verdicts.flatMap((v) => v.reasons)].some((s) => s.toLowerCase().includes(needle))) return [];
-      return [{ e, age, hit: null }];
+      if (q.outcome !== undefined && e.finalOutcome !== q.outcome) return [];
+      return matches([p.hypothesis.text, ...e.verdicts.flatMap((v) => v.reasons)]) ? [{ e, age, hit: null }] : [];
     }
-    const hit = toHit(e, age);
-    if (hit === null) return [];
-    const safe = stripForProposer(hit);
-    const allCodes = e.verdicts.flatMap((v) => v.reasons.map(sanitizeReason));
-    if (needle !== undefined && ![p.hypothesis.text, ...allCodes].some((s) => s.toLowerCase().includes(needle))) return [];
-    return [{ e, age, hit: safe }];
+    if (age < 0) return []; // submitted after today
+    const hit = toHit(e, age, ctx.today);
+    if (hit === null || (q.outcome !== undefined && hit.outcome !== q.outcome) || !matches([hit.hypothesis, ...hit.reasons])) return [];
+    return [{ e, age, hit }];
   });
   rows.sort((a, b) => a.age - b.age || cmp(a.e.proposal.proposalId, b.e.proposal.proposalId));
   const top = rows.slice(0, q.limit ?? DEFAULT_LIMIT);
   if (audience === "HUMAN") return top.map((r) => r.e);
   const hits = top.map((r) => r.hit!);
-  if (ctx.split !== undefined) {
-    for (const d of datesIn(JSON.stringify(hits))) {
-      let visible = false;
-      try { visible = VISIBLE_ROLES.has(ctx.split.roleOf(d)); } catch { visible = false; }
-      if (!visible) throw new ViewLeakError(`archive search result contains ${d}, which is not of a visible role`);
-    }
-  }
+  assertVisible(hits, split!);
   return hits;
 }
 

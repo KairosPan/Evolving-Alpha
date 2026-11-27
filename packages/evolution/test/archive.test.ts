@@ -36,7 +36,8 @@ const decisionDayIndex = (d: IsoDate): number => {
   return i;
 };
 const TODAY = FPUB[FPUB.length - 1]!;
-const ctx = { decisionDayIndex, today: TODAY };
+const hctx = { decisionDayIndex, today: TODAY };
+const ctx = { ...hctx, split };
 
 const def = (id: string, family: string, allowedStates: MarketState[], minBoards = 1): PlaybookDef => ({
   id, family, title: "t", sources: ["P0001"], dataTier: "D", allowedStates, params: { minBoards },
@@ -187,9 +188,45 @@ test("a hidden date in a hypothesis text is refused when a split is supplied", (
   const leaky = proposal("prop-lk", "playbook:p2", "playbook_retire", pbScope(P2, "retired"), FPUB[6]!, `like ${VAL[0]}`);
   const recs = [...ledger, rec({ type: "ProposalSubmitted", payload: { proposal: leaky } }), verdict(leaky, "G0", FPUB[6]!, "VETO", ["CONTRACT"])];
   const a = buildArchive(recs, 5);
-  assert.equal(searchArchive(a, { outcome: "VETO" }, "PROPOSER", ctx).length, 2); // no split given: no date check
-  assert.throws(() => searchArchive(a, { outcome: "VETO" }, "PROPOSER", { ...ctx, split }), ViewLeakError);
-  assert.equal(searchArchive(buildArchive(ledger, 5), { outcome: "VETO" }, "PROPOSER", { ...ctx, split }).length, 1);
+  assert.throws(() => searchArchive(a, { outcome: "VETO" }, "PROPOSER", ctx), ViewLeakError);
+  assert.equal(searchArchive(buildArchive(ledger, 5), { outcome: "VETO" }, "PROPOSER", ctx).length, 1);
+});
+
+test("a PROPOSER search without a split fails closed", () => {
+  const a = buildArchive(ledger, 5);
+  assert.throws(() => searchArchive(a, {}, "PROPOSER", hctx as never), ViewLeakError);
+  assert.equal(searchArchive(a, {}, "HUMAN", hctx).length, 3);
+});
+
+test("text and outcome filters see only what the proposer receives", () => {
+  const a = buildArchive(ledger, 5);
+  // Later verdicts and their reasons: WORSE_THAN_BASE belongs to the OBSERVATION verdict dated FPUB[10].
+  const early = { ...ctx, today: FPUB[4]! };
+  assert.equal(searchArchive(a, { text: "WORSE_THAN_BASE" }, "PROPOSER", early).length, 0);
+  assert.equal(searchArchive(a, { text: "WORSE_THAN_BASE" }, "PROPOSER", ctx).length, 1);
+  // A reason of an earlier verdict than the last is not visible either (only the last verdict's codes are returned).
+  assert.equal(searchArchive(a, { text: "SEALED_DIRECTION" }, "PROPOSER", ctx).length, 1);
+  assert.equal(searchArchive(a, { text: "SEALED_DIRECTION" }, "HUMAN", ctx).length, 1);
+  const h = proposal("prop-hr", "playbook:p2", "playbook_retire", pbScope(P2, "retired"), FPUB[0]!, "retire again");
+  const recs = [...ledger, rec({ type: "ProposalSubmitted", payload: { proposal: h } }), verdict(h, "G0", FPUB[0]!, "PASS", ["HIDDEN_ONLY"]),
+    verdict(h, "G1", FPUB[1]!, "VETO", ["OTHER"])];
+  assert.equal(searchArchive(buildArchive(recs, 5), { text: "HIDDEN_ONLY" }, "PROPOSER", ctx).length, 0);
+  assert.equal(searchArchive(buildArchive(recs, 5), { text: "HIDDEN_ONLY" }, "HUMAN", ctx).length, 1);
+  // The outcome filter uses the outcome as of today, not the final one: prop-rb is a PROMOTE then, not a ROLLBACK.
+  assert.equal(searchArchive(a, { outcome: "ROLLBACK" }, "PROPOSER", early).length, 0);
+  assert.equal(searchArchive(a, { outcome: "PROMOTE" }, "PROPOSER", early)[0]!.scope, "playbook:p1");
+});
+
+test("a PROPOSER search has no lookahead: future proposals are dropped, future verdicts ignored", () => {
+  const a = buildArchive(ledger, 5);
+  const early = { ...ctx, today: FPUB[4]! }; // prop-rb decided up to PROMOTE; prop-vt (FPUB[5]) and prop-in (FPUB[8]) not submitted yet
+  const hits = searchArchive(a, {}, "PROPOSER", early);
+  assert.deepEqual(hits.map((x) => [x.scope, x.reached, x.outcome]), [["playbook:p1", "G2", "PROMOTE"]]);
+  assert.equal(searchArchive(a, {}, "HUMAN", early).length, 3); // the human view keeps everything
+  // Submitted, but with no verdict dated on or before today: undecided, so absent.
+  const only = { ...a, entries: [{ ...a.entries[0]!, verdicts: a.entries[0]!.verdicts.filter((v) => v.gate === "G2") }] };
+  assert.equal(searchArchive(only, {}, "PROPOSER", { ...ctx, today: FPUB[2]! }).length, 0);
+  assert.equal(searchArchive(only, {}, "PROPOSER", { ...ctx, today: FPUB[3]! }).length, 1);
 });
 
 test("the full niche reads hidden results; the visible niche does not", () => {
