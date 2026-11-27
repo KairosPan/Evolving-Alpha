@@ -129,3 +129,38 @@ test("identical input produces byte-identical ledgers", () => {
   writeThree(b);
   assert.equal(readFileSync(a, "utf8"), readFileSync(b, "utf8"));
 });
+
+function editLine(p: string, idx: number, f: (rec: Record<string, unknown>) => void): void {
+  const lines = readFileSync(p, "utf8").split("\n");
+  const rec = JSON.parse(lines[idx]!) as Record<string, unknown>;
+  f(rec);
+  lines[idx] = JSON.stringify(rec);
+  writeFileSync(p, lines.join("\n"));
+}
+
+test("a record missing payload or type is an integrity error naming the seq", () => {
+  const p = tmpPath();
+  writeThree(p);
+  editLine(p, 1, (r) => { delete r["payload"]; });
+  assert.throws(() => readLedger(p), (e: unknown) => e instanceof LedgerIntegrityError && /seq 2/.test(e.message));
+  const q = tmpPath();
+  writeThree(q);
+  editLine(q, 1, (r) => { delete r["type"]; });
+  assert.throws(() => readLedger(q), (e: unknown) => e instanceof LedgerIntegrityError && /seq 2/.test(e.message));
+});
+
+test("a record with an extra key is an integrity error naming the seq", () => {
+  const p = tmpPath();
+  writeThree(p);
+  editLine(p, 0, (r) => { r["foo"] = 1; });
+  assert.throws(() => readLedger(p), (e: unknown) => e instanceof LedgerIntegrityError && /seq 1/.test(e.message));
+});
+
+test("append returns a record isolated from later caller mutation", () => {
+  const w = LedgerWriter.create(tmpPath());
+  const sig = sampleSignal();
+  const rec = w.append({ type: "SignalEmitted", payload: sig });
+  sig.priority = 99;
+  assert.equal((rec.payload as Signal).priority, 1);
+  w.abort();
+});

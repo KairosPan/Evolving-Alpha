@@ -40,7 +40,7 @@ export class LedgerWriter {
     validateEvent(event);
     const seq = this.#seq + 1;
     const hash = chainHash(this.#head, seq, event);
-    const record = { type: event.type, payload: event.payload, seq, prevHash: this.#head, hash } as LedgerRecord;
+    const record = { type: event.type, payload: structuredClone(event.payload), seq, prevHash: this.#head, hash } as LedgerRecord;
     writeSync(this.#fd, canonicalJson(record) + "\n");
     this.#seq = seq;
     this.#head = hash;
@@ -82,7 +82,10 @@ export function readLedger(path: string): LedgerRecord[] {
     } catch {
       return fail("unparseable line");
     }
-    if (rec === null || typeof rec !== "object" || rec.seq !== seq) return fail(`expected seq ${seq}, got ${rec?.seq}`);
+    if (rec === null || typeof rec !== "object") return fail("record is not an object");
+    const keys = Object.keys(rec).sort().join(",");
+    if (keys !== "hash,payload,prevHash,seq,type") return fail(`unexpected record keys: ${keys}`);
+    if (rec.seq !== seq) return fail(`expected seq ${seq}, got ${rec.seq}`);
     if (rec.prevHash !== prev) return fail("prevHash does not match the previous record");
     if (rec.hash !== chainHash(prev, seq, rec)) return fail("hash mismatch");
     try {
