@@ -41,7 +41,9 @@ import { grantFor, runG1, runG1Ablate } from "#evolution/replay-evidence.ts";
 import type { G1Evidence, ReplayEvidencePort } from "#evolution/replay-evidence.ts";
 import { proposalLambda } from "#evolution/testability.ts";
 import { trialIndex } from "#evolution/trials.ts";
-import { LOCAL_PREFIX, VersionError, foldVersions, genesisVersion } from "#evolution/versions.ts";
+import { LOCAL_PREFIX, VersionError, foldVersions, genesisVersion, isGlobalScope } from "#evolution/versions.ts";
+import { labelsFor } from "#evolution/labels.ts";
+import { recomputeInFlight, relabelEvents } from "#evolution/recompute.ts";
 import type { VersionIndex } from "#evolution/versions.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
 
@@ -95,16 +97,17 @@ const KNOWN_STATE_RULES: readonly StateRules[] = [STATE_RULES_V1];
  * the allocation config as DefinitionStored, VersionRegistered{GENESIS} and every ArmRegistered. Every compiled playbook
  * is a `shadow` scope; the agent scope is null. Not in the plan's signature: `datasetHash` names the store as of the init
  * day, and `devLedgerHead` pins the development ledger (a Notice right after SegmentStarted) that every later day must use.
- * The SegmentStarted date is `effectiveDate`, the init day.
+ * The SegmentStarted date is `effectiveDate`, the init day. `stateRules` (E4 Task 7) gives the body of rules outside the
+ * known set (a ledger that starts on promoted rules); its version must be `stateRuleVersion`.
  */
 export function genesisEvents(i: {
   registry: Registry; lock: PlaybookLock; config: EvolutionConfig; effectiveDate: IsoDate; stateRuleVersion: string; datasetHash: string;
-  devLedgerHead: string;
+  devLedgerHead: string; stateRules?: StateRules;
 }): LedgerEvent[] {
   const { registry, lock, config, effectiveDate } = i;
   if (lock.batchId !== registry.batchId || lock.batchHash !== registry.batchHash) throw new StepDayError(`lock ${lock.batchId} does not belong to batch ${registry.batchId}`);
   if (lock.stateRulesVersion !== i.stateRuleVersion) throw new StepDayError(`lock state rules ${lock.stateRulesVersion} differ from ${i.stateRuleVersion}`);
-  const rules = KNOWN_STATE_RULES.find((r) => stateRulesVersion(r) === i.stateRuleVersion);
+  const rules = [...(i.stateRules === undefined ? [] : [i.stateRules]), ...KNOWN_STATE_RULES].find((r) => stateRulesVersion(r) === i.stateRuleVersion);
   if (rules === undefined) throw new StepDayError(`unknown state rules version ${i.stateRuleVersion}`);
   const locked = new Map(lock.playbooks.map((p) => [p.playbookId, p.playbookHash]));
 
@@ -316,10 +319,13 @@ export function g0Lambda(q: Proposal, i: { version: VersionRegistered; defs: Def
 
 /**
  * One trading day, events in this fixed order:
- * 1. SegmentStarted.
- * 2. MarketStateLabeled; SignalEmitted, SignalRejected; OutcomeSettled; PlaybookDayScored; ArmDayScored of the reference
- *    pool, cash and literal arms, then the three dynamic arms (only registered arms), then the challenger arm of each
- *    global proposal in G2 / OBSERVATION (challenger-arms.ts).
+ * 1. SegmentStarted. Then (E4 Task 7, recompute.ts) a MarketStateLabeled under the rules in force for every earlier runner
+ *    day not yet labelled with them (after a state_rules promotion or rollback), and an EvidenceRecomputed per in-flight
+ *    local proposal for each global Promotion or Rollback taking effect since the last runner day.
+ * 2. MarketStateLabeled (the rules in force label the day, through `ports.labelerFor` when given); SignalEmitted,
+ *    SignalRejected; OutcomeSettled; PlaybookDayScored; ArmDayScored of the reference pool, cash and literal arms, then
+ *    the three dynamic arms (only registered arms), then the challenger arm of each global proposal in G2 / OBSERVATION
+ *    (challenger-arms.ts). Arms, the allocation tables and the challenger series read the labels of the rules in force.
  * 3. runMonitors (each action right after its MonitorChecked).
  * 4. advanceGates, with freeze flags from foldFreezes after step 3.
  * 5. Unless the slow loop is frozen: G0 for proposals in G0, G1 for proposals in G1 (a NO_REPLAY proposal never has one:
@@ -356,9 +362,31 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
     type: "SegmentStarted",
     payload: { date, rulerHash: config.rulerHash, addendumHash: config.addendumHash, datasetHash: ports.datasetHash, stateRuleVersion: stateScope.ruleVersion, env: "shadow" },
   });
+  const inflightBefore = foldInFlight(prior);
+  const labelers = new Map<string, StateLabeler>();
+  const labelerFor = (ruleVersion: string): StateLabeler => {
+    let l = labelers.get(ruleVersion);
+    if (l === undefined) {
+      if (ports.labelerFor === undefined) throw new StepDayError(`no labelerFor port to label with state rules ${ruleVersion}`);
+      l = ports.labelerFor(stateRulesFor(ruleVersion, prior, inflightBefore, priorVersions, defs, config.ruler));
+      labelers.set(ruleVersion, l);
+    }
+    return l;
+  };
+  // 1b. Relabel and recompute after a global change (E4 Task 7): the rules in force label every earlier runner day, then
+  // each global Promotion / Rollback that took effect since the last runner day recomputes the in-flight local evidence.
+  const inForce = stateScope.ruleVersion, lastRunnerDay = lastStarted.payload.date;
+  const labelledDays = new Set(prior.flatMap((r) => (r.type === "MarketStateLabeled" ? [r.payload.date] : [])));
+  if (labelsFor(prior, inForce).size < labelledDays.size) {
+    chain.push(...relabelEvents(prior, inForce, labelerFor(inForce), lastRunnerDay).map((payload): LedgerEvent => ({ type: "MarketStateLabeled", payload })));
+  }
+  for (const r of prior) {
+    if ((r.type === "Promotion" || r.type === "Rollback") && isGlobalScope(r.payload.scope) && r.payload.effectiveDate > lastRunnerDay && r.payload.effectiveDate <= date) {
+      chain.push(...recomputeInFlight(chain.records, r.payload, date).map((payload): LedgerEvent => ({ type: "EvidenceRecomputed", payload })));
+    }
+  }
 
   // 2. Facts. The previous day's emitting set is the one of the runner day before (only if it was a runner day).
-  const inflightBefore = foldInFlight(prior);
   const resolve = (p: Proposal): CompiledPlaybook => proposalPlaybook(p, priorVersions, defs, config.ruler);
   const replaced = (p: Proposal): string | null => {
     const b = priorVersions.versions.find((v) => v.versionId === p.baseVersionId)?.scopes[p.scope];
@@ -371,7 +399,8 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
     const at = prior.findLastIndex((r) => r.type === "SegmentStarted" && r.payload.date === prevDay);
     prevEmitting = emittingDefinitions(priorVersions.at(prevDay), foldInFlight(prior.slice(0, at)), defs, resolve, replaced);
   }
-  const facts = ports.facts.factsFor(date, emitting, foldPending(prior, ports.nextTradingDay), prevEmitting);
+  // The rules in force label the day (the facts source's own labeler when no labelerFor port is given).
+  const facts = ports.facts.factsFor(date, emitting, foldPending(prior, ports.nextTradingDay), prevEmitting, ports.labelerFor === undefined ? undefined : labelerFor(inForce));
   if (facts.label.ruleVersion !== stateScope.ruleVersion) {
     throw new StepDayError(`the labeler uses ${facts.label.ruleVersion}, the version in force has ${stateScope.ruleVersion}`);
   }
@@ -384,23 +413,14 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   const registered = new Set(prior.flatMap((r) => (r.type === "ArmRegistered" ? [r.payload.armId] : [])));
   // Reference days: only decision dates after the genesis (nothing before it is written, nothing after it ages out).
   if (registered.has(REFERENCE_ARM_ID)) chain.push(...facts.referenceDays.filter((d) => d.decisionDate > genesisDate).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
-  const labels = new Map<IsoDate, MarketState>();
-  for (const r of prior) if (r.type === "MarketStateLabeled") labels.set(r.payload.date, r.payload.state);
+  // Labels of the rules in force (relabelled above when they changed), without today's: every arm reads these.
+  const labels: Map<IsoDate, MarketState> = labelsFor(chain.records, inForce);
+  labels.delete(date);
   chain.push(...fixedArmScores(prior, facts.playbookDays, labels, date, ports, config.profile).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
   labels.set(date, facts.label.state);
   const dynamic = dynamicArmScores(prior, facts.playbookDays, labels, priorVersions, ports.prevTradingDay, config.profile);
   chain.push(...dynamic.filter((a) => registered.has(a.armId)).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
   // Challenger arms of global proposals in G2 / OBSERVATION (own arm ids; nothing live reads them).
-  const labelers = new Map<string, StateLabeler>();
-  const labelerFor = (ruleVersion: string): StateLabeler => {
-    let l = labelers.get(ruleVersion);
-    if (l === undefined) {
-      if (ports.labelerFor === undefined) throw new StepDayError(`no labelerFor port to label with state rules ${ruleVersion}`);
-      l = ports.labelerFor(stateRulesFor(ruleVersion, prior, inflightBefore, priorVersions, defs, config.ruler));
-      labelers.set(ruleVersion, l);
-    }
-    return l;
-  };
   for (const f of inflightBefore) {
     chain.push(...challengerArmScores(chain.records, f, [], labelerFor, ports.prevTradingDay, config.profile).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
   }
@@ -526,12 +546,12 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   const frozen = freezeAllocation({
     records: chain.records, version: next, defs, config: defs.allocationConfig(allocScope.configHash), configHash: allocScope.configHash,
     mode: after.allocation ? "FROZEN" : foldAllocationMode(chain.records), effectiveDate, basis: { segment: date, head: chain.head },
-    replayPriors,
+    replayPriors, labels,
   });
   chain.push({ type: "AllocationFrozen", payload: frozen });
   // 6b. A challenger table per allocation_config_patch in G2 / OBSERVATION, after the live table.
   for (const f of foldInFlight(chain.records)) {
-    const table = challengerTables(chain.records, f, { version: next, defs, effectiveDate, replayPriors });
+    const table = challengerTables(chain.records, f, { version: next, defs, effectiveDate, replayPriors, labels });
     if (table !== null) chain.push({ type: "ChallengerTableFrozen", payload: table });
   }
 

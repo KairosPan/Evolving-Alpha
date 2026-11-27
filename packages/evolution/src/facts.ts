@@ -65,8 +65,10 @@ export interface FactsSource {
   /**
    * `emitting` are the definitions that emit today. `prevEmitting` are those that emitted on the previous trading day;
    * only they owe a score of 0 for a decision day without signals (a definition entering `emitting` today owes none).
+   * `labeler` (E4 Task 7) labels the day with the state rules in force when they are not the source's own; omitted, the
+   * source labels with its own labeler.
    */
-  factsFor(date: IsoDate, emitting: readonly CompiledPlaybook[], pending: PendingBook, prevEmitting: readonly CompiledPlaybook[]): DayFacts;
+  factsFor(date: IsoDate, emitting: readonly CompiledPlaybook[], pending: PendingBook, prevEmitting: readonly CompiledPlaybook[], labeler?: StateLabeler): DayFacts;
 }
 
 export class FactsDateError extends Error {}
@@ -77,10 +79,11 @@ const byDayThenHash = (a: PlaybookDayKey, b: PlaybookDayKey): number =>
 /** `referenceAfter`: reference-pool days are produced only for decision dates after it (the evolution genesis day). */
 export function storeFactsSource(i: { store: DailyStore; ruler: Ruler; rulerHash: string; profile: SlippageProfile; labeler: StateLabeler; env: Env;
   referenceAfter?: IsoDate }): FactsSource {
-  const { store, ruler, profile, labeler, env } = i;
+  const { store, ruler, profile, env } = i;
   const ctx: SettleContext = { store, ruler, rulerHash: i.rulerHash, profile };
   return {
-    factsFor(date, emitting, pending, prevEmitting) {
+    factsFor(date, emitting, pending, prevEmitting, inForce) {
+      const labeler = inForce ?? i.labeler;
       if (date !== store.lastDate) throw new FactsDateError(`facts are produced for the last stored day ${store.lastDate}, not ${date}`);
       const label = labeler.label(date);
       const sources = [...new Map(emitting.map((c) => [c.playbookHash, toSignalSource(c)])).values()]

@@ -132,3 +132,21 @@ test("fix round 2 (E4 T3 C1): the runner's split is built from the whole calenda
   assert.ok(["PASS", "BACKLOG"].includes(g0Decide(patch, ctx(patch)).outcome));
   assert.throws(() => live.visibleSignals!(compiled, [val[3]!]), /VAL/, "the port refuses hidden signal days");
 });
+
+test("E4 T7: labelerFor labels any runner day as on its own day — over the full history when its warm-up reaches before the facts window", () => {
+  const ports = runnerPorts({ storeDir, date: D, config, lock, devLedger: [], workDir: join(root, "relabel"), genesisDate: "2026-08-03" });
+  // Rules that see this two-security market (V1 needs a universe of 500 and calls every day UNKNOWN).
+  const rules = { ...STATE_RULES_V1, minUniverse: 1, minWindowDays: 1, immediate: ["UNKNOWN", "RETREAT", "CLIMAX", "CHAOS"],
+    climax: { limitUpMin: 1, heightMin: 1 }, chaos: { heightMax: 3, limitUpMax: 40, strongMa3AbsMax: 1 } } as typeof STATE_RULES_V1;
+  const full = loadStore(storeDir, { from: "2025-01-01", to: D }), facts = loadStore(storeDir, { from: daysBefore(D, LOOKBACK_DAYS), to: D });
+  const want = createStateLabeler(full, rules), got = ports.labelerFor!(rules);
+  assert.equal(got.ruleVersion, stateRulesVersion(rules));
+  const days = CALENDAR.filter((d) => d >= "2025-04-01" && d <= D);
+  const states = days.map((d) => got.label(d).state);
+  assert.deepEqual(states, days.map((d) => want.label(d).state));
+  assert.ok(new Set(states).size > 1, "the rules tell days apart");
+  // Over the facts store alone an old day is not a trading day, and one near the window's start has a short warm-up.
+  const old = days[0]!, edge = CALENDAR.find((d) => d >= facts.firstDate)!;
+  assert.throws(() => createStateLabeler(facts, rules).label(old), RangeError);
+  assert.equal(got.label(edge).state, want.label(edge).state);
+});

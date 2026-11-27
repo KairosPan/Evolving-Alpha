@@ -51,10 +51,12 @@ function filledRows(records: readonly LedgerRecord[]): FilledRow[] {
  * One cell per active playbook × signal state with FILLED results of the playbook's current hash (every role), plus an
  * empty cell for each allowed state without results (nextAllocation needs a posterior for every allowed cell). Returns
  * are in signal order; `seqs` is the rank in that order across all cells, so upper-level pools merge in time order.
- * Cells are ordered by playbookId, then state. `replayPriors` is keyed `${playbookHash}|${state}`.
+ * Cells are ordered by playbookId, then state. `replayPriors` is keyed `${playbookHash}|${state}`. `labels` (E4 Task 7:
+ * the labels of the rule version in force) re-key a signal by its signal day's label; a signal day without one keeps the
+ * state the signal was emitted with (which is that day's label while the state rules have not changed).
  */
 export function allocationEvidence(records: readonly LedgerRecord[], version: VersionRegistered, defs: DefinitionLibrary,
-  replayPriors: ReadonlyMap<string, { mean: number; n: number }>): CellEvidence[] {
+  replayPriors: ReadonlyMap<string, { mean: number; n: number }>, labels?: ReadonlyMap<IsoDate, MarketState>): CellEvidence[] {
   const scopes = activeScopes(version);
   const byHash = new Map(scopes.map((s) => [s.playbookHash, s]));
   const cells = new Map<string, { scope: PlaybookScope; state: MarketState; returns: number[]; seqs: number[] }>();
@@ -70,7 +72,7 @@ export function allocationEvidence(records: readonly LedgerRecord[], version: Ve
   filledRows(records).forEach(({ signal, r }, seq) => {
     const scope = byHash.get(signal.playbookHash);
     if (scope === undefined || scope.playbookId !== signal.playbookId) return;
-    const c = cell(scope, signal.state.state);
+    const c = cell(scope, labels?.get(signal.signalDate) ?? signal.state.state);
     c.returns.push(r);
     c.seqs.push(seq);
   });
@@ -136,12 +138,14 @@ export function freezeAllocation(i: {
   records: readonly LedgerRecord[]; version: VersionRegistered; defs: DefinitionLibrary; config: AllocationConfig; configHash: string;
   mode: AllocationFrozen["mode"]; effectiveDate: IsoDate; basis: { segment: IsoDate; head: string };
   replayPriors: ReadonlyMap<string, { mean: number; n: number }>;
+  /** The labels of the rule version in force (allocationEvidence). */
+  labels?: ReadonlyMap<IsoDate, MarketState>;
 }): AllocationFrozen {
   const tables = frozenTables(i.records);
   const last = tables[tables.length - 1];
   const allowed: Record<string, MarketState[]> = {};
   for (const s of activeScopes(i.version)) allowed[s.playbookId] = [...i.defs.playbook(s.playbookHash).def.allowedStates];
-  const evidence = allocationEvidence(i.records, i.version, i.defs, i.replayPriors);
+  const evidence = allocationEvidence(i.records, i.version, i.defs, i.replayPriors, i.labels);
   const adaptive = nextAllocation(last?.adaptive ?? EMPTY_ALLOCATION, cellPosteriors(evidence, i.config), allowed, i.config);
   // The table being frozen counts as the activation-day table when a playbook becomes active on its effective date.
   const stat = staticFrom(chainTo(i.records, i.version), [...tables, { effectiveDate: i.effectiveDate, adaptive }]);

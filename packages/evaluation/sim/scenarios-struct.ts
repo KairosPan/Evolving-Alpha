@@ -17,13 +17,19 @@ import { mulberry32 } from "#evaluation/prng.ts";
 import { visibleAggregate } from "#evaluation/visible-aggregate.ts";
 import { dayScores, generateWorld, pairedVariant } from "#evaluation/synth.ts";
 import type { SynthConfig, SynthPlaybook, SynthWorld } from "#evaluation/synth.ts";
-import type { LedgerEvent, LedgerRecord, MarketState, Outcome, ScopeDef, Signal, VersionRegistered } from "#ledger/types.ts";
+import type { LedgerEvent, LedgerRecord, MarketState, Outcome, Promotion, Proposal, ScopeDef, Signal, VersionRegistered } from "#ledger/types.ts";
 import { readLedger } from "#ledger/ledger.ts";
 import { ReplayAbortedError, runReplay } from "#replay/driver.ts";
 import type { SignalSource } from "#replay/signal-source.ts";
 import { SEEDS } from "./criteria.ts";
 import type { Calibratable, ScenarioResult } from "./criteria.ts";
 import { foldVersions, genesisVersion, promoteScope, rollbackScope } from "#evolution/versions.ts";
+import { challengerSeries } from "#evolution/challenger-arms.ts";
+import { foldInFlight } from "#evolution/gates.ts";
+import { recomputeInFlight, relabelEvents } from "#evolution/recompute.ts";
+import type { StateLabeler } from "#features/state-labeler.ts";
+import { playbookHash } from "#playbooks/compile.ts";
+import type { PlaybookDef } from "#playbooks/types.ts";
 import { synthStore } from "./store-gen.ts";
 
 const START: IsoDate = "2030-01-01";
@@ -161,6 +167,8 @@ function s8RuleInForce(): (f: number) => MarketState {
 }
 /** Local evidence is capped at 100 days so the compared decision comes from a real look day of the 120-day horizon. */
 const S8_EVIDENCE_DAYS = 100;
+/** The weekday before START: the signal day of the first archived decision day, and the challenger's registration day. */
+const S8_PRE: IsoDate = "2029-12-31";
 
 interface ArchiveDay { date: IsoDate; feature: number; challenger: DailyScore; incumbent: DailyScore }
 interface LocalInput { challenger: DailyScore[]; incumbent: DailyScore[]; diffSignals: number }
@@ -176,11 +184,63 @@ function s8Archive(seed: number): ArchiveDay[] {
   return world.dates.map((date, i) => ({ date, feature: rng(), challenger: v.challenger[i]!, incumbent: v.incumbent[i]! }));
 }
 
-/** Path A: relabel the archived days under `rule`, then keep the days whose label allows the playbook. */
+/** The S8 playbook (allowed only in EXPANSION) and its challenger (another parameter value), as stored definitions. */
+function s8Def(minBoards: number): PlaybookDef {
+  return {
+    id: "p", family: "F", title: "s8", sources: ["P0001"], dataTier: "D", allowedStates: [...S8_ALLOWED], params: { minBoards },
+    when: { cmp: "gte", left: { feature: "consecutive_boards" }, right: { param: "minBoards" } },
+    entry: { mode: "OPEN_MARKETABLE", upperBound: null }, exit: { maxHoldDays: 1, stopLossPct: null, takeProfitPct: null },
+    priority: { feature: "consecutive_boards" }, notes: "",
+  };
+}
+
+/**
+ * Path A (E4 Task 7): the archive as a forward ledger — the old rules' labels on each signal day (the weekday before the
+ * decision day), both hashes' day scores, a local challenger in G2 — then the global promotion of the new rules, the
+ * relabel of every archived day with `rule` (relabelEvents) and the recompute (recomputeInFlight); the input is the
+ * challenger's pair (challengerSeries) under the labels now in force, capped at 100 days.
+ */
 function recomputeOnArchive(archive: readonly ArchiveDay[], rule: (f: number) => MarketState): LocalInput {
-  const labels = archive.map((d) => rule(d.feature));
-  const kept = archive.filter((_, i) => S8_ALLOWED.has(labels[i]!)).slice(0, S8_EVIDENCE_DAYS);
-  return { challenger: kept.map((d) => d.challenger), incumbent: kept.map((d) => d.incumbent), diffSignals: 0 };
+  const records: LedgerRecord[] = [];
+  const add = (...events: LedgerEvent[]): void => { for (const e of events) records.push({ ...e, seq: records.length + 1, prevHash: "", hash: `s8-${records.length + 1}` } as LedgerRecord); };
+  const [oldDef, newDef] = [s8Def(1), s8Def(2)];
+  const [oldHash, newHash] = [playbookHash(oldDef), playbookHash(newDef)];
+  const signalDays = [S8_PRE, ...archive.slice(0, -1).map((d) => d.date)];
+  const featureOn = new Map(archive.map((d, i) => [signalDays[i]!, d.feature]));
+  const g = genesisVersion({
+    scopes: { "playbook:p": { kind: "playbook", playbookId: "p", playbookHash: oldHash, status: "active" }, state_rules: { kind: "state_rules", ruleVersion: "state-rules-v1:old" } },
+    rulerHash: "r", riskPolicyVersion: "risk-paper-v0", effectiveDate: S8_PRE,
+  });
+  const proposal: Proposal = {
+    proposalId: "p-local", scope: "playbook:p", operator: "param_patch", diff: { params: { minBoards: 2 } },
+    hypothesis: { text: "s8", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: [] },
+    preregistration: { minDays: 20, minDiffSignals: 0, maxDays: 120 }, source: "HUMAN", submittedOn: S8_PRE, baseVersionId: g.versionId,
+    newDef: { kind: "playbook", playbookId: "p", playbookHash: newHash, status: "active" }, channel: "NO_REPLAY",
+  };
+  add({ type: "DefinitionStored", payload: { defHash: oldHash, kind: "playbook", body: oldDef } }, { type: "DefinitionStored", payload: { defHash: newHash, kind: "playbook", body: newDef } },
+    { type: "VersionRegistered", payload: g }, { type: "ProposalSubmitted", payload: { proposal } },
+    { type: "GateVerdict", payload: { proposalId: "p-local", gate: "G0", date: S8_PRE, outcome: "PASS", reasons: [], stats: {}, alphaUsed: null, trialIndex: null, prediction: null } });
+  const day = (hash: string, d: DailyScore): LedgerEvent => ({
+    type: "PlaybookDayScored", payload: { playbookId: "p", playbookHash: hash, decisionDate: d.date, profile: "base", status: d.complete ? "SCORED" : "INCOMPLETE", score: d.score, selected: [] },
+  });
+  archive.forEach((d, i) => add(
+    { type: "MarketStateLabeled", payload: { date: signalDays[i]!, state: oldRule(d.feature), candidate: oldRule(d.feature), ruleVersion: "state-rules-v1:old" } },
+    day(oldHash, d.incumbent), day(newHash, d.challenger),
+  ));
+  // The promotion as the version registry records it, effective the day after the archive; then relabel and recompute.
+  const effective = weekdays(archive.at(-1)!.date, 2)[1]!;
+  const promoted = promoteScope(g, "state_rules", { kind: "state_rules", ruleVersion: "state-rules-v1:new" }, { proposalId: "p-state", effectiveDate: effective });
+  const promotion: Promotion = { proposalId: "p-state", scope: "state_rules", fromVersionId: g.versionId, toVersionId: promoted.versionId, effectiveDate: effective };
+  add({ type: "VersionRegistered", payload: promoted }, { type: "Promotion", payload: promotion });
+  const labeler: StateLabeler = {
+    ruleVersion: "state-rules-v1:new",
+    label: (date) => { const st = rule(featureOn.get(date)!); return { date, state: st, candidate: st, ruleVersion: "state-rules-v1:new" }; },
+  };
+  add(...relabelEvents(records, "state-rules-v1:new", labeler, archive.at(-1)!.date).map((payload): LedgerEvent => ({ type: "MarketStateLabeled", payload })));
+  add(...recomputeInFlight(records, promotion, effective).map((payload): LedgerEvent => ({ type: "EvidenceRecomputed", payload })));
+  const f = foldInFlight(records).find((x) => x.proposal.proposalId === "p-local")!;
+  const s = challengerSeries(f, records, S8_PRE);
+  return { challenger: s.challenger.slice(0, S8_EVIDENCE_DAYS), incumbent: s.incumbent.slice(0, S8_EVIDENCE_DAYS), diffSignals: 0 };
 }
 
 /** Path B: a fresh run with the new rule active from day 0; labels are made as each day arrives and evidence accumulates day by day. */

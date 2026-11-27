@@ -3,7 +3,11 @@ import type { IsoDate } from "#data/types.ts";
 import type { DailyStore } from "#data/store.ts";
 import { VISIBLE_ROLES, buildSplit } from "#data/split.ts";
 import { loadStore } from "#data/store.ts";
+import { MarketFeatureCache } from "#features/market.ts";
+import { STATE_RULES_V1 } from "#features/state-rules.ts";
 import { createStateLabeler } from "#features/state-labeler.ts";
+import type { StateLabeler } from "#features/state-labeler.ts";
+import type { StateRules } from "#features/state-rules.ts";
 import type { LedgerRecord } from "#ledger/types.ts";
 import { emitDay } from "#replay/driver.ts";
 import { toSignalSource } from "#replay/playbook-source.ts";
@@ -62,6 +66,9 @@ export function runnerPorts(i: {
   const calendar = s.tradingDays();
   const split = buildSplit(calendar, config.ruler.split);
   const index = new Map(calendar.map((d, k) => [d, k]));
+  // One market-feature cache for every labeler over the facts store: stepDay labels with the rules in force (labelerFor),
+  // relabels history after a state_rules change and labels challenger arms with other rules, all from the same features.
+  const features = new MarketFeatureCache(s);
   // The full history (from the split's start) is opened only when a G1 replay or a testability estimate needs it.
   let full: { store: DailyStore; labeler: ReturnType<typeof createStateLabeler> } | null = null;
   const loadFull = () => {
@@ -71,9 +78,29 @@ export function runnerPorts(i: {
     }
     return full;
   };
+  // The facts store starts LOOKBACK_DAYS before D: a day whose warm-up window reaches before it (an old runner day relabelled
+  // after a state_rules change) is labelled over the full history instead, so its label is the one it had on its own day.
+  const firstFacts = calendar.findIndex((d) => d >= s.firstDate);
+  let fullFeatures: MarketFeatureCache | null = null;
+  const labelerFor = (rules: StateRules): StateLabeler => {
+    const near = createStateLabeler(s, rules, features);
+    let far: StateLabeler | null = null;
+    return {
+      ruleVersion: near.ruleVersion,
+      label(d) {
+        const k = index.get(d);
+        if (k !== undefined && k - firstFacts >= rules.warmupDays) return near.label(d);
+        if (far === null) {
+          const { store } = loadFull();
+          far = createStateLabeler(store, rules, (fullFeatures ??= new MarketFeatureCache(store)));
+        }
+        return far.label(d);
+      },
+    };
+  };
   return {
     facts: storeFactsSource({
-      store: s, ruler: config.ruler, rulerHash: config.rulerHash, profile: config.profile, labeler: createStateLabeler(s), env: "shadow",
+      store: s, ruler: config.ruler, rulerHash: config.rulerHash, profile: config.profile, labeler: createStateLabeler(s, STATE_RULES_V1, features), env: "shadow",
       referenceAfter: i.genesisDate,
     }),
     replay: storeReplayEvidence({
@@ -89,8 +116,9 @@ export function runnerPorts(i: {
       });
     },
     g1Archive: (proposalId) => readG1Archive(i.workDir, proposalId),
-    // A state_rule_patch's challenger arm labels recent (visible) days with other rules, over the facts store.
-    labelerFor: (rules) => createStateLabeler(s, rules),
+    // The rules in force label the day and, after a state_rules change, relabel earlier runner days; a state_rule_patch's
+    // challenger arm labels recent days with other rules. All over the facts store (LOOKBACK_DAYS covers the warm-up).
+    labelerFor,
     execution: SHADOW_EXECUTION, split,
     nextTradingDay: (d) => {
       const n = s.nextTradingDay(d);

@@ -18,6 +18,7 @@ import type {
 import type { PlaybookDef } from "#playbooks/types.ts";
 import { EMPTY_ALLOCATION, INCUMBENT_ARM_ID, allocationEvidence, sharesFor } from "#evolution/allocation-layer.ts";
 import { defHashOf } from "#evolution/definitions.ts";
+import { labelsFor, ruleVersionInForce } from "#evolution/labels.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
 import type { InFlight } from "#evolution/gates.ts";
 import { LOCAL_PREFIX, foldVersions } from "#evolution/versions.ts";
@@ -97,19 +98,11 @@ function countedStates(records: readonly LedgerRecord[], p: Proposal, oldHash: s
 }
 
 /**
- * Signal-day labels: per date, the label of the rule version currently in force (Task 7 relabels history with it), else
- * the last label written for that date. `dates` ascending.
+ * Signal-day labels of one rule version (default: the version in force on the current runner day; E4 Task 7 relabels
+ * every earlier runner day with it on its effective day). `dates` ascending.
  */
-function signalLabels(records: readonly LedgerRecord[], versions: VersionIndex): { labels: Map<IsoDate, MarketState>; dates: IsoDate[] } {
-  const rules = versions.current().scopes.state_rules;
-  const want = rules?.kind === "state_rules" ? rules.ruleVersion : null;
-  const any = new Map<IsoDate, MarketState>(), current = new Map<IsoDate, MarketState>();
-  for (const r of records) {
-    if (r.type !== "MarketStateLabeled") continue;
-    any.set(r.payload.date, r.payload.state);
-    if (r.payload.ruleVersion === want) current.set(r.payload.date, r.payload.state);
-  }
-  const labels = new Map([...any].map(([d, s]) => [d, current.get(d) ?? s]));
+function signalLabels(records: readonly LedgerRecord[], versions: VersionIndex, ruleVersion: string = ruleVersionInForce(records, versions)): { labels: Map<IsoDate, MarketState>; dates: IsoDate[] } {
+  const labels = labelsFor(records, ruleVersion);
   return { labels, dates: [...labels.keys()].sort(cmp) };
 }
 
@@ -183,17 +176,18 @@ function activationDetail(f: InFlight, records: readonly LedgerRecord[], after: 
 
 /**
  * Local: the new hash's day scores against the old hash's (the base version's definition), on the decision days both
- * sides scored whose signal-day label (rule version in force) the old or the new definition allows. A retirement scores the new side
- * 0 on the old side's days. diffSignals sums, over those days, the symmetric difference of the two sides' selected codes.
+ * sides scored whose signal-day label (rule version in force, or `ruleVersion`) the old or the new definition allows. A
+ * retirement scores the new side 0 on the old side's days. diffSignals sums, over those days, the symmetric difference of
+ * the two sides' selected codes.
  */
-function localDetail(f: InFlight, records: readonly LedgerRecord[], after: IsoDate): Detail {
+function localDetail(f: InFlight, records: readonly LedgerRecord[], after: IsoDate, ruleVersion?: string): Detail {
   const p = f.proposal, nd = p.newDef as PlaybookScope;
   const versions = foldVersions(records);
   const base = baseDef(versions, p);
   if (base.kind !== "playbook") throw new ChallengerError(`proposal ${p.proposalId}: ${p.scope} is not a playbook scope`);
   const retire = nd.status === "retired";
   const allowed = countedStates(records, p, base.playbookHash, nd.playbookHash);
-  const { labels, dates } = signalLabels(records, versions);
+  const { labels, dates } = signalLabels(records, versions, ruleVersion);
   const old = playbookDays(records, base.playbookHash, after);
   const neu = retire ? null : playbookDays(records, nd.playbookHash, after);
   const codeOf = new Map<string, string>();
@@ -281,6 +275,17 @@ export function challengerSeries(f: InFlight, records: readonly LedgerRecord[], 
 }
 
 /**
+ * The decision days of a local or activation proposal's pair after `after` with the signal-day labels of `ruleVersion`
+ * (E4 Task 7: the days before and after a relabel). An activation's days do not depend on labels.
+ */
+export function countedDays(f: InFlight, records: readonly LedgerRecord[], after: IsoDate, ruleVersion: string): IsoDate[] {
+  const kind = seriesKind(f.proposal);
+  if (kind === "GLOBAL") throw new ChallengerError(`proposal ${f.proposal.proposalId}: a global pair is its own challenger arm`);
+  const d = kind === "LOCAL" ? localDetail(f, records, after, ruleVersion) : activationDetail(f, records, after);
+  return d.series.challenger.map((x) => x.date);
+}
+
+/**
  * Screens of the forward pair: absolute for an activation (against cash, as in E3), relative for a local or global change
  * (as their G1 is). Thresholds from `stats.screens`.
  */
@@ -315,13 +320,17 @@ function proposedConfig(p: Proposal, records: readonly LedgerRecord[], defs: Def
 /**
  * The challenger's allocation table effective `effectiveDate`, continued day by day: an allocation_config_patch in G2 with
  * the proposed config, in OBSERVATION with the replaced one (the side not in force). The previous table is the proposal's
- * last ChallengerTableFrozen; the first one continues from the incumbent's adaptive table before `effectiveDate`, so both
- * start alike and differ only by config. Evidence and allowed cells are the version's (`version`), with `replayPriors`
- * (the development-ledger priors the live table uses, so the two tables differ only by config). Departure from the plan's
- * signature: `replayPriors` added; `basis` dropped (ChallengerTableFrozen carries none). Null for any other proposal.
+ * last ChallengerTableFrozen of the same phase; the first one of a phase continues from the incumbent's adaptive table
+ * before `effectiveDate`, so both start alike and differ only by config. In OBSERVATION (design §11.4: the new definition
+ * against the previous one) that is the replaced config's own live trajectory, not the challenger's G2 trajectory (E4
+ * Task 7). Evidence and allowed cells are the version's (`version`), with `replayPriors` (the development-ledger priors the
+ * live table uses, so the two tables differ only by config) and `labels` (the in-force labels, as the live table).
+ * Departure from the plan's signature: `replayPriors`, `labels` added; `basis` dropped (ChallengerTableFrozen carries none).
+ * Null for any other proposal.
  */
 export function challengerTables(records: readonly LedgerRecord[], f: InFlight, ctx: {
   version: VersionRegistered; defs: DefinitionLibrary; effectiveDate: IsoDate; replayPriors: ReadonlyMap<string, { mean: number; n: number }>;
+  labels?: ReadonlyMap<IsoDate, MarketState>;
 }): ChallengerTableFrozen | null {
   const p = f.proposal;
   if (p.operator !== "allocation_config_patch" || !shadowing(f)) return null;
@@ -333,12 +342,15 @@ export function challengerTables(records: readonly LedgerRecord[], f: InFlight, 
   } else {
     config = proposedConfig(p, records, ctx.defs);
   }
-  const last = records.findLast((r) => r.type === "ChallengerTableFrozen" && r.payload.proposalId === p.proposalId);
+  // Tables of the observation period take effect after the promotion day; the G2 ones on or before it.
+  const observing = f.phase === "OBSERVATION";
+  const last = records.findLast((r) => r.type === "ChallengerTableFrozen" && r.payload.proposalId === p.proposalId
+    && (!observing || r.payload.effectiveDate > f.promotedOn!));
   const live = records.findLast((r) => r.type === "AllocationFrozen" && r.payload.effectiveDate < ctx.effectiveDate);
   const prev: AllocationState = last?.type === "ChallengerTableFrozen" ? last.payload.table : live?.type === "AllocationFrozen" ? live.payload.adaptive : EMPTY_ALLOCATION;
   const allowed: Record<string, MarketState[]> = {};
   for (const d of Object.values(ctx.version.scopes)) if (d.kind === "playbook" && d.status === "active") allowed[d.playbookId] = [...ctx.defs.playbook(d.playbookHash).def.allowedStates];
-  const evidence = allocationEvidence(records, ctx.version, ctx.defs, ctx.replayPriors);
+  const evidence = allocationEvidence(records, ctx.version, ctx.defs, ctx.replayPriors, ctx.labels);
   const table = nextAllocation(prev, cellPosteriors(evidence, config), allowed, config);
   return { proposalId: p.proposalId, effectiveDate: ctx.effectiveDate, table: structuredClone(table) };
 }
@@ -360,12 +372,10 @@ export function challengerArmScores(records: readonly LedgerRecord[], f: InFligh
   const done = new Set<IsoDate>();
   const days = new Map<string, PlaybookDayScore>();
   const tables = new Map<IsoDate, AllocationState>();
-  const labels = new Map<IsoDate, { state: MarketState; ruleVersion: string }[]>();
   const entry = g2Entry(records, p.proposalId);
   for (const r of records) {
     if (r.type === "ArmDayScored" && r.payload.armId === armId) done.add(r.payload.decisionDate);
     else if (r.type === "PlaybookDayScored") days.set(`${r.payload.playbookHash}|${r.payload.decisionDate}`, r.payload);
-    else if (r.type === "MarketStateLabeled") labels.set(r.payload.date, [...(labels.get(r.payload.date) ?? []), r.payload]);
     else if (p.operator === "allocation_config_patch" && r.type === "ChallengerTableFrozen" && r.payload.proposalId === p.proposalId) tables.set(r.payload.effectiveDate, r.payload.table);
     else if (p.operator === "state_rule_patch" && r.type === "AllocationFrozen" && entry !== null && r.payload.effectiveDate > entry.date) tables.set(r.payload.effectiveDate, r.payload.applied);
   }
@@ -379,13 +389,9 @@ export function challengerArmScores(records: readonly LedgerRecord[], f: InFligh
     }
     return (p.newDef as Extract<ScopeDef, { kind: "state_rules" }>).ruleVersion;
   };
-  /** The incumbent's label of t: the one of the rule version in force on t, else the last written. */
-  const incumbentLabel = (t: IsoDate): MarketState | undefined => {
-    const ls = labels.get(t);
-    if (ls === undefined) return undefined;
-    const rules = versions.at(t).scopes.state_rules;
-    return (ls.findLast((l) => rules?.kind === "state_rules" && l.ruleVersion === rules.ruleVersion) ?? ls.at(-1)!).state;
-  };
+  /** The incumbent's label of t: the one of the rule version in force (as the live arms take it). */
+  const inForce = labelsFor(records, ruleVersionInForce(records, versions));
+  const incumbentLabel = (t: IsoDate): MarketState | undefined => inForce.get(t);
 
   const out: ArmDayScore[] = [];
   for (const D of [...tables.keys()].sort(cmp)) {

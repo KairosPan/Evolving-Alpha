@@ -3,15 +3,18 @@
 import type { IsoDate } from "#data/types.ts";
 import type { Split } from "#data/split.ts";
 import { VISIBLE_ROLES, visibilityOf } from "#data/split.ts";
-import type { LedgerRecord, Outcome, Signal } from "#ledger/types.ts";
+import type { LedgerRecord, MarketState, Outcome, Signal } from "#ledger/types.ts";
 
 export interface VisibleAggregate {
   byPlaybookState: Record<string, { signals: number; filled: number; sumR: number; tags: Record<string, number> }>;
   days: number;
 }
 
-/** Keys of byPlaybookState are `${playbookId}|${state}`; `days` counts distinct visible decision days. */
-export function visibleAggregate(records: readonly LedgerRecord[], split: Split): VisibleAggregate {
+/**
+ * Keys of byPlaybookState are `${playbookId}|${state}`; `days` counts distinct visible decision days. `labels` (E4 Task 7:
+ * the labels of the state rules in force) re-key a signal by its signal day's label; without one it keeps its own state.
+ */
+export function visibleAggregate(records: readonly LedgerRecord[], split: Split, labels?: ReadonlyMap<IsoDate, MarketState>): VisibleAggregate {
   const signals: Signal[] = [];
   const outcomes = new Map<string, Outcome>();
   for (const r of records) {
@@ -25,7 +28,7 @@ export function visibleAggregate(records: readonly LedgerRecord[], split: Split)
     const day = s.decisionDate ?? s.signalDate;
     if (!VISIBLE_ROLES.has(visibilityOf(split, o?.touchedDates ?? [day]))) continue;
     days.add(day);
-    const key = `${s.playbookId}|${s.state.state}`;
+    const key = `${s.playbookId}|${labels?.get(s.signalDate) ?? s.state.state}`;
     const cell = (byPlaybookState[key] ??= { signals: 0, filled: 0, sumR: 0, tags: {} });
     cell.signals++;
     if (o === undefined) continue;
