@@ -2,7 +2,7 @@ import type { DailyBar, IsoDate } from "#data/types.ts";
 import type { DailyStore } from "#data/store.ts";
 import { limitPct, limitPrices, UnknownRuleError } from "#data/rules.ts";
 import type { Ruler } from "#evaluation/ruler.ts";
-import type { FillLeg, Outcome, Signal, SlippageProfile } from "#ledger/types.ts";
+import type { ExitPolicy, FillLeg, Outcome, Signal, SlippageProfile } from "#ledger/types.ts";
 import { buyCostRate, sellCostRate } from "#replay/costs.ts";
 import type { FillResult, Limits } from "#replay/fill.ts";
 import { buyOpenMarketable, buyPassiveLimit, sellOpenMarketable, sellPassiveLimit } from "#replay/fill.ts";
@@ -20,13 +20,18 @@ const round6 = (x: number): number => Number(x.toFixed(6));
 
 type ExitReason = "TIME" | "STOP" | "TAKE_PROFIT";
 
+/** Why an exit policy is unusable under `ruler`, or null when it is valid. */
+export function exitPolicyProblem(exit: ExitPolicy, ruler: Ruler): string | null {
+  const { maxHoldDays: h, stopLossPct: sl, takeProfitPct: tp } = exit;
+  if (!Number.isInteger(h) || h < 1 || h > ruler.maxHoldDays) return `maxHoldDays ${h} outside 1..${ruler.maxHoldDays}`;
+  if (sl !== null && !(sl > -1 && sl < 0)) return `stopLossPct ${sl} outside (-1, 0)`;
+  if (tp !== null && !(tp > 0)) return `takeProfitPct ${tp} must be positive`;
+  return null;
+}
+
 function validate(signal: Signal, ruler: Ruler): void {
-  const { maxHoldDays: h, stopLossPct: sl, takeProfitPct: tp } = signal.exit;
-  if (!Number.isInteger(h) || h < 1 || h > ruler.maxHoldDays) {
-    throw new InvalidSignalError(`${signal.signalId}: maxHoldDays ${h} outside 1..${ruler.maxHoldDays}`);
-  }
-  if (sl !== null && !(sl > -1 && sl < 0)) throw new InvalidSignalError(`${signal.signalId}: stopLossPct ${sl} outside (-1, 0)`);
-  if (tp !== null && !(tp > 0)) throw new InvalidSignalError(`${signal.signalId}: takeProfitPct ${tp} must be positive`);
+  const problem = exitPolicyProblem(signal.exit, ruler);
+  if (problem !== null) throw new InvalidSignalError(`${signal.signalId}: ${problem}`);
 }
 
 /** Limit band for a bar, or the tag explaining why it cannot be known. */

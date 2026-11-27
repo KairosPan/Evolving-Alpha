@@ -12,7 +12,7 @@ import { LedgerWriter } from "#ledger/ledger.ts";
 import type { LedgerEvent, LedgerRecord, MarketState, Outcome, Signal, SlippageProfile } from "#ledger/types.ts";
 import { verifyFold } from "#replay/fold.ts";
 import { baselineReturn, strongPortfolio } from "#replay/reference-pool.ts";
-import { settleSignal } from "#replay/settle.ts";
+import { exitPolicyProblem, settleSignal } from "#replay/settle.ts";
 import type { SettleContext } from "#replay/settle.ts";
 import type { ArmSpec, SignalDraft, SignalSource } from "#replay/signal-source.ts";
 
@@ -45,14 +45,6 @@ export class HiddenRoleRangeError extends Error {}
 const TERMINAL: ReadonlySet<Outcome["status"]> = new Set(["FILLED", "UNFILLABLE", "MISSING"]);
 const byCode = (a: SignalDraft, b: SignalDraft): number => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0);
 
-function exitProblem(exit: SignalDraft["exit"], ruler: Ruler): string | null {
-  const { maxHoldDays: h, stopLossPct: sl, takeProfitPct: tp } = exit;
-  if (!Number.isInteger(h) || h < 1 || h > ruler.maxHoldDays) return `maxHoldDays ${h} outside 1..${ruler.maxHoldDays}`;
-  if (sl !== null && !(sl > -1 && sl < 0)) return `stopLossPct ${sl} outside (-1, 0)`;
-  if (tp !== null && !(tp > 0)) return `takeProfitPct ${tp} must be positive`;
-  return null;
-}
-
 function checkRoles(opts: ReplayOptions, signalDays: readonly IsoDate[]): void {
   if (opts.allowHiddenRoles === true) return;
   const days = opts.store.tradingDays();
@@ -72,6 +64,8 @@ function checkRoles(opts: ReplayOptions, signalDays: readonly IsoDate[]): void {
 
 export function runReplay(opts: ReplayOptions): ReplaySummary {
   const { store, ruler, sources, profile } = opts;
+  const ids = new Set(sources.map((s) => s.playbookId));
+  if (ids.size !== sources.length) throw new Error("two sources share a playbookId");
   const rHash = rulerHash(ruler);
   const sourceIds = sources.map((s) => ({ playbookId: s.playbookId, playbookHash: s.playbookHash }));
   const runId = sha256Hex(
@@ -98,6 +92,7 @@ export function runReplay(opts: ReplayOptions): ReplaySummary {
     // Signals.
     const emitted: Signal[] = [];
     let rejected = 0;
+    const seen = new Set<string>();
     for (const t of signalDays) {
       for (const source of sources) {
         const view = asOf(store, t);
@@ -119,14 +114,19 @@ export function runReplay(opts: ReplayOptions): ReplaySummary {
             tradingDaysSinceListing: view.tradingDaysSinceListing(d.code),
             date: t,
           });
-          const reason = eligibility.ok ? (exitProblem(d.exit, ruler) === null ? null : "INVALID_EXIT") : eligibility.reason;
+          const signalId = sha256Hex(`${source.playbookHash}|${d.code}|${t}`).slice(0, 24);
+          const reason = !eligibility.ok ? eligibility.reason
+            : exitPolicyProblem(d.exit, ruler) !== null ? "INVALID_EXIT"
+            : !Number.isFinite(d.priority) ? "INVALID_PRIORITY"
+            : seen.has(signalId) ? "DUPLICATE_SIGNAL"
+            : null;
           if (reason !== null) {
             write({ type: "SignalRejected", payload: { ...base, reason } });
             rejected++;
             continue;
           }
           const signal: Signal = {
-            signalId: sha256Hex(`${source.playbookHash}|${d.code}|${t}`).slice(0, 24),
+            signalId,
             ...base,
             decisionDate,
             priority: d.priority,
@@ -136,6 +136,7 @@ export function runReplay(opts: ReplayOptions): ReplaySummary {
             snapshotId: view.snapshotId,
             env: "replay",
           };
+          seen.add(signalId);
           write({ type: "SignalEmitted", payload: signal });
           emitted.push(signal);
         }

@@ -168,3 +168,28 @@ test("the demo source replays end to end", () => {
   assert.ok(sum.signals >= 3 && sum.settled >= 2);
   assert.deepEqual(verifyFold(readLedger(sum.ledgerPath), testRuler), { ok: true, mismatches: [] });
 });
+
+test("fix: duplicate drafts and non-finite priorities are rejected, not double counted", () => {
+  const src = fixedSource("fx", { "2025-03-03": [draft(A, 3), draft(A, 4), draft(B, Number.NaN)] });
+  const sum = runReplay(baseOpts({ sources: [src] }));
+  const recs = readLedger(sum.ledgerPath);
+  const rej = recs.flatMap((r) => (r.type === "SignalRejected" ? [[r.payload.code, r.payload.reason]] : []));
+  assert.deepEqual(rej, [[A, "DUPLICATE_SIGNAL"], [B, "INVALID_PRIORITY"]]);
+  assert.equal(sum.signals, 1);
+  assert.equal(recs.filter((r) => r.type === "OutcomeSettled").length, 1);
+});
+
+test("fix: two sources with one playbookId are refused before a ledger exists", () => {
+  const p = tmpPath();
+  const s1 = fixedSource("same", {}), s2 = fixedSource("same", {});
+  assert.throws(() => runReplay(baseOpts({ sources: [s1, s2], ledgerPath: p })), /share a playbookId/);
+  assert.equal(existsSync(p) || existsSync(p + ".tmp"), false);
+});
+
+test("fix: fold verification catches a missing or extra day record", () => {
+  const recs = readLedger(runReplay(baseOpts()).ledgerPath);
+  const i = recs.findIndex((r) => r.type === "PlaybookDayScored" && r.payload.score !== 0);
+  assert.ok(i >= 0);
+  assert.equal(verifyFold(recs.filter((_, j) => j !== i), testRuler).ok, false);
+  assert.equal(verifyFold([...recs, recs[i]!], testRuler).ok, false);
+});
