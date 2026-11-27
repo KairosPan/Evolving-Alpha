@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lunhui.invalid/contracts/playbook.schema.json",
+  "title": "PlaybookBatch",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "playbook-batch/1" },
+    "batchId": { "type": "string", "minLength": 1 },
+    "playbooks": { "type": "array", "items": { "$ref": "#/$defs/PlaybookDef" } }
+  },
+  "required": ["schema", "batchId", "playbooks"],
+  "additionalProperties": false,
+  "$defs": {
+    "FeatureName": {
+      "enum": [
+        "pct_change", "is_limit_up_close", "is_one_word_limit_up", "is_broken_board", "is_limit_down_close",
+        "consecutive_boards", "max_boards_within", "upper_shadow_pct", "close_to_ma", "drawdown_from_peak",
+        "rel_strength", "amount",
+        "mkt_limit_up", "mkt_limit_down", "mkt_broken_rate", "mkt_max_height", "mkt_breadth", "mkt_prev_strong_return"
+      ]
+    },
+    "Term": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "feature": { "$ref": "#/$defs/FeatureName" },
+            "n": { "type": "integer", "minimum": 1, "maximum": 120 },
+            "lag": { "type": "integer", "minimum": 0, "maximum": 20 }
+          },
+          "required": ["feature"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "const": { "type": "number" } },
+          "required": ["const"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "param": { "type": "string", "minLength": 1 } },
+          "required": ["param"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Expr": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": { "all": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Expr" } } },
+          "required": ["all"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "any": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Expr" } } },
+          "required": ["any"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "not": { "$ref": "#/$defs/Expr" } },
+          "required": ["not"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "cmp": { "enum": ["gt", "gte", "lt", "lte", "eq"] },
+            "left": { "$ref": "#/$defs/Term" },
+            "right": { "$ref": "#/$defs/Term" }
+          },
+          "required": ["cmp", "left", "right"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "PriceRule": {
+      "type": "object",
+      "properties": {
+        "base": { "enum": ["SIGNAL_CLOSE", "SIGNAL_HIGH"] },
+        "bps": { "type": "integer" }
+      },
+      "required": ["base", "bps"],
+      "additionalProperties": false
+    },
+    "ExitPolicy": {
+      "type": "object",
+      "properties": {
+        "maxHoldDays": { "type": "integer", "minimum": 1 },
+        "stopLossPct": { "type": ["number", "null"], "exclusiveMinimum": -1, "exclusiveMaximum": 0 },
+        "takeProfitPct": { "type": ["number", "null"], "exclusiveMinimum": 0 }
+      },
+      "required": ["maxHoldDays", "stopLossPct", "takeProfitPct"],
+      "additionalProperties": false
+    },
+    "Entry": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mode": { "const": "OPEN_MARKETABLE" },
+            "upperBound": { "oneOf": [{ "$ref": "#/$defs/PriceRule" }, { "type": "null" }] }
+          },
+          "required": ["mode", "upperBound"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mode": { "const": "PASSIVE_LIMIT" },
+            "limit": { "$ref": "#/$defs/PriceRule" }
+          },
+          "required": ["mode", "limit"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "PlaybookDef": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Z][0-9]{2}-D-[a-z0-9-]+$" },
+        "family": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "sources": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^P\\d{4}$" } },
+        "dataTier": { "enum": ["D", "M", "E", "T"] },
+        "allowedStates": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["UNKNOWN", "CHAOS", "IGNITION", "EXPANSION", "CLIMAX", "RETREAT", "REPAIR"] }
+        },
+        "params": { "type": "object", "additionalProperties": { "type": "number" } },
+        "when": { "$ref": "#/$defs/Expr" },
+        "entry": { "$ref": "#/$defs/Entry" },
+        "exit": { "$ref": "#/$defs/ExitPolicy" },
+        "priority": { "$ref": "#/$defs/Term" },
+        "notes": { "type": "string" }
+      },
+      "required": ["id", "family", "title", "sources", "dataTier", "allowedStates", "params", "when", "entry", "exit", "priority", "notes"],
+      "additionalProperties": false
+    }
+  }
+}
