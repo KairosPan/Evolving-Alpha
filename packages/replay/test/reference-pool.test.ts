@@ -4,7 +4,7 @@ import { asOf } from "#data/as-of-view.ts";
 import { baselineReturn, referenceSignal, strongPortfolio } from "#replay/reference-pool.ts";
 import { settleSignal } from "#replay/settle.ts";
 import { bar, sec } from "../../data/test/helpers.ts";
-import { ctx, DEFAULT_DAYS, scenario } from "./fixtures.ts";
+import { ctx, scenario } from "./fixtures.ts";
 
 const S = "2025-02-28", D0 = "2025-03-03", D1 = "2025-03-04";
 const up = { o: 1000, h: 1100, l: 1000, c: 1100, pc: 1000 }; // limit-up close, not one-word
@@ -16,16 +16,14 @@ test("strong portfolio keeps eligible non-one-word limit-up closes only", () => 
     bar("sh600030", S, { o: 1000, h: 1050, l: 1000, c: 1050, pc: 1000, rw: true }), // ST
     bar("sh600040", S, { ...up, rw: null }),
     bar("sz300750", S, { o: 1000, h: 1200, l: 1000, c: 1200, pc: 1000 }), // ChiNext
-    bar("sz000050", S, up), // listed 3 days ago
+    bar("sz000050", S, up), // listed on the signal day, inside the calendar
     bar("sh600060", S, { o: 1000, h: 1100, l: 1000, c: 1090, pc: 1000 }), // below limit
   ];
   const securities = [
     sec("sh600010"), sec("sh600020"), sec("sh600030"), sec("sh600040"), sec("sz300750"),
-    sec("sz000050", "2025-02-26"), sec("sh600060"),
+    sec("sz000050", "2025-02-28"), sec("sh600060"),
   ];
-  // Ten earlier calendar days so that "days since listing" is not capped by the calendar start.
-  const days = ["2025-02-14", "2025-02-17", "2025-02-18", "2025-02-19", "2025-02-20", "2025-02-21", "2025-02-24", "2025-02-25", "2025-02-26", "2025-02-27", ...DEFAULT_DAYS];
-  const store = scenario(rows, { securities, days });
+  const store = scenario(rows, { securities });
   assert.deepEqual(strongPortfolio(asOf(store, S)), ["sh600010"]);
 });
 
@@ -57,4 +55,10 @@ test("an empty pool is a zero baseline", () => {
   const s = scenario([bar("sh600010", S, up)]);
   assert.deepEqual(baselineReturn([], "2025-02-28", 1, ctx(s)),
     { status: "SCORED", b: 0, members: 0, filled: 0, unfillable: 0, missing: 0, pending: 0 });
+});
+
+test("a baseline whose members are all missing has no data", () => {
+  const s = scenario([bar("sh600010", "2025-03-05", { o: 1000, h: 1000, l: 1000, c: 1000, pc: 1000 })]);
+  assert.deepEqual(baselineReturn(["sh600010"], S, 1, ctx(s)),
+    { status: "NO_DATA", b: null, members: 1, filled: 0, unfillable: 0, missing: 1, pending: 0 });
 });

@@ -70,6 +70,8 @@ export function asOf(store: DailyStore, date: IsoDate): AsOfView {
     tradingDaysSinceListing(code) {
       const s = store.security(code);
       if (!s || s.listDate > date) return 0;
+      // Listed before the calendar begins: the true age is unknown but at least the calendar position, so treat as seasoned.
+      if (days.length > 0 && s.listDate < (days[0] as IsoDate)) return Number.MAX_SAFE_INTEGER;
       return upTo - countThrough(days, s.listDate, true);
     },
   };
