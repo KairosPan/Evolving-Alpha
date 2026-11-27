@@ -216,8 +216,11 @@ export function advanceGates(ctx: GateContext): LedgerEvent[] {
     if (f.phase !== "OBSERVATION") continue;
     if (ctx.gatesPaused) { write(f, "OBSERVATION", "PAUSED", ["GATES_PAUSED"]); continue; }
     // Ruling (E5 Task 9): a monitor that rolled the proposal's definition back (AGENT_VS_RULE switching the agent off) ends
-    // its observation at once, ROLLBACK MONITOR_ROLLBACK with no version change: the definition it watched is gone.
+    // its observation at once, ROLLBACK MONITOR_ROLLBACK with no version change: the definition it watched is gone. Only
+    // agentVsRule (monitor-wiring.ts) writes a Rollback{cause MONITOR} naming a proposal, and only for an agent-scope one;
+    // the assertion keeps any other source from silently ending an observation.
     if (ctx.records.some((r) => r.type === "Rollback" && r.payload.cause === "MONITOR" && r.payload.proposalId === f.proposal.proposalId)) {
+      if (!isAgentScope(f.proposal)) throw new GateStateError(`proposal ${f.proposal.proposalId}: a MONITOR rollback names a non-agent proposal (only AGENT_VS_RULE writes them)`);
       write(f, "OBSERVATION", "ROLLBACK", [MONITOR_ROLLBACK]);
       continue;
     }

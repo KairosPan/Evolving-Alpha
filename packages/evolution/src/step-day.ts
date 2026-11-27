@@ -453,12 +453,13 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   const k = config.ruler.slotsPerPlaybook;
   for (const r of prior) {
     if ((r.type === "Promotion" || r.type === "Rollback") && isGlobalScope(r.payload.scope) && r.payload.effectiveDate > lastRunnerDay && r.payload.effectiveDate <= date) {
-      const recomputed = recomputeInFlight(chain.records, r.payload, date, k);
-      // E5 Task 9: the decision days of an in-flight agent-scope proposal whose batch changed without a recording, listed
-      // once per cause after the EvidenceRecomputed records (agentPair reads them as incomplete).
-      const invalid = recomputed.length === 0 ? [] : agentInvalidations(chain.records, r.payload, k).filter((x) => x.invalidDays.length > 0);
-      chain.push(...recomputed.map((payload): LedgerEvent => ({ type: "EvidenceRecomputed", payload })));
-      for (const x of invalid) chain.push({ type: "Notice", payload: { date, level: "INFO", code: AGENT_EVIDENCE_INVALIDATED, text: canonicalJson(x) } });
+      // E5 Task 9: the decision days of an in-flight agent-scope proposal whose batch changed without a recording, computed
+      // once, counted in its EvidenceRecomputed and listed after them (agentPair reads them as incomplete).
+      const invalid = agentInvalidations(chain.records, r.payload, k);
+      chain.push(...recomputeInFlight(chain.records, r.payload, date, k, invalid).map((payload): LedgerEvent => ({ type: "EvidenceRecomputed", payload })));
+      for (const x of invalid) {
+        if (x.invalidDays.length > 0) chain.push({ type: "Notice", payload: { date, level: "INFO", code: AGENT_EVIDENCE_INVALIDATED, text: canonicalJson(x) } });
+      }
     }
   }
 

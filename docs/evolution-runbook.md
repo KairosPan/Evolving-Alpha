@@ -47,8 +47,8 @@ This file covers the E4 additions (weekly report, proposer, human proposals). Th
 - **r1-e5:** a day that needs an agent phase needs a signed `r1-e5` (`rulers/r1-e5.json` and `r1-e5.signature.json`); `daily`
   refuses it before writing anything otherwise. Days without an agent phase run without `r1-e5`. A present but unsigned
   `r1-e5.json` counts as unsigned; a signature that does not cover the file or its parent `r1-e4` stops every command.
-  The agent layer cannot be switched on before E5 Task 9 (the gates hold agent-scope proposals at
-  `AGENT_GATES_NOT_AVAILABLE`), and E5 Task 12 produces the `r1-e5` sign-off.
+  The agent layer is switched on only through an `agent_patch` passing the gates (E5 Task 9); E5 Task 12 produces the
+  `r1-e5` sign-off.
 - Plain `daily` starts no reviewer: an incumbent without a recording is `AgentUnavailable{NO_RECORDING}` with a WARN
   `AGENT_UNAVAILABLE` notice, and the day's instruction vetoes every entry (`unavailablePolicy` `VETO_ALL`); such a day is
   incomplete in the agent-versus-rule comparison.
@@ -75,6 +75,21 @@ This file covers the E4 additions (weekly report, proposer, human proposals). Th
   recording is now missing or unreadable is `AGENT_RECORDING` (exit 2); a missing or unexpected agent segment is `LOGIC`.
 - Interim (E5 Task 8 replaces it): with the agent layer on, the `AGENT_VS_RULE` monitor is `UNARMED`
   (`AGENT_VS_RULE_PENDING`) and never switches the layer off.
+
+## Agent-scope gates (E5 Task 9)
+
+- **An agent G1 waits until you run `agent-g1`.** An `agent_patch` (or `ablate` of a prompt section) in the WITH_REPLAY
+  lane gets `GateVerdict{G1, CONTINUE, AWAITING_RECORDINGS}` (stats `waiting`: archived snapshots still unreviewed; not a
+  trial) every day until the challenger's archive reviews are on the ledger. `daily` never makes them. Run
+  `npm run evolution -- agent-g1 --store <dir> --proposal <id>` to see planned / ledgered / stored / missing, then
+  `... agent-g1 --store <dir> --proposal <id> --live` (with `DEEPSEEK_API_KEY` and a signed price) after a day's `daily`:
+  it reviews missing snapshots while the last runner day's spend plus each run's ceiling fits `llm.dailyBudgetCny`
+  (any `llm-runs` trace without a stored recording stops it), refuses a store inside a git work tree, and writes the runs
+  as a manual segment of that day (`AGENT_ARCHIVE_REVIEWS`; a failed run is `AGENT_ARCHIVE_UNAVAILABLE`, that day is
+  unavailable in G1 and never retried). It may take several days; the next `daily` judges G1 once nothing is missing.
+- NO_REPLAY agent proposals (human ones, or too little clean archive) go straight to G2: their forward reviews run in the
+  agent phase. After a promotion the replaced configuration keeps reviewing (CHALLENGER, under the proposal id) through the
+  observation period; if `AGENT_VS_RULE` switches the agent off, the observation ends at once (`ROLLBACK MONITOR_ROLLBACK`).
 - `LUNHUI_REVIEWER_CLI` exists only so tests can point the runner at a stub reviewer script; never set it in real runs
   (likewise `LUNHUI_PROPOSER_CLI`, `LUNHUI_PRESET_ROOT`, `LUNHUI_RULERS_DIR` and `LUNHUI_PLAYBOOK_DIR`).
 - No step creates a scheduled task.

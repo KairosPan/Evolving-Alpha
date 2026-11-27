@@ -47,7 +47,8 @@ export function relabelEvents(records: readonly LedgerRecord[], newRuleVersion: 
  * of decision days that entered or left the proposal's pair (after its registration in G2, after its promotion in
  * OBSERVATION) between the labels of the rules before and after the cause: 0 when the state rules did not change.
  */
-export function recomputeInFlight(records: readonly LedgerRecord[], cause: Promotion | Rollback, date: IsoDate, k?: number): EvidenceRecomputed[] {
+export function recomputeInFlight(records: readonly LedgerRecord[], cause: Promotion | Rollback, date: IsoDate, k?: number,
+  invalidations?: readonly { proposalId: string; invalidDays: IsoDate[] }[]): EvidenceRecomputed[] {
   if (!isGlobalScope(cause.scope)) throw new RecomputeError(`scope ${cause.scope} is not global: nothing to recompute`);
   const versions = foldVersions(records);
   const byId = (id: string) => {
@@ -60,7 +61,8 @@ export function recomputeInFlight(records: readonly LedgerRecord[], cause: Promo
   // E5 Task 9: an agent-scope proposal's evidence is recomputed by agentInvalidations; its days are the invalidated ones.
   const agentInFlight = foldInFlight(records).some((f) => isAgentProposal(f.proposal) && (f.phase === "G2" || f.phase === "OBSERVATION"));
   if (agentInFlight && k === undefined) throw new RecomputeError("an agent-scope proposal is in flight: recomputing it needs k");
-  const invalid = new Map(agentInFlight ? agentInvalidations(records, cause, k!).map((x) => [x.proposalId, x.invalidDays.length]) : []);
+  // `invalidations`: agentInvalidations already computed by the caller (stepDay also lists the days), else computed here.
+  const invalid = new Map((invalidations ?? (agentInFlight ? agentInvalidations(records, cause, k!) : [])).map((x) => [x.proposalId, x.invalidDays.length]));
   return foldInFlight(records).flatMap((f): EvidenceRecomputed[] => {
     if (f.phase !== "G2" && f.phase !== "OBSERVATION") return [];
     const invalidCount = invalid.get(f.proposal.proposalId);

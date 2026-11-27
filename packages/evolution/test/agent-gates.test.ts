@@ -44,6 +44,7 @@ import { pinStore } from "#evolution/runner-ports.ts";
 import { G1_EVIDENCE_NOTICE, genesisEvents, stepDay } from "#evolution/step-day.ts";
 import { trialIndex } from "#evolution/trials.ts";
 import { foldVersions, genesisVersion, promoteScope } from "#evolution/versions.ts";
+import { verifyEvolution } from "#evolution/verify.ts";
 import { BATCH, FORWARD, GENESIS, appendTo, makePorts, storeUpTo, weekdays } from "./runner-fixture.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "agent-gates-"));
@@ -403,10 +404,10 @@ function runnerGenesis(): LedgerEvent[] {
 }
 
 /** Writes a recording as the CLI stores it (<ns>/llm/agent/<configHash>/<snapshotHash>/). */
-function writeRecording(llm: string, cfg: AgentConfig, s: AgentSnapshot): void {
+function writeRecording(llm: string, cfg: AgentConfig, s: AgentSnapshot, decide: (id: string) => AgentAction = () => "CONFIRM"): void {
   const h = sha256Hex(canonicalJson(s)), d = join(llm, agentRecordingPath(agentConfigHash(cfg), h));
   mkdirSync(d, { recursive: true });
-  const reviews = s.items.map((i) => ({ signalId: i.signalId, action: "CONFIRM", reason: "synthetic" }));
+  const reviews = s.items.map((i) => ({ signalId: i.signalId, action: decide(i.signalId), reason: "synthetic" }));
   writeFileSync(join(d, "input.json"), JSON.stringify(s));
   writeFileSync(join(d, "reviews.json"), JSON.stringify(reviews));
   writeFileSync(join(d, "run.json"), JSON.stringify({
@@ -494,4 +495,83 @@ test("carry: stepDay routes an agent G1 — AWAITING_RECORDINGS until agent-g1's
   assert.ok(grant?.type === "HiddenReplayGranted");
   assert.throws(() => replay.agentEvidence!(p, records, grant.payload, () => archived), SealedReuseError);
   assert.notEqual(foldInFlight(records).find((f) => f.proposal.proposalId === p.proposalId)?.phase, "G1");
+});
+
+test("fix round 1: one unclean snapshot drops its whole week (mixed-week contamination)", () => {
+  // 3 decision weeks; the model cutoff falls on the middle signal day of week 2, so that week mixes clean and unclean days.
+  const w = synth(15);
+  const cutoff = w.days[7]!.t; // week 2 holds days 5..9: 5–7 at or before the cutoff, 8–9 after it
+  const cfg = cfgOf({ maxSteps: 3, modelCutoff: cutoff }), hash = agentConfigHash(cfg);
+  const weeks = cleanSealedWeeks(w.records, cfg, SEALED);
+  assert.deepEqual(weeks.map((x) => x.dates), [w.days.slice(10, 15).map((d) => d.D)], "only week 3 is clean");
+  // Days 8–9 are after the cutoff but share week 2 with unclean days: they enter neither the plan nor any G1 pair.
+  const submittedOn = nextOf(w.days.at(-1)!.D);
+  started(w.records, submittedOn);
+  const p = agentProposal("agent-mixed", hash, submittedOn, w.genesis.versionId, "WITH_REPLAY");
+  const plan = archiveReplayPlan(w.records, p, cfg, SEALED).map((x) => x.date);
+  assert.deepEqual(plan, w.days.slice(10).map((d) => d.t));
+  const ev = agentG1Evidence(w.records, p, cfg, portOf(hash, cfg, w.days.map((d) => d.snap)), SEALED, 1, noConservative, { k: K, stats: STATS });
+  assert.ok(isEvidence(ev));
+  const used = new Set(datesOf(ev));
+  for (const d of w.days.slice(8, 10)) assert.ok(!used.has(d.D), `${d.D} of the mixed week entered G1`);
+});
+
+test("fix round 1 (I2): an agent→agent promotion observes the new configuration against the replaced one (stepDay, agent phase, verify)", () => {
+  // The genesis has A in force and B's agent_patch already promoted (effective FORWARD[0]); written into the genesis, which
+  // verify chain-reads, so every later segment is recomputed. B vetoes the first signal of each batch, A confirms all.
+  const ns = join(tmp, "obs"), llm = join(ns, "llm"), snaps = join(ns, AGENT_SNAPSHOT_DIR), dir = join(ns, "segments");
+  mkdirSync(dir, { recursive: true });
+  const gen = runnerGenesis();
+  const tmpRecs: LedgerRecord[] = [];
+  appendTo(tmpRecs, gen);
+  const p = buildProposal({
+    scope: "agent", operator: "agent_patch", diff: { config: { maxSteps: 3 } }, hypothesis: { text: "B beats A", direction: "UP", magnitude: null, states: [] },
+    basis: { ledgerRefs: [], tags: [], passages: [] },
+  }, { source: "HUMAN", submittedOn: GENESIS, version: foldVersions(tmpRecs).current(), defs: foldDefinitions(tmpRecs, CONFIG.ruler), ruler: CONFIG.ruler, stats: CONFIG.ruler.stats });
+  assert.equal((p.newDef as { configHash: string }).configHash, B);
+  const cur = foldVersions(tmpRecs).current();
+  const v = promoteScope(cur, "agent", p.newDef, { proposalId: p.proposalId, effectiveDate: FORWARD[0]! });
+  const genesis: LedgerEvent[] = [
+    ...gen,
+    { type: "DefinitionStored", payload: { defHash: B, kind: "agent", body: structuredClone(CFG_B) } },
+    ...g0Pass(p, GENESIS),
+    { type: "GateVerdict", payload: { proposalId: p.proposalId, gate: "G2", date: GENESIS, outcome: "PROMOTE", reasons: ["BOUNDARY_CROSSED"], stats: {}, alphaUsed: null, trialIndex: null, prediction: null } },
+    { type: "VersionRegistered", payload: v },
+    { type: "Promotion", payload: { proposalId: p.proposalId, scope: "agent", fromVersionId: cur.versionId, toVersionId: v.versionId, effectiveDate: v.effectiveDate } },
+  ];
+  const records: LedgerRecord[] = [];
+  const commit = (path: string, events: readonly LedgerEvent[]): void => {
+    const last = records.at(-1);
+    const wr = LedgerWriter.create(path, last === undefined ? undefined : { prevHash: last.hash, firstSeq: last.seq + 1 });
+    records.push(...events.map((e) => wr.append(e)));
+    wr.commit();
+  };
+  commit(segmentPath(dir, GENESIS), genesis);
+  assert.equal(foldInFlight(records).find((f) => f.proposal.proposalId === p.proposalId)?.phase, "OBSERVATION");
+  const ports = (D: IsoDate) => makePorts(CONFIG, D, { agents: agentRecordingsPort(llm), conservativeOutcomes: () => new Map() });
+  const phase = (D: IsoDate): AgentPhasePorts => ({ store: pinStore(storeUpTo(D), D), agents: agentRecordingsPort(llm), snapshotsDir: snaps, execution: SHADOW_EXECUTION, nextTradingDay: fnext });
+  const vetoFirst = (s: AgentSnapshot) => (id: string): AgentAction => (id === s.items[0]?.signalId ? "VETO" : "CONFIRM");
+  for (const D of FORWARD) {
+    commit(segmentPath(dir, D), stepDay(records, D, CONFIG, ports(D)));
+    if (!agentPhaseNeeded(records, D)) continue;
+    const work = agentWork(records, D, CONFIG, pinStore(storeUpTo(D), D));
+    // From the effective day: the incumbent is B, and while the observation runs A reviews as its challenger under the
+    // proposal id (after the observation ends, PASSED, only the incumbent remains).
+    const observing = foldInFlight(records).find((f) => f.proposal.proposalId === p.proposalId)?.phase === "OBSERVATION";
+    assert.deepEqual(work.jobs.map((j) => [j.kind, j.agentConfigHash, j.role, j.proposalId]),
+      [["INCUMBENT", B, "INCUMBENT", null], ...(observing ? [["CHALLENGER_FORWARD", A, "CHALLENGER", p.proposalId]] : [])]);
+    for (const j of work.jobs) writeRecording(llm, j.config, work.snapshot, j.agentConfigHash === B ? vetoFirst(work.snapshot) : undefined);
+    commit(segmentPath(dir, D, "agent"), stepAgentPhase(records, D, CONFIG, phase(D)));
+  }
+  const reviewsOfA = records.filter((r) => r.type === "AgentReviewed" && r.payload.agentConfigHash === A);
+  assert.ok(reviewsOfA.length > 0);
+  assert.ok(reviewsOfA.every((r) => r.type === "AgentReviewed" && r.payload.role === "CHALLENGER" && r.payload.proposalId === p.proposalId));
+  const arm = records.flatMap((r) => (r.type === "ArmDayScored" && r.payload.armId === challengerArmId(p.proposalId) ? [r.payload] : []));
+  assert.ok(arm.some((a) => a.status === "SCORED"), "arm:challenger:<id> scores the replaced configuration");
+  const pair = agentPair(records, p.proposalId, { phase: "OBSERVATION", cfg: CFG_B });
+  assert.ok(pair.diffSignals > 0, "B and A differ on the swapped pair");
+  assert.ok(pair.challenger.some((d) => d.complete));
+  const obs = records.flatMap((r) => (r.type === "GateVerdict" && r.payload.proposalId === p.proposalId && r.payload.gate === "OBSERVATION" ? [r.payload] : []));
+  assert.ok(obs.some((x) => x.outcome !== "PAUSED" && !x.reasons.includes(MONITOR_ROLLBACK) && (x.stats.n ?? 0) > 0), JSON.stringify(obs.map((x) => [x.outcome, x.reasons, x.stats.n])));
+  assert.deepEqual(verifyEvolution(dir, CONFIG, (D) => ports(D), (D) => phase(D)), { ok: true, firstMismatch: null, reason: null });
 });

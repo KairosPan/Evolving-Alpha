@@ -143,9 +143,10 @@ export function runnerPorts(i: {
     },
     devLedger: i.devLedger, datasetHash: s.datasetHash,
     agents: agentRecordingsPort(join(i.workDir, "llm")),
-    // An agent G1's conservative cost: the archived days' signals settled under the conservative profile over the facts
-    // store (forward-sealed days are within LOOKBACK_DAYS of the run day); unsettled signals are left out (pending).
-    conservativeOutcomes: (signals) => new Map(settlePending(signals, { store: s, ruler: config.ruler, rulerHash: config.rulerHash, profile: "conservative" })
+    // An agent G1's conservative cost: the archived days' signals settled under the conservative profile over the FULL
+    // history (lazy, from the split's start, as of D): the archive can be older than the facts window (LOOKBACK_DAYS),
+    // whose start would leave early signals pending (fix round 1, I1; E3 T12 C1). verify builds the same ports.
+    conservativeOutcomes: (signals) => new Map(settlePending(signals, { store: loadFull().store, ruler: config.ruler, rulerHash: config.rulerHash, profile: "conservative" })
       .outcomes.map((o) => [o.signalId, o] as const)),
     ...(i.proposer === undefined ? {} : { proposer: i.proposer }),
   };

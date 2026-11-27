@@ -20,7 +20,9 @@ import { foldDefinitions } from "#evolution/definitions.ts";
 import { activationProposal, buildProposal, expectedDaysOf, g0Decide } from "#evolution/proposals.ts";
 import { g0Lambda } from "#evolution/step-day.ts";
 import { StoreCoverageError, storeReplayEvidence } from "#evolution/replay-evidence.ts";
-import { LOOKBACK_DAYS, daysBefore, runnerPorts } from "#evolution/runner-ports.ts";
+import { LOOKBACK_DAYS, daysBefore, pinStore, runnerPorts } from "#evolution/runner-ports.ts";
+import { canonicalJson } from "#data/hash.ts";
+import { settlePending } from "#replay/driver.ts";
 import { genesisVersion } from "#evolution/versions.ts";
 import { bar, sec, writeStoreDir } from "../../data/test/helpers.ts";
 import { BATCH, weekdays } from "./runner-fixture.ts";
@@ -182,4 +184,35 @@ test("E4 T7 fix 1 (I1): a board streak straddling the facts window's start — a
   assert.equal(ports.labelerFor!(rules).label(t).state, "CLIMAX");
   const got = ports.labelerFor!(rules);
   for (const d of CALENDAR.slice(firstFacts, CALENDAR.indexOf(D) + 1)) assert.equal(got.label(d).state, full.label(d).state, d);
+});
+
+test("E5 T9 fix round 1 (I1): an agent G1's conservative outcomes settle over the full history, even for archive days older than LOOKBACK_DAYS", () => {
+  // Archived signal days well before the facts window (D − LOOKBACK_DAYS): as an archive that has grown for over a year.
+  const old = CALENDAR.filter((d) => d >= "2025-03-03" && d <= "2025-03-14");
+  assert.ok(old.every((t) => t < daysBefore(D, LOOKBACK_DAYS)));
+  const next = (t: IsoDate): IsoDate => CALENDAR[CALENDAR.indexOf(t) + 1]!;
+  const signals: Signal[] = old.flatMap((t) => [A, B].map((code, k): Signal => ({
+    signalId: `old-${code}-${t}`, playbookId: compiled.playbookId, playbookHash: compiled.playbookHash, code, signalDate: t, decisionDate: next(t), priority: k,
+    entry: { mode: "OPEN_MARKETABLE", upperBoundCents: null }, exit: { maxHoldDays: 2, stopLossPct: null, takeProfitPct: null },
+    state: { state: "UNKNOWN", ruleVersion: "none" }, snapshotId: "synthetic", env: "shadow",
+  })));
+  const ports = runnerPorts({ storeDir, date: D, config, lock, devLedger: [], workDir: join(root, "cons"), genesisDate: "2026-08-03" });
+  const got = ports.conservativeOutcomes!(signals);
+  // Fully settled (every signal has a terminal outcome), conservative, and equal to a full-history settlement.
+  assert.equal(got.size, signals.length);
+  assert.ok([...got.values()].every((o) => o.profile === "conservative" && o.status !== "OPEN" && o.status !== "EXIT_BLOCKED"));
+  const full = pinStore(loadStore(storeDir, { from: config.ruler.split.historyStart, to: D }), D);
+  const want = settlePending(signals, { store: full, ruler: config.ruler, rulerHash: config.rulerHash, profile: "conservative" });
+  assert.equal(want.pending, 0);
+  assert.equal(canonicalJson(signals.map((s) => got.get(s.signalId))), canonicalJson(signals.map((s) => want.outcomes.find((o) => o.signalId === s.signalId))));
+  // Non-vacuous: over the facts store (what the port used to read) these signals do not settle.
+  const facts = pinStore(loadStore(storeDir, { from: daysBefore(D, LOOKBACK_DAYS), to: D }), D);
+  let settled = 0;
+  try {
+    settled = settlePending(signals, { store: facts, ruler: config.ruler, rulerHash: config.rulerHash, profile: "conservative" }).outcomes.filter((o) => o.status === "FILLED").length;
+  } catch { settled = 0; }
+  assert.ok(settled < [...got.values()].filter((o) => o.status === "FILLED").length, "the facts window leaves them unsettled or missing");
+  // verify builds its ports with runnerPorts too: a second instance (fresh caches) gives the same outcomes.
+  const again = runnerPorts({ storeDir, date: D, config, lock, devLedger: [], workDir: join(root, "cons2"), genesisDate: "2026-08-03" }).conservativeOutcomes!(signals);
+  assert.equal(canonicalJson([...again.entries()]), canonicalJson([...got.entries()]));
 });
