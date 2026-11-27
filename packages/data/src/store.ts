@@ -292,7 +292,9 @@ export function loadStore(dir: string, opts: { from?: IsoDate } = {}): DailyStor
   const barsRoot = join(dir, "d1/bars");
   if (existsSync(barsRoot)) {
     for (const year of readdirSync(barsRoot)) {
+      if (year.startsWith(".")) continue; // .DS_Store and friends
       for (const name of readdirSync(join(barsRoot, year))) {
+        if (name.startsWith(".")) continue;
         const m = /^(\d{4}-\d{2}-\d{2})\.(csv|json)$/.exec(name);
         if (m && !known.has(m[1] as string)) {
           throw new DataContractError(`d1/bars/${year}/${name}: date ${m[1]} is not in d1/calendar.csv`);

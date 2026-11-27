@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DataContractError, formatBarsCsv, formatManifestJson, parseBarsCsv } from "#data/format.ts";
@@ -227,4 +227,12 @@ test("parseBarsCsv rejects CRLF, quoting, bad header and unsorted rows", () => {
   assert.throws(() => parseBarsCsv(ok.replace("sh600010", '"sh600010"'), "2026-02-12", "f.csv"), /f\.csv:2: /);
   const unsorted = `${ok}sh600001,1000,1010,990,1005,1000,300,301500,T,1\n`;
   assert.throws(() => parseBarsCsv(unsorted, "2026-02-12", "f.csv"), /f\.csv:3: rows must be sorted/);
+});
+
+test("dot-files in the bars tree are ignored", () => {
+  const dir = makeMiniStore();
+  writeFileSync(join(dir, "d1/bars/.DS_Store"), "x");
+  mkdirSync(join(dir, "d1/bars/.hidden"));
+  writeFileSync(join(dir, "d1/bars/2026/.DS_Store"), "x");
+  assert.equal(loadStore(dir).lastDate, "2026-02-27");
 });
