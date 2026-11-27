@@ -5,6 +5,7 @@ export interface MonitorConfig { window: number; minDays: number; z: number; nwL
 export const MONITOR_INITIAL: MonitorConfig = { window: 60, minDays: 20, z: 1.6448536269514722, nwLag: 4 };
 
 /**
+ * Non-finite diffs throw RangeError (a monitor must fail loud, not silently never trigger).
  * Float policy: the z trigger is the exact inequality `z <= -cfg.z` (no tolerance; ties fire, i.e. the safe side).
  * Ratio alarms compare `count / length > maxRatio`; an integer division is correctly rounded, so a ratio that equals
  * a decimal limit exactly (2/20 vs 0.1) compares equal and does not fire. The divergence alarm computes each side's
@@ -12,6 +13,7 @@ export const MONITOR_INITIAL: MonitorConfig = { window: 60, minDays: 20, z: 1.64
  * equals the tolerance exactly does not fire; that slack (~1e-15) is far below any meaningful return difference.
  */
 export function monitorCheck(diffs: readonly number[], cfg: MonitorConfig): { armed: boolean; stat: SeqStat | null; triggered: boolean } {
+  for (const d of diffs) if (!Number.isFinite(d)) throw new RangeError(`monitorCheck: non-finite diff ${d}`);
   const recent = diffs.slice(Math.max(0, diffs.length - cfg.window));
   if (recent.length < cfg.minDays) return { armed: false, stat: null, triggered: false };
   const stat = seqStat(recent, cfg.nwLag);
@@ -25,6 +27,7 @@ export function runMonitor(diffs: readonly (number | null)[], cfg: MonitorConfig
   let sinceTrigger: number[] = [];
   diffs.forEach((d, i) => {
     if (d === null) return;
+    if (!Number.isFinite(d)) throw new RangeError(`runMonitor: non-finite diff ${d} at index ${i}`);
     sinceTrigger.push(d);
     const r = monitorCheck(sinceTrigger, cfg);
     if (r.armed) armedDays++;
@@ -36,8 +39,9 @@ export function runMonitor(diffs: readonly (number | null)[], cfg: MonitorConfig
   return { triggers, armedDays };
 }
 
+/** Counts distinct rollback days d with d <= today and today - d < windowDays; future days and duplicates are ignored. */
 export function rollbackAlarm(rollbackDays: readonly number[], today: number, cfg: { count: number; windowDays: number }): boolean {
-  return rollbackDays.filter((d) => today - d < cfg.windowDays).length >= cfg.count;
+  return new Set(rollbackDays.filter((d) => d <= today && today - d < cfg.windowDays)).size >= cfg.count;
 }
 
 export function incompleteAlarm(incomplete: readonly boolean[], cfg: { window: number; maxRatio: number }): boolean {

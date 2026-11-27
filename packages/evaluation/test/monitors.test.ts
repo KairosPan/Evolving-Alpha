@@ -55,3 +55,16 @@ test("divergence rejects mismatched series and uses only the window", () => {
   assert.throws(() => divergenceAlarm([0.01], [0.01, 0.02], { window: 1, tolerance: 0.01 }));
   assert.equal(divergenceAlarm([...rep(0.5, 3), ...rep(0.001, 5)], [...rep(0, 3), ...rep(0.001, 5)], { window: 5, tolerance: 0.01 }), false);
 });
+test("monitors fail loud on non-finite diffs", () => {
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    assert.throws(() => monitorCheck([...rep(0.01, 25), bad], MONITOR_INITIAL), RangeError);
+    assert.throws(() => monitorCheck([bad, ...rep(0.01, 5)], MONITOR_INITIAL), RangeError);
+    assert.throws(() => runMonitor([0.01, null, bad], MONITOR_INITIAL), RangeError);
+  }
+  assert.doesNotThrow(() => runMonitor([0.01, null, 0.02], MONITOR_INITIAL));
+});
+test("rollbackAlarm ignores future days and counts each day once", () => {
+  assert.equal(rollbackAlarm([69, 69, 69], 69, { count: 3, windowDays: 60 }), false);
+  assert.equal(rollbackAlarm([60, 65, 70, 80], 69, { count: 3, windowDays: 60 }), false);
+  assert.equal(rollbackAlarm([60, 65, 69, 69, 70], 69, { count: 3, windowDays: 60 }), true);
+});
