@@ -47,6 +47,11 @@ import { recomputeInFlight, relabelEvents } from "#evolution/recompute.ts";
 import type { VersionIndex } from "#evolution/versions.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
 import { buildWeeklyReport, isoWeekOf, renderWeeklyReport, reportPath } from "#evolution/weekly-report.ts";
+import {
+  PROPOSER_DRAFT_REJECTED, PROPOSER_NO_RECORDING, PROPOSER_TRIGGERED, checkRecording, ingestDrafts, llmRunEvent, proposerInputFor, triggerNoticeText,
+} from "#evolution/proposer.ts";
+import type { ProposerSetup } from "#evolution/proposer.ts";
+import { buildArchive, searchArchive } from "#evolution/archive.ts";
 
 export interface Ports {
   facts: FactsSource; replay: ReplayEvidencePort; execution: ExecutionPort; split: Split;
@@ -64,6 +69,11 @@ export interface Ports {
    * Optional: stepDay throws if such a proposal needs a label without it.
    */
   labelerFor?: (rules: StateRules) => StateLabeler;
+  /**
+   * The LLM proposer's recordings (E4 Task 11). Optional: without it stepDay runs no proposer step at all. stepDay only
+   * looks recordings up; it never starts a run.
+   */
+  proposer?: ProposerSetup;
 }
 
 /**
@@ -343,8 +353,8 @@ export function g0Lambda(q: Proposal, i: { version: VersionRegistered; defs: Def
  *    global change, SealedAccessed, GateVerdict — runG1Ablate for an ablate, runG1 otherwise — then a G1_EVIDENCE Notice
  *    with the replay-ledger heads; a local change whose scope definition moved since p.baseVersionId gets G1 VETO
  *    BASE_MOVED instead), and
- *    on the weekly day the activation scan (ProposalSubmitted, then its G0). With GATES frozen, G0/G1 write PAUSED and no
- *    scan runs.
+ *    on the weekly day the activation scan (ProposalSubmitted, then its G0); then the LLM proposer step (5b, only with
+ *    `ports.proposer`). With GATES frozen, G0/G1 write PAUSED and neither the scan nor the proposer runs.
  * 6. AllocationFrozen, effective nextTradingDay(date); then a ChallengerTableFrozen for each allocation_config_patch in
  *    G2 / OBSERVATION. On the last trading day of the ISO week, WeeklyReportWritten (the sha256 of weeklyReportText).
  * 7. ExecutionRef for the day's budget instruction.
@@ -542,6 +552,37 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
       for (const p of proposals) {
         chain.push({ type: "ProposalSubmitted", payload: { proposal: p } });
         g0(p);
+      }
+    }
+    // (Task 13 wires the subtraction and revival scans here, before the proposer.)
+    // 5b. The LLM proposer, after the scans: on the weekly day or an event trigger (proposer.ts, decision 9), look the
+    // input's recording up. Found: LlmRunRecorded, a PROPOSER_DRAFT_REJECTED notice per rejected draft, then each proposal
+    // as ProposalSubmitted + its G0. Not found: PROPOSER_NO_RECORDING (text: the input hash). Not while gates are paused.
+    if (!freezes.gates && ports.proposer !== undefined) {
+      const version = foldVersions(chain.records).current();
+      const found = proposerInputFor({
+        records: chain.records, devLedger: ports.devLedger, split: ports.split, version, defs, allocation: defs.allocationConfig(allocHashOf(version)),
+        stats, date, weekly: isWeeklyDay(date, ports.nextTradingDay(date)), decisionDayIndex: ports.decisionDayIndex, addendum4: config.addendum4,
+        presetHash: ports.proposer.presetHash, requestedModel: ports.proposer.requestedModel,
+        // The proposer's archive: PROPOSER hits only (stripped, date-checked against the split).
+        archive: () => searchArchive(buildArchive(chain.records, 0), {}, "PROPOSER", { decisionDayIndex: ports.decisionDayIndex, today: date, split: ports.split }),
+      });
+      if (found !== null) {
+        const { input, inputHash } = found;
+        chain.push({ type: "Notice", payload: { date, level: "INFO", code: PROPOSER_TRIGGERED, text: triggerNoticeText(input.view, input.triggers, inputHash) } });
+        const rec = ports.proposer.port.lookup(inputHash, input);
+        if (rec === null) {
+          chain.push({ type: "Notice", payload: { date, level: "INFO", code: PROPOSER_NO_RECORDING, text: inputHash } });
+        } else {
+          checkRecording(rec, inputHash);
+          chain.push({ type: "LlmRunRecorded", payload: llmRunEvent(rec, date, inputHash) });
+          const { proposals, rejected } = ingestDrafts(rec, { submittedOn: date, version, defs, ruler: config.ruler, stats, split: ports.split });
+          for (const x of rejected) chain.push({ type: "Notice", payload: { date, level: "WARN", code: PROPOSER_DRAFT_REJECTED, text: canonicalJson(x) } });
+          for (const p of proposals) {
+            chain.push({ type: "ProposalSubmitted", payload: { proposal: p } });
+            g0(p);
+          }
+        }
       }
     }
   }

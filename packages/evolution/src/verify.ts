@@ -23,10 +23,27 @@ export function encodeSegment(events: readonly LedgerEvent[], prevHash: string, 
   return { records, text: records.map((r) => canonicalJson(r) + "\n").join("") };
 }
 
-export type MismatchReason = "DATA_DRIFT" | "LOGIC" | "CHAIN" | "G1_ARCHIVE";
+export type MismatchReason = "DATA_DRIFT" | "LOGIC" | "CHAIN" | "G1_ARCHIVE" | "LLM_RECORDING";
 export interface VerifyResult { ok: boolean; firstMismatch: IsoDate | null; reason: MismatchReason | null }
 
 class NoSealedReplay extends Error {}
+class MissingRecording extends Error {}
+
+/** Input hashes of the LLM runs the segment text records, and whether it holds any proposer notice or run. */
+function llmRunsIn(text: string): { hashes: Set<string>; any: boolean } {
+  const hashes = new Set<string>();
+  let any = false;
+  for (const line of text.split("\n")) {
+    if (line.includes(`"type":"LlmRunRecorded"`)) {
+      const r = JSON.parse(line) as LedgerRecord;
+      if (r.type === "LlmRunRecorded") hashes.add(r.payload.inputHash);
+      any = true;
+    } else if (line.includes(`"type":"Notice"`) && line.includes(`"code":"PROPOSER_`)) {
+      any = true;
+    }
+  }
+  return { hashes, any };
+}
 
 /** Proposals whose sealed access the segment text records. */
 function sealedIn(text: string): Set<string> {
@@ -44,7 +61,9 @@ function sealedIn(text: string): Set<string> {
  * segment, the recorded SegmentStarted.datasetHash is compared first with the ports' (a difference is DATA_DRIFT: the
  * store changed, not the logic), then the segment is recomputed and compared byte for byte (LOGIC). Sealed data is never
  * replayed: G1 evidence comes only from `ports.g1Archive`, checked by the recomputed G1_EVIDENCE notice; a missing
- * archive is G1_ARCHIVE. firstMismatch is the date of the first failing segment.
+ * archive is G1_ARCHIVE. LLM proposer runs come only from `ports.proposer`'s recordings: a segment that recorded a run whose
+ * recording is gone, or any proposer event without a proposer port, is LLM_RECORDING. firstMismatch is the date of the
+ * first failing segment.
  */
 export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (date: IsoDate) => Ports): VerifyResult {
   const records: LedgerRecord[] = [];
@@ -88,11 +107,28 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
       };
       // Every kind of G1 evidence (activation, local, global) comes from the archive; nothing is replayed.
       const replay: Ports["replay"] = { activationEvidence: archived, localEvidence: archived, globalEvidence: archived };
+      // LLM recordings are read-only inputs: a day that recorded a run re-reads that recording (missing: LLM_RECORDING); a
+      // day that found none finds none again, even if a recording of the same input was made later.
+      const runs = llmRunsIn(text);
+      if (runs.any && p.proposer === undefined) return bad(seg.date, "LLM_RECORDING");
+      const proposerSetup = p.proposer;
+      const proposer: Ports["proposer"] = proposerSetup === undefined ? undefined : {
+        ...proposerSetup,
+        port: {
+          lookup(inputHash, input) {
+            if (!runs.hashes.has(inputHash)) return null;
+            const found = proposerSetup.port.lookup(inputHash, input);
+            if (found === null) throw new MissingRecording(inputHash);
+            return found;
+          },
+        },
+      };
       let events: LedgerEvent[];
       try {
-        events = stepDay(records, seg.date, config, { ...p, replay });
+        events = stepDay(records, seg.date, config, { ...p, replay, proposer });
       } catch (e) {
         if (e instanceof NoSealedReplay) return bad(seg.date, missingArchive ? "G1_ARCHIVE" : "LOGIC");
+        if (e instanceof MissingRecording) return bad(seg.date, "LLM_RECORDING");
         throw e;
       }
       const want = encodeSegment(events, head, nextSeq);
