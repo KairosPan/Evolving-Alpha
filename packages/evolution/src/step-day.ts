@@ -45,7 +45,7 @@ import { proposalLambda } from "#evolution/testability.ts";
 import { trialIndex } from "#evolution/trials.ts";
 import { LOCAL_PREFIX, VersionError, foldVersions, genesisVersion, isGlobalScope } from "#evolution/versions.ts";
 import { labelsAsOfDay, labelsFor } from "#evolution/labels.ts";
-import { recomputeInFlight, relabelEvents } from "#evolution/recompute.ts";
+import { recomputeInFlight, relabelEvents, rulerRevisionRecomputed } from "#evolution/recompute.ts";
 import type { VersionIndex } from "#evolution/versions.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
 import { buildWeeklyReport, isoWeekOf, renderWeeklyReport, reportPath } from "#evolution/weekly-report.ts";
@@ -58,6 +58,8 @@ import {
 } from "#evolution/proposer.ts";
 import type { ProposerSetup, Recording } from "#evolution/proposer.ts";
 import { buildArchive, searchArchive } from "#evolution/archive.ts";
+import { RULER_REVISION, assertSingleCaliber, calibrated, checkRulerInForce, revisionEvents } from "#evolution/revision.ts";
+import type { RevisionSource } from "#evolution/revision.ts";
 import { REVIVAL_NOT_EXPRESSIBLE, SCAN_SOURCE, isMonthlyDay, revivalScan, subtractionScan } from "#evolution/scans.ts";
 
 export interface Ports {
@@ -88,6 +90,11 @@ export interface Ports {
   agents?: AgentPort;
   /** E5 Task 9: outcomes of the given signals settled under the conservative profile (agent G1's conservative cost). */
   conservativeOutcomes?: (signals: readonly Signal[]) => ReadonlyMap<string, Outcome>;
+  /**
+   * §8.7: settles and scores the forward history again under the day's ruler (revision.ts). Required only on the first runner
+   * day after a RulerRevised that changes r1.
+   */
+  revision?: RevisionSource;
 }
 
 /**
@@ -95,7 +102,8 @@ export interface Ports {
  * record before that event. The runner writes this text to `<namespace>/reports/<isoWeek>.md`; stepDay records its sha256.
  */
 export function weeklyReportText(records: readonly LedgerRecord[], date: IsoDate, config: EvolutionConfig, ports: Ports): string {
-  return renderWeeklyReport(buildWeeklyReport(records, isoWeekOf(date), { ruler: config.ruler, stats: config.ruler.stats, split: ports.split, prevTradingDay: ports.prevTradingDay }));
+  // §8.7: the report reads the caliber of the ruler the day ran under (a no-op on stepDay's own view).
+  return renderWeeklyReport(buildWeeklyReport(calibrated(records, config.rulerHash), isoWeekOf(date), { ruler: config.ruler, stats: config.ruler.stats, split: ports.split, prevTradingDay: ports.prevTradingDay }));
 }
 
 export { EVIDENCE_FAILURE_NOTICE };
@@ -254,9 +262,10 @@ class DayChain {
   readonly events: LedgerEvent[] = [];
   #head: string;
   #seq: number;
-  constructor(prior: readonly LedgerRecord[]) {
+  /** `tip`: the last record of the whole ledger, when `prior` is a filtered view of it (§8.7 caliber view). */
+  constructor(prior: readonly LedgerRecord[], tip: LedgerRecord | undefined = prior[prior.length - 1]) {
     this.records = [...prior];
-    const last = prior[prior.length - 1];
+    const last = tip;
     this.#head = last?.hash ?? GENESIS_HASH;
     this.#seq = last?.seq ?? 0;
   }
@@ -415,7 +424,11 @@ export function g0Lambda(q: Proposal, i: { version: VersionRegistered; defs: Def
  *    final instruction and its ExecutionRef.
  * Throws if `date` is not after the last runner day in `prior`.
  */
-export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: EvolutionConfig, ports: Ports): LedgerEvent[] {
+export function stepDay(ledger: readonly LedgerRecord[], date: IsoDate, config: EvolutionConfig, ports: Ports): LedgerEvent[] {
+  // §8.7: the config must run the ruler chain the ledger has in force (a pending RulerRevised's `to` from its effective day);
+  // every fold below reads only the scoring records of that chain's r1 (revision.ts).
+  const revision = checkRulerInForce(ledger, date, config);
+  const prior = calibrated(ledger, config.rulerHash);
   const lastStarted = prior.findLast((r) => r.type === "SegmentStarted");
   if (lastStarted === undefined) throw new StepDayError("stepDay needs the genesis segment first");
   if (lastStarted.type === "SegmentStarted" && lastStarted.payload.date >= date) {
@@ -430,7 +443,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   const today = priorVersions.at(date);
   const stateScope = today.scopes.state_rules;
   if (stateScope === undefined || stateScope.kind !== "state_rules") throw new VersionError(`no state_rules scope in force on ${date}`);
-  const chain = new DayChain(prior);
+  const chain = new DayChain(prior, ledger[ledger.length - 1]);
   // The lane of agent-scope proposals (E5 decision 5): with a signed r1-e5, builders and G0 decide it on the ledger, the
   // split and the addendum; without one it is NO_REPLAY on both sides.
   const agentLane = (): { agent?: { split: Split; addendum5: NonNullable<EvolutionConfig["addendum5"]> } } =>
@@ -473,6 +486,19 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
       }
     }
   }
+  // 1c. §8.7: the first segment after a RulerRevised that changes r1 recomputes every forward settlement and day score under
+  // it (revision records; the old ones stay on the ledger, outside this view). One that changes only addenda writes the notice.
+  const rulerRevised = revision !== null && lastStarted.payload.rulerHash !== config.rulerHash;
+  if (revision !== null) {
+    if (rulerRevised) {
+      if (ports.revision === undefined) throw new StepDayError(`${date}: the ruler revision to ${config.rulerHash} needs the revision port`);
+      chain.push(...revisionEvents(ledger, date, config, revision, ports.revision));
+    } else {
+      chain.push({ type: "Notice", payload: { date, level: "INFO", code: RULER_REVISION, text: canonicalJson({ from: revision.from.rulerHash, to: revision.to.rulerHash, signals: 0, outcomes: 0, playbookDays: 0, referenceDays: 0 }) } });
+    }
+  }
+  // The records as of the end of step 1: prior, plus any relabel and revision records (folds of step 2 read these).
+  const settledSoFar = [...chain.records];
 
   // 2. Facts. The previous day's emitting set is the one of the runner day before (only if it was a runner day).
   const resolve = (p: Proposal): CompiledPlaybook => proposalPlaybook(p, priorVersions, defs, config.ruler);
@@ -490,7 +516,7 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
     prevEmitting = emittingDefinitions(prevVersion, foldInFlight(prior.slice(0, at)), defs, resolve, replaced, formerDefinitions(priorVersions, prevVersion));
   }
   // The rules in force label the day (the facts source's own labeler when no labelerFor port is given).
-  const facts = ports.facts.factsFor(date, emitting, foldPending(prior, ports.nextTradingDay), prevEmitting, ports.labelerFor === undefined ? undefined : labelerFor(inForce));
+  const facts = ports.facts.factsFor(date, emitting, foldPending(settledSoFar, ports.nextTradingDay), prevEmitting, ports.labelerFor === undefined ? undefined : labelerFor(inForce));
   if (facts.label.ruleVersion !== stateScope.ruleVersion) {
     throw new StepDayError(`the labeler uses ${facts.label.ruleVersion}, the version in force has ${stateScope.ruleVersion}`);
   }
@@ -506,9 +532,9 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
   // Arms read each signal day t with the rules in force on t (what was executed); without today's.
   const labels: Map<IsoDate, MarketState> = labelsAsOfDay(chain.records, foldVersions(chain.records));
   labels.delete(date);
-  chain.push(...fixedArmScores(prior, facts.playbookDays, labels, date, ports, config.profile).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
+  chain.push(...fixedArmScores(settledSoFar, facts.playbookDays, labels, date, ports, config.profile).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
   labels.set(date, facts.label.state);
-  const dynamic = dynamicArmScores(prior, facts.playbookDays, labels, priorVersions, ports.prevTradingDay, config.profile,
+  const dynamic = dynamicArmScores(settledSoFar, facts.playbookDays, labels, priorVersions, ports.prevTradingDay, config.profile,
     { k: config.ruler.slotsPerPlaybook, newOutcomes: facts.outcomes });
   // arm:rule (E5 Task 6) needs no registration: dynamicArmScores writes it only on agent-on days unless it is registered.
   chain.push(...dynamic.filter((a) => registered.has(a.armId) || a.armId === RULE_ARM_ID).map((payload): LedgerEvent => ({ type: "ArmDayScored", payload })));
@@ -534,6 +560,9 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
     armsOf(f, () => agentChallengerArmScores(chain.records, f.proposal.proposalId, facts.playbookDays, labels, priorVersions, ports.prevTradingDay, config.profile,
       { k, newOutcomes: facts.outcomes }));
   }
+
+  // 2b. §8.7: each in-flight proposal with forward evidence continues on the revision (its arms were rescored above).
+  if (rulerRevised) chain.push(...rulerRevisionRecomputed(chain.records, date, foldVersions(chain.records).at(date).versionId, inForce).map((payload): LedgerEvent => ({ type: "EvidenceRecomputed", payload })));
 
   // 3.
   chain.push(...runMonitors({
@@ -796,5 +825,6 @@ export function stepDay(prior: readonly LedgerRecord[], date: IsoDate, config: E
     const receipt = ports.execution.submitDailyBudget(instruction);
     chain.push({ type: "ExecutionRef", payload: { date, port: receipt.port, receipt: receipt.receipt, instructionHash: instructionHash(instruction) } });
   }
+  assertSingleCaliber(chain.records, config.rulerHash);
   return chain.events;
 }

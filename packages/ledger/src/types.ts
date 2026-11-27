@@ -183,8 +183,17 @@ export interface LlmRunRecorded {
 export interface HiddenReplayGranted { grantId: string; proposalId: string; playbookHashes: string[]; roles: DataRole[]; date: IsoDate }
 export interface ChallengerTableFrozen { proposalId: string; effectiveDate: IsoDate; table: AllocationState }
 export interface EvidenceRecomputed {
-  proposalId: string; date: IsoDate; reason: "GLOBAL_PROMOTION" | "GLOBAL_ROLLBACK"; baseVersionId: string; ruleVersion: string; days: number;
+  proposalId: string; date: IsoDate; reason: "GLOBAL_PROMOTION" | "GLOBAL_ROLLBACK" | "RULER_REVISION"; baseVersionId: string; ruleVersion: string; days: number;
 }
+/** The signed ruler chain a segment runs under: r1 and the r1-e3, r1-e4 and r1-e5 addenda (r1-e5 null while unsigned). */
+export interface RulerChain { rulerHash: string; addendumHash: string; addendum4Hash: string; addendum5Hash: string | null }
+/**
+ * Design §8.7: the user's signed change of the ruler chain, written by `revise-ruler` as a manual segment of the last runner
+ * day `date`. From `effectiveFrom` (the next trading day) segments run under `to`; that day's segment recomputes every
+ * forward settlement and day score under it as revision records (old settlements stay). `signatureRef` is the archived
+ * chain (bodies and signature files' content) under the namespace, `rulers/<chainKey>.json`.
+ */
+export interface RulerRevised { date: IsoDate; from: RulerChain; to: RulerChain; signatureRef: string; effectiveFrom: IsoDate; by: string }
 export interface AgentConfig {
   schema: "agent-config/1"; systemPrompt: string; sections: { id: string; text: string }[];
   tools: string[]; requestedModel: string; modelCutoff: IsoDate | null; reasoningEffort: "low" | "medium" | "high";
@@ -237,5 +246,6 @@ export type LedgerEvent =
   | { type: "AgentReviewed"; payload: AgentReviewed }
   | { type: "AgentSnapshotArchived"; payload: AgentSnapshotArchived }
   | { type: "AgentUnavailable"; payload: AgentUnavailable }
-  | { type: "ModelIdentityObserved"; payload: ModelIdentityObserved };
+  | { type: "ModelIdentityObserved"; payload: ModelIdentityObserved }
+  | { type: "RulerRevised"; payload: RulerRevised };
 export type LedgerRecord = LedgerEvent & { seq: number; prevHash: string; hash: string };

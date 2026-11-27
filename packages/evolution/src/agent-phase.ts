@@ -26,6 +26,7 @@ import { canSpend, costOf } from "#evolution/llm-budget.ts";
 import { applyOperator } from "#evolution/operators.ts";
 import { foldVersions } from "#evolution/versions.ts";
 import type { VersionIndex } from "#evolution/versions.ts";
+import { calibrated, chainAdmits, chainOf, rulerInForce } from "#evolution/revision.ts";
 
 export class AgentPhaseError extends Error {
   override name = "AgentPhaseError";
@@ -130,8 +131,9 @@ export function proposedAgentConfig(p: Proposal, versions: VersionIndex, defs: D
  * one is in force (none when the layer was off before). Archive replay reviews (CHALLENGER_ARCHIVE) are not daily work: the
  * `agent-g1` command makes them.
  */
-export function agentWork(records: readonly LedgerRecord[], date: IsoDate, config: EvolutionConfig, store: DailyStore): AgentWork {
+export function agentWork(ledger: readonly LedgerRecord[], date: IsoDate, config: EvolutionConfig, store: DailyStore): AgentWork {
   const a5 = addendum5Of(config);
+  const records = calibrated(ledger, config.rulerHash); // §8.7: one caliber
   mainSegmentStart(records, date);
   const versions = foldVersions(records), defs = foldDefinitions(records, config.ruler);
   const batch = reviewBatch(records, date, config.ruler.slotsPerPlaybook);
@@ -213,9 +215,8 @@ class Chain {
   readonly events: LedgerEvent[] = [];
   #head: string;
   #seq: number;
-  constructor(prior: readonly LedgerRecord[]) {
+  constructor(prior: readonly LedgerRecord[], last: LedgerRecord | undefined = prior[prior.length - 1]) {
     this.records = [...prior];
-    const last = prior[prior.length - 1];
     this.#head = last?.hash ?? GENESIS_HASH;
     this.#seq = last?.seq ?? 0;
   }
@@ -257,13 +258,17 @@ export function decisionIdOf(signalId: string, agentConfigHash: string, snapshot
  * Throws (AgentPhaseError) unless `prior` ends with `date`'s main segment written without an ExecutionRef, `date` is not the
  * genesis date and r1-e5 is signed. AgentSnapshotError (a forged archive file, a frozen table missing) is never caught.
  */
-export function stepAgentPhase(prior: readonly LedgerRecord[], date: IsoDate, config: EvolutionConfig, ports: AgentPhasePorts): LedgerEvent[] {
+export function stepAgentPhase(ledger: readonly LedgerRecord[], date: IsoDate, config: EvolutionConfig, ports: AgentPhasePorts): LedgerEvent[] {
+  // §8.7: the agent segment runs the chain of its main segment and reads one caliber, like stepDay.
+  const prior = calibrated(ledger, config.rulerHash);
   const work = agentWork(prior, date, config, ports.store);
+  const ruler = rulerInForce(ledger).chain;
+  if (ruler !== null && !chainAdmits(ruler, chainOf(config))) throw new AgentPhaseError(`${date}: the agent phase runs another ruler chain than its main segment`);
   const start = mainSegmentStart(prior, date);
   const { snapshot } = work;
   const stateScope = foldVersions(prior).at(date).scopes.state_rules;
   if (stateScope?.kind !== "state_rules") throw new AgentPhaseError(`no state_rules scope in force on ${date}`);
-  const chain = new Chain(prior);
+  const chain = new Chain(prior, ledger[ledger.length - 1]);
 
   // 1.
   chain.push({

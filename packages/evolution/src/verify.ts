@@ -1,13 +1,14 @@
 // Full recomputation check (design §12): every runner segment is recomputed with stepDay from the records before it and
 // the ports of its date, and every agent segment with stepAgentPhase (E5 Task 7), encoded as the ledger writer encodes it,
 // and compared byte for byte with the file. The genesis segment and manual segments (freezes, human proposals, pins) are
-// not recomputed; they are checked as links of the hash chain.
+// not recomputed; they are checked as links of the hash chain. §8.7: each segment is recomputed under the ruler chain it
+// binds; history written under a chain that a later RulerRevised revised from is recomputed under that chain's archive.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { IsoDate } from "#data/types.ts";
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import { GENESIS_HASH, LedgerIntegrityError, chainHash, readChain, segmentFiles } from "#ledger/ledger.ts";
-import type { LedgerEvent, LedgerRecord } from "#ledger/types.ts";
+import type { LedgerEvent, LedgerRecord, RulerChain, RulerRevised, SegmentStarted } from "#ledger/types.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { HUMAN_PROPOSAL, stepDay } from "#evolution/step-day.ts";
 import { AGENT_UNAVAILABLE, AgentPhaseError, agentPhaseNeeded, stepAgentPhase } from "#evolution/agent-phase.ts";
@@ -20,6 +21,7 @@ import { PROPOSER_PIN, PROPOSER_REFUSALS, ProposerError, checkRecording, parsePi
 import { G1ArchiveError } from "#evolution/replay-evidence.ts";
 import { AGENT_ARCHIVE_REVIEWS, AGENT_ARCHIVE_UNAVAILABLE } from "#evolution/agent-gates.ts";
 import type { Ports } from "#evolution/step-day.ts";
+import { RulerArchiveError, RulerDriftError, chainAdmits, chainOf, chainOfSegment } from "#evolution/revision.ts";
 
 /** The records and file text the ledger writer produces for `events` continuing from `prevHash` at `firstSeq`. */
 export function encodeSegment(events: readonly LedgerEvent[], prevHash: string, firstSeq: number): { records: LedgerRecord[]; text: string } {
@@ -34,12 +36,13 @@ export function encodeSegment(events: readonly LedgerEvent[], prevHash: string, 
   return { records, text: records.map((r) => canonicalJson(r) + "\n").join("") };
 }
 
-export type MismatchReason = "DATA_DRIFT" | "ADDENDUM_DRIFT" | "LOGIC" | "CHAIN" | "G1_ARCHIVE" | "LLM_RECORDING" | "AGENT_RECORDING" | "AGENT_SNAPSHOT";
+export type MismatchReason = "DATA_DRIFT" | "ADDENDUM_DRIFT" | "RULER_DRIFT" | "RULER_ARCHIVE" | "LOGIC" | "CHAIN" | "G1_ARCHIVE" | "LLM_RECORDING" | "AGENT_RECORDING"
+  | "AGENT_SNAPSHOT";
 
 /**
  * Final review I2: the addenda a segment recorded against the config verify runs with. A different r1-e3, r1-e4 or (signed)
- * r1-e5 is ADDENDUM_DRIFT: the history was written under other thresholds, which verify cannot recompute (§8.7 revision
- * recompute is not built; see docs/evolution-runbook.md). A segment written while r1-e5 was unsigned (null) is recomputed
+ * r1-e5 is ADDENDUM_DRIFT: the history was written under other thresholds (segmentConfigFor recomputes it under an
+ * archived chain when a RulerRevised covers it, §8.7). A segment written while r1-e5 was unsigned (null) is recomputed
  * with addendum5 null even after r1-e5 is signed; one written with r1-e5 cannot be recomputed without it. Fields absent
  * (a pre-fix ledger) are left to the byte comparison.
  */
@@ -50,6 +53,46 @@ export function segmentConfig(first: Extract<LedgerRecord, { type: "SegmentStart
   if (first.addendum5Hash === null) return config.addendum5 === null ? config : { ...config, addendum5: null, addendum5Hash: null };
   return first.addendum5Hash === config.addendum5Hash ? config : "ADDENDUM_DRIFT";
 }
+/**
+ * §8.7: the config a segment is recomputed under. Its own chain when that is the config's (segmentConfig); else, if a
+ * RulerRevised on the ledger revised from that chain (`revisedFrom`), the archived chain (`archive`; a missing or altered
+ * archive is RULER_ARCHIVE). Otherwise RULER_DRIFT when r1 differs, ADDENDUM_DRIFT when only an addendum does.
+ */
+export function segmentConfigFor(first: SegmentStarted, config: EvolutionConfig, revisedFrom: readonly RulerChain[],
+  archive?: (chain: RulerChain) => EvolutionConfig | null): EvolutionConfig | MismatchReason {
+  const own = segmentConfig(first, config);
+  if (own !== "ADDENDUM_DRIFT" && first.rulerHash === config.rulerHash) return own;
+  const drift: MismatchReason = first.rulerHash !== config.rulerHash ? "RULER_DRIFT" : "ADDENDUM_DRIFT";
+  const c = chainOfSegment(first);
+  const from = c === null ? undefined : revisedFrom.find((r) => chainAdmits(c, r));
+  if (c === null || from === undefined || archive === undefined) return drift;
+  let cfg: EvolutionConfig | null;
+  try {
+    cfg = archive(from);
+  } catch (e) {
+    if (e instanceof RulerArchiveError) return "RULER_ARCHIVE";
+    throw e;
+  }
+  if (cfg === null) return "RULER_ARCHIVE";
+  return c.addendum5Hash === null && cfg.addendum5 !== null ? { ...cfg, addendum5: null, addendum5Hash: null } : cfg;
+}
+
+/** Every RulerRevised in the segment files of `dir` (read ahead of the chain walk, which checks them in order). */
+function revisionsIn(files: readonly { path: string; kind: string }[]): RulerRevised[] {
+  const out: RulerRevised[] = [];
+  for (const f of files) {
+    if (f.kind !== "manual") continue;
+    for (const line of readFileSync(f.path, "utf8").split("\n")) {
+      if (!line.includes(`"type":"RulerRevised"`)) continue;
+      try {
+        const r = JSON.parse(line) as LedgerRecord;
+        if (r.type === "RulerRevised") out.push(r.payload);
+      } catch { /* the chain walk reports it */ }
+    }
+  }
+  return out;
+}
+
 export interface VerifyResult { ok: boolean; firstMismatch: IsoDate | null; reason: MismatchReason | null }
 
 class NoSealedReplay extends Error {}
@@ -122,10 +165,15 @@ function archiveReviewsOk(recs: readonly LedgerRecord[], date: IsoDate): boolean
 /**
  * A manual segment holds only what was written between two runner days: manual freezes of its date, a proposer pin, a
  * human proposal (a HUMAN_PROPOSAL notice naming who, then its ProposalSubmitted with source HUMAN, submitted for a later
- * day), or the archive reviews of `agent-g1` (archiveReviewsOk).
+ * day), the archive reviews of `agent-g1` (archiveReviewsOk), or a ruler revision (`revise-ruler`: one RulerRevised of
+ * its date, effective on a later day, by someone).
  */
 function manualOk(recs: readonly LedgerRecord[], date: IsoDate): boolean {
   if (archiveReviewsOk(recs, date)) return true;
+  if (recs.length === 1 && recs[0]!.type === "RulerRevised") {
+    const r = recs[0]!.payload;
+    return r.date === date && r.effectiveFrom > date && r.by.trim() !== "";
+  }
   if (recs.every((r) => r.type === "EvolutionFrozen" && r.payload.cause === "MANUAL" && r.payload.date === date)) return true;
   // A proposer pin (daily's first pin, or `repin`): one well-formed PROPOSER_PIN notice taking effect on a later day.
   const only = recs.length === 1 ? recs[0]! : null;
@@ -166,13 +214,31 @@ function sealedIn(text: string): Set<string> {
  * found no recording for finds none again; the runner's refusals are read back from the segment. The snapshot is checked
  * read-only against its archived file (missing, forged or any AgentSnapshotError: AGENT_SNAPSHOT; nothing is written).
  * Without `agentPorts` an agent segment is AGENT_RECORDING.
+ *
+ * §8.7: each runner and agent segment is recomputed under the chain its SegmentStarted binds (segmentConfigFor): the
+ * config's, or, for history a RulerRevised revised from, the chain `archive` returns (`ports` and `agentPorts` get that
+ * config). A chain change without a RulerRevised is RULER_DRIFT (r1) or ADDENDUM_DRIFT (an addendum); a RulerRevised whose
+ * chains are not archived is RULER_ARCHIVE. The revision records of the effective day are recomputed by stepDay like any
+ * other event, from the ledger and the store.
  */
-export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (date: IsoDate, records: readonly LedgerRecord[]) => Ports,
-  agentPorts?: (date: IsoDate, records: readonly LedgerRecord[]) => AgentPhasePorts): VerifyResult {
+export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (date: IsoDate, records: readonly LedgerRecord[], config: EvolutionConfig) => Ports,
+  agentPorts?: (date: IsoDate, records: readonly LedgerRecord[], config: EvolutionConfig) => AgentPhasePorts,
+  archive?: (chain: RulerChain) => EvolutionConfig | null): VerifyResult {
   const records: LedgerRecord[] = [];
   let head = GENESIS_HASH, nextSeq = 1;
   const files = segmentFiles(dir);
   const bad = (date: IsoDate, reason: MismatchReason): VerifyResult => ({ ok: false, firstMismatch: date, reason });
+  const revisedFrom = revisionsIn(files).map((r) => r.from);
+  /** Whether `chain` can be recomputed: the config's own, or archived. */
+  const resolvable = (chain: RulerChain): boolean | "RULER_ARCHIVE" => {
+    if (chainAdmits(chain, chainOf(config))) return true;
+    try {
+      return archive?.(chain) != null || "RULER_ARCHIVE";
+    } catch (e) {
+      if (e instanceof RulerArchiveError) return "RULER_ARCHIVE";
+      throw e;
+    }
+  };
   // The date whose runner segment left its ExecutionRef to an agent segment that has not been read yet.
   let pendingAgent: IsoDate | null = null;
   for (const [k, seg] of files.entries()) {
@@ -188,10 +254,10 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
         return bad(seg.date, "CHAIN");
       }
       if (first.type !== "SegmentStarted" || first.payload.date !== seg.date) return bad(seg.date, "CHAIN");
-      const agentConfig = segmentConfig(first.payload, config);
-      if (agentConfig === "ADDENDUM_DRIFT") return bad(seg.date, "ADDENDUM_DRIFT");
+      const agentConfig = segmentConfigFor(first.payload, config, revisedFrom, archive);
+      if (typeof agentConfig === "string") return bad(seg.date, agentConfig);
       if (agentPorts === undefined) return bad(seg.date, "AGENT_RECORDING");
-      const p = agentPorts(seg.date, records);
+      const p = agentPorts(seg.date, records, agentConfig);
       if (p.store.datasetHash !== first.payload.datasetHash) return bad(seg.date, "DATA_DRIFT");
       const facts = agentSegmentFacts(text);
       // Recordings are read-only inputs, read only where the segment recorded a run.
@@ -243,11 +309,16 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
       if (recs.length === 0) return bad(seg.date, "CHAIN");
       if (k === 0 && !recs.some((r) => r.type === "VersionRegistered" && r.payload.reason === "GENESIS")) return bad(seg.date, "CHAIN");
       if (seg.kind === "manual" && !manualOk(recs, seg.date)) return bad(seg.date, "CHAIN");
+      // A ruler revision: both chains must be recomputable (the one revised from, and the one revised to).
+      for (const r of recs) {
+        if (r.type !== "RulerRevised") continue;
+        if (resolvable(r.payload.from) !== true || resolvable(r.payload.to) !== true) return bad(seg.date, "RULER_ARCHIVE");
+      }
       // agent-g1's runs: each recording it ledgered must still be there (read-only; the model is never called).
       const archiveRuns = seg.kind === "manual" ? recs.flatMap((r) => (r.type === "LlmRunRecorded" && r.payload.role === "AGENT" ? [r.payload.recording] : [])) : [];
       if (archiveRuns.length > 0) {
         if (agentPorts === undefined) return bad(seg.date, "AGENT_RECORDING");
-        const port = agentPorts(seg.date, records).agents;
+        const port = agentPorts(seg.date, records, config).agents;
         for (const path of archiveRuns) {
           const [, , cfgHash, snapHash] = path.split("/");
           try {
@@ -268,10 +339,10 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
         return bad(seg.date, "CHAIN");
       }
       if (first.type !== "SegmentStarted" || first.payload.date !== seg.date) return bad(seg.date, "CHAIN");
-      const dayConfig = segmentConfig(first.payload, config);
-      if (dayConfig === "ADDENDUM_DRIFT") return bad(seg.date, "ADDENDUM_DRIFT");
-      // The ports of the day may depend on the ledger before it (the proposer pin in force).
-      const p = ports(seg.date, records);
+      const dayConfig = segmentConfigFor(first.payload, config, revisedFrom, archive);
+      if (typeof dayConfig === "string") return bad(seg.date, dayConfig);
+      // The ports of the day may depend on the ledger before it (the proposer pin in force) and on the chain it runs.
+      const p = ports(seg.date, records, dayConfig);
       if (p.datasetHash !== first.payload.datasetHash) return bad(seg.date, "DATA_DRIFT");
       let missingArchive = false;
       const archived = (proposal: { proposalId: string }) => {
@@ -321,6 +392,8 @@ export function verifyEvolution(dir: string, config: EvolutionConfig, ports: (da
         // An archive whose ledgers or files no longer match (final review I4) is a mismatch, not a crash.
         if (e instanceof G1ArchiveError) return bad(seg.date, "G1_ARCHIVE");
         if (e instanceof MissingRecording) return bad(seg.date, "LLM_RECORDING");
+        // The segment runs another chain than the ledger has in force (a change without RulerRevised, or a RulerRevised not honoured).
+        if (e instanceof RulerDriftError) return bad(seg.date, "RULER_DRIFT");
         throw e;
       }
       const want = encodeSegment(events, head, nextSeq);

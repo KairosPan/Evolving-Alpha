@@ -11,7 +11,7 @@
 import type { IsoDate } from "#data/types.ts";
 import type { StateLabeler } from "#features/state-labeler.ts";
 import type { EvidenceRecomputed, LedgerRecord, MarketStateLabeled, Promotion, Rollback } from "#ledger/types.ts";
-import { countedDays } from "#evolution/challenger-arms.ts";
+import { challengerArmId, countedDays, seriesKind } from "#evolution/challenger-arms.ts";
 import { foldInFlight } from "#evolution/gates.ts";
 import { agentInvalidations, isAgentProposal } from "#evolution/agent-gates.ts";
 import { labelsFor, ruleVersionOf } from "#evolution/labels.ts";
@@ -75,5 +75,28 @@ export function recomputeInFlight(records: readonly LedgerRecord[], cause: Promo
       days = [...was].filter((d) => !now.has(d)).length + [...now].filter((d) => !was.has(d)).length;
     }
     return [{ proposalId: f.proposal.proposalId, date, reason, baseVersionId: cause.toVersionId, ruleVersion: after, days }];
+  });
+}
+
+/**
+ * §8.7: one EvidenceRecomputed{RULER_REVISION} per in-flight proposal with forward evidence (G2 or OBSERVATION) on the
+ * effective day of a ruler revision that changed r1. `records` is stepDay's caliber view after step 2, so it holds the
+ * revised playbook day scores and the rescored arms only. `days` is the number of decision days its pair now counts
+ * (after its registration in G2, after its promotion in OBSERVATION): its counted days for an activation or local change,
+ * its challenger arm's rows for a global or agent-scope change. G1 verdicts already issued stay (they are ruler-stamped
+ * history); nothing here reads hidden data.
+ */
+export function rulerRevisionRecomputed(records: readonly LedgerRecord[], date: IsoDate, baseVersionId: string, ruleVersion: string): EvidenceRecomputed[] {
+  return foldInFlight(records).flatMap((f): EvidenceRecomputed[] => {
+    if (f.phase !== "G2" && f.phase !== "OBSERVATION") return [];
+    const from = f.phase === "G2" ? f.registeredOn : f.promotedOn!;
+    let days: number;
+    if (isAgentProposal(f.proposal) || seriesKind(f.proposal) === "GLOBAL") {
+      const arm = challengerArmId(f.proposal.proposalId);
+      days = new Set(records.flatMap((r) => (r.type === "ArmDayScored" && r.payload.armId === arm && r.payload.decisionDate > from ? [r.payload.decisionDate] : []))).size;
+    } else {
+      days = countedDays(f, records, from, ruleVersion).length;
+    }
+    return [{ proposalId: f.proposal.proposalId, date, reason: "RULER_REVISION", baseVersionId, ruleVersion, days }];
   });
 }

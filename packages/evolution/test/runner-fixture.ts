@@ -13,6 +13,7 @@ import type { ReplayEvidencePort } from "#evolution/replay-evidence.ts";
 import type { Ports } from "#evolution/step-day.ts";
 import { encodeSegment } from "#evolution/verify.ts";
 import { pinStore } from "#evolution/runner-ports.ts";
+import { storeRevisionSource } from "#evolution/revision.ts";
 import { bar, sec } from "../../data/test/helpers.ts";
 
 export const A = "sh600010", B = "sh600011", GEM = "sz300750";
@@ -102,7 +103,8 @@ export function makePorts(config: EvolutionConfig, D: IsoDate, over: Partial<Por
     facts: storeFactsSource({ store, ruler: config.ruler, rulerHash: config.rulerHash, profile: config.profile, labeler: createStateLabeler(store), env: "shadow", referenceAfter: GENESIS }),
     replay: NO_REPLAY, execution: SHADOW_EXECUTION, split: buildSplit(SPLIT_DAYS, config.ruler.split),
     nextTradingDay: next, prevTradingDay: (d) => store.prevTradingDay(d), decisionDayIndex: (d) => CALENDAR.indexOf(d),
-    devLedger: [], datasetHash: store.datasetHash, ...over,
+    devLedger: [], datasetHash: store.datasetHash,
+    revision: storeRevisionSource({ store, ruler: config.ruler, rulerHash: config.rulerHash, profile: config.profile }), ...over,
   };
 }
 

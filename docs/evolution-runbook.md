@@ -135,10 +135,12 @@ Read `docs/ruler/r1-e5-signoff.md` first: it lists what is still open before sig
 - **Agent proposals without r1-e5.** While `r1-e5` is unsigned, G0 vetoes every agent-scope proposal
   `AGENT_ADDENDUM_UNSIGNED` (so no day ever needs the agent phase it could not run), and `propose` refuses an agent-scope
   draft up front.
-- **Addendum drift.** Every `SegmentStarted` binds `r1-e3` (`addendumHash`), `r1-e4` (`addendum4Hash`) and `r1-e5`
-  (`addendum5Hash`, null while unsigned). `verify` against other signed addenda stops at the first segment written under the
-  old ones with `ADDENDUM_DRIFT` (exit 2), before comparing any logic. Days written while `r1-e5` was unsigned still verify
-  after it is signed (they are recomputed with `r1-e5` absent).
+- **Addendum and ruler drift.** Every `SegmentStarted` binds `r1` (`rulerHash`), `r1-e3` (`addendumHash`), `r1-e4`
+  (`addendum4Hash`) and `r1-e5` (`addendum5Hash`, null while unsigned). Without a `RulerRevised` covering the change (see
+  "Ruler revision" below), `verify` against another signed `r1` stops at the first segment written under the old one with
+  `RULER_DRIFT`, and against other signed addenda with `ADDENDUM_DRIFT` (both exit 2), before comparing any logic; `daily`
+  refuses to write a day under the changed chain (exit 1, "ruler drift"). Days written while `r1-e5` was unsigned still
+  verify after it is signed (they are recomputed with `r1-e5` absent); signing `r1-e5` the first time is not a revision.
 - **AWAITING_RECORDINGS has no deadline.** An agent proposal in the WITH_REPLAY lane stays in G1 `CONTINUE
   AWAITING_RECORDINGS` until `agent-g1 --live` has recorded its archive reviews; nothing times it out. It never blocks a day,
   but it holds the agent scope (a second agent proposal is vetoed `IN_FLIGHT`). Run `agent-g1 --store <dir> --proposal <id>`
@@ -151,13 +153,76 @@ Read `docs/ruler/r1-e5-signoff.md` first: it lists what is still open before sig
   `checkInterval`, window, minimum / maximum day count or bootstrap `blockLength` / `resamples` of zero or below
   (`StatsConfigError`).
 
+## Ruler revision (design §8.7)
+
+The ruler version is the signed chain `r1` → `r1-e3` → `r1-e4` → `r1-e5`. It covers settlement and fill rules, costs and
+slippage, the reference pool, `K`, the main metric, tolerances, the statistics procedure, the data split and every gate and
+monitor threshold. A change needs the user's signature. It takes effect only through `revise-ruler`, which records it on the
+ledger; history is then recomputed as a revision, and no old settlement is rewritten.
+
+**Procedure.**
+
+1. Run `daily` for the last day under the old chain. Replace the files in `rulers/` with the new `r1` and its addenda chain.
+   Each file is re-bound to its new parent (`r1-e3.parentRulerHash`, and so on). The user signs every changed file; no
+   command writes a signature. Until the change is revised, `daily` refuses it ("ruler drift", exit 1), and `verify` reports
+   `RULER_DRIFT` or `ADDENDUM_DRIFT` (exit 2).
+2. `npm run evolution -- revise-ruler --store <dir> --by <name> [--namespace main]`. It loads the new chain with the usual
+   signed loaders, so anything unsigned or changed after signing is refused. It also refuses when:
+   - the new chain equals the chain in force (signing `r1-e5` the first time is not a revision);
+   - another revision is pending (rerunning an identical one prints `alreadyRevised` and writes nothing);
+   - the chain in force is not archived;
+   - the new `r1` changes the data split (that would re-designate hidden data, so start a new namespace);
+   - a stored playbook definition no longer compiles under the new `r1` (`maxHoldDays`).
+
+   Otherwise it archives the new chain and writes one `RulerRevised{date, from, to, signatureRef, effectiveFrom, by}` as a
+   manual segment of the last runner day. `effectiveFrom` is the next trading day. The archive is
+   `<ns>/rulers/<chainKey>.json`: the bodies plus the signature files' content. `signatureRef` names it.
+3. Run `daily` for `effectiveFrom` as usual. Its segment runs under the new chain. If `r1` changed, step 1c (after
+   `SegmentStarted` and any relabels) writes a `Notice{RULER_REVISION}` with counts, followed by the revision records:
+   - an `OutcomeSettled` (new `rulerHash`) for every forward signal that was settled before, settled again over the full
+     history;
+   - a `PlaybookDayScored` for every (playbook, decision day) that was scored before;
+   - an `ArmDayScored` for every reference-pool day that was scored before.
+
+   An addendum-only revision writes the notice with zero counts and nothing else.
+
+**One caliber per series.** A scoring record has the caliber of the `r1` it was computed under. For `OutcomeSettled` that is
+its own `rulerHash`. For a day score it is the `rulerHash` of its segment's `SegmentStarted`. Scoring records written before
+the last `RulerRevised` that changed `r1` belong to an earlier epoch and are never read, even when a later revision returns
+to the same `r1`. `stepDay`, the agent phase and
+the weekly report fold only the caliber of the ruler in force (`calibrated`). This covers arms, gates, monitors, allocation,
+scans and the proposer's archive. `assertSingleCaliber` checks every day's view, so a series cannot mix calibers.
+
+On the effective day the old arm rows leave the view. The arm scorers then rescore every past decision day from the revised
+playbook day scores and the historical allocation tables (cash, literal, reference, incumbent, adaptive, static, rule, and
+each in-flight challenger arm). The old records stay on the ledger and are readable under their own caliber. A revised
+history equals a ledger that had the new `r1` from the start, for settlements and playbook day scores
+(`ruler-revision.test.ts`).
+
+**In-flight challengers.** A proposal in G2 or OBSERVATION continues on the revision. Its pair is refolded from the revised
+day scores, or its challenger arm is rescored. It gets `EvidenceRecomputed{reason RULER_REVISION, days}` on the effective
+day, after the arms and before the monitors and gates; `days` is the number of decision days its pair now counts. **G1 is
+never rerun.** A G1 verdict already issued is ruler-stamped history and stays, so a revision never re-reads SEALED: no new
+`HiddenReplayGranted` or `SealedAccessed`, and `verify` keeps reading G1 from the archive. A proposal still waiting for its
+G1 is judged under the new chain when its G1 runs, which is its first sealed read.
+
+**Monitors.** After a revision, a trigger anywhere in a monitor's revised series counts as new on the effective day, and it
+is acted on once. That is the monitor seeing the history under the new caliber for the first time.
+
+**verify.** Each runner and agent segment is recomputed under the chain its `SegmentStarted` binds. That is the signed chain
+in `rulers/`, or, for history that a `RulerRevised` revised from, the archived chain under `<ns>/rulers/`. The effective
+day's revision records are recomputed by `stepDay` from the ledger and the store like any other event. A missing or altered
+archive of a revised chain is `RULER_ARCHIVE` (exit 2). A segment that does not run the chain the ledger has in force (a
+change without `RulerRevised`, or a `RulerRevised` not honoured) is `RULER_DRIFT`. `init` and `daily` archive the chain they
+run (write-once, checked on reuse). `report --week` regenerates a pre-revision week under its archived chain.
+
+**Do not** edit or delete anything under `<ns>/rulers/`. Do not edit a `RulerRevised`. To undo a revision, revise again:
+sign the old chain once more and run `revise-ruler`. A revision back to a chain archived earlier reuses that archive.
+
 ## Known gaps
 
 What the design asks for and this branch does not implement, stated precisely so it is not mistaken for done:
 
-- **§8.7 revision recompute.** A change to `r1` or `r1-e3`/`r1-e4`/`r1-e5` after days were written has no path that recomputes
-  history as revisions under the new ruler. `verify` reports `ADDENDUM_DRIFT` (a changed `r1` shows as `LOGIC`); the only
-  supported way to change a signed ruler or addendum is a new namespace started with `init`.
 - **§16 M and E forward archiving.** "M 层和 E 层的前向归档也从接入之日开始" is not built: there is no minute-bar (M) or
   event/announcement (E) capture, store layout or certification, and no data source has been chosen for either. Only D-tier
   ingest exists (`tools/ingest`). Every M/E-tier playbook stays at `research`.

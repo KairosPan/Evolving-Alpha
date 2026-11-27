@@ -22,6 +22,7 @@ import type { DefinitionLibrary } from "#evolution/definitions.ts";
 import type { Ports } from "#evolution/step-day.ts";
 import type { ProposerSetup } from "#evolution/proposer.ts";
 import { agentRecordingsPort } from "#evolution/agent-port.ts";
+import { storeRevisionSource } from "#evolution/revision.ts";
 import { join } from "node:path";
 
 /** Calendar days of history loaded before the run day (state-label warm-up and pending settlements). */
@@ -148,6 +149,9 @@ export function runnerPorts(i: {
     // whose start would leave early signals pending (fix round 1, I1; E3 T12 C1). verify builds the same ports.
     conservativeOutcomes: (signals) => new Map(settlePending(signals, { store: loadFull().store, ruler: config.ruler, rulerHash: config.rulerHash, profile: "conservative" })
       .outcomes.map((o) => [o.signalId, o] as const)),
+    // §8.7: a ruler revision settles every forward signal again over the FULL history as of D (lazy, like the above), so
+    // no signal older than the facts window is left pending.
+    revision: { revise: (req) => storeRevisionSource({ store: loadFull().store, ruler: config.ruler, rulerHash: config.rulerHash, profile: config.profile }).revise(req) },
     ...(i.proposer === undefined ? {} : { proposer: i.proposer }),
   };
 }
