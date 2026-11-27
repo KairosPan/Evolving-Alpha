@@ -7,6 +7,11 @@
 !/examples/
 !/references/
 !/frontend/
+!/package.json
+!/package-lock.json
+!/tsconfig.json
+!/packages/
+!/tools/
 **/.DS_Store
 **/__pycache__/
 **/node_modules/

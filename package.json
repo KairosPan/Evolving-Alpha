@@ -1,0 +1,30 @@
+{
+  "name": "lunhui-engine",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "imports": {
+    "#data/*": "./packages/data/src/*",
+    "#ledger/*": "./packages/ledger/src/*",
+    "#evaluation/*": "./packages/evaluation/src/*",
+    "#replay/*": "./packages/replay/src/*"
+  },
+  "scripts": {
+    "test": "node --test \"packages/**/test/*.test.ts\"",
+    "test:py": "python3 -m unittest discover -s tools/ingest -p \"test_*.py\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "replay": "node packages/replay/src/cli.ts replay",
+    "report": "node packages/replay/src/cli.ts report",
+    "validate-store": "node packages/data/scripts/validate-store.ts",
+    "cross-check": "node packages/data/scripts/cross-check.ts"
+  },
+  "dependencies": {
+    "ajv": "8.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3"
+  }
+}
