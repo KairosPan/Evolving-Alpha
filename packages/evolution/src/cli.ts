@@ -83,7 +83,7 @@ import { foldDefinitions } from "#evolution/definitions.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
 import {
   RulerArchiveError, RulerDriftError, RulerRevisionError, archiveRulerChain, archivedConfig, chainAdmits, chainKey, chainOf, chainOfSegment, checkRulerInForce,
-  devLedgerHeadInForce, loadArchivedChain, rulerInForce, shareCapInForceProblem,
+  devLedgerHeadInForce, loadArchivedChain, rulerInForce, shareCapInFlightProblems, shareCapInForceProblem,
 } from "#evolution/revision.ts";
 import type { RulerChain, RulerRevised } from "#ledger/types.ts";
 
@@ -1183,7 +1183,9 @@ function report(argv: string[]): void {
  * Refused when the chain equals the one in force and nothing is pending (signing r1-e5 the first time is not a revision),
  * when the chain in force is not archived, when the split (hidden-data designation) changes, or when a stored playbook
  * definition no longer compiles under the new r1, or when the allocation config in force has a shareCap above the new
- * chain's playbookWeightCap ÷ grossExposureCap (spec revision 2026-11-28; lower it by an allocation_config_patch first). A pending revision (written, not yet in effect) is superseded by a new
+ * chain's playbookWeightCap ÷ grossExposureCap (spec revision 2026-11-28; lower it by an allocation_config_patch first),
+ * or when an in-flight allocation_config proposal could still bring such a config into force (G1/G2 by promotion,
+ * OBSERVATION by rollback; review I1: wait for it to finish, or withdraw it). A pending revision (written, not yet in effect) is superseded by a new
  * one, the last one wins; signing the chain in force again withdraws it (fix I3); an identical one is a no-op. When r1
  * changes, the pinned development ledger is replayed under the new r1 (fix I1) into <ns>/dev-ledgers/<head>.jsonl.
  * Writes the new chain's archive and a manual segment of the last runner day with one RulerRevised, effective the next
@@ -1238,6 +1240,9 @@ function reviseRuler(argv: string[]): void {
   // Spec revision 2026-11-28: the allocation config in force must satisfy the new chain's shareCap bound (nothing written yet).
   const shareCapProblem = shareCapInForceProblem(records, defs, cfg);
   if (shareCapProblem !== null) return fail(shareCapProblem);
+  // Review I1: nor may an in-flight allocation_config proposal bring one above the bound back by promotion or rollback.
+  const inFlightProblems = shareCapInFlightProblems(records, defs, cfg);
+  if (inFlightProblems.length > 0) return fail(inFlightProblems.join("\n"));
   const s = loadStore(store, { from: daysBefore(last.date, LOOKBACK_DAYS) });
   const effectiveFrom = s.nextTradingDay(last.date);
   if (effectiveFrom === null) return fail(`the calendar has no trading day after ${last.date}; extend d1/calendar.csv`);

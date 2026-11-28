@@ -10,8 +10,10 @@ import type { LedgerEvent, LedgerRecord, ScopeDef } from "#ledger/types.ts";
 import { testEvolutionConfig } from "#evolution/config.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { defHashOf, foldDefinitions } from "#evolution/definitions.ts";
-import { shareCapInForceProblem } from "#evolution/revision.ts";
-import { genesisVersion, promoteScope } from "#evolution/versions.ts";
+import { buildProposal } from "#evolution/proposals.ts";
+import { shareCapInFlightProblems, shareCapInForceProblem } from "#evolution/revision.ts";
+import { foldVersions, genesisVersion, promoteScope } from "#evolution/versions.ts";
+import type { GateVerdict, Proposal } from "#ledger/types.ts";
 
 const CFG = testEvolutionConfig();
 let seq = 0;
@@ -59,4 +61,75 @@ test("shareCapInForceProblem: the latest version's allocation shareCap against t
   assert.equal(shareCapInForceProblem(third, defs(third), CFG), null);
   assert.match(shareCapInForceProblem(third, defs(third), withWeight(0.099)) ?? "", /allocation_config_patch/);
   assert.equal(shareCapInForceProblem(initial, defs(initial), withWeight(0.099)), null, "0.33 sits within the 0.33 bound (float tolerance)");
+});
+
+// ---- review I1: in-flight allocation_config proposals survive a revision ----
+
+const P = { mean: [-1, 1] as [number, number], signalsPerDay: [0, 10] as [number, number], fillRate: [0, 1] as [number, number] };
+const verdict = (p: Proposal, gate: GateVerdict["gate"], outcome: GateVerdict["outcome"], date: string): LedgerRecord => rec({
+  type: "GateVerdict",
+  payload: { proposalId: p.proposalId, gate, date, outcome, reasons: [], stats: {}, alphaUsed: null, trialIndex: gate === "G1" ? 1 : null, prediction: gate === "G1" && outcome === "PASS" ? P : null },
+});
+
+/** An allocation_config_patch of the version in force, submitted and passed through G0 (and G1 on its replay lane): in G2. */
+function inG2(records: LedgerRecord[], config: Partial<AllocationConfig>): Proposal {
+  const p = buildProposal({ scope: "allocation_config", operator: "allocation_config_patch", diff: { config }, hypothesis: { text: "h", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: [] } },
+    { source: "LLM", submittedOn: "2027-01-11", version: foldVersions(records).current(), defs: foldDefinitions(records, CFG.ruler), ruler: CFG.ruler, stats: CFG.ruler.stats });
+  records.push(rec({ type: "ProposalSubmitted", payload: { proposal: p } }), verdict(p, "G0", "PASS", "2027-01-11"));
+  if (p.channel === "WITH_REPLAY") records.push(verdict(p, "G1", "PASS", "2027-01-12"));
+  return p;
+}
+
+/** `p` (in G2) promoted effective 2027-02-01 and now in OBSERVATION; its config stored at promotion. */
+function promote(records: LedgerRecord[], p: Proposal, body: AllocationConfig): void {
+  assert.ok(p.newDef.kind === "allocation_config");
+  const cur = foldVersions(records).current(), v = promoteScope(cur, "allocation_config", p.newDef, { proposalId: p.proposalId, effectiveDate: "2027-02-01" });
+  records.push(verdict(p, "G2", "PROMOTE", "2027-01-29"),
+    rec({ type: "DefinitionStored", payload: { defHash: defHashOf("allocation_config", body), kind: "allocation_config", body } }),
+    rec({ type: "VersionRegistered", payload: v }),
+    rec({ type: "Promotion", payload: { proposalId: p.proposalId, scope: "allocation_config", fromVersionId: cur.versionId, toVersionId: v.versionId, effectiveDate: "2027-02-01" } }));
+}
+
+test("review I1: an allocation_config proposal in G1/G2 whose shareCap is above the new bound refuses the revision; within it, it does not", () => {
+  const records = ledger(ALLOCATION_CONFIG_INITIAL);
+  const p = inG2(records, { shareCap: 1 / 3 }); // passed G0 under w = 10% (bound 1/3)
+  const defs = foldDefinitions(records, CFG.ruler);
+  assert.equal(shareCapInForceProblem(records, defs, withWeight(0.099)), null, "the config in force (0.33) meets the new bound 0.33");
+  const problems = shareCapInFlightProblems(records, defs, withWeight(0.099));
+  assert.equal(problems.length, 1);
+  assert.match(problems[0]!, new RegExp(`allocation_config proposal ${p.proposalId} is in G2 with shareCap 0\\.333\\d*, above the new bound 0\\.3`));
+  assert.match(problems[0]!, /wait for it to finish, or withdraw it, then revise/);
+  // Controls: the same proposal under an unchanged weight cap, and a proposal within the new bound.
+  assert.deepEqual(shareCapInFlightProblems(records, defs, CFG), []);
+  const within = ledger(ALLOCATION_CONFIG_INITIAL);
+  inG2(within, { shareCap: 0.3 });
+  assert.deepEqual(shareCapInFlightProblems(within, foldDefinitions(within, CFG.ruler), withWeight(0.099)), []);
+  // Once it is finished (G2 REJECT), nothing remains in flight.
+  records.push(verdict(p, "G2", "REJECT", "2027-01-29"));
+  assert.deepEqual(shareCapInFlightProblems(records, foldDefinitions(records, CFG.ruler), withWeight(0.099)), []);
+  // A proposal still waiting for its G1 counts the same way.
+  const g1 = ledger(ALLOCATION_CONFIG_INITIAL);
+  const q = buildProposal({ scope: "allocation_config", operator: "allocation_config_patch", diff: { config: { shareCap: 1 / 3 } }, hypothesis: { text: "h", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: [] } },
+    { source: "LLM", submittedOn: "2027-01-11", version: foldVersions(g1).current(), defs: foldDefinitions(g1, CFG.ruler), ruler: CFG.ruler, stats: CFG.ruler.stats });
+  assert.equal(q.channel, "WITH_REPLAY");
+  g1.push(rec({ type: "ProposalSubmitted", payload: { proposal: q } }), verdict(q, "G0", "PASS", "2027-01-11"));
+  assert.match(shareCapInFlightProblems(g1, foldDefinitions(g1, CFG.ruler), withWeight(0.099)).join(), new RegExp(`${q.proposalId} is in G1 with shareCap`));
+});
+
+test("review I1: an allocation_config proposal in OBSERVATION whose rollback would restore a shareCap above the new bound refuses the revision", () => {
+  // In force at genesis: 1/3 (allowed under w = 10%). A patch lowering it to 0.25 is promoted and observed.
+  const third = { ...ALLOCATION_CONFIG_INITIAL, shareCap: 1 / 3 }, lowered = { ...third, shareCap: 0.25 };
+  const records = ledger(third);
+  const p = inG2(records, { shareCap: 0.25 });
+  promote(records, p, lowered);
+  const defs = foldDefinitions(records, CFG.ruler);
+  // w = 7.5%: bound 0.25. The config in force (0.25) meets it; the rollback target (1/3) does not.
+  assert.equal(shareCapInForceProblem(records, defs, withWeight(0.075)), null);
+  const problems = shareCapInFlightProblems(records, defs, withWeight(0.075));
+  assert.equal(problems.length, 1);
+  assert.match(problems[0]!, new RegExp(`allocation_config proposal ${p.proposalId} is in OBSERVATION and its rollback would restore shareCap 0\\.333\\d*, above the new bound 0\\.25`));
+  assert.match(problems[0]!, /wait for it to finish, or withdraw it, then revise/);
+  // Control: once its observation has PASSED the proposal is done and the revision may proceed.
+  records.push(verdict(p, "OBSERVATION", "PASSED", "2027-03-01"));
+  assert.deepEqual(shareCapInFlightProblems(records, foldDefinitions(records, CFG.ruler), withWeight(0.075)), []);
 });

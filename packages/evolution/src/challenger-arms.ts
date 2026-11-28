@@ -318,6 +318,24 @@ function proposedConfig(p: Proposal, records: readonly LedgerRecord[], defs: Def
 }
 
 /**
+ * Spec revision 2026-11-28 (review I1): the allocation config an in-flight allocation_config_patch could still put in
+ * force — the proposed config while in G1 or G2 (by promotion), the replaced config while in OBSERVATION with the promoted
+ * config still in force (by rollback). Null for any other proposal or phase. `revise-ruler` checks it against a lowered
+ * shareCap bound; promotion and rollback themselves are never blocked.
+ */
+export function pendingAllocationConfig(records: readonly LedgerRecord[], f: InFlight, defs: DefinitionLibrary): AllocationConfig | null {
+  const p = f.proposal;
+  if (p.operator !== "allocation_config_patch" || p.newDef.kind !== "allocation_config") return null;
+  if (f.phase === "G1" || f.phase === "G2") return proposedConfig(p, records, defs);
+  if (f.phase !== "OBSERVATION") return null;
+  const inForce = foldVersions(records).current().scopes[p.scope];
+  if (inForce?.kind !== "allocation_config" || inForce.configHash !== p.newDef.configHash) return null; // a rollback restores nothing
+  const was = replacedDef(records, p);
+  if (was.kind !== "allocation_config") throw new ChallengerError(`proposal ${p.proposalId}: replaced ${p.scope} is not an allocation config`);
+  return defs.allocationConfig(was.configHash);
+}
+
+/**
  * The challenger's allocation table effective `effectiveDate`, continued day by day: an allocation_config_patch in G2 with
  * the proposed config, in OBSERVATION with the replaced one (the side not in force). The previous table is the proposal's
  * last ChallengerTableFrozen of the same phase; the first one of a phase continues from the incumbent's adaptive table

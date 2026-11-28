@@ -15,7 +15,8 @@ import type { RulerV1 } from "#evaluation/ruler-v1.ts";
 import { STATS_R1_INITIAL } from "#evaluation/stats-config.ts";
 import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
 import { readLedger, readSegments } from "#ledger/ledger.ts";
-import type { LedgerRecord } from "#ledger/types.ts";
+import type { LedgerEvent, LedgerRecord } from "#ledger/types.ts";
+import type { Prediction } from "#evaluation/decide.ts";
 import { buildSplit } from "#data/split.ts";
 import { loadStore } from "#data/store.ts";
 import { canonicalJson } from "#data/hash.ts";
@@ -33,6 +34,8 @@ import { manualSegmentPath } from "#ledger/ledger.ts";
 import { defHashOf } from "#evolution/definitions.ts";
 import { encodeSegment } from "#evolution/verify.ts";
 import { foldVersions, promoteScope } from "#evolution/versions.ts";
+import { foldDefinitions } from "#evolution/definitions.ts";
+import { buildProposal } from "#evolution/proposals.ts";
 import { bar, writeStoreDir } from "../../data/test/helpers.ts";
 import { A, B, BATCH, CALENDAR, FORWARD, GEM, GENESIS, ROWS, SECS, weekdays } from "./runner-fixture.ts";
 import { writeProposerStub } from "./proposer-stub.ts";
@@ -299,6 +302,39 @@ test("spec revision 2026-11-28: revise-ruler refuses, writing nothing, while the
   assert.match(refused.stderr, /the owner must first lower shareCap through an allocation_config_patch/);
   assert.deepEqual(listing(), before, "nothing is written on refusal");
   // Control: the same ledger with a new r1 that keeps w at 10% (slippage changed) is revised.
+  writeRulers(rulers, r1b, true);
+  const ok = cli("revise-ruler", "--by", "tester");
+  assert.equal(ok.status, 0, ok.stderr);
+});
+
+test("review I1: revise-ruler refuses, writing nothing, while an in-flight allocation_config proposal's shareCap is above the new bound", () => {
+  const { rulers, cli, ns, segs, r1, r1b, day } = setup("sharecap-inflight");
+  assert.equal(cli("init", "--batch", BATCH.batchId, "--date", GENESIS).status, 0);
+  day(FORWARD[0]!);
+  // An allocation_config_patch to shareCap 1/3 (within the bound in force, 1/3) past G0 and G1: in G2. A test-written
+  // manual segment stands in for the runner's verdicts (revise-ruler does not run verify).
+  const { records } = readSegments(segs);
+  const p = buildProposal({ scope: "allocation_config", operator: "allocation_config_patch", diff: { config: { shareCap: 1 / 3 } }, hypothesis: { text: "h", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: [] } },
+    { source: "LLM", submittedOn: FORWARD[0]!, version: foldVersions(records).current(), defs: foldDefinitions(records, r1), ruler: r1, stats: r1.stats });
+  assert.equal(p.channel, "WITH_REPLAY");
+  const gv = (gate: "G0" | "G1", prediction: Prediction | null): LedgerEvent => ({
+    type: "GateVerdict", payload: { proposalId: p.proposalId, gate, date: FORWARD[0]!, outcome: "PASS", reasons: [], stats: {}, alphaUsed: null, trialIndex: gate === "G1" ? 1 : null, prediction },
+  });
+  const last = records.at(-1)!;
+  writeFileSync(manualSegmentPath(segs, FORWARD[0]!, 1), encodeSegment([
+    { type: "ProposalSubmitted", payload: { proposal: p } }, gv("G0", null), gv("G1", { mean: [-1, 1], signalsPerDay: [0, 10], fillRate: [0, 1] }),
+  ], last.hash, last.seq + 1).text);
+  // A signed new r1 with playbookWeightCap 9.9% (bound 0.33): the config in force (0.33) meets it, the proposal's 1/3 does not.
+  const r1w = { ...structuredClone(r1), stats: { ...structuredClone(r1.stats), screens: { ...r1.stats.screens, playbookWeightCap: 0.099 } } } as RulerV1;
+  writeRulers(rulers, r1w, true);
+  const listing = () => ({ segs: readdirSync(segs).sort(), archives: readdirSync(join(ns, "rulers")).sort(), ns: readdirSync(ns).sort() });
+  const before = listing();
+  const refused = cli("revise-ruler", "--by", "tester");
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, new RegExp(`allocation_config proposal ${p.proposalId} is in G2 with shareCap 0\\.333\\d*, above the new bound 0\\.3`));
+  assert.match(refused.stderr, /wait for it to finish, or withdraw it, then revise/);
+  assert.deepEqual(listing(), before, "nothing is written on refusal");
+  // Control: a new r1 that keeps w at 10% (slippage changed) is revised with the same proposal in flight.
   writeRulers(rulers, r1b, true);
   const ok = cli("revise-ruler", "--by", "tester");
   assert.equal(ok.status, 0, ok.stderr);

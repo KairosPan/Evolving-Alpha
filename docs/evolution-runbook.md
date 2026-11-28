@@ -167,11 +167,24 @@ ledger; history is then recomputed as a revision, and no old settlement is rewri
    command writes a signature. Until the change is revised, `daily` refuses it ("ruler drift", exit 1), and `verify` reports
    `RULER_DRIFT` or `ADDENDUM_DRIFT` (exit 2).
 2. `npm run evolution -- revise-ruler --store <dir> --by <name> [--dev-ledger <path>] [--namespace main]`. It loads the new
-   chain with the usual signed loaders, so anything unsigned or changed after signing is refused. It also refuses when:
+   chain with the usual signed loaders, so anything unsigned or changed after signing is refused. Loading also refuses an
+   `r1` whose screens lack the account-level fields of the 2026-11-28 tail-screen revision (or still carry the retired
+   `absCvarMin` / `absMaxDrawdown`), and an `r1` whose screens disagree with the risk policy its `r1-e3` names:
+   `accountTailMin` must be −0.9 × `dailyLossGate`, `accountMaxDrawdown` 0.9 × `drawdownGate`, `playbookWeightCap` at most
+   `grossExposureCap`, and the calibrated `r1-stats.json` `shareCap` at most `playbookWeightCap ÷ grossExposureCap`
+   (`StatsConfigError` / `RiskPolicyError`; a revision that lowers `playbookWeightCap` therefore needs a recalibrated
+   `r1-stats.json` first). It also refuses when:
    - the new chain equals the chain in force and nothing is pending (signing `r1-e5` the first time is not a revision);
    - the chain in force is not archived;
    - the new `r1` changes the data split (see "Spec deviation" below);
-   - a stored playbook definition no longer compiles under the new `r1` (`maxHoldDays`).
+   - a stored playbook definition no longer compiles under the new `r1` (`maxHoldDays`);
+   - the allocation config in force has a `shareCap` above the new chain's `playbookWeightCap ÷ grossExposureCap`: lower it
+     first through an `allocation_config_patch` under the ruler in force, then revise;
+   - an in-flight `allocation_config` proposal could still bring such a config into force: one in G1 or G2 whose proposed
+     `shareCap` is above the new bound (by promotion), or one in OBSERVATION whose rollback target has a `shareCap` above it
+     (by rollback). Wait for it to finish, or withdraw it, then revise. Promotions and rollbacks themselves are never blocked.
+
+   Each of these refusals writes nothing.
 
    Otherwise it archives the new chain and writes one
    `RulerRevised{date, from, to, signatureRef, effectiveFrom, by, devLedgerHead}` as a manual segment of the last runner

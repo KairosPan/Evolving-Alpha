@@ -32,7 +32,9 @@ import type { Baseline } from "#replay/reference-pool.ts";
 import { shareCapAboveBound, shareCapBound } from "#evaluation/screens.ts";
 import { addendumHash, riskPolicyOf } from "#evolution/config.ts";
 import type { E3Addendum, E4Addendum, E5Addendum, EvolutionConfig } from "#evolution/config.ts";
+import { ChallengerError, pendingAllocationConfig } from "#evolution/challenger-arms.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
+import { foldInFlight } from "#evolution/gates.ts";
 import { foldVersions } from "#evolution/versions.ts";
 
 export class RulerRevisionError extends Error {}
@@ -340,6 +342,33 @@ export function shareCapInForceProblem(records: readonly LedgerRecord[], defs: D
   return `the allocation config in force (${s.configHash}) has shareCap ${shareCap}, above the new r1's playbookWeightCap ÷ grossExposureCap `
     + `(${screens.playbookWeightCap} ÷ ${risk.grossExposureCap} = ${shareCapBound(screens, risk)}): the owner must first lower shareCap through an `
     + "allocation_config_patch under the ruler in force, and revise the ruler after it is promoted";
+}
+
+/**
+ * Spec revision 2026-11-28, review I1: in-flight proposals survive a revision, so an allocation config above the new
+ * bound could still come into force without a check: by promoting an allocation_config_patch in G1 or G2 (it passed G0
+ * under the old bound), or by rolling back one in OBSERVATION that lowered shareCap (rollback restores the replaced
+ * config). `revise-ruler` refuses while either holds, instead of anything at promotion time (a rollback is a safety path
+ * and is never blocked). Each problem, empty when none; a proposal whose config cannot be resolved is a problem too.
+ */
+export function shareCapInFlightProblems(records: readonly LedgerRecord[], defs: DefinitionLibrary, c: Pick<EvolutionConfig, "ruler" | "addendum">): string[] {
+  const risk = riskPolicyOf(c.addendum.riskPolicyVersion), screens = c.ruler.stats.screens, bound = shareCapBound(screens, risk);
+  const out: string[] = [];
+  for (const f of foldInFlight(records)) {
+    let pending;
+    try {
+      pending = pendingAllocationConfig(records, f, defs);
+    } catch (e) {
+      if (!(e instanceof ChallengerError)) throw e;
+      out.push(`allocation_config proposal ${f.proposal.proposalId} (${f.phase}): its allocation config cannot be resolved (${e.message}); wait for it to finish, or withdraw it, then revise`);
+      continue;
+    }
+    if (pending === null || !shareCapAboveBound(pending.shareCap, screens, risk)) continue;
+    out.push(f.phase === "OBSERVATION"
+      ? `allocation_config proposal ${f.proposal.proposalId} is in OBSERVATION and its rollback would restore shareCap ${pending.shareCap}, above the new bound ${bound}: wait for it to finish, or withdraw it, then revise`
+      : `allocation_config proposal ${f.proposal.proposalId} is in ${f.phase} with shareCap ${pending.shareCap}, above the new bound ${bound}: wait for it to finish, or withdraw it, then revise`);
+  }
+  return out;
 }
 
 // ---- the archive of signed ruler chains (verify recomputes history under the chain it was written with) ----
