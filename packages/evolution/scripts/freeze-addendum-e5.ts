@@ -35,7 +35,7 @@ const OPEN_ITEMS = `## 签字前 / 首次真实运行前的待办（Open items b
 **以下事项均未决定或未完成；工程侧不替用户做决定，也不代为完成。**
 
 - (a) **E3 / E4 的待办全部仍然有效**：
-  - r1 的绝对尾部筛查决定（L0 层）仍未决，见 \`docs/ruler/r1-e3-signoff.md\` 的 Open decision；在它定下之前，真实运行中的 G1 很可能全部 \`VETO\`。
+  - r1 的绝对尾部筛查已改为账户层口径（规格修订 2026-11-28），带筛查的重新校准尚未完成，见 \`docs/ruler/r1-e3-signoff.md\` 的 Open decision；在那之前启用提案的通过率未经校准。
   - 价目表：\`r1-e4\` 的 \`llm.prices\` 为空，须由用户按官方价目页填入 \`deepseek-flash\` 的价格（价目为空时 \`costOf\` 返回 null，\`--live-agent\` 拒绝运行，\`LLM_NO_PRICE\`）。
   - 依赖审计：联网运行 \`npm --prefix apps/research-worker audit\`，provider 字节路径上的 high 级公告修复后再做首次真实运行。
   - market-store 移出 git 仓库：\`--live-agent\`、\`agent-g1 --live\`、\`agent-rerun --live\` 都拒绝位于 git 工作树内的 store（\`llm-runs\` 含模型文本）。

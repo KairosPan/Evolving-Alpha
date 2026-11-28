@@ -61,5 +61,8 @@ test("sign-off template lists decisions 1, 8-12, the SPIKE conclusions and the s
   for (const k of ["(a)", "(b)", "(c)", "(d)", "(e)", "(f)"]) assert.ok(t.includes(k), k);
   assert.match(t, /LLM_NO_PRICE/);
   assert.match(t, /npm --prefix apps\/research-worker audit/);
-  assert.match(t, /4 个/);
+  // Open item (e) cites the E4 sweep: 5 of 20 after the 2026-11-28 tail-screen revision (4 of 20 before it).
+  assert.match(t, /只在 20 个种子中的 5 个成立/);
+  assert.match(t, /修订前为 4\/20/);
+  assert.match(t, /REVIVAL_SCAN/);
 });
