@@ -29,8 +29,11 @@ import { scoreDecisionDays, settlePending } from "#replay/driver.ts";
 import type { PlaybookDayKey } from "#replay/driver.ts";
 import { baselineReturn, strongPortfolio } from "#replay/reference-pool.ts";
 import type { Baseline } from "#replay/reference-pool.ts";
-import { addendumHash } from "#evolution/config.ts";
+import { shareCapAboveBound, shareCapBound } from "#evaluation/screens.ts";
+import { addendumHash, riskPolicyOf } from "#evolution/config.ts";
 import type { E3Addendum, E4Addendum, E5Addendum, EvolutionConfig } from "#evolution/config.ts";
+import type { DefinitionLibrary } from "#evolution/definitions.ts";
+import { foldVersions } from "#evolution/versions.ts";
 
 export class RulerRevisionError extends Error {}
 /** The config a segment is computed under is not the ruler chain the ledger has in force (no RulerRevised for the change). */
@@ -320,6 +323,23 @@ export function storeRevisionSource(i: { store: DailyStore; ruler: RulerV1 | Evo
       return { outcomes: settled, playbookDays, referenceDays };
     },
   };
+}
+
+/**
+ * Spec revision 2026-11-28 (§8.6, §10.4): the allocation config in force — the latest registered version's — must already
+ * satisfy the shareCap bound of the chain being signed in: shareCap ≤ playbookWeightCap (new r1) ÷ grossExposureCap (the
+ * risk policy its r1-e3 names). Why it does not, or null. `revise-ruler` refuses before writing anything; the day's runner
+ * does not re-check it (a per-day check could wedge every later day), and G0 bounds every later allocation patch.
+ */
+export function shareCapInForceProblem(records: readonly LedgerRecord[], defs: DefinitionLibrary, c: Pick<EvolutionConfig, "ruler" | "addendum">): string | null {
+  const s = foldVersions(records).current().scopes.allocation_config;
+  if (s === undefined || s.kind !== "allocation_config") return null;
+  const { shareCap } = defs.allocationConfig(s.configHash);
+  const risk = riskPolicyOf(c.addendum.riskPolicyVersion), screens = c.ruler.stats.screens;
+  if (!shareCapAboveBound(shareCap, screens, risk)) return null;
+  return `the allocation config in force (${s.configHash}) has shareCap ${shareCap}, above the new r1's playbookWeightCap ÷ grossExposureCap `
+    + `(${screens.playbookWeightCap} ÷ ${risk.grossExposureCap} = ${shareCapBound(screens, risk)}): the owner must first lower shareCap through an `
+    + "allocation_config_patch under the ruler in force, and revise the ruler after it is promoted";
 }
 
 // ---- the archive of signed ruler chains (verify recomputes history under the chain it was written with) ----

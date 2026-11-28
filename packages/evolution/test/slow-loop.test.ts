@@ -117,6 +117,43 @@ test("decision 13: a replaced definition keeps shadow-emitting after its proposa
   assert.ok(g0.type === "GateVerdict" && g0.payload.gate === "G0" && g0.payload.proposalId === revival.proposalId);
 });
 
+// Revival wiring through the real runner, deterministically. The E4 drill's fixed seed no longer produces a REVIVAL_SCAN
+// proposal after the 2026-11-28 tail-screen revision (its activation now passes G1 and occupies the scope), so these two
+// tests (replaced definition above, retired playbook here) are the runner-level coverage of the revival scan.
+test("a retired playbook whose visible evidence recovers is proposed for reactivation by the revival scan through stepDay", () => {
+  const records = genesis();
+  appendTo(records, stepDay(records, FORWARD[0]!, CFG, ports(FORWARD[0]!)));
+  const versions = foldVersions(records), cur = versions.current(), was = cur.scopes[SCOPE]!;
+  assert.ok(was.kind === "playbook" && was.status !== "retired");
+  const p = buildProposal({ scope: SCOPE, operator: "playbook_retire", diff: {}, hypothesis: { text: "h", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: [] } },
+    { source: "LLM", submittedOn: FORWARD[0]!, version: cur, defs: foldDefinitions(records, CFG.ruler), ruler: CFG.ruler, stats: CFG.ruler.stats });
+  assert.ok(p.newDef.kind === "playbook" && p.newDef.status === "retired" && p.newDef.playbookHash === was.playbookHash);
+  const v = promoteScope(cur, SCOPE, p.newDef, { proposalId: p.proposalId, effectiveDate: FORWARD[1]! });
+  const D = FORWARD[0]!;
+  appendTo(records, [
+    { type: "ProposalSubmitted", payload: { proposal: p } }, verdict(p, "G0", "PASS", D), verdict(p, "G1", "PASS", D, P), verdict(p, "G2", "PROMOTE", D),
+    { type: "VersionRegistered", payload: v },
+    { type: "Promotion", payload: { proposalId: p.proposalId, scope: SCOPE, fromVersionId: cur.versionId, toVersionId: v.versionId, effectiveDate: FORWARD[1]! } },
+    verdict(p, "OBSERVATION", "PASSED", D),
+  ]);
+  assert.equal(foldInFlight(records).find((f) => f.proposal.proposalId === p.proposalId)!.phase, "DONE");
+  let revival: Proposal | undefined;
+  for (const Dk of FORWARD.slice(1)) {
+    const events = stepDay(records, Dk, CFG, ports(Dk));
+    appendTo(records, events);
+    const sub = events.find((e) => e.type === "ProposalSubmitted" && e.payload.proposal.source === "REVIVAL_SCAN");
+    if (sub?.type === "ProposalSubmitted") { revival = sub.payload.proposal; break; }
+  }
+  // The retired definition keeps settling in shadow; its visible results since retirement qualify, so the scan proposes it.
+  assert.ok(signalsOf(records, was.playbookHash, FORWARD[1]!) > 0, "the retired playbook keeps emitting in shadow");
+  assert.ok(revival !== undefined, "the revival scan proposed reactivating the retired playbook");
+  assert.deepEqual([revival.scope, revival.operator, revival.diff], [SCOPE, "playbook_activate", { status: { from: "retired", to: "active" } }]);
+  assert.ok(revival.newDef.kind === "playbook" && revival.newDef.status === "active" && revival.newDef.playbookHash === was.playbookHash);
+  const at = records.findIndex((r) => r.type === "ProposalSubmitted" && r.payload.proposal.proposalId === revival!.proposalId);
+  const g0 = records[at + 1]!;
+  assert.ok(g0.type === "GateVerdict" && g0.payload.gate === "G0" && g0.payload.proposalId === revival.proposalId);
+});
+
 test("REVIVAL_NOT_EXPRESSIBLE is written once per replaced definition, not every week", () => {
   // Two fields change: no single operator restores the old definition.
   const { records, oldHash } = replacedWorld("param_patch", { params: { minBoards: 2 } });

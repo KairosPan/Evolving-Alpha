@@ -32,7 +32,12 @@ test("the drill is deterministic: two runs write the same chain and read the sam
 
 test("the drill runs the whole slow loop: scans, the scripted proposer, both G1 kinds, promotion, observation and the hold", () => {
   const sources = new Set([...proposalOf.values()].map((p) => p.source));
-  for (const s of ["LLM", "ACTIVATION_SCAN", "SUBTRACTION_SCAN", "REVIVAL_SCAN"]) assert.ok(sources.has(s as never), s);
+  // REVIVAL_SCAN is not expected here: whether this seed produces one is timing coverage, not a brief assertion. Under the
+  // 2026-11-28 tail-screen revision base's activation passes G1 and occupies its scope over the revival days, so the
+  // seed's only revival draft (day 66) no longer appears; over the 20-seed sweep a revival proposal appears on 9/20 seeds
+  // before the revision and 6/20 after (docs/calibration/drill-sweeps.md). The revival wiring is covered
+  // deterministically through stepDay in slow-loop.test.ts (a replaced definition and a retired playbook).
+  for (const s of ["LLM", "ACTIVATION_SCAN", "SUBTRACTION_SCAN"]) assert.ok(sources.has(s as never), s);
   const verdicts = records.flatMap((r) => (r.type === "GateVerdict" ? [r.payload] : []));
   const of = (name: string) => verdicts.filter((v) => v.proposalId === idOf(name));
   // The global proposal: G1 on arm evidence, G2 promotion, then its observation, during which another promotion waits.

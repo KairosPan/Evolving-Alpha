@@ -28,6 +28,11 @@ import { makeLock } from "#playbooks/freeze.ts";
 import { buildRegistry } from "#playbooks/registry.ts";
 import { addendumHash, e3AddendumInitial, e4AddendumInitial } from "#evolution/config.ts";
 import { RULER_REVISION } from "#evolution/revision.ts";
+import { ALLOCATION_CONFIG_INITIAL } from "#evaluation/allocation.ts";
+import { manualSegmentPath } from "#ledger/ledger.ts";
+import { defHashOf } from "#evolution/definitions.ts";
+import { encodeSegment } from "#evolution/verify.ts";
+import { foldVersions, promoteScope } from "#evolution/versions.ts";
 import { bar, writeStoreDir } from "../../data/test/helpers.ts";
 import { A, B, BATCH, CALENDAR, FORWARD, GEM, GENESIS, ROWS, SECS, weekdays } from "./runner-fixture.ts";
 import { writeProposerStub } from "./proposer-stub.ts";
@@ -268,4 +273,33 @@ test("§8.7 CLI fix N1/N3: init replays a DEV ledger of another caliber; revise-
   const broken = cli("verify");
   assert.equal(broken.status, 2, broken.stderr);
   writeFileSync(copy, text);
+});
+
+test("spec revision 2026-11-28: revise-ruler refuses, writing nothing, while the allocation config in force has a shareCap above the new chain's bound", () => {
+  const { rulers, cli, ns, segs, r1, r1b, day } = setup("sharecap");
+  assert.equal(cli("init", "--batch", BATCH.batchId, "--date", GENESIS).status, 0);
+  day(FORWARD[0]!);
+  // The allocation config in force gets shareCap 1/3, the most the ruler in force allows (w 10% ÷ gross exposure 30%).
+  // A test-written manual segment registers it, standing in for a promoted allocation_config_patch (verify would refuse a
+  // version written this way; revise-ruler does not run verify).
+  const { records } = readSegments(segs);
+  const third = { ...ALLOCATION_CONFIG_INITIAL, shareCap: 1 / 3 }, hash = defHashOf("allocation_config", third), last = records.at(-1)!;
+  const v = promoteScope(foldVersions(records).current(), "allocation_config", { kind: "allocation_config", configHash: hash }, { proposalId: "p-test", effectiveDate: FORWARD[1]! });
+  writeFileSync(manualSegmentPath(segs, FORWARD[0]!, 1), encodeSegment([
+    { type: "DefinitionStored", payload: { defHash: hash, kind: "allocation_config", body: third } }, { type: "VersionRegistered", payload: v },
+  ], last.hash, last.seq + 1).text);
+  // A signed new r1 with playbookWeightCap 9.9%: bound 0.099 ÷ 0.30 = 0.33, which the calibrated 0.33 meets and 1/3 does not.
+  const r1w = { ...structuredClone(r1), stats: { ...structuredClone(r1.stats), screens: { ...r1.stats.screens, playbookWeightCap: 0.099 } } } as RulerV1;
+  writeRulers(rulers, r1w, true);
+  const listing = () => ({ segs: readdirSync(segs).sort(), archives: readdirSync(join(ns, "rulers")).sort(), ns: readdirSync(ns).sort() });
+  const before = listing();
+  const refused = cli("revise-ruler", "--by", "tester");
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /shareCap 0\.333\d*, above the new r1's playbookWeightCap ÷ grossExposureCap \(0\.099 ÷ 0\.3/);
+  assert.match(refused.stderr, /the owner must first lower shareCap through an allocation_config_patch/);
+  assert.deepEqual(listing(), before, "nothing is written on refusal");
+  // Control: the same ledger with a new r1 that keeps w at 10% (slippage changed) is revised.
+  writeRulers(rulers, r1b, true);
+  const ok = cli("revise-ruler", "--by", "tester");
+  assert.equal(ok.status, 0, ok.stderr);
 });
