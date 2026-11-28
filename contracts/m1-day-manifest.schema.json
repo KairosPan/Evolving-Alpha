@@ -13,7 +13,7 @@
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "codes_requested": { "type": "integer", "minimum": 1 },
     "codes_captured": { "type": "integer", "minimum": 1 },
-    "coverage": { "type": "number", "minimum": 0, "maximum": 1, "description": "codes_captured / (codes_requested - UNSUPPORTED codes)" },
+    "coverage": { "type": "number", "minimum": 0, "maximum": 1, "description": "codes_captured / (codes_requested - UNSUPPORTED codes - NO_BARS codes)" },
     "min_coverage": { "type": "number", "minimum": 0, "maximum": 1, "description": "floor the capture enforced before committing" },
     "min_bars_per_code": { "type": "integer", "minimum": 1, "description": "a code with fewer bars was recorded as TRUNCATED" },
     "missing": {
@@ -24,7 +24,7 @@
         "required": ["code", "kind", "reason"],
         "properties": {
           "code": { "type": "string", "pattern": "^(sh|sz|bj)\\d{6}$" },
-          "kind": { "enum": ["NETWORK", "PARSE_ERROR", "NO_BARS", "TRUNCATED", "UNSUPPORTED"] },
+          "kind": { "enum": ["NETWORK", "PARSE_ERROR", "NO_BARS", "TRUNCATED", "UNSUPPORTED", "OTHER"] },
           "reason": { "type": "string", "minLength": 1 }
         }
       }

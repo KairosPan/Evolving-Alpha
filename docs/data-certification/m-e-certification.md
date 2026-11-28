@@ -52,7 +52,7 @@ Claims to be certified:
    codes compared ____, within 1 % ____, `UNIT_x100` / `UNIT_x0.01` ____ (must be 0), other differences explained: ____
    The first one must be a scratch capture (`capture-m --dry-run --out <scratch-dir>`), made before the real daily capture started.
 3. Completeness: the `coverage` and `missing` lists in the day manifests, summarised by `kind` (codes × days):
-   NETWORK ____, PARSE_ERROR ____ (any is a parser or format question), NO_BARS ____, TRUNCATED ____, UNSUPPORTED ____
+   NETWORK ____, PARSE_ERROR ____ (any is a parser or format question), NO_BARS ____, TRUNCATED ____, UNSUPPORTED ____, OTHER ____
 4. E source documentation: how `availableAt` is defined, whether records are ever edited or withdrawn after publication,
    and how theme membership is versioned: ____
 5. Load check: every archived day loads (`loadM1Day` / `loadEventsDay` validate the schema, sha256, row count and the

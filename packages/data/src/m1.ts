@@ -28,7 +28,7 @@ export interface MinuteBar {
 }
 
 /** Why a requested code has no bars in the day file. PARSE_ERROR is a strict-parse failure, never a network miss. */
-export type MissingKind = "NETWORK" | "PARSE_ERROR" | "NO_BARS" | "TRUNCATED" | "UNSUPPORTED";
+export type MissingKind = "NETWORK" | "PARSE_ERROR" | "NO_BARS" | "TRUNCATED" | "UNSUPPORTED" | "OTHER";
 export interface MissingCode {
   code: Code;
   kind: MissingKind;

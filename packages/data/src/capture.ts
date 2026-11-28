@@ -12,7 +12,7 @@ import type { M1Manifest, MinuteBar, MissingCode, MissingKind } from "#data/m1.t
 import { formatM1Csv, M1_DIR } from "#data/m1.ts";
 import type { EManifest, EventRecord } from "#data/events.ts";
 import { E_DIR, formatEventsJsonl, parseEventsJsonl } from "#data/events.ts";
-import { SourceFormatError, SourceUnsupportedError } from "#data/sources/http.ts";
+import { SourceFormatError, SourceRequestError, SourceUnsupportedError } from "#data/sources/http.ts";
 import type { EventSource, FetchOptions, MinuteSource } from "#data/sources/types.ts";
 
 /** M capture of day D runs on D after this time (Asia/Shanghai): the close is 15:00, plus a margin for the last bar. */
@@ -20,7 +20,7 @@ export const M_CAPTURE_EARLIEST = "15:05";
 export const DEFAULT_DELAY_MS = 300;
 /** Abort the whole run, writing nothing, after this many codes in a row fail (source down, blocked, or a non-trading day). */
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 20;
-/** Commit only if at least this share of the supported requested codes was captured. */
+/** Commit only if at least this share of the requested codes was captured (UNSUPPORTED and NO_BARS codes excluded). */
 export const DEFAULT_MIN_COVERAGE = 0.95;
 /** A full session has 240-241 one-minute bars; a code with fewer than this is recorded as TRUNCATED, not archived. */
 export const DEFAULT_MIN_BARS_PER_CODE = 235;
@@ -63,7 +63,8 @@ export function parseCodes(raw: string): Code[] {
 function missKind(e: unknown): MissingKind {
   if (e instanceof SourceUnsupportedError) return "UNSUPPORTED";
   if (e instanceof SourceFormatError || e instanceof DataContractError) return "PARSE_ERROR";
-  return "NETWORK";
+  if (e instanceof SourceRequestError) return "NETWORK";
+  return "OTHER"; // an adapter bug or an unclassified failure: not claimed to be the network
 }
 
 function kindSummary(missing: readonly MissingCode[]): string {
@@ -130,7 +131,7 @@ export async function captureM(p: CaptureMParams, deps: CaptureDeps = {}): Promi
     let consecutive = 0;
     let requests = 0;
 
-    const fetchOne = async (code: Code): Promise<void> => {
+    const fetchOne = async (code: Code, breaker: boolean): Promise<void> => {
       if (requests++ > 0 && delayMs > 0) await sleep(delayMs);
       let miss: MissingCode | null = null;
       try {
@@ -148,7 +149,7 @@ export async function captureM(p: CaptureMParams, deps: CaptureDeps = {}): Promi
         return;
       }
       missed.set(code, miss);
-      if (miss.kind === "UNSUPPORTED") return;
+      if (miss.kind === "UNSUPPORTED" || !breaker) return;
       if (++consecutive >= breakerN) {
         throw new CaptureError(
           `capture-m ${date}: circuit breaker: ${consecutive} codes in a row failed (last ${code}: ${miss.kind} ${miss.reason}); the source looks down, blocked or it is not a trading day. Aborted, nothing written`,
@@ -157,22 +158,26 @@ export async function captureM(p: CaptureMParams, deps: CaptureDeps = {}): Promi
     };
 
     for (let i = 0; i < eligible.length; i++) {
-      await fetchOne(eligible[i] as Code);
+      await fetchOne(eligible[i] as Code, true);
       if ((i + 1) % 200 === 0) log(`capture-m ${date}: ${i + 1}/${eligible.length} codes, ${missed.size} missing`);
     }
-    // Second pass: retry the misses that may be transient. NO_BARS (suspended) and PARSE_ERROR (deterministic) are not retried.
-    const retry = [...missed.values()].filter((m) => m.kind === "NETWORK" || m.kind === "TRUNCATED").map((m) => m.code);
+    // Second pass: retry the misses that may be transient. NO_BARS (suspended) and PARSE_ERROR (deterministic) are not
+    // retried. The breaker does not apply here: the list holds only failures, so a run of them says nothing about the
+    // source; the coverage floor decides.
+    const retry = [...missed.values()].filter((m) => m.kind === "NETWORK" || m.kind === "TRUNCATED" || m.kind === "OTHER").map((m) => m.code);
     if (retry.length > 0) {
       log(`capture-m ${date}: second pass over ${retry.length} codes`);
-      consecutive = 0;
-      for (const code of retry) await fetchOne(code);
+      for (const code of retry) await fetchOne(code, false);
     }
 
     const missing = [...unsupported, ...missed.values()].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
-    const coverage = got.size / eligible.length;
+    // Suspended codes (NO_BARS) had nothing to capture, so they do not lower coverage.
+    const noBars = [...missed.values()].filter((m) => m.kind === "NO_BARS").length;
+    const denominator = eligible.length - noBars;
+    const coverage = denominator === 0 ? 0 : got.size / denominator;
     if (got.size === 0 || coverage < minCoverage) {
       throw new CaptureError(
-        `capture-m ${date}: coverage ${(coverage * 100).toFixed(1)}% (${got.size}/${eligible.length} served codes) is below the floor ${(minCoverage * 100).toFixed(1)}%; nothing written. Missing: ${kindSummary([...missed.values()])}`,
+        `capture-m ${date}: coverage ${(coverage * 100).toFixed(1)}% (${got.size}/${denominator} codes, UNSUPPORTED and NO_BARS excluded) is below the floor ${(minCoverage * 100).toFixed(1)}%; nothing written. Missing: ${kindSummary([...missed.values()])}`,
       );
     }
     const bars = [...got.values()].flat();

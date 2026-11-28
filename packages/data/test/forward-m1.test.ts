@@ -133,7 +133,7 @@ test("capture-m writes one day file and a manifest whose sha256 matches; load va
   assert.equal(manifest.sha256, sha256Hex(csv));
   assert.equal(manifest.rows, 3);
   assert.equal(manifest.codes_captured, 2);
-  assert.deepEqual(manifest.missing, [{ code: "sz000002", kind: "NETWORK", reason: "timeout" }]);
+  assert.deepEqual(manifest.missing, [{ code: "sz000002", kind: "OTHER", reason: "timeout" }]); // unclassified, not presumed network
   assert.equal(manifest.availability_basis, "SOURCE_LABEL_RECEIVED_AFTER_CLOSE");
   assert.equal(csv, "code,minute,open,high,low,close,volume,amount\nsh600000,09:31,800,801,799,800,10000,\nsz000001,09:31,1000,1001,999,1000,10000,\nsz000001,09:32,1001,1002,1000,1001,10000,\n");
   const day = loadM1Day(store, D);
@@ -289,13 +289,13 @@ test("coverage floor: below it nothing is written; the second pass recovers tran
   for (const c of codes) data[c] = full(c);
   data["sz000003"] = new SourceRequestError("timeout");
   data["sz000009"] = []; // suspended: NO_BARS, not retried
-  // 18/20 = 90% < 95%
+  // NO_BARS is out of the denominator: 18/19 = 94.7% < 95%
   await assert.rejects(
     captureM({ store, date: D, codes, source: fakeSource(data) }, { now: () => AFTER_CLOSE, sleep: noSleep }),
-    (e: unknown) => e instanceof CaptureError && /coverage 90\.0% \(18\/20 served codes\) is below the floor 95\.0%; nothing written. Missing: NETWORK 1, NO_BARS 1/.test(e.message),
+    (e: unknown) => e instanceof CaptureError && /coverage 94\.7% \(18\/19 codes, UNSUPPORTED and NO_BARS excluded\) is below the floor 95\.0%; nothing written. Missing: NETWORK 1, NO_BARS 1/.test(e.message),
   );
   assert.ok(m1Paths(store).every((f) => !existsSync(f)));
-  // The flaky code succeeds on the second pass: 19/20 = 95% passes.
+  // The flaky code succeeds on the second pass: 19/19 passes.
   let tries = 0;
   const flaky: MinuteSource = {
     ...fakeSource(data),
@@ -309,10 +309,10 @@ test("coverage floor: below it nothing is written; the second pass recovers tran
   };
   const r = await captureM({ store, date: D, codes, source: flaky }, { now: () => AFTER_CLOSE, sleep: noSleep });
   assert.equal(r.status, "written");
-  assert.equal(r.coverage, 0.95);
+  assert.equal(r.coverage, 1);
   assert.deepEqual(r.missing, [{ code: "sz000009", kind: "NO_BARS", reason: "no bars for 2026-11-27" }]);
   const manifest = JSON.parse(readFileSync(m1Paths(store)[1] as string, "utf8"));
-  assert.deepEqual([manifest.coverage, manifest.min_coverage, manifest.min_bars_per_code], [0.95, 0.95, 235]);
+  assert.deepEqual([manifest.coverage, manifest.min_coverage, manifest.min_bars_per_code], [1, 0.95, 235]);
 });
 
 test("truncated codes are missing, not archived; PARSE_ERROR is distinct from NETWORK; UNSUPPORTED is never requested", async () => {
@@ -393,4 +393,79 @@ test("capture-m CLI: --dry-run needs --out, and --out may not be the store (offl
   const same = run(["--store", store, "--date", D, "--codes", "sz000001", "--dry-run", "--out", store]);
   assert.equal(same.status, 2);
   assert.match(same.stderr, /scratch directory/);
+});
+
+// ---- Fix round 2 ----
+
+test("persistent failures in the second pass do not trip the breaker: 25 of 5000 failing, coverage above the floor, commits", async () => {
+  const store = tmp();
+  const codes = codesN(5000);
+  // Interleave the failures so the first pass never sees 20 in a row; all 25 fail again in the second pass (consecutively).
+  const failing = new Set(codes.filter((_, i) => i % 200 === 7).slice(0, 25));
+  assert.equal(failing.size, 25);
+  const one = full("sz000000", 1)[0] as MinuteBar;
+  const calls: string[] = [];
+  const src: MinuteSource = {
+    name: "fake-minute", version: "test/1", supports: () => true,
+    async fetchDay(code) {
+      calls.push(code);
+      if (failing.has(code)) throw new SourceRequestError("HTTP 502");
+      return [{ ...one, code }];
+    },
+  };
+  const r = await captureM({ store, date: D, codes, source: src, minBarsPerCode: 1, delayMs: 0 }, { now: () => AFTER_CLOSE, sleep: noSleep });
+  assert.equal(r.status, "written");
+  assert.equal(r.coverage, 4975 / 5000);
+  assert.equal(r.missing.length, 25);
+  assert.ok(r.missing.every((m) => m.kind === "NETWORK"));
+  assert.equal(calls.length, 5025); // every failure retried once, none aborted
+});
+
+test("suspended codes (NO_BARS) do not lower coverage; unknown errors are OTHER", async () => {
+  const store = tmp();
+  const codes = codesN(10);
+  const data: Record<string, MinuteBar[] | Error> = {};
+  for (const c of codes) data[c] = full(c);
+  data["sz000002"] = [];
+  data["sz000004"] = [];
+  data["sz000006"] = [];
+  data["sz000008"] = new TypeError("adapter bug");
+  // 6 captured / (10 - 3 NO_BARS) = 85.7%; it would be 60% if the suspended codes counted.
+  const r = await captureM({ store, date: D, codes, source: fakeSource(data), minCoverage: 0.85 }, { now: () => AFTER_CLOSE, sleep: noSleep });
+  assert.equal(r.coverage, 6 / 7);
+  assert.deepEqual(r.missing.map((m) => [m.code, m.kind]), [["sz000002", "NO_BARS"], ["sz000004", "NO_BARS"], ["sz000006", "NO_BARS"], ["sz000008", "OTHER"]]);
+});
+
+test("verify-m CLI: exit 0 when volumes agree, 1 with a unit hint when they do not, 2 without the D1 day", async () => {
+  const mStore = tmp();
+  const dStore = tmp();
+  await captureM({ store: mStore, date: D, codes: ["sh600000", "sh688001"], source: fakeSource({ sh600000: full("sh600000"), sh688001: full("sh688001") }) }, { now: () => AFTER_CLOSE, sleep: noSleep });
+  const run = (args: string[]) => {
+    try {
+      return { status: 0, out: execFileSync(process.execPath, ["packages/data/scripts/verify-m.ts", ...args], { stdio: "pipe" }).toString() };
+    } catch (e) {
+      return { status: (e as { status: number }).status, out: String((e as { stdout: Buffer }).stdout) + String((e as { stderr: Buffer }).stderr) };
+    }
+  };
+  const args = ["--m-store", mStore, "--d-store", dStore, "--date", D];
+  const d1 = (star: number) =>
+    writeStoreDir(dStore, {
+      calendar: ["2026-11-26", D],
+      securities: [sec("sh600000"), sec("sh688001")],
+      days: {
+        [D]: [
+          bar("sh600000", D, { o: 1000, h: 1001, l: 999, c: 1000, pc: 1000, v: 2_400_000 }),
+          bar("sh688001", D, { o: 1000, h: 1001, l: 999, c: 1000, pc: 1000, v: star }),
+        ],
+      },
+    });
+  d1(2_400_000);
+  const ok = run(args);
+  assert.equal(ok.status, 0, ok.out);
+  assert.match(ok.out, /compared 2, within ±1\.0%: 2, mismatches: 0/);
+  d1(24_000);
+  const bad = run(args);
+  assert.equal(bad.status, 1, bad.out);
+  assert.match(bad.out, /sh688001 STAR: minutes 2400000 vs daily 24000 \(ratio 100\.0000, UNIT_x100\)/);
+  assert.equal(run(["--m-store", mStore, "--d-store", tmp(), "--date", D]).status, 2);
 });

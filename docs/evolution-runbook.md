@@ -308,7 +308,7 @@ takes on the order of 5,000 requests, one at a time. Budget about half an hour.
 | Path | Content |
 |---|---|
 | `m1/bars/YYYY/YYYY-MM-DD.csv` | `code,minute,open,high,low,close,volume,amount`, sorted by code then minute. Prices and amount in 分, volume in 股. `minute` is the source's `HH:MM` label. `amount` is empty when the source gives none (Tencent gives none). |
-| `m1/bars/YYYY/YYYY-MM-DD.json` | Manifest (`contracts/m1-day-manifest.schema.json`): sha256 of the CSV, rows, codes requested and captured, coverage and the floors enforced, the `missing` codes with `kind` (`NETWORK`, `PARSE_ERROR`, `NO_BARS`, `TRUNCATED`, `UNSUPPORTED`) and reason, source and version, `fetched_at`, `availability_basis = SOURCE_LABEL_RECEIVED_AFTER_CLOSE`, `available_at_rule = label_plus_1min`. |
+| `m1/bars/YYYY/YYYY-MM-DD.json` | Manifest (`contracts/m1-day-manifest.schema.json`): sha256 of the CSV, rows, codes requested and captured, coverage and the floors enforced, the `missing` codes with `kind` (`NETWORK`, `PARSE_ERROR`, `NO_BARS`, `TRUNCATED`, `UNSUPPORTED`, `OTHER`) and reason, source and version, `fetched_at`, `availability_basis = SOURCE_LABEL_RECEIVED_AFTER_CLOSE`, `available_at_rule = label_plus_1min`. |
 | `e/events/YYYY/YYYY-MM-DD.jsonl` | One canonical-JSON `e-event/1` record per line (`contracts/e-event.schema.json`): the text and/or a `ref` to the original, `source`, `kind`, `codes`, `availableAt` (the instant the vendor says it became public, with an explicit offset), `firstSeenAt` (when this archive first received it) and `themeSnapshotVersion`. The day is the Asia/Shanghai date of `availableAt`. |
 | `e/events/YYYY/YYYY-MM-DD.json` | Manifest (`contracts/e-day-manifest.schema.json`), `availability_basis = VENDOR_AVAILABLE_AT_CAPTURED_NEXT_DAY`. |
 
@@ -320,11 +320,13 @@ takes on the order of 5,000 requests, one at a time. Budget about half an hour.
   between the two files is finished by the next identical capture. Any other inconsistency is refused for inspection by hand.
 - **Partial days, within limits.** Every miss is recorded with its kind. `PARSE_ERROR` (the body failed the strict parse)
   is kept apart from `NETWORK` (no body), and a code with fewer than `--min-bars` bars is `TRUNCATED`; neither is archived.
-  `NETWORK` and `TRUNCATED` codes get a second pass. Codes the source cannot serve (`UNSUPPORTED`, e.g. `bj`) are never
-  requested and do not count toward coverage. The day is committed only if coverage reaches `--min-coverage` (default
+  An unclassified failure is `OTHER`, never presumed to be the network. `NETWORK`, `TRUNCATED` and `OTHER` codes get a
+  second pass. Codes the source cannot serve (`UNSUPPORTED`, e.g. `bj`) are never requested, and suspended codes
+  (`NO_BARS`) had nothing to capture; neither counts toward coverage. The day is committed only if coverage reaches `--min-coverage` (default
   95 %). Otherwise nothing is written and the run can be repeated the same evening.
-- **Circuit breaker.** After `--max-consecutive-failures` codes in a row fail (default 20; source down, blocked, or a
-  non-trading day), the run aborts at once and writes nothing.
+- **Circuit breaker.** In the first pass, after `--max-consecutive-failures` codes in a row fail (default 20; source down,
+  blocked, or a non-trading day), the run aborts at once and writes nothing. It does not apply to the second pass, which
+  holds only failures; there the coverage floor decides.
 - **Clock.** The run is refused unless it is day D after 15:05. The clock is checked again right before committing, and
   if the run has crossed into the next day, nothing is written (the "latest bars" may already be the next session's).
 - **One at a time.** A capture holds `<store>/.capture.lock`, created exclusively, and a second capture is refused. A
