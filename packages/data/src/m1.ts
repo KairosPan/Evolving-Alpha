@@ -27,6 +27,14 @@ export interface MinuteBar {
   amount: number | null; // 分; null = not provided by the source
 }
 
+/** Why a requested code has no bars in the day file. PARSE_ERROR is a strict-parse failure, never a network miss. */
+export type MissingKind = "NETWORK" | "PARSE_ERROR" | "NO_BARS" | "TRUNCATED" | "UNSUPPORTED";
+export interface MissingCode {
+  code: Code;
+  kind: MissingKind;
+  reason: string;
+}
+
 export interface M1Manifest {
   schema: "m1-day/1";
   date: IsoDate;
@@ -34,11 +42,14 @@ export interface M1Manifest {
   sha256: string;
   codes_requested: number;
   codes_captured: number;
-  missing: { code: Code; reason: string }[];
+  coverage: number;
+  min_coverage: number;
+  min_bars_per_code: number;
+  missing: MissingCode[];
   source: string;
   source_version: string;
   fetched_at: string;
-  availability_basis: "LIVE_RECEIPT";
+  availability_basis: "SOURCE_LABEL_RECEIVED_AFTER_CLOSE";
   available_at_rule: "label_plus_1min";
 }
 

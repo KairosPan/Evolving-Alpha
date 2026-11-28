@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FutureDataAccessError } from "#data/as-of-view.ts";
 import { captureM, parseCodes, universeFromD1 } from "#data/capture.ts";
+import type { CaptureMParams } from "#data/capture.ts";
 import { DataContractError, formatManifestJson } from "#data/format.ts";
 import { CaptureError, LOCK_NAME } from "#data/forward.ts";
 import { sha256Hex } from "#data/hash.ts";
@@ -27,10 +29,14 @@ function mb(code: string, minute: string, c: number, v = 10_000): MinuteBar {
   return { code, minute, open: c, high: c + 1, low: c - 1, close: c, volume: v, amount: null };
 }
 
+// The original tests use tiny days and partial code lists; the coverage / bar-count floors get their own tests below.
+const capM = (p: CaptureMParams, d?: Parameters<typeof captureM>[1]) => captureM({ minBarsPerCode: 1, minCoverage: 0, ...p }, d);
+
 function fakeSource(data: Record<string, MinuteBar[] | Error>, calls: string[] = []): MinuteSource {
   return {
     name: "fake-minute",
     version: "test/1",
+    supports: (code) => !code.startsWith("bj"),
     async fetchDay(code) {
       calls.push(code);
       const d = data[code];
@@ -118,17 +124,17 @@ test("capture-m writes one day file and a manifest whose sha256 matches; load va
   const store = tmp();
   const calls: string[] = [];
   const src = fakeSource({ sz000001: [mb("sz000001", "09:31", 1000), mb("sz000001", "09:32", 1001)], sh600000: [mb("sh600000", "09:31", 800)], sz000002: new Error("timeout") }, calls);
-  const r = await captureM({ store, date: D, codes: ["sz000002", "sz000001", "sh600000"], source: src }, { now: () => AFTER_CLOSE, sleep: noSleep });
+  const r = await capM({ store, date: D, codes: ["sz000002", "sz000001", "sh600000"], source: src }, { now: () => AFTER_CLOSE, sleep: noSleep });
   assert.equal(r.status, "written");
-  assert.deepEqual(calls, ["sh600000", "sz000001", "sz000002"]); // sorted, sequential
+  assert.deepEqual(calls, ["sh600000", "sz000001", "sz000002", "sz000002"]); // sorted, sequential; the network miss retried once
   assert.equal(r.dataPath, "m1/bars/2026/2026-11-27.csv");
   const csv = readFileSync(join(store, r.dataPath), "utf8");
   const manifest = JSON.parse(readFileSync(join(store, r.manifestPath), "utf8"));
   assert.equal(manifest.sha256, sha256Hex(csv));
   assert.equal(manifest.rows, 3);
   assert.equal(manifest.codes_captured, 2);
-  assert.deepEqual(manifest.missing, [{ code: "sz000002", reason: "timeout" }]);
-  assert.equal(manifest.availability_basis, "LIVE_RECEIPT");
+  assert.deepEqual(manifest.missing, [{ code: "sz000002", kind: "NETWORK", reason: "timeout" }]);
+  assert.equal(manifest.availability_basis, "SOURCE_LABEL_RECEIVED_AFTER_CLOSE");
   assert.equal(csv, "code,minute,open,high,low,close,volume,amount\nsh600000,09:31,800,801,799,800,10000,\nsz000001,09:31,1000,1001,999,1000,10000,\nsz000001,09:32,1001,1002,1000,1001,10000,\n");
   const day = loadM1Day(store, D);
   assert.equal(day?.bars.get("sz000001")?.length, 2);
@@ -138,15 +144,15 @@ test("capture-m writes one day file and a manifest whose sha256 matches; load va
 test("capture-m is write-once: identical re-capture is a no-op, a different one is refused and changes nothing", async () => {
   const store = tmp();
   const data = { sz000001: [mb("sz000001", "09:31", 1000)] };
-  await captureM({ store, date: D, codes: ["sz000001"], source: fakeSource(data) }, { now: () => AFTER_CLOSE, sleep: noSleep });
+  await capM({ store, date: D, codes: ["sz000001"], source: fakeSource(data) }, { now: () => AFTER_CLOSE, sleep: noSleep });
   const csvPath = join(store, "m1/bars/2026/2026-11-27.csv");
   const jsonPath = join(store, "m1/bars/2026/2026-11-27.json");
   const before = [readFileSync(csvPath, "utf8"), readFileSync(jsonPath, "utf8")];
-  const again = await captureM({ store, date: D, codes: ["sz000001"], source: fakeSource(data) }, { now: () => AFTER_CLOSE + 60_000, sleep: noSleep });
+  const again = await capM({ store, date: D, codes: ["sz000001"], source: fakeSource(data) }, { now: () => AFTER_CLOSE + 60_000, sleep: noSleep });
   assert.equal(again.status, "noop");
   assert.deepEqual([readFileSync(csvPath, "utf8"), readFileSync(jsonPath, "utf8")], before); // fetched_at not rewritten
   await assert.rejects(
-    captureM({ store, date: D, codes: ["sz000001"], source: fakeSource({ sz000001: [mb("sz000001", "09:31", 1005)] }) }, { now: () => AFTER_CLOSE, sleep: noSleep }),
+    capM({ store, date: D, codes: ["sz000001"], source: fakeSource({ sz000001: [mb("sz000001", "09:31", 1005)] }) }, { now: () => AFTER_CLOSE, sleep: noSleep }),
     (e: unknown) => e instanceof CaptureError && /write-once/.test(e.message),
   );
   assert.deepEqual([readFileSync(csvPath, "utf8"), readFileSync(jsonPath, "utf8")], before);
@@ -155,16 +161,16 @@ test("capture-m is write-once: identical re-capture is a no-op, a different one 
 test("capture-m finishes an interrupted commit only when the orphan data file is identical", async () => {
   const store = tmp();
   const data = { sz000001: [mb("sz000001", "09:31", 1000)] };
-  await captureM({ store, date: D, codes: ["sz000001"], source: fakeSource(data) }, { now: () => AFTER_CLOSE, sleep: noSleep });
+  await capM({ store, date: D, codes: ["sz000001"], source: fakeSource(data) }, { now: () => AFTER_CLOSE, sleep: noSleep });
   const jsonPath = join(store, "m1/bars/2026/2026-11-27.json");
   const { rmSync } = await import("node:fs");
   rmSync(jsonPath);
-  const r = await captureM({ store, date: D, codes: ["sz000001"], source: fakeSource(data) }, { now: () => AFTER_CLOSE, sleep: noSleep });
+  const r = await capM({ store, date: D, codes: ["sz000001"], source: fakeSource(data) }, { now: () => AFTER_CLOSE, sleep: noSleep });
   assert.equal(r.status, "written");
   assert.ok(loadM1Day(store, D));
   rmSync(jsonPath);
   await assert.rejects(
-    captureM({ store, date: D, codes: ["sz000001"], source: fakeSource({ sz000001: [mb("sz000001", "09:31", 999)] }) }, { now: () => AFTER_CLOSE, sleep: noSleep }),
+    capM({ store, date: D, codes: ["sz000001"], source: fakeSource({ sz000001: [mb("sz000001", "09:31", 999)] }) }, { now: () => AFTER_CLOSE, sleep: noSleep }),
     /write-once/,
   );
 });
@@ -173,14 +179,14 @@ test("capture-m refuses: another day, an open session, a held lock, and all-code
   const store = tmp();
   const src = fakeSource({ sz000001: [mb("sz000001", "09:31", 1000)] });
   const p = { store, date: D, codes: ["sz000001"], source: src };
-  await assert.rejects(captureM(p, { now: () => Date.parse("2026-11-28T10:00:00+08:00"), sleep: noSleep }), /must run on 2026-11-27/);
-  await assert.rejects(captureM(p, { now: () => Date.parse(`${D}T14:59:00+08:00`), sleep: noSleep }), /after 15:05/);
+  await assert.rejects(capM(p, { now: () => Date.parse("2026-11-28T10:00:00+08:00"), sleep: noSleep }), /must run on 2026-11-27/);
+  await assert.rejects(capM(p, { now: () => Date.parse(`${D}T14:59:00+08:00`), sleep: noSleep }), /after 15:05/);
   writeFileSync(join(store, LOCK_NAME), "capture-m other\n");
-  await assert.rejects(captureM(p, { now: () => AFTER_CLOSE, sleep: noSleep }), /one at a time/);
+  await assert.rejects(capM(p, { now: () => AFTER_CLOSE, sleep: noSleep }), /one at a time/);
   const { rmSync } = await import("node:fs");
   rmSync(join(store, LOCK_NAME));
   await assert.rejects(
-    captureM({ ...p, source: fakeSource({ sz000001: new Error("ETIMEDOUT") }) }, { now: () => AFTER_CLOSE, sleep: noSleep }),
+    capM({ ...p, source: fakeSource({ sz000001: new Error("ETIMEDOUT") }) }, { now: () => AFTER_CLOSE, sleep: noSleep }),
     /nothing written/,
   );
   assert.equal(existsSync(join(store, "m1/bars/2026/2026-11-27.csv")), false);
@@ -208,7 +214,7 @@ test("capture-m --universe takes the stock codes of the latest D1 day on or befo
 
 test("load refuses a tampered day, a bad manifest and a bar received before it existed", async () => {
   const store = tmp();
-  await captureM({ store, date: D, codes: ["sz000001"], source: fakeSource({ sz000001: [mb("sz000001", "09:31", 1000)] }) }, { now: () => AFTER_CLOSE, sleep: noSleep });
+  await capM({ store, date: D, codes: ["sz000001"], source: fakeSource({ sz000001: [mb("sz000001", "09:31", 1000)] }) }, { now: () => AFTER_CLOSE, sleep: noSleep });
   const csvPath = join(store, "m1/bars/2026/2026-11-27.csv");
   const jsonPath = join(store, "m1/bars/2026/2026-11-27.json");
   const csv = readFileSync(csvPath, "utf8");
@@ -228,7 +234,7 @@ test("m1 as-of view refuses future access and derives the same-minute volume bas
   const store = tmp();
   const days = ["2026-11-24", "2026-11-25", "2026-11-26", D];
   for (const [k, d] of days.entries()) {
-    await captureM(
+    await capM(
       { store, date: d, codes: ["sz000001"], source: fakeSource({ sz000001: [mb("sz000001", "09:31", 1000, 1000 * (k + 1)), mb("sz000001", "10:00", 1000)] }) },
       { now: () => Date.parse(`${d}T15:10:00+08:00`), sleep: noSleep },
     );
@@ -243,4 +249,148 @@ test("m1 as-of view refuses future access and derives the same-minute volume bas
   assert.deepEqual(v.sameMinuteVolumeBaseline("sz000001", "09:31", 10), { mean: 2000, days: 3 });
   assert.equal(v.sameMinuteVolumeBaseline("sz000002", "09:31", 5), null);
   assert.equal(v.bars("sz000001", "2026-11-20"), undefined); // not archived
+});
+
+// ---- Fix round 1: breaker, coverage floor, second pass, commit-time clock, truncation, miss kinds, verification ----
+
+const full = (code: string, n = 240): MinuteBar[] => {
+  const out: MinuteBar[] = [];
+  for (let t = 9 * 60 + 31; out.length < n && t <= 11 * 60 + 30; t++) out.push(mb(code, `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`, 1000));
+  for (let t = 13 * 60 + 1; out.length < n && t <= 15 * 60; t++) out.push(mb(code, `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`, 1000));
+  return out;
+};
+const codesN = (n: number) => Array.from({ length: n }, (_, i) => `sz${String(i + 1).padStart(6, "0")}`);
+const m1Paths = (store: string) => [join(store, "m1/bars/2026/2026-11-27.csv"), join(store, "m1/bars/2026/2026-11-27.json")];
+
+test("circuit breaker: N consecutive failed codes abort the run and write nothing", async () => {
+  const store = tmp();
+  const calls: string[] = [];
+  const codes = codesN(30);
+  const data: Record<string, MinuteBar[] | Error> = {};
+  for (const c of codes) data[c] = new SourceRequestError("HTTP 403");
+  data["sz000001"] = full("sz000001");
+  await assert.rejects(
+    captureM({ store, date: D, codes, source: fakeSource(data, calls), maxConsecutiveFailures: 5 }, { now: () => AFTER_CLOSE, sleep: noSleep }),
+    (e: unknown) => e instanceof CaptureError && /circuit breaker: 5 codes in a row/.test(e.message) && /nothing written/.test(e.message),
+  );
+  assert.equal(calls.length, 6); // one success, then five failures; no further requests
+  assert.ok(m1Paths(store).every((f) => !existsSync(f)));
+  assert.equal(existsSync(join(store, LOCK_NAME)), false);
+  // A non-trading day (every code NO_BARS) trips it too, with the default N = 20.
+  const calls2: string[] = [];
+  await assert.rejects(captureM({ store, date: D, codes: codesN(50), source: fakeSource({}, calls2) }, { now: () => AFTER_CLOSE, sleep: noSleep }), /circuit breaker: 20/);
+  assert.equal(calls2.length, 20);
+});
+
+test("coverage floor: below it nothing is written; the second pass recovers transient misses first", async () => {
+  const store = tmp();
+  const codes = codesN(20);
+  const data: Record<string, MinuteBar[] | Error> = {};
+  for (const c of codes) data[c] = full(c);
+  data["sz000003"] = new SourceRequestError("timeout");
+  data["sz000009"] = []; // suspended: NO_BARS, not retried
+  // 18/20 = 90% < 95%
+  await assert.rejects(
+    captureM({ store, date: D, codes, source: fakeSource(data) }, { now: () => AFTER_CLOSE, sleep: noSleep }),
+    (e: unknown) => e instanceof CaptureError && /coverage 90\.0% \(18\/20 served codes\) is below the floor 95\.0%; nothing written. Missing: NETWORK 1, NO_BARS 1/.test(e.message),
+  );
+  assert.ok(m1Paths(store).every((f) => !existsSync(f)));
+  // The flaky code succeeds on the second pass: 19/20 = 95% passes.
+  let tries = 0;
+  const flaky: MinuteSource = {
+    ...fakeSource(data),
+    async fetchDay(code) {
+      if (code === "sz000003" && tries++ === 0) throw new SourceRequestError("timeout");
+      const d = data[code];
+      if (code === "sz000003") return full(code);
+      if (d instanceof Error) throw d;
+      return d ?? [];
+    },
+  };
+  const r = await captureM({ store, date: D, codes, source: flaky }, { now: () => AFTER_CLOSE, sleep: noSleep });
+  assert.equal(r.status, "written");
+  assert.equal(r.coverage, 0.95);
+  assert.deepEqual(r.missing, [{ code: "sz000009", kind: "NO_BARS", reason: "no bars for 2026-11-27" }]);
+  const manifest = JSON.parse(readFileSync(m1Paths(store)[1] as string, "utf8"));
+  assert.deepEqual([manifest.coverage, manifest.min_coverage, manifest.min_bars_per_code], [0.95, 0.95, 235]);
+});
+
+test("truncated codes are missing, not archived; PARSE_ERROR is distinct from NETWORK; UNSUPPORTED is never requested", async () => {
+  const store = tmp();
+  const calls: string[] = [];
+  const src = fakeSource(
+    {
+      sz000001: full("sz000001"),
+      sz000002: full("sz000002", 120), // truncated
+      sz000003: new TencentMinuteFormatError("tencent m1 sz000003: bad price 1.001"),
+      sz000004: new SourceRequestError("HTTP 502"),
+    },
+    calls,
+  );
+  const r = await captureM({ store, date: D, codes: ["bj830001", "sz000001", "sz000002", "sz000003", "sz000004"], source: src, minCoverage: 0.25 }, { now: () => AFTER_CLOSE, sleep: noSleep });
+  assert.deepEqual(r.missing.map((m) => [m.code, m.kind]), [
+    ["bj830001", "UNSUPPORTED"],
+    ["sz000002", "TRUNCATED"],
+    ["sz000003", "PARSE_ERROR"],
+    ["sz000004", "NETWORK"],
+  ]);
+  assert.equal(r.coverage, 0.25); // 1 of 4 served codes; bj excluded from the denominator
+  assert.ok(!calls.includes("bj830001"));
+  assert.deepEqual(calls, ["sz000001", "sz000002", "sz000003", "sz000004", "sz000002", "sz000004"]); // PARSE_ERROR not retried
+  assert.deepEqual([...(loadM1Day(store, D)?.bars.keys() ?? [])], ["sz000001"]);
+});
+
+test("the clock is re-checked right before committing: a run that crossed into the next day writes nothing", async () => {
+  const store = tmp();
+  let fetched = false;
+  const src: MinuteSource = { ...fakeSource({}), async fetchDay(code) { fetched = true; return full(code); } };
+  await assert.rejects(
+    captureM({ store, date: D, codes: ["sz000001"], source: src }, { now: () => (fetched ? Date.parse("2026-11-28T00:00:01+08:00") : AFTER_CLOSE), sleep: noSleep }),
+    /passed into 2026-11-28 before committing.*nothing was written/,
+  );
+  assert.ok(m1Paths(store).every((f) => !existsSync(f)));
+});
+
+test("verify: minute volumes summed against D1 daily volume, with unit hints per board", async () => {
+  const { verifyM1AgainstD1 } = await import("#data/m1-verify.ts");
+  const { storeFromBars } = await import("#data/store.ts");
+  const store = tmp();
+  const codes = ["sh600000", "sh688001", "sz000001", "sz300001"];
+  const data: Record<string, MinuteBar[]> = {};
+  for (const c of codes) data[c] = full(c); // 240 bars x 10000 股 = 2,400,000 股
+  await captureM({ store, date: D, codes, source: fakeSource(data) }, { now: () => AFTER_CLOSE, sleep: noSleep });
+  const day = loadM1Day(store, D);
+  assert.ok(day);
+  const d1 = storeFromBars(
+    [
+      bar("sh600000", D, { o: 1000, h: 1001, l: 999, c: 1000, pc: 1000, v: 2_400_000 }),
+      bar("sh688001", D, { o: 1000, h: 1001, l: 999, c: 1000, pc: 1000, v: 24_000 }), // minutes read 100x too large: 手 taken as 股?
+      bar("sz000001", D, { o: 1000, h: 1001, l: 999, c: 1000, pc: 1000, v: 2_410_000 }), // within 1%
+    ],
+    [sec("sh600000"), sec("sh688001"), sec("sz000001"), sec("sz300001")],
+    [D],
+  );
+  const r = verifyM1AgainstD1(day, d1, 0.01);
+  assert.equal(r.compared, 3);
+  assert.equal(r.withinTolerance, 2);
+  assert.deepEqual(r.noDailyRow, ["sz300001"]);
+  assert.deepEqual(r.mismatches.map((m) => [m.code, m.board, m.ratio, m.hint]), [["sh688001", "STAR", 100, "UNIT_x100"]]);
+  assert.equal(r.byBoard.STAR?.medianRatio, 100);
+  assert.equal(r.byBoard.MAIN?.compared, 2);
+});
+
+test("capture-m CLI: --dry-run needs --out, and --out may not be the store (offline usage checks)", () => {
+  const run = (args: string[]) => {
+    try {
+      execFileSync(process.execPath, ["packages/data/scripts/capture-m.ts", ...args], { stdio: "pipe" });
+      return { status: 0, stderr: "" };
+    } catch (e) {
+      return { status: (e as { status: number }).status, stderr: String((e as { stderr: Buffer }).stderr) };
+    }
+  };
+  const store = tmp();
+  assert.deepEqual(run(["--store", store, "--date", D, "--codes", "sz000001", "--dry-run"]).status, 2);
+  const same = run(["--store", store, "--date", D, "--codes", "sz000001", "--dry-run", "--out", store]);
+  assert.equal(same.status, 2);
+  assert.match(same.stderr, /scratch directory/);
 });

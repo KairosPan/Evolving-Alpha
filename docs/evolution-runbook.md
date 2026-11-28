@@ -268,9 +268,21 @@ sign the old chain once more and run `revise-ruler`. A revision back to a chain 
 "M 层和 E 层的前向归档也从接入之日开始，即使暂时没有打法使用." The archive is source-agnostic. M has one adapter on
 Tencent public quotes (`tencent-minute`). E has none: the user has not chosen a vendor yet.
 
-**Start daily M capture now.** The source serves only the latest bars and the archive never backfills, so each missed
-trading day is lost for good. Nothing schedules a capture: no cron, launchd job or scheduled task was created. Running it
-every trading day, by hand or with a scheduler the user sets up, is the user's decision.
+**Getting started: scratch capture first, then daily capture.** The Tencent parser has never seen a live response. It was
+written against a fixture authored from the documented format. Do not start the real archive blind:
+
+1. On a trading day after 15:05, run a scratch capture of a few codes into a throwaway directory. Include a main-board, a
+   ChiNext and a STAR Market code:
+   `npm run capture-m -- --store <dir> --date D --codes sh600519,sz300750,sh688981 --dry-run --out <scratch-dir>`.
+2. Inspect `<scratch-dir>/m1/bars/YYYY/D.csv`: about 240 bars per code, minute labels, prices against a chart.
+3. Once D1 has day D, run `npm run verify-m -- --m-store <scratch-dir> --d-store <dir> --date D`. Each code's minute
+   volumes summed should match its daily volume. A ratio near 100 or 0.01 (`UNIT_x100` / `UNIT_x0.01`) means a 股/手 unit
+   error, so fix the adapter before going on.
+4. Then start the real daily capture (`--universe` into `<dir>`), every trading day. The source serves only the latest
+   bars and the archive never backfills, so from then on each missed trading day is lost for good.
+
+Nothing schedules a capture: no cron, launchd job or scheduled task was created. Running it every trading day, by hand or
+with a scheduler the user sets up, is the user's decision.
 
 **Commands.**
 
@@ -278,7 +290,11 @@ every trading day, by hand or with a scheduler the user sets up, is the user's d
 # M: run on day D itself, after 15:05 Asia/Shanghai (refused before then, and refused on any other day)
 npm run capture-m -- --store <dir> --date D --universe            # stock codes of the latest D1 day in <dir>
 npm run capture-m -- --store <dir> --date D --codes sh600519,sz000001
-#   [--source tencent-minute] [--delay-ms 300]
+#   [--dry-run --out <scratch-dir>]  write into a throwaway store instead (--universe still reads D1 from --store)
+#   [--max-consecutive-failures 20] [--min-coverage 0.95] [--min-bars 235] [--source tencent-minute] [--delay-ms 300]
+
+# M check against D1 (read-only): exit 0 all within tolerance, 1 mismatches, 2 missing data
+npm run verify-m -- --m-store <dir> --d-store <dir> --date D [--tolerance 0.01]
 
 # E: run after day D has ended. Today this exits 2: "no E source configured"
 npm run capture-e -- --store <dir> --date D --source <name>
@@ -292,9 +308,9 @@ takes on the order of 5,000 requests, one at a time. Budget about half an hour.
 | Path | Content |
 |---|---|
 | `m1/bars/YYYY/YYYY-MM-DD.csv` | `code,minute,open,high,low,close,volume,amount`, sorted by code then minute. Prices and amount in 分, volume in 股. `minute` is the source's `HH:MM` label. `amount` is empty when the source gives none (Tencent gives none). |
-| `m1/bars/YYYY/YYYY-MM-DD.json` | Manifest (`contracts/m1-day-manifest.schema.json`): sha256 of the CSV, rows, codes requested and captured, the `missing` codes with reasons, source and version, `fetched_at`, `LIVE_RECEIPT`, `label_plus_1min`. |
-| `e/events/YYYY/YYYY-MM-DD.jsonl` | One canonical-JSON `e-event/1` record per line (`contracts/e-event.schema.json`): the text and/or a `ref` to the original, `source`, `kind`, `codes`, `availableAt` (the instant it became public, with an explicit offset) and `themeSnapshotVersion`. The day is the Asia/Shanghai date of `availableAt`. |
-| `e/events/YYYY/YYYY-MM-DD.json` | Manifest (`contracts/e-day-manifest.schema.json`). |
+| `m1/bars/YYYY/YYYY-MM-DD.json` | Manifest (`contracts/m1-day-manifest.schema.json`): sha256 of the CSV, rows, codes requested and captured, coverage and the floors enforced, the `missing` codes with `kind` (`NETWORK`, `PARSE_ERROR`, `NO_BARS`, `TRUNCATED`, `UNSUPPORTED`) and reason, source and version, `fetched_at`, `availability_basis = SOURCE_LABEL_RECEIVED_AFTER_CLOSE`, `available_at_rule = label_plus_1min`. |
+| `e/events/YYYY/YYYY-MM-DD.jsonl` | One canonical-JSON `e-event/1` record per line (`contracts/e-event.schema.json`): the text and/or a `ref` to the original, `source`, `kind`, `codes`, `availableAt` (the instant the vendor says it became public, with an explicit offset), `firstSeenAt` (when this archive first received it) and `themeSnapshotVersion`. The day is the Asia/Shanghai date of `availableAt`. |
+| `e/events/YYYY/YYYY-MM-DD.json` | Manifest (`contracts/e-day-manifest.schema.json`), `availability_basis = VENDOR_AVAILABLE_AT_CAPTURED_NEXT_DAY`. |
 
 **Rules.**
 
@@ -302,9 +318,15 @@ takes on the order of 5,000 requests, one at a time. Budget about half an hour.
   The manifest goes last; its presence commits the day. Re-running an identical capture is a no-op, and the old manifest
   and its `fetched_at` stay. A capture with different content is refused, and nothing changes. A commit interrupted
   between the two files is finished by the next identical capture. Any other inconsistency is refused for inspection by hand.
-- **Partial days.** A code that fails after the retries goes into the manifest's `missing` list, and the day is still
-  written. If every code fails, nothing is written (likely a non-trading day or the source is down), and the run can be
-  repeated the same evening.
+- **Partial days, within limits.** Every miss is recorded with its kind. `PARSE_ERROR` (the body failed the strict parse)
+  is kept apart from `NETWORK` (no body), and a code with fewer than `--min-bars` bars is `TRUNCATED`; neither is archived.
+  `NETWORK` and `TRUNCATED` codes get a second pass. Codes the source cannot serve (`UNSUPPORTED`, e.g. `bj`) are never
+  requested and do not count toward coverage. The day is committed only if coverage reaches `--min-coverage` (default
+  95 %). Otherwise nothing is written and the run can be repeated the same evening.
+- **Circuit breaker.** After `--max-consecutive-failures` codes in a row fail (default 20; source down, blocked, or a
+  non-trading day), the run aborts at once and writes nothing.
+- **Clock.** The run is refused unless it is day D after 15:05. The clock is checked again right before committing, and
+  if the run has crossed into the next day, nothing is written (the "latest bars" may already be the next session's).
 - **One at a time.** A capture holds `<store>/.capture.lock`, created exclusively, and a second capture is refused. A
   free source has blacklisted parallel sessions before. Inside a capture, requests are strictly sequential, with
   `--delay-ms` between them. If a crash leaves the lock behind, delete it by hand after checking that no capture is running.
@@ -314,7 +336,9 @@ takes on the order of 5,000 requests, one at a time. Budget about half an hour.
   also check that nothing becomes available after the manifest's `fetched_at`.
 - **As-of access.** `m1AsOf(store, instant)` and `eventsAsOf(store, instant)` follow the D-tier convention: a record is
   usable only from its availability instant, and asking for a later day or a not-yet-available minute throws
-  `FutureDataAccessError`. An M bar labelled `HH:MM` is available from `HH:MM` + 1 minute. The same-minute volume baseline
+  `FutureDataAccessError`. An M bar labelled `HH:MM` is available from `HH:MM` + 1 minute. An E record is usable from
+  `max(availableAt, firstSeenAt)`, so a record captured the next day is not usable before the next day, whatever the
+  vendor's `availableAt` says. The same-minute volume baseline
   (同刻量能基线) is derived from earlier archived days only, and is never stored.
 
 **Uncertified until signed.** The archive accumulates data, but no playbook may use it. `AVAILABLE_TIERS` stays `{"D"}`,
@@ -329,6 +353,9 @@ What the design asks for and this branch does not implement, stated precisely so
 - **E source not chosen.** The E forward archive is built (see "M/E forward archive" above), but no E source is configured.
   The vendor is the user's choice. Until one is added to `packages/data/src/sources/registry.ts`, `capture-e` exits 2 with
   "no E source configured", and no E day is being archived.
+- **Theme-member snapshots store not built.** E records carry `themeSnapshotVersion`, but there is no store of
+  time-versioned theme-member snapshots for that version to point into. Design §16 asks for "题材成员的时点版本". Building it
+  depends on the E source the user chooses.
 - **The `extreme` slippage tier.** `ruler.slippageBps.extreme` (120 bps) exists and `npm run replay -- --profile extreme` can
   replay with it, but no gate, scan or report reads it (G1 uses base and conservative only). The design names "三档滑点重复检验"
   as a mitigation (§21) without saying which gate decides on the third tier, so it is left unwired rather than guessed.

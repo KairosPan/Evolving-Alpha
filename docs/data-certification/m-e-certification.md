@@ -17,8 +17,13 @@ the matching section below is signed. M and E are certified separately; signing 
 
 Layout and contracts: `<store>/m1/bars/YYYY/YYYY-MM-DD.{csv,json}` (`contracts/m1-day-manifest.schema.json`) and
 `<store>/e/events/YYYY/YYYY-MM-DD.{jsonl,json}` (`contracts/e-event.schema.json`, `contracts/e-day-manifest.schema.json`).
-Both carry `availability_basis = LIVE_RECEIPT`: every archived day was received on or right after the day it describes,
-never backfilled.
+Neither tier is backfilled, and the manifests say exactly how each day was received:
+
+- M: `availability_basis = SOURCE_LABEL_RECEIVED_AFTER_CLOSE`. Bars are dated by the source's minute label
+  (`available_at_rule = label_plus_1min`), but the archive received the whole day only after the close, at `fetched_at`.
+- E: `availability_basis = VENDOR_AVAILABLE_AT_CAPTURED_NEXT_DAY`. `availableAt` is the vendor's claim. The archive
+  captured the day only after it ended, and each record's `firstSeenAt` is that receipt (or an earlier one, if the
+  source itself recorded when it first saw the record).
 
 Claims to be certified:
 
@@ -27,9 +32,11 @@ Claims to be certified:
   the day after 15:05 (`fetched_at`). Treating a bar as known at its minute is an assumption about the source, not an
   observation of ours. The certifier accepts or rejects it. If it is rejected, intraday use waits for a live intraday
   capture, which this branch does not have.
-- **E.** A record is usable from its `availableAt`, the instant the source says the event became public.
-  `themeSnapshotVersion` names the theme-member snapshot used to map the record to `codes`. The certifier must check how
-  the chosen source sets both fields.
+- **E.** A record is usable from `max(availableAt, firstSeenAt)`, and `eventsAsOf` enforces exactly that. Certifying
+  the source does not make the vendor's `availableAt` alone sufficient. With next-day capture, `firstSeenAt` is the next
+  day, so E is not usable intraday on the day itself. That would need a source that records its own `firstSeenAt` live.
+  The certifier checks how the chosen source sets `availableAt`, whether it can give a trustworthy `firstSeenAt`, and how
+  `themeSnapshotVersion` names the theme-member snapshot used to map the record to `codes`.
 
 ## 2. Evidence
 
@@ -40,9 +47,12 @@ Claims to be certified:
    - prices in 元 with at most 2 decimals: ____
    - volume in 手 (100 股), including STAR Market (`sh688xxx`) and ChiNext codes: ____
    - minute labels (start or end of the minute; whether 09:30 and 13:00 appear; bars per full day): ____
-2. Daily sum check: per code, the sum of the minute volumes against the D1 day volume of the same day (`npm run validate-store`
-   store). Codes compared ____, within 1 % ____, larger differences explained: ____
-3. Completeness: the `missing` lists in the day manifests, summarised (codes × days, reasons): ____
+2. Daily sum check: `npm run verify-m -- --m-store <dir> --d-store <dir> --date D` compares, per code, the minute volumes
+   summed against the D1 daily volume of the same day, with per-board median ratios and unit hints. Days checked ____,
+   codes compared ____, within 1 % ____, `UNIT_x100` / `UNIT_x0.01` ____ (must be 0), other differences explained: ____
+   The first one must be a scratch capture (`capture-m --dry-run --out <scratch-dir>`), made before the real daily capture started.
+3. Completeness: the `coverage` and `missing` lists in the day manifests, summarised by `kind` (codes × days):
+   NETWORK ____, PARSE_ERROR ____ (any is a parser or format question), NO_BARS ____, TRUNCATED ____, UNSUPPORTED ____
 4. E source documentation: how `availableAt` is defined, whether records are ever edited or withdrawn after publication,
    and how theme membership is versioned: ____
 5. Load check: every archived day loads (`loadM1Day` / `loadEventsDay` validate the schema, sha256, row count and the
@@ -58,8 +68,11 @@ Claims to be certified:
   minute features cannot use this archive.
 - **Same-day capture only.** The endpoint serves the latest ~320 bars, so day D can only be captured on D after 15:05.
   A missed day is lost for good. The archive does not backfill.
-- **Partial days.** A code whose request failed after every retry appears in the day manifest's `missing` list. The day
-  is still committed, and it is write-once, so the gap is permanent.
+- **Partial days.** A code that still fails after the retries and the second pass appears in the day manifest's `missing`
+  list, with its kind. The day is committed if coverage reaches the floor (default 95 %). It is write-once, so the gap is
+  permanent.
+- **No theme-member snapshot store.** `themeSnapshotVersion` is recorded, but the time-versioned theme-member snapshots it
+  names are not archived yet.
 - **Same-minute volume baseline.** 同刻量能基线 is derived at read time, from earlier archived days only
   (`m1AsOf(...).sameMinuteVolumeBaseline`). It is not stored. In the first weeks after capture starts it averages
   over fewer days than asked for, and it reports how many it used.

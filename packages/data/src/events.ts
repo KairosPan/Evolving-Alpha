@@ -22,7 +22,8 @@ export interface EventRecord {
   text?: string; // the original text, or
   ref?: { uri: string; sha256?: string }; // a reference to the original (at least one of text / ref)
   codes: Code[];
-  availableAt: string; // ISO instant with explicit offset: when the event became public
+  availableAt: string; // ISO instant with explicit offset: when the vendor says the event became public
+  firstSeenAt: string; // ISO instant: when this archive first received it (receipt time)
   themeSnapshotVersion: string | null; // version of the theme-member snapshot the codes were mapped with; null = none
 }
 
@@ -34,7 +35,7 @@ export interface EManifest {
   source: string;
   source_version: string;
   fetched_at: string;
-  availability_basis: "LIVE_RECEIPT";
+  availability_basis: "VENDOR_AVAILABLE_AT_CAPTURED_NEXT_DAY";
 }
 
 function compile(file: string) {
@@ -127,17 +128,31 @@ export function loadEventsDay(store: string, date: IsoDate): EDay | undefined {
   for (const r of records) {
     if (r.source !== manifest.source) throw new DataContractError(`${dataRel}: record ${r.id} source ${r.source} is not the manifest source ${manifest.source}`);
     if (instantMs(r.availableAt) > fetchedMs) throw new DataContractError(`${dataRel}: record ${r.id} availableAt ${r.availableAt} is after fetched_at ${manifest.fetched_at}`);
+    if (instantMs(r.firstSeenAt, `${dataRel} ${r.id} firstSeenAt`) > fetchedMs) {
+      throw new DataContractError(`${dataRel}: record ${r.id} firstSeenAt ${r.firstSeenAt} is after fetched_at ${manifest.fetched_at}`);
+    }
   }
   return { date, manifest, records };
 }
 
+/** The instant a record becomes usable: the later of the vendor's availableAt and the archive's receipt (firstSeenAt). */
+export function usableAtMs(r: EventRecord): number {
+  return Math.max(instantMs(r.availableAt), instantMs(r.firstSeenAt));
+}
+
 export interface EventsAsOfView {
   readonly asOf: string;
-  /** Records of `date` whose availableAt <= asOf; undefined when the day was not archived. Throws for a later date. */
+  /**
+   * Records of `date` (the availableAt partition) usable at asOf, i.e. max(availableAt, firstSeenAt) <= asOf; undefined
+   * when the day was not archived. Throws for a later date.
+   */
   events(date: IsoDate): EventRecord[] | undefined;
 }
 
-/** A read-only window on the E archive that cannot see a record before its availableAt. */
+/**
+ * A read-only window on the E archive that cannot see a record before max(availableAt, firstSeenAt). The vendor's
+ * availableAt alone is never trusted: a record is not usable before the archive had it, certified source or not.
+ */
 export function eventsAsOf(store: string, asOf: string): EventsAsOfView {
   const asOfMs = instantMs(asOf, "asOf");
   const asOfDate = cstDate(asOfMs);
@@ -145,7 +160,7 @@ export function eventsAsOf(store: string, asOf: string): EventsAsOfView {
     asOf,
     events(date) {
       if (date > asOfDate) throw new FutureDataAccessError(`events of ${date} are after asOf ${asOf}`);
-      return loadEventsDay(store, date)?.records.filter((r) => instantMs(r.availableAt) <= asOfMs);
+      return loadEventsDay(store, date)?.records.filter((r) => usableAtMs(r) <= asOfMs);
     },
   };
 }

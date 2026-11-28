@@ -96,24 +96,54 @@ test("capture-e refuses: an unfinished day, records outside the partition, a for
   assert.equal((await run([])).rows, 0);
 });
 
-test("events as-of view: records only after availableAt, later dates refused, tampering refused", async () => {
+test("events as-of view: usable from max(availableAt, firstSeenAt), later dates refused, tampering refused", async () => {
   const store = tmp();
   await captureE(
     { store, date: D, sourceName: "fake-events", sources: { "fake-events": fakeSource([ev("pre", `${D}T08:00:00+08:00`), ev("eve", `${D}T19:30:00+08:00`)]) } },
     { now: () => NEXT_MORNING },
   );
+  // Captured the next morning: firstSeenAt is the receipt, so nothing of D is usable during D.
+  const day = loadEventsDay(store, D);
+  assert.deepEqual(day?.records.map((r) => r.firstSeenAt), ["2026-11-28T00:00:00.000Z", "2026-11-28T00:00:00.000Z"]);
+  assert.equal(day?.manifest.availability_basis, "VENDOR_AVAILABLE_AT_CAPTURED_NEXT_DAY");
   const noon = eventsAsOf(store, `${D}T12:00:00+08:00`);
-  assert.deepEqual(noon.events(D)?.map((r) => r.id), ["pre"]);
+  assert.deepEqual(noon.events(D), []);
   assert.throws(() => noon.events("2026-11-28"), FutureDataAccessError);
   assert.equal(noon.events("2026-11-26"), undefined);
-  assert.deepEqual(eventsAsOf(store, "2026-11-28T09:00:00+08:00").events(D)?.map((r) => r.id), ["pre", "eve"]);
+  assert.deepEqual(eventsAsOf(store, "2026-11-28T07:59:59+08:00").events(D), []);
+  assert.deepEqual(eventsAsOf(store, "2026-11-28T08:00:00+08:00").events(D)?.map((r) => r.id), ["pre", "eve"]);
   const path = join(store, "e/events/2026/2026-11-27.jsonl");
   writeFileSync(path, readFileSync(path, "utf8").replace("正文 pre", "正文 PRE"));
   assert.throws(() => noon.events(D), /sha256/);
 });
 
+test("a source that saw a record early may give firstSeenAt; the vendor availableAt alone never makes it usable earlier", async () => {
+  const store = tmp();
+  await captureE(
+    {
+      store, date: D, sourceName: "fake-events",
+      sources: { "fake-events": fakeSource([ev("live", `${D}T09:00:00+08:00`, { firstSeenAt: `${D}T09:00:05+08:00` }), ev("late", `${D}T09:00:00+08:00`, { firstSeenAt: `${D}T11:00:00+08:00` })]) },
+    },
+    { now: () => NEXT_MORNING },
+  );
+  assert.deepEqual(eventsAsOf(store, `${D}T10:00:00+08:00`).events(D)?.map((r) => r.id), ["live"]);
+  await assert.rejects(
+    captureE({ store: tmp(), date: D, sourceName: "fake-events", sources: { "fake-events": fakeSource([ev("x", `${D}T09:00:00+08:00`, { firstSeenAt: "2026-11-29T00:00:00+08:00" })]) } }, { now: () => NEXT_MORNING }),
+    /firstSeenAt .* is in the future/,
+  );
+});
+
+test("an identical re-capture keeps the earlier firstSeenAt (no-op); a changed record is refused", async () => {
+  const store = tmp();
+  const sources = { "fake-events": fakeSource([ev("a", `${D}T10:00:00+08:00`)]) };
+  await captureE({ store, date: D, sourceName: "fake-events", sources }, { now: () => NEXT_MORNING });
+  const r = await captureE({ store, date: D, sourceName: "fake-events", sources }, { now: () => NEXT_MORNING + 3_600_000 });
+  assert.equal(r.status, "noop");
+  assert.equal(loadEventsDay(store, D)?.records[0]?.firstSeenAt, "2026-11-28T00:00:00.000Z");
+});
+
 test("formatEventsJsonl output is canonical and order-independent", () => {
-  const a = ev("a", `${D}T09:00:00+08:00`);
-  const b = ev("b", `${D}T09:00:00+08:00`);
+  const a = ev("a", `${D}T09:00:00+08:00`, { firstSeenAt: `${D}T09:00:01+08:00` });
+  const b = ev("b", `${D}T09:00:00+08:00`, { firstSeenAt: `${D}T09:00:01+08:00` });
   assert.equal(formatEventsJsonl([b, a], D), formatEventsJsonl([a, b], D));
 });

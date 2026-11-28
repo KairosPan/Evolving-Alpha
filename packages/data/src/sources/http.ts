@@ -7,7 +7,12 @@ export const REQUEST_TIMEOUT_MS = 15_000;
 export const BACKOFF_MS: readonly number[] = [2_000, 5_000, 10_000];
 const MAX_BYTES = 4 * 1024 * 1024;
 
+/** The request did not produce a body (timeout, reset, HTTP error): a network miss. */
 export class SourceRequestError extends Error {}
+/** A body arrived but failed the adapter's strict parse: recorded as PARSE_ERROR, never as a network miss. */
+export class SourceFormatError extends Error {}
+/** The source cannot serve this code at all (e.g. an exchange it does not cover). */
+export class SourceUnsupportedError extends Error {}
 
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 

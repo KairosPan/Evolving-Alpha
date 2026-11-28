@@ -14,6 +14,9 @@ export interface FetchOptions {
 export interface MinuteSource {
   readonly name: string;
   readonly version: string;
+  /** Codes the source can serve; others are recorded as UNSUPPORTED without a request and excluded from coverage. */
+  supports(code: Code): boolean;
+  /** Throws SourceRequestError (network), SourceFormatError (parse) or SourceUnsupportedError. */
   fetchDay(code: Code, date: IsoDate, opts?: FetchOptions): Promise<MinuteBar[]>;
 }
 

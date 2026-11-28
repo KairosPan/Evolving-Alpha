@@ -14,13 +14,13 @@
 import type { Code, IsoDate } from "#data/types.ts";
 import type { MinuteBar } from "#data/m1.ts";
 import { minuteBarViolation } from "#data/m1.ts";
-import { getText } from "#data/sources/http.ts";
+import { getText, SourceFormatError, SourceUnsupportedError } from "#data/sources/http.ts";
 import type { FetchOptions, MinuteSource } from "#data/sources/types.ts";
 
 export const TENCENT_MINUTE_URL = "https://ifzq.gtimg.cn/appstock/app/kline/mkline";
 const SUPPORTED = /^(sh|sz)\d{6}$/;
 
-export class TencentMinuteFormatError extends Error {}
+export class TencentMinuteFormatError extends SourceFormatError {}
 
 /** 元 string with at most 2 significant decimals -> 分, exactly (no float arithmetic). */
 function cents(v: unknown, code: Code): number {
@@ -81,8 +81,9 @@ export function parseTencentMinute(text: string, code: Code, date: IsoDate): Min
 export const tencentMinute: MinuteSource = {
   name: "tencent-minute",
   version: "mkline-m1/1",
+  supports: (code: Code) => SUPPORTED.test(code),
   async fetchDay(code: Code, date: IsoDate, opts: FetchOptions = {}): Promise<MinuteBar[]> {
-    if (!SUPPORTED.test(code)) throw new TencentMinuteFormatError(`tencent m1 ${code}: unsupported exchange (sh/sz only)`);
+    if (!SUPPORTED.test(code)) throw new SourceUnsupportedError(`tencent m1 ${code}: unsupported exchange (sh/sz only)`);
     const url = `${TENCENT_MINUTE_URL}?param=${code},m1,,320`;
     const body = await getText(url, `tencent m1 ${code}`, opts);
     return parseTencentMinute(body, code, date);
