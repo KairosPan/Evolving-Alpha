@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LifecycleError, assertTransition, buildRegistry, loadBatch, missingCitations, toRegistrations } from "#playbooks/registry.ts";
+import { AVAILABLE_TIERS, LifecycleError, assertTransition, buildRegistry, loadBatch, missingCitations, toRegistrations } from "#playbooks/registry.ts";
 import { PlaybookDefinitionError } from "#playbooks/types.ts";
 import type { PlaybookBatch, PlaybookDef } from "#playbooks/types.ts";
 
@@ -63,4 +63,11 @@ test("research entries still register with a hash of their definition", () => {
   const r = toRegistrations(reg)[0]!;
   assert.equal(r.lifecycle, "research");
   assert.match(r.playbookHash, /^[0-9a-f]{64}$/);
+});
+
+test("M and E stay out of AVAILABLE_TIERS until the user signs their certification (§16 forward archive)", () => {
+  assert.deepEqual([...AVAILABLE_TIERS], ["D"]);
+  for (const t of ["M", "E", "T"] as const) assert.equal(AVAILABLE_TIERS.has(t), false);
+  const reg = buildRegistry(batchOf([{ ...defD("S01-M-a"), dataTier: "M" }, { ...defD("S02-E-b"), dataTier: "E" }]));
+  assert.deepEqual(reg.entries.map((e) => [e.lifecycle, e.compiled]), [["research", null], ["research", null]]);
 });

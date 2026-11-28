@@ -22,6 +22,8 @@
     "report": "node packages/replay/src/cli.ts report",
     "validate-store": "node packages/data/scripts/validate-store.ts",
     "cross-check": "node packages/data/scripts/cross-check.ts",
+    "capture-m": "node packages/data/scripts/capture-m.ts",
+    "capture-e": "node packages/data/scripts/capture-e.ts",
     "shadow": "node packages/replay/src/cli.ts shadow",
     "freeze-playbooks": "node packages/replay/src/cli.ts freeze-playbooks",
     "evolution": "node packages/evolution/src/cli.ts",

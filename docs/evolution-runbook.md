@@ -263,13 +263,72 @@ split change would re-designate hidden data, and recomputing history under it wo
 **Do not** edit or delete anything under `<ns>/rulers/` or `<ns>/dev-ledgers/`. Do not edit a `RulerRevised`. To undo a revision, revise again:
 sign the old chain once more and run `revise-ruler`. A revision back to a chain archived earlier reuses that archive.
 
+## M/E forward archive (design §16)
+
+"M 层和 E 层的前向归档也从接入之日开始，即使暂时没有打法使用." The archive is source-agnostic. M has one adapter on
+Tencent public quotes (`tencent-minute`). E has none: the user has not chosen a vendor yet.
+
+**Start daily M capture now.** The source serves only the latest bars and the archive never backfills, so each missed
+trading day is lost for good. Nothing schedules a capture: no cron, launchd job or scheduled task was created. Running it
+every trading day, by hand or with a scheduler the user sets up, is the user's decision.
+
+**Commands.**
+
+```sh
+# M: run on day D itself, after 15:05 Asia/Shanghai (refused before then, and refused on any other day)
+npm run capture-m -- --store <dir> --date D --universe            # stock codes of the latest D1 day in <dir>
+npm run capture-m -- --store <dir> --date D --codes sh600519,sz000001
+#   [--source tencent-minute] [--delay-ms 300]
+
+# E: run after day D has ended. Today this exits 2: "no E source configured"
+npm run capture-e -- --store <dir> --date D --source <name>
+```
+
+Exit codes: 0 written or no-op, 1 refused or failed, 2 usage error or no E source configured. A full-universe M capture
+takes on the order of 5,000 requests, one at a time. Budget about half an hour.
+
+**Layout.** One file per day per tier, next to `d1/` in the same store:
+
+| Path | Content |
+|---|---|
+| `m1/bars/YYYY/YYYY-MM-DD.csv` | `code,minute,open,high,low,close,volume,amount`, sorted by code then minute. Prices and amount in 分, volume in 股. `minute` is the source's `HH:MM` label. `amount` is empty when the source gives none (Tencent gives none). |
+| `m1/bars/YYYY/YYYY-MM-DD.json` | Manifest (`contracts/m1-day-manifest.schema.json`): sha256 of the CSV, rows, codes requested and captured, the `missing` codes with reasons, source and version, `fetched_at`, `LIVE_RECEIPT`, `label_plus_1min`. |
+| `e/events/YYYY/YYYY-MM-DD.jsonl` | One canonical-JSON `e-event/1` record per line (`contracts/e-event.schema.json`): the text and/or a `ref` to the original, `source`, `kind`, `codes`, `availableAt` (the instant it became public, with an explicit offset) and `themeSnapshotVersion`. The day is the Asia/Shanghai date of `availableAt`. |
+| `e/events/YYYY/YYYY-MM-DD.json` | Manifest (`contracts/e-day-manifest.schema.json`). |
+
+**Rules.**
+
+- **Write-once.** The data file is written to a temp file and linked into place, which never replaces an existing file.
+  The manifest goes last; its presence commits the day. Re-running an identical capture is a no-op, and the old manifest
+  and its `fetched_at` stay. A capture with different content is refused, and nothing changes. A commit interrupted
+  between the two files is finished by the next identical capture. Any other inconsistency is refused for inspection by hand.
+- **Partial days.** A code that fails after the retries goes into the manifest's `missing` list, and the day is still
+  written. If every code fails, nothing is written (likely a non-trading day or the source is down), and the run can be
+  repeated the same evening.
+- **One at a time.** A capture holds `<store>/.capture.lock`, created exclusively, and a second capture is refused. A
+  free source has blacklisted parallel sessions before. Inside a capture, requests are strictly sequential, with
+  `--delay-ms` between them. If a crash leaves the lock behind, delete it by hand after checking that no capture is running.
+- **Network only in adapters** (`packages/data/src/sources/`). Each request has a 15 s timeout and 3 retries with
+  2/5/10 s backoff, so a hung socket cannot hang the run. No credentials.
+- **Validation on load.** `loadM1Day` and `loadEventsDay` check the schema, sha256, row count, sort order and units. They
+  also check that nothing becomes available after the manifest's `fetched_at`.
+- **As-of access.** `m1AsOf(store, instant)` and `eventsAsOf(store, instant)` follow the D-tier convention: a record is
+  usable only from its availability instant, and asking for a later day or a not-yet-available minute throws
+  `FutureDataAccessError`. An M bar labelled `HH:MM` is available from `HH:MM` + 1 minute. The same-minute volume baseline
+  (同刻量能基线) is derived from earlier archived days only, and is never stored.
+
+**Uncertified until signed.** The archive accumulates data, but no playbook may use it. `AVAILABLE_TIERS` stays `{"D"}`,
+and M/E-tier playbooks stay at `research` until the user signs `docs/data-certification/m-e-certification.md`; M and E are
+signed separately. That template lists what the first live capture must confirm. The Tencent parser was written against a
+fixture authored from the documented format, not against a recorded live response.
+
 ## Known gaps
 
 What the design asks for and this branch does not implement, stated precisely so it is not mistaken for done:
 
-- **§16 M and E forward archiving.** "M 层和 E 层的前向归档也从接入之日开始" is not built: there is no minute-bar (M) or
-  event/announcement (E) capture, store layout or certification, and no data source has been chosen for either. Only D-tier
-  ingest exists (`tools/ingest`). Every M/E-tier playbook stays at `research`.
+- **E source not chosen.** The E forward archive is built (see "M/E forward archive" above), but no E source is configured.
+  The vendor is the user's choice. Until one is added to `packages/data/src/sources/registry.ts`, `capture-e` exits 2 with
+  "no E source configured", and no E day is being archived.
 - **The `extreme` slippage tier.** `ruler.slippageBps.extreme` (120 bps) exists and `npm run replay -- --profile extreme` can
   replay with it, but no gate, scan or report reads it (G1 uses base and conservative only). The design names "三档滑点重复检验"
   as a mitigation (§21) without saying which gate decides on the third tier, so it is left unwired rather than guessed.
