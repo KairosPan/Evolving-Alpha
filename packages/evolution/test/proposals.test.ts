@@ -4,7 +4,7 @@ import type { IsoDate } from "#data/types.ts";
 import { STATS_R1_INITIAL } from "#evaluation/stats-config.ts";
 import type { GateName, GateOutcome, LedgerEvent, LedgerRecord, Proposal, ScopeDef, ScopeStatus } from "#ledger/types.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
-import { e4AddendumInitial, testEvolutionConfig } from "#evolution/config.ts";
+import { RISK_POLICY_PAPER_V0, e4AddendumInitial, testEvolutionConfig } from "#evolution/config.ts";
 import type { E4Addendum } from "#evolution/config.ts";
 import { defHashOf, foldDefinitions } from "#evolution/definitions.ts";
 import { genesisVersion } from "#evolution/versions.ts";
@@ -53,7 +53,7 @@ const verdict = (p: Proposal, gate: GateName, outcome: GateOutcome, date: IsoDat
 });
 const RULER = testEvolutionConfig().ruler;
 const ctx = (over: Partial<G0Context & { addendum4: E4Addendum }> = {}): G0Context & { addendum4: E4Addendum } => ({
-  version, defs, records: [], stats: STATS_R1_INITIAL, ruler: RULER, addendum4: e4AddendumInitial("e3"), decisionDayIndex: idx,
+  version, defs, records: [], stats: STATS_R1_INITIAL, ruler: RULER, riskPolicy: RISK_POLICY_PAPER_V0, addendum4: e4AddendumInitial("e3"), decisionDayIndex: idx,
   testability: () => ({ expectedDays: 30 }), ...over,
 });
 const pick = (v: { outcome: string; reasons: string[] }) => ({ outcome: v.outcome, reasons: v.reasons });

@@ -10,8 +10,11 @@ import { ALLOCATION_CONFIG_INITIAL } from "#evaluation/allocation.ts";
 import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
 import { RulerFreezeError, buildR1Candidate, rulerV1Hash } from "#evaluation/ruler-v1.ts";
 import type { RulerV1 } from "#evaluation/ruler-v1.ts";
+import { accountScreenProblem } from "#evaluation/screens.ts";
 import { STATS_R1_INITIAL, statsConfigProblem, withStatsDefaults } from "#evaluation/stats-config.ts";
 import type { StatsConfig } from "#evaluation/stats-config.ts";
+// The risk policy r1-e3 will bind (freeze-addendum writes e3AddendumInitial): r1's account screen must agree with it.
+import { e3AddendumInitial, riskPolicyOf } from "#evolution/config.ts";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
@@ -88,8 +91,8 @@ const LIMITS = `## 4. 已知局限
 - 成交按日线近似（一字板不可成交、T+1、费用表 \`cn-a-2015-08\`），不含盘中成交细节。
 - 背离监控未武装：\`stats.divergence = null\`，在 E5 有实盘样本之前不会触发。
 - 校准只用合成数据。若第 1 节所列"量级来源"是默认值，则校准值只对默认量级成立，须在 D 层认证后用开发段参考池重估并重新校准。
-- **E2 校准时第 8.6 节的筛查（screens）一律按通过处理**：所有统计与结构场景都传入 \`screens: PASS\`（\`evaluation/sim/scenarios-stat.ts\`、\`scenarios-struct.ts\`）。功效表与"全部场景通过"描述的是没有筛查的机器，**不包含第 8.6 节筛查的影响**。
-- **筛查在环时，启用的功效为 0**：在每信号标准差 6% 的量级下，E3 演练里经校准的筛查（尾部筛查 SCREEN:TAIL）否决了每一次启用（见 \`drill-e3.test.ts\` 的 todo 与 E3 task-13 报告）。签字前须先决定尾部筛查的去留，并在筛查在环的情况下重新校准。
+- **E2 校准时第 8.6 节的筛查（screens）一律按通过处理**：所有统计与结构场景都传入 \`screens: PASS\`（\`evaluation/sim/scenarios-stat.ts\`、\`scenarios-struct.ts\`）。功效表与"全部场景通过"描述的是没有筛查的机器，**不包含第 8.6 节筛查的影响**。这一点要到尾部筛查修订稿（\`docs/superpowers/specs/2026-11-28-tail-screen-revision.md\`）第 8 节第 9 步、用真实量级带筛查重跑 E2 全部场景之后才改变。
+- **绝对尾部筛查是账户层口径（规格修订 2026-11-28，第 8.6 节）**：启用（对手为现金）时，打法日分先乘以单打法账户权重上限 \`playbookWeightCap\`（\`w\`，初值 10%），其 5% 条件均值不得低于 \`accountTailMin\`（−0.9%，日损闸门 × 0.9），复利最大回撤不得超过 \`accountMaxDrawdown\`（4.5%，回撤闸门 × 0.9）。加载 r1 时按 r1-e3 的 \`riskPolicyVersion\` 核对这两个限值与 \`w ≤ 总敞口上限\`，并要求配比的 \`shareCap ≤ w ÷ 总敞口上限\`（初值 0.33）；慢环配比提案越线时 G0 以 \`TOUCHES_L0\` 否决。旧口径（满仓日分对 −3% / 15%）在每信号标准差 6% 时否决了每一次启用，已弃用。新口径下启用的通过率尚未进入校准；\`w\` 的终值按修订稿第 4 节的预注册规则在真实量级下定（10% 或 7.5%），E3 演练仍为 todo，待预注册重跑（修订稿第 8 节第 12 步）。
 - **观察期 alpha 被校准降到 0.002**（初值 0.10；监控 z = 2.326）：零效应下误回滚可控，但植入每笔 −2% 负效应并强制晋级后，20 日观察期内被回滚的概率只有约 0.154（校准报告 S4）。回滚这张安全网的功效很低，晋级后的风险主要由滚动监控承担。本条只是说明，未改动任何校准值。`;
 
 export function renderSignoff(e: SignoffEvidence | null): string {
@@ -218,6 +221,15 @@ export function freezeRuler(p: FreezePaths, opts: { force?: boolean } = {}): { h
     magnitudesSource = String(src);
     if (src === "default") problems.push("校准用的是默认量级（回退值），不是从开发段参考池估计的：认证后须用 --store 重新运行 calibrate --profile full");
     if (report !== null && statsFile.reportSha256 !== sha256Hex(report)) problems.push("校准报告的 sha256 与 r1-stats.json 的 reportSha256 不符（报告被改动或不是同一次运行）");
+    // Spec revision 2026-11-28: the account screen agrees with the risk policy r1-e3 will name, and the calibrated
+    // allocation's shareCap stays within playbookWeightCap ÷ grossExposureCap.
+    if (stats !== null && statsConfigProblem(stats) === null && isObject(allocation)) {
+      const shareCap = allocation.shareCap;
+      if (typeof shareCap !== "number" || !Number.isFinite(shareCap)) problems.push("r1-stats.json 的 allocation.shareCap 缺失或不是有限数");
+      const riskPolicyVersion = e3AddendumInitial("pending").riskPolicyVersion;
+      const mismatch = accountScreenProblem(stats.screens, riskPolicyOf(riskPolicyVersion), typeof shareCap === "number" ? shareCap : null);
+      if (mismatch !== null) problems.push(`r1 的账户层筛查与风控版本 ${riskPolicyVersion} 不一致：${mismatch}`);
+    }
   }
   if (report !== null && !/^allPass: true$/m.test(report)) problems.push("校准报告不是 allPass: true");
   if (problems.length > 0 || stats === null || report === null || power === null) throw new FreezeRefusal(problems);

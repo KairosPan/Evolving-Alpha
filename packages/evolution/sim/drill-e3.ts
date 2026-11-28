@@ -106,8 +106,9 @@ export function drillWorld(seed: number): { world: SynthWorld; cfg: SynthConfig 
 
 /** Calibrated r1 stats and allocation (rulers/r1-stats.json) with the initial E3 addendum; an unsigned test-mode config. */
 /**
- * Test-only override of the calibrated screens (e.g. to exercise activation, switch-off and revival while the absolute
- * tail screens veto every G1). The committed drill (runDrillE3 without options) never uses it.
+ * Test-only override of the calibrated screens (e.g. relaxing the account-level absolute tail screen so activation,
+ * switch-off and revival run whatever the screen decides on this seed). The committed drill (runDrillE3 without options)
+ * never uses it.
  */
 export interface DrillOptions { screens?: Partial<ScreenConfig> }
 

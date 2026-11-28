@@ -14,7 +14,7 @@ import { createStateLabeler } from "#features/state-labeler.ts";
 import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
 import { makeLock } from "#playbooks/freeze.ts";
 import { buildRegistry } from "#playbooks/registry.ts";
-import { testEvolutionConfig } from "#evolution/config.ts";
+import { RISK_POLICY_PAPER_V0, testEvolutionConfig } from "#evolution/config.ts";
 import type { LedgerEvent, LedgerRecord, Proposal, Signal } from "#ledger/types.ts";
 import { foldDefinitions } from "#evolution/definitions.ts";
 import { activationProposal, buildProposal, expectedDaysOf, g0Decide } from "#evolution/proposals.ts";
@@ -120,7 +120,7 @@ test("fix round 2 (E4 T3 C1): the runner's split is built from the whole calenda
   });
   const defs = foldDefinitions([rec({ type: "DefinitionStored", payload: { defHash: compiled.playbookHash, kind: "playbook", body: compiled.def } })], ruler);
   const ctx = (q: Proposal) => ({
-    version, defs, records: [], stats: ruler.stats, ruler, addendum4: config.addendum4, decisionDayIndex: (d: IsoDate) => CALENDAR.indexOf(d),
+    version, defs, records: [], stats: ruler.stats, ruler, riskPolicy: RISK_POLICY_PAPER_V0, addendum4: config.addendum4, decisionDayIndex: (d: IsoDate) => CALENDAR.indexOf(d),
     testability: (x: Proposal) => ({ expectedDays: expectedDaysOf(g0Lambda(x, { version, defs, ruler, records: [], ports: live }), x.preregistration) }),
   });
   const act = activationProposal({ scope, version, submittedOn: D, source: "ACTIVATION_SCAN", basis: { ledgerRefs: [], tags: [], passages: [] }, stats: ruler.stats });

@@ -10,7 +10,7 @@ import type { AgentConfig, LedgerEvent, LedgerRecord, Proposal, ProposalDraft, V
 import {
   AgentConfigError, REVIEWER_TOOLS, SUPPORTED_MODELS, agentChannel, agentConfigHash, applyAgentPatch, promptChars, removeSection,
 } from "#evolution/agent-config.ts";
-import { addendumHash, e4AddendumInitial, e5AddendumInitial, testEvolutionConfig } from "#evolution/config.ts";
+import { RISK_POLICY_PAPER_V0, addendumHash, e4AddendumInitial, e5AddendumInitial, testEvolutionConfig } from "#evolution/config.ts";
 import type { E5Addendum } from "#evolution/config.ts";
 import { defHashOf, foldDefinitions } from "#evolution/definitions.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
@@ -60,7 +60,7 @@ const ctxWith = (c: AgentConfig | null, source: Proposal["source"] = "LLM") => {
   return { source, submittedOn: "2027-03-01" as IsoDate, version: current.version, defs: current.defs, ruler: RULER, stats: STATS };
 };
 const g0ctx = (over: Partial<G0Context & { addendum4: typeof ADD4 }> = {}): G0Context & { addendum4: typeof ADD4 } => ({
-  version: current.version, defs: current.defs, records: current.records, stats: STATS, ruler: RULER, addendum4: ADD4,
+  version: current.version, defs: current.defs, records: current.records, stats: STATS, ruler: RULER, riskPolicy: RISK_POLICY_PAPER_V0, addendum4: ADD4,
   decisionDayIndex: () => 0, testability: () => ({ expectedDays: 30 }), ...over,
 });
 const agentDraft = (config: Partial<AgentConfig>): ProposalDraft => ({ scope: "agent", operator: "agent_patch", diff: { config }, hypothesis: h(), basis: b() });

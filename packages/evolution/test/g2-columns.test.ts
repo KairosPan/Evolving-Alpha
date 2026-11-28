@@ -417,7 +417,9 @@ function live(events: readonly LedgerEvent[]): unknown {
 
 test("allocation_config_patch in stepDay: a ChallengerTableFrozen every day between AllocationFrozen and ExecutionRef, recomputable from the ledger; live outputs unchanged", () => {
   const plain = [...BASE], withC = [...BASE];
-  const p = submitted(withC, { scope: "allocation_config", operator: "allocation_config_patch", diff: { config: { onThreshold: 0.55, maxDailyShareChange: 0.2 } } }, "LLM", FORWARD[3]!);
+  // shareCap 0.25 (inside the L0 bound): at the initial cap 0.33 (spec revision 2026-11-28) both tables already sit at the
+  // cap in this window, so a faster share change alone no longer gives the challenger a different table.
+  const p = submitted(withC, { scope: "allocation_config", operator: "allocation_config_patch", diff: { config: { onThreshold: 0.55, maxDailyShareChange: 0.2, shareCap: 0.25 } } }, "LLM", FORWARD[3]!);
   const armId = challengerArmId(p.proposalId);
   let challengerDays = 0;
   // The days cross a month end: the subtraction scan (E4 Task 13) ablates the active playbook, vetoed at G1 here.
@@ -441,7 +443,7 @@ test("allocation_config_patch in stepDay: a ChallengerTableFrozen every day betw
     appendTo(withC, b);
   }
   assert.ok(challengerDays > 0, "the challenger arm was scored");
-  // Opening at 0.55 (and a faster share change) gave the challenger a different table from the incumbent on some day.
+  // Opening at 0.55 (with a faster share change and a lower cap) gave the challenger a different table from the incumbent on some day.
   const tables = withC.flatMap((r) => (r.type === "ChallengerTableFrozen" ? [r.payload] : []));
   const applied = new Map(withC.flatMap((r) => (r.type === "AllocationFrozen" ? [[r.payload.effectiveDate, r.payload.applied] as const] : [])));
   assert.equal(tables.length, 8);

@@ -9,7 +9,7 @@ import { G1_INITIAL, G2_NO_REPLAY_INITIAL, G2_WITH_REPLAY_INITIAL, NON_INFERIORI
 import type { G1Config, G2Config, NonInferiorityConfig, ObservationConfig } from "#evaluation/decide.ts";
 import { MONITOR_INITIAL } from "#evaluation/monitors.ts";
 import type { MonitorConfig } from "#evaluation/monitors.ts";
-import { SCREEN_R1_INITIAL } from "#evaluation/screens.ts";
+import { SCREEN_R1_INITIAL, screenConfigProblem } from "#evaluation/screens.ts";
 import type { ScreenConfig } from "#evaluation/screens.ts";
 
 export interface StatsConfig {
@@ -73,7 +73,9 @@ export function withStatsDefaults(stats: StatsConfig): StatsConfig {
 
 /**
  * Why `stats` cannot run, or null: values whose zero or negative setting hangs a loop (a boundary schedule's checkInterval,
- * a bootstrap blockLength) or breaks a statistic (window, minimum and maximum days, lags, alphas outside (0, 1)).
+ * a bootstrap blockLength) or breaks a statistic (window, minimum and maximum days, lags, alphas outside (0, 1)), and a
+ * screens block without every field of the 2026-11-28 revision (accountTailMin, accountMaxDrawdown, playbookWeightCap are
+ * never defaulted) or still carrying a retired field (absCvarMin, absMaxDrawdown).
  */
 export function statsConfigProblem(stats: StatsConfig): string | null {
   const int = (x: unknown, lo: number): boolean => typeof x === "number" && Number.isInteger(x) && x >= lo;
@@ -102,7 +104,9 @@ export function statsConfigProblem(stats: StatsConfig): string | null {
   if (stats.divergence !== null) checks.push(["divergence.window", int(stats.divergence.window, 1)]);
   if (stats.report !== undefined) checks.push(["report.blockLength", int(stats.report.blockLength, 1)], ["report.resamples", int(stats.report.resamples, 1)]);
   const bad = checks.filter(([, ok]) => !ok).map(([k]) => k);
-  return bad.length === 0 ? null : `out of range: ${bad.join(", ")}`;
+  const screens = screenConfigProblem((stats as { screens?: unknown }).screens);
+  const problems = [...(bad.length === 0 ? [] : [`out of range: ${bad.join(", ")}`]), ...(screens === null ? [] : [screens])];
+  return problems.length === 0 ? null : problems.join("; ");
 }
 
 /** A ruler's own bootstrap (L0) must not hang: blockLength and resamples are integers ≥ 1. */
@@ -141,7 +145,8 @@ export function loadCalibratedOrInitial(path: string = DEFAULT_PATH, reportPath:
     throw new Error(`${path}: targets differ from the pinned values ${JSON.stringify(want)}`);
   }
   // Final review I6 and the config-validation minor: post-calibration fields get their defaults; a value that would hang
-  // (an interval or block length ≤ 0) is refused at load.
+  // (an interval or block length ≤ 0) is refused at load. So is a screens block without the account-level fields of the
+  // 2026-11-28 revision, or with the retired absCvarMin / absMaxDrawdown: those are never defaulted.
   const stats = withStatsDefaults(parsed.stats as unknown as StatsConfig);
   const problem = statsConfigProblem(stats);
   if (problem !== null) throw new StatsConfigError(`${path}: stats ${problem}`);

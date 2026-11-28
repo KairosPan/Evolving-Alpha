@@ -14,12 +14,15 @@ function assertBrief(r: DrillResult): void {
   assert.equal(r.verifyOk, true);
 }
 
-// TODO marker (plan Task 13: a failing fixed seed is reported, never tuned): with the calibrated r1 screens the absolute
-// TAIL screen (cvar5 ≥ −3%, max drawdown ≤ 15% of the day scores) vetoes every G1 at per-signal sd 6%, so nothing is
-// activated. The assertions are unchanged (plus the off ≥ day 700 bound) and still run; remove the todo once the screens
-// or the drill are re-decided.
+// TODO marker (plan Task 13: a fixed seed is reported, never tuned). History: under the retired full-budget screen
+// (cvar5 ≥ −3%, max drawdown ≤ 15% of the day scores) the absolute TAIL screen vetoed every G1 at per-signal sd 6% and
+// nothing was activated. Under the account-level screen of the 2026-11-28 spec revision (day scores × playbookWeightCap
+// 0.10 against −0.9% / 4.5%) the fixed seed holds every assertion of the brief (good and turn activated on day 620, null
+// vetoed VAL_NOT_SIGNIFICANT, turn switched off in state on day 715 and revived on day 812, verify ok). That is one seed
+// on the fallback magnitudes; the todo stays until the pre-registered rerun with real magnitudes (revision §8 step 12,
+// advisor decision 5). The assertions are unchanged and still run.
 test("E3 drill: good is activated, null is not, turn is switched off after reversal and revived after recovery", {
-  todo: "seed fails: G1 SCREEN:TAIL vetoes every activation under the calibrated r1 screens (see task-13 report)",
+  todo: "fixed seed passes under the account-level screen (fallback magnitudes); kept todo until the pre-registered rerun with real magnitudes (tail-screen revision §8 step 12)",
 }, () => {
   const r = runDrillE3(SEED_E3);   // 种子写在 drill-e3.ts 中
   assertBrief(r);
@@ -37,10 +40,11 @@ function assertDeterministic(options: DrillOptions = {}): DrillResult {
 
 test("the drill is deterministic", () => { assertDeterministic(); });
 
-// Test-only: the calibrated absolute tail screens veto every G1 here (todo above), which leaves activation, switch-off and
-// revival unexercised. Relaxing only absCvarMin and absMaxDrawdown runs those paths; the committed thresholds are unchanged.
-test("with the absolute tail screens relaxed (they veto every G1 at sd 6%), the drill deterministically activates, switches off and revives", () => {
-  const r = assertDeterministic({ screens: { absCvarMin: -1, absMaxDrawdown: 1 } });
+// Test-only: activation, switch-off and revival exercised whatever the absolute tail screen decides on this seed (under
+// the retired full-budget screen it vetoed every G1). Relaxing only accountTailMin and accountMaxDrawdown runs those
+// paths; the committed thresholds are unchanged.
+test("with the account-level absolute tail screen relaxed, the drill deterministically activates, switches off and revives", () => {
+  const r = assertDeterministic({ screens: { accountTailMin: -1, accountMaxDrawdown: 1 } });
   assertBrief(r);
   assert.equal(r.offInState.good, null);
   assert.ok(!r.rolledBack.includes("good"));

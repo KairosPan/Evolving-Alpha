@@ -185,6 +185,8 @@ function applyStateRules(cur: Extract<ScopeDef, { kind: "state_rules" }>, diff: 
 function allocationProblem(c: AllocationConfig): string | null {
   for (const [k, x] of Object.entries(c)) if (!(Number.isFinite(x) && x > 0)) return `${k} ${x} must be positive`;
   if (!(c.offThreshold < c.onThreshold && c.onThreshold < 1)) return `need 0 < offThreshold < onThreshold < 1, got ${c.offThreshold}, ${c.onThreshold}`;
+  // Structural bound only; the ruler's tighter bound (playbookWeightCap ÷ grossExposureCap, spec revision 2026-11-28) is
+  // G0's TOUCHES_L0 (proposals.ts), since it depends on r1 and the risk policy.
   if (!(c.shareCap <= 1)) return `shareCap ${c.shareCap} must be at most 1`;
   if (!(c.conservativeQuantile < 1)) return `conservativeQuantile ${c.conservativeQuantile} must be below 1`;
   for (const k of ["minSdSamples", "priorWeightCapSignals", "halfLifeSignals"] as const) {

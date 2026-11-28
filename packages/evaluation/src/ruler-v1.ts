@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import { splitHash } from "#data/split.ts";
 import type { Ruler } from "#evaluation/ruler.ts";
+import { screenConfigProblem } from "#evaluation/screens.ts";
+import { StatsConfigError } from "#evaluation/stats-config.ts";
 import type { StatsConfig } from "#evaluation/stats-config.ts";
 
 export interface RulerV1 extends Ruler { parentId: string; splitHash: string; stats: StatsConfig; calibrationReportSha256: string }
@@ -24,6 +26,9 @@ export function buildR1Candidate(i: {
   base: Ruler; stats: StatsConfig; certification: { certified: boolean; split_hash: string } | null; calibrationReport: string;
 }): RulerV1 {
   if (i.certification === null || i.certification.certified !== true) throw new RulerFreezeError("D 层数据认证签字先于 r1");
+  // Spec revision 2026-11-28: an r1 candidate carries the account-level screen fields; they are never defaulted.
+  const screens = screenConfigProblem(i.stats.screens);
+  if (screens !== null) throw new RulerFreezeError(`r1 的统计参数不完整：${screens}`);
   const hash = splitHash(i.base.split);
   if (hash !== i.certification.split_hash) {
     throw new RulerFreezeError(`split 哈希与 D 层认证不一致：尺子 ${hash}，认证 ${i.certification.split_hash}`);
@@ -68,5 +73,8 @@ export function loadSignedRuler(dir: string, id: string): RulerV1 {
     throw new UnsignedRulerError(`${rulerPath}: cannot be hashed (${(e as Error).message})`);
   }
   if (sig.rulerHash !== hash) throw new UnsignedRulerError(`${id} changed after signing: signature covers ${String(sig.rulerHash)}, file hashes to ${hash}`);
+  // Spec revision 2026-11-28: a signed ruler without the account-level screen fields (or with the retired ones) is refused.
+  const screens = isObject(ruler.stats) ? screenConfigProblem(ruler.stats.screens) : "stats missing";
+  if (screens !== null) throw new StatsConfigError(`${rulerPath}: ${screens}`);
   return deepFreeze(ruler as unknown as RulerV1);
 }

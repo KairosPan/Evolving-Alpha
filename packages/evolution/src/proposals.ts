@@ -2,7 +2,10 @@
 import type { IsoDate } from "#data/types.ts";
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import type { Split } from "#data/split.ts";
+import type { AllocationConfig } from "#evaluation/allocation.ts";
 import type { RulerV1 } from "#evaluation/ruler-v1.ts";
+import { shareCapAboveBound } from "#evaluation/screens.ts";
+import type { AccountRiskPolicy } from "#evaluation/screens.ts";
 import type { StatsConfig } from "#evaluation/stats-config.ts";
 import { validateEvent } from "#ledger/ledger.ts";
 import type {
@@ -109,6 +112,11 @@ export function buildProposal(d: ProposalDraft, i: {
 
 export interface G0Context {
   version: VersionRegistered; defs: DefinitionLibrary; records: readonly LedgerRecord[]; stats: StatsConfig; ruler: RulerV1;
+  /**
+   * The risk policy r1-e3 names (riskPolicyOf(addendum.riskPolicyVersion)). Spec revision 2026-11-28: an
+   * allocation_config_patch whose shareCap exceeds stats.screens.playbookWeightCap ÷ grossExposureCap is TOUCHES_L0.
+   */
+  riskPolicy: Pick<AccountRiskPolicy, "grossExposureCap">;
   decisionDayIndex: (d: IsoDate) => number; testability: (p: Proposal) => { expectedDays: number | null };
   /** The split and the E5 addendum for the lane of agent-scope proposals (with `records`); without them that lane is NO_REPLAY. */
   agent?: Omit<AgentLaneContext, "records">;
@@ -170,12 +178,27 @@ export const L0_KEYS: ReadonlySet<string> = new Set([
   "slotsPerPlaybook", "slippageBps", "orderNotionalCny", "referenceHoldDays", "incompleteDayMaxRatio", "split", "bootstrap",
   "costTableId", "parentId", "splitHash", "stats", "calibrationReportSha256", "rulerHash",
   "riskPolicyVersion", "dailyLossGate", "drawdownGate", "grossExposureCap",
+  // The account-level absolute screen of the 2026-11-28 spec revision (r1 stats.screens).
+  "accountTailMin", "accountMaxDrawdown", "playbookWeightCap",
 ]);
 
 function touchesL0(x: unknown): boolean {
   if (Array.isArray(x)) return x.some(touchesL0);
   if (typeof x !== "object" || x === null) return false;
   return Object.entries(x).some(([k, v]) => L0_KEYS.has(k) || touchesL0(v));
+}
+
+/**
+ * The shareCap an allocation_config_patch would put in force: the applied configuration's, or (when the operator did not
+ * apply) a numeric shareCap in its diff; null for any other proposal.
+ */
+function proposedShareCap(p: Proposal, applied: Applied | null): number | null {
+  if (applied !== null && applied.stored?.kind === "allocation_config") return (applied.stored.body as AllocationConfig).shareCap;
+  if (p.operator !== "allocation_config_patch") return null;
+  const d = p.diff as unknown;
+  const config = typeof d === "object" && d !== null ? (d as Record<string, unknown>).config : undefined;
+  const x = typeof config === "object" && config !== null ? (config as Record<string, unknown>).shareCap : undefined;
+  return typeof x === "number" ? x : null;
 }
 
 /** The playbook body behind an applied playbook definition: the new body if the operator stored one, else the library's. */
@@ -186,7 +209,8 @@ function bodyOf(a: Applied, nd: Extract<ScopeDef, { kind: "playbook" }>, defs: D
 /**
  * The static gate. VETO reasons, all collected in this order: CONTRACT; CHANNEL (channel is not channelOf(source,
  * operator, agent lane)); OPERATOR:<message> (applyOperator fails, or the
- * proposal's newDef is not what the diff yields on the current version); TOUCHES_L0; AGENT_ADDENDUM_UNSIGNED (scope agent
+ * proposal's newDef is not what the diff yields on the current version); TOUCHES_L0 (a scope outside the four classes, an
+ * L0 key anywhere in the diff, or an allocation shareCap above playbookWeightCap ÷ grossExposureCap); AGENT_ADDENDUM_UNSIGNED (scope agent
  * while ctx.agentUnsigned); DATA_TIER; COMPLEXITY_BUDGET;
  * PREREG_LOOSER; IN_FLIGHT; DUPLICATE; COOLDOWN. When CONTRACT fails, the checks that need a valid diff (OPERATOR,
  * DATA_TIER, COMPLEXITY_BUDGET, DUPLICATE) are skipped; TOUCHES_L0, PREREG_LOOSER, IN_FLIGHT and COOLDOWN still run if
@@ -225,7 +249,10 @@ export function g0Decide(p: Proposal, ctx: G0Context & { addendum4: E4Addendum }
       applied = null;
     }
   }
-  if (!SCOPE_CLASS.test(p.scope) || touchesL0(p.diff)) reasons.push("TOUCHES_L0");
+  // Spec §10.4 / §11.3 (revision 2026-11-28): the allocation shareCap is bounded by the ruler, playbookWeightCap ÷ grossExposureCap.
+  const shareCap = proposedShareCap(p, applied);
+  const aboveL0 = shareCap !== null && shareCapAboveBound(shareCap, ctx.stats.screens, ctx.riskPolicy);
+  if (!SCOPE_CLASS.test(p.scope) || touchesL0(p.diff) || aboveL0) reasons.push("TOUCHES_L0");
   if (ctx.agentUnsigned === true && p.scope === "agent") reasons.push(AGENT_ADDENDUM_UNSIGNED);
   if (applied !== null && applied.newDef.kind === "playbook") {
     const nd = applied.newDef, body = bodyOf(applied, nd, ctx.defs), budget = ctx.addendum4.complexity;

@@ -25,6 +25,7 @@ import { activationScan, isWeeklyDay } from "#evolution/activation-scan.ts";
 import {
   ADAPTIVE_ARM_ID, INCUMBENT_ARM_ID, RULE_ARM_ID, STATIC_ARM_ID, devReplayPriors, dynamicArmScores, freezeAllocation,
 } from "#evolution/allocation-layer.ts";
+import { riskPolicyOf } from "#evolution/config.ts";
 import type { EvolutionConfig } from "#evolution/config.ts";
 import { defHashOf, foldDefinitions } from "#evolution/definitions.ts";
 import type { DefinitionLibrary } from "#evolution/definitions.ts";
@@ -605,7 +606,8 @@ export function stepDay(ledger: readonly LedgerRecord[], date: IsoDate, config: 
       }
       const version = foldVersions(chain.records).current();
       const verdict = g0Decide(p, {
-        version, defs, records: chain.records, stats, ruler: config.ruler, addendum4: config.addendum4, decisionDayIndex: ports.decisionDayIndex, ...agentLane(),
+        version, defs, records: chain.records, stats, ruler: config.ruler, riskPolicy: riskPolicyOf(config.addendum.riskPolicyVersion),
+        addendum4: config.addendum4, decisionDayIndex: ports.decisionDayIndex, ...agentLane(),
         agentUnsigned: config.addendum5 === null,
         testability: (q) => ({ expectedDays: expectedDaysOf(g0Lambda(q, { version, defs, ruler: config.ruler, records: chain.records, ports }), q.preregistration) }),
       });

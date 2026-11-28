@@ -177,6 +177,14 @@ function rulingSection(r: CalibrationResult): string[] {
 const fmtNum = (v: number): string => String(Number(v.toPrecision(12)));
 
 /**
+ * Record of the regeneration that followed the 2026-11-28 tail-screen revision (account-level absolute screen, shareCap
+ * 0.33). The scenarios still pass `screens: PASS` and the magnitudes are still the fallback; the revision's steps 6–11
+ * (backfill and certification, fixing w, real magnitudes, E2 and S6 rerun with screens, a new power table) replace it.
+ */
+const SCREEN_REVISION_NOTE =
+  "- **本次重生成跟随 2026-11-28 尾部筛查修订**（`docs/superpowers/specs/2026-11-28-tail-screen-revision.md`）：r1 的绝对筛查改为账户层口径（`screens.accountTailMin` / `accountMaxDrawdown` / `playbookWeightCap`），配比 `shareCap` 初值由 0.50 改为 0.33。场景仍传入 `screens: PASS`、量级仍为回退值，因此本报告仍是临时的：待修订稿第 8 节第 6–11 步（日线回补并认证、定 `w`、真实量级重估、带筛查重跑 E2 全部场景与 S6、生成新功效表）完成后重算。";
+
+/**
  * Full-profile outputs: the report and power table always; r1-stats.json (bound to the report by its sha256) only when
  * every scenario passes. A failing run deletes any existing r1-stats.json, so a stale file can never stay "calibrated".
  * Returns messages for the operator.
@@ -236,6 +244,7 @@ export function renderCalibrationReport(r: CalibrationResult, notes: readonly st
     `- 档位：${r.profile}（重复次数：${repsRow}）`,
     `- 场景种子：${Object.entries(SEEDS).map(([k, v]) => `${k}=${v}`).join("; ")}；第 i 次重复用 种子 + i。`,
     "- 校准只用合成数据；未读取任何打法结果、验证段或封存段。流程固定：S5 监控 z → S5 观察期 alpha → S1/S2 的 G1 alpha 与 NO_REPLAY alpha → S6 的 halfLifeSignals / shrinkStrength → 全部重跑。",
+    SCREEN_REVISION_NOTE,
     ...rulingSection(r),
     "",
     "## 发生器量级",

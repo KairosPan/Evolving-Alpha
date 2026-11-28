@@ -8,6 +8,8 @@ import { splitHash } from "#data/split.ts";
 import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
 import { RulerFreezeError, UnsignedRulerError, buildR1Candidate, loadSignedRuler, rulerV1Hash } from "#evaluation/ruler-v1.ts";
 import { STATS_R1_INITIAL } from "#evaluation/stats-config.ts";
+import { ALLOCATION_CONFIG_INITIAL } from "#evaluation/allocation.ts";
+import { SCREEN_R1_INITIAL } from "#evaluation/screens.ts";
 
 const cert = { certified: true, split_hash: splitHash(RULER_R0_DRAFT.split) };
 const build = () => buildR1Candidate({ base: RULER_R0_DRAFT, stats: STATS_R1_INITIAL, certification: cert, calibrationReport: "report" });
@@ -64,16 +66,18 @@ test("an unsigned or mismatched ruler is refused", () => {
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { FreezeRefusal, defaultPaths, diffAgainstInitial, freezeRuler, renderSignoff, tableAfter } from "../scripts/freeze-ruler.ts";
 
-function fixture(over: { certified?: boolean; source?: string; profile?: string; allPass?: boolean; badHash?: boolean; noCert?: boolean } = {}) {
+function fixture(over: {
+  certified?: boolean; source?: string; profile?: string; allPass?: boolean; badHash?: boolean; noCert?: boolean; screens?: unknown; allocation?: unknown;
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), "freeze-"));
   const store = join(dir, "store");
   mkdirSync(join(store, "d1"), { recursive: true });
   if (!over.noCert) writeFileSync(join(store, "d1/certification.json"), JSON.stringify({ certified: over.certified ?? true, split_hash: cert.split_hash }));
   const report = `# r\n\n## 第 6 步：校准值下重跑全部十二个场景\n\n| 场景 | 通过 |\n|---|---|\n| S1 | 是 |\n\n${over.allPass === false ? "allPass: false" : "allPass: true"}\n`;
   const power = `# p\n\n## 功效表：x\n\n| 模式 | 晋级 |\n|---|---|\n| a | 0.1 |\n`;
-  const stats = { ...structuredClone(STATS_R1_INITIAL), g1: { ...STATS_R1_INITIAL.g1, alpha: 0.04 } };
+  const stats = { ...structuredClone(STATS_R1_INITIAL), g1: { ...STATS_R1_INITIAL.g1, alpha: 0.04 }, ...(over.screens === undefined ? {} : { screens: over.screens }) };
   const file = {
-    profile: over.profile ?? "full", stats, allocation: { halfLifeSignals: 20 },
+    profile: over.profile ?? "full", stats, allocation: over.allocation ?? { ...ALLOCATION_CONFIG_INITIAL, halfLifeSignals: 20 },
     reportSha256: over.badHash ? "0".repeat(64) : sha256Hex(report), magnitudes: { source: over.source ?? "dev-reference-pool" },
   };
   writeFileSync(join(dir, "stats.json"), JSON.stringify(file)); writeFileSync(join(dir, "report.md"), report); writeFileSync(join(dir, "power.md"), power);
@@ -104,6 +108,34 @@ test("freeze-ruler refuses each missing precondition and writes nothing", () => 
     [{ allPass: false }, /allPass: true/],
     [{ badHash: true }, /sha256/],
     [{ source: "default" }, /默认量级/],
+  ];
+  for (const [over, re] of cases) {
+    const { dir, paths } = fixture(over);
+    try {
+      assert.throws(() => freezeRuler(paths), (e: unknown) => e instanceof FreezeRefusal && re.test(e.message), JSON.stringify(over));
+      assert.equal(existsSync(paths.out), false); assert.equal(existsSync(paths.signoff), false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test("spec revision 2026-11-28: freeze-ruler writes the account screen fields into r1 and refuses stats that lack them or disagree with the risk policy", () => {
+  const ok = fixture();
+  try {
+    const { r1 } = freezeRuler(ok.paths);
+    const written = JSON.parse(readFileSync(ok.paths.out, "utf8"));
+    for (const k of ["accountTailMin", "accountMaxDrawdown", "playbookWeightCap"] as const) assert.equal(written.stats.screens[k], SCREEN_R1_INITIAL[k], k);
+    assert.equal("absCvarMin" in written.stats.screens || "absMaxDrawdown" in written.stats.screens, false);
+    assert.deepEqual(r1.stats.screens, SCREEN_R1_INITIAL);
+    assert.match(readFileSync(ok.paths.signoff, "utf8"), /"playbookWeightCap": 0\.1/);
+  } finally { rmSync(ok.dir, { recursive: true, force: true }); }
+  const { accountTailMin: _t, accountMaxDrawdown: _d, playbookWeightCap: _w, ...kept } = SCREEN_R1_INITIAL;
+  const cases: Array<[Parameters<typeof fixture>[0], RegExp]> = [
+    [{ screens: { ...kept, absCvarMin: -0.03, absMaxDrawdown: 0.15 } }, /retired field/],
+    [{ screens: kept }, /never defaulted/],
+    [{ screens: { ...SCREEN_R1_INITIAL, accountTailMin: -0.03 } }, /风控版本 risk-paper-v0 不一致.*accountTailMin/],
+    [{ screens: { ...SCREEN_R1_INITIAL, accountMaxDrawdown: 0.15 } }, /accountMaxDrawdown 0\.15 must equal/],
+    [{ allocation: { ...ALLOCATION_CONFIG_INITIAL, shareCap: 0.5 } }, /allocation shareCap 0\.5 must not exceed/],
+    [{ allocation: { halfLifeSignals: 20 } }, /allocation\.shareCap 缺失/],
   ];
   for (const [over, re] of cases) {
     const { dir, paths } = fixture(over);
@@ -150,11 +182,13 @@ test("freeze-ruler reports a split mismatch as a refusal, protects an existing s
   assert.ok(renderSignoff(null).includes("不在签字覆盖范围内"));
 });
 
-test("final review I7: the r1 sign-off states the screens were PASS in calibration, activation power is 0 with them, and the observation alpha", () => {
+test("final review I7 and the 2026-11-28 revision: the r1 sign-off states the screens were PASS in calibration, the account-level screen, and the observation alpha", () => {
   const committed = readFileSync(new URL("../../../docs/ruler/r1-signoff.md", import.meta.url), "utf8");
   for (const t of [renderSignoff(null), committed]) {
-    assert.ok(t.includes("`screens: PASS`") && t.includes("不包含第 8.6 节筛查的影响"));
-    assert.ok(t.includes("启用的功效为 0") && t.includes("6%"));
+    assert.ok(t.includes("`screens: PASS`") && t.includes("不包含第 8.6 节筛查的影响") && t.includes("第 9 步"));
+    assert.ok(t.includes("账户层口径") && t.includes("`playbookWeightCap`") && t.includes("`accountTailMin`") && t.includes("`accountMaxDrawdown`"));
+    assert.ok(t.includes("−0.9%") && t.includes("4.5%") && t.includes("shareCap ≤ w ÷ 总敞口上限") && t.includes("TOUCHES_L0"));
+    assert.ok(!t.includes("启用的功效为 0"), "the retired full-budget screen's 'activation power is 0' is no longer stated as current");
     assert.ok(t.includes("0.002") && t.includes("功效很低"));
   }
 });

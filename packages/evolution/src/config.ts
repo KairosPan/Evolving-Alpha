@@ -10,6 +10,8 @@ import { splitHash } from "#data/split.ts";
 import { ALLOCATION_CONFIG_INITIAL } from "#evaluation/allocation.ts";
 import type { AllocationConfig } from "#evaluation/allocation.ts";
 import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
+import { accountScreenProblem } from "#evaluation/screens.ts";
+import type { AccountRiskPolicy, ScreenConfig } from "#evaluation/screens.ts";
 import { STATS_R1_INITIAL, StatsConfigError, bootstrapProblem, loadCalibratedOrInitial, statsConfigProblem } from "#evaluation/stats-config.ts";
 import { UnsignedRulerError, buildR1Candidate, loadSignedRuler, rulerV1Hash } from "#evaluation/ruler-v1.ts";
 import type { RulerV1 } from "#evaluation/ruler-v1.ts";
@@ -17,6 +19,30 @@ import type { SlippageProfile } from "#ledger/types.ts";
 import type { ComplexityBudget } from "#evolution/catalog.ts";
 
 export const RISK_POLICY_PAPER_V0 = { id: "risk-paper-v0", dailyLossGate: 0.01, drawdownGate: 0.05, grossExposureCap: 0.30 } as const;
+
+export type RiskPolicy = AccountRiskPolicy & { id: string };
+/** Every risk policy an r1-e3 may name by its riskPolicyVersion. */
+export const RISK_POLICIES: Readonly<Record<string, RiskPolicy>> = Object.freeze({ [RISK_POLICY_PAPER_V0.id]: RISK_POLICY_PAPER_V0 });
+
+/** A riskPolicyVersion no policy is registered under, or r1 screens / allocation that disagree with the policy. */
+export class RiskPolicyError extends Error {}
+
+/** The risk policy an r1-e3 names; an unknown riskPolicyVersion is refused (never a default). */
+export function riskPolicyOf(riskPolicyVersion: string): RiskPolicy {
+  const p = Object.hasOwn(RISK_POLICIES, riskPolicyVersion) ? RISK_POLICIES[riskPolicyVersion] : undefined;
+  if (p === undefined) throw new RiskPolicyError(`unknown riskPolicyVersion ${JSON.stringify(riskPolicyVersion)}`);
+  return p;
+}
+
+/**
+ * Spec revision 2026-11-28 (§8.6): r1's account-level screen must agree with the risk policy r1-e3 names —
+ * accountTailMin = −0.9 × dailyLossGate, accountMaxDrawdown = 0.9 × drawdownGate, playbookWeightCap ≤ grossExposureCap —
+ * and the allocation shareCap must not exceed playbookWeightCap ÷ grossExposureCap (tolerance 1e-12). Throws RiskPolicyError.
+ */
+export function assertScreensMatchRiskPolicy(screens: ScreenConfig, riskPolicyVersion: string, allocation: Pick<AllocationConfig, "shareCap"> | null): void {
+  const problem = accountScreenProblem(screens, riskPolicyOf(riskPolicyVersion), allocation === null ? null : allocation.shareCap);
+  if (problem !== null) throw new RiskPolicyError(`r1 screens vs risk policy ${riskPolicyVersion}: ${problem}`);
+}
 
 export interface E3Addendum {
   id: "r1-e3"; parentRulerHash: string; riskPolicyVersion: string;
@@ -135,6 +161,8 @@ export function loadEvolutionConfig(i: { rulersDir: string; storeDir: string; na
   // A typo in the signed r1 that would hang a loop (an interval or block length ≤ 0) is refused at load (final review minor).
   const problem = statsConfigProblem(ruler.stats) ?? bootstrapProblem(ruler.bootstrap);
   if (problem !== null) throw new StatsConfigError(`r1: ${problem}`);
+  // Spec revision 2026-11-28: r1's account screen and the calibrated allocation agree with r1-e3's risk policy.
+  assertScreensMatchRiskPolicy(ruler.stats.screens, addendum.riskPolicyVersion, cal.allocation);
   return {
     mode: "live", ruler, rulerHash, addendum, addendumHash: addendumHash(addendum), addendum4, addendum4Hash: addendumHash(addendum4),
     addendum5, addendum5Hash: addendum5 === null ? null : addendumHash(addendum5),

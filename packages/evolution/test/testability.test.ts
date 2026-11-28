@@ -7,7 +7,7 @@ import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
 import type { LedgerEvent, LedgerRecord, ScopeDef, ScopeStatus, Signal } from "#ledger/types.ts";
 import type { PlaybookDef } from "#playbooks/types.ts";
 import type { CompiledPlaybook } from "#playbooks/compile.ts";
-import { e4AddendumInitial, testEvolutionConfig } from "#evolution/config.ts";
+import { RISK_POLICY_PAPER_V0, e4AddendumInitial, testEvolutionConfig } from "#evolution/config.ts";
 import { defHashOf, foldDefinitions } from "#evolution/definitions.ts";
 import { genesisVersion } from "#evolution/versions.ts";
 import { buildProposal, expectedDaysOf, g0Decide } from "#evolution/proposals.ts";
@@ -102,7 +102,7 @@ test("an identical selection gives λ = 0, so the proposal is untestable", () =>
   const { lambda } = lambdaWith(p, { [d1]: ["A2", "A1"], [d2]: ["A1"], [d4]: ["A3"], [d5]: ["other"] });
   assert.equal(lambda, 0);
   const ctx = {
-    version, defs, records: [], stats: STATS, ruler: RULER, addendum4: e4AddendumInitial("e3"), decisionDayIndex: () => 0,
+    version, defs, records: [], stats: STATS, ruler: RULER, riskPolicy: RISK_POLICY_PAPER_V0, addendum4: e4AddendumInitial("e3"), decisionDayIndex: () => 0,
     testability: (q: Proposal) => ({ expectedDays: expectedDaysOf(lambdaWith(q, { [d1]: ["A1", "A2"], [d2]: ["A1"], [d4]: ["A3"] }).lambda, q.preregistration) }),
   };
   assert.deepEqual([g0Decide(p, ctx).outcome, g0Decide(p, ctx).reasons], ["BACKLOG", ["UNTESTABLE"]]);

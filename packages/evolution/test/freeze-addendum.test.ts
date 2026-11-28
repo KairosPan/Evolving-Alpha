@@ -43,6 +43,22 @@ test("sign-off template carries the open decision and the M3 contract", () => {
   assert.match(t, /Open decision before signing/);
   assert.match(t, /drill-e3\.test\.ts/);
   assert.match(t, /M3 接入约定/);
+  // Spec revision 2026-11-28: the screen decision is recorded as made; the retired −3% / 15% rule is not presented as current.
+  assert.match(t, /账户层口径/);
+  assert.match(t, /accountTailMin/);
+  assert.doesNotMatch(t, /可选项（互斥/);
+  const committed = readFileSync(new URL("../../../docs/ruler/r1-e3-signoff.md", import.meta.url), "utf8");
+  assert.equal(committed, t, "docs/ruler/r1-e3-signoff.md is the rendered template");
+});
+
+test("spec revision 2026-11-28: freeze-addendum refuses an r1 whose account screen disagrees with the paper risk policy", () => {
+  const c = testEvolutionConfig();
+  for (const screens of [{ ...c.ruler.stats.screens, accountTailMin: -0.03 }, { ...c.ruler.stats.screens, playbookWeightCap: 0.5 }]) {
+    const p = paths();
+    writeFileSync(p.r1, JSON.stringify({ ...c.ruler, stats: { ...c.ruler.stats, screens } }));
+    assert.throws(() => freezeAddendum(p), (e: unknown) => e instanceof AddendumRefusal && e.problems.some((m) => m.includes("risk policy risk-paper-v0")));
+    assert.equal(existsSync(p.out), false);
+  }
 });
 
 test("final review minor: the r1-e3 and r1-e4 sign-off templates render their thresholds from the initial addenda, never literal copies", () => {
