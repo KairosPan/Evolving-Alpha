@@ -2,7 +2,10 @@
 except reading the code-change table)."""
 import re
 from collections import namedtuple
+from decimal import Decimal
 from pathlib import Path
+
+from d1_format import in_scope, normalize_k_row
 
 CODE_CHANGES_PATH = Path(__file__).with_name("tushare_code_changes.csv")
 CODE_CHANGES_HEADER = "old_code,new_code,change_date"
@@ -14,6 +17,7 @@ _ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _COMPACT_RE = re.compile(r"^\d{8}$")
 
 CodeChange = namedtuple("CodeChange", "old new date")
+PRICE_KEYS = ("open", "high", "low", "close", "pre_close", "vol", "amount")
 
 
 def ts_to_code(ts_code: str) -> str:
@@ -86,3 +90,105 @@ def apply_code_changes(secs: list, changes: list) -> list:
         out.append(old)
         by_code[ch.old] = old
     return out
+
+
+def _alive(sec: dict, date: str) -> bool:
+    return sec["list_date"] <= date and (sec["delist_date"] == "" or date <= sec["delist_date"])
+
+
+def _scoped_daily(daily: list) -> list:
+    return [r for r in daily if in_scope(ts_to_code(r["ts_code"]), "STOCK")]
+
+
+def suspended_codes(date: str, secs: list, daily: list) -> list:
+    """Stocks alive on `date` without an in-scope `daily` row, sorted (each needs a last close)."""
+    have = {ts_to_code(r["ts_code"]) for r in _scoped_daily(daily)}
+    return sorted(s["code"] for s in secs if s["kind"] == "STOCK" and _alive(s, date) and s["code"] not in have)
+
+
+def _values(row: dict) -> tuple:
+    return tuple(Decimal(str(row[k])) for k in PRICE_KEYS)
+
+
+def _raw(date: str, code: str, row, risk: str) -> dict:
+    """A baostock-shaped raw row for `normalize_k_row`; `row` None means suspended (prices from the last close)."""
+    if row is None:
+        return {"date": date, "code": code, "open": "", "high": "", "low": "", "close": "", "preclose": "",
+                "volume": "", "amount": "", "tradestatus": "0", "isST": risk}
+    v = dict(zip(PRICE_KEYS, _values(row)))
+    return {"date": date, "code": code, "open": str(v["open"]), "high": str(v["high"]), "low": str(v["low"]),
+            "close": str(v["close"]), "preclose": str(v["pre_close"]),
+            "volume": str(v["vol"] * 100),       # 手 -> shares
+            "amount": str(v["amount"] * 1000),   # 千元 -> yuan
+            "tradestatus": "1", "isST": risk}
+
+
+def merge_day(date: str, *, secs: list, daily: list, suspensions: list, risk: set, index_rows: dict,
+              changes: list, last_close: dict) -> tuple:
+    """Merges one trading day of tushare data into D1 rows. Returns (rows, counts); raises ValueError naming the
+    date and code on anything the design treats as an error."""
+    by_code = {}
+    for r in _scoped_daily(daily):
+        code = ts_to_code(r["ts_code"])
+        if code in by_code:
+            raise ValueError(f"{date}: {code} has two daily rows")
+        by_code[code] = r
+
+    dropped = []
+    for ch in changes:
+        what = f"{date}: code change {ch.old}->{ch.new}"
+        if date < ch.date:
+            if ch.new in by_code:
+                if ch.old not in by_code:
+                    raise ValueError(f"{what}: new code has a row before the change but the old code has none")
+                if _values(by_code[ch.new]) != _values(by_code[ch.old]):
+                    raise ValueError(f"{what}: rows before the change differ")
+                del by_code[ch.new]
+                dropped.append(ch.new)
+        elif ch.old in by_code:
+            raise ValueError(f"{what}: old code {ch.old} has a row on or after the change date")
+
+    secs_by_code = {s["code"]: s for s in secs}
+    for code in sorted(by_code):
+        sec = secs_by_code.get(code)
+        if sec is None:
+            raise ValueError(f"{date}: {code} has a daily row but is not in the security list")
+        if not _alive(sec, date):
+            raise ValueError(f"{date}: {code} has a daily row but is not listed that day "
+                             f"(list {sec['list_date']}, delist {sec['delist_date'] or '-'})")
+
+    halted = {ts_to_code(s["ts_code"]) for s in suspensions
+              if s["suspend_type"] == "S" and not s.get("suspend_timing")}
+    for code in sorted(halted & set(by_code)):
+        raise ValueError(f"{date}: {code} has a daily row and an all-day suspension record")
+
+    seen = {}
+    for code in sorted(by_code):
+        key = _values(by_code[code])
+        if key in seen:
+            raise ValueError(f"{date}: {seen[key]} and {code} have identical rows (missing code change?)")
+        seen[key] = code
+
+    rows = []
+    counts = {"rows": 0, "traded": 0, "suspend_d": 0, "delist_day": 0, "inferred": [], "dropped": dropped}
+    for code in sorted(by_code):
+        rows.append(normalize_k_row(_raw(date, code, by_code[code], "1" if code in risk else "0"), "STOCK", None))
+        counts["traded"] += 1
+    for code in suspended_codes(date, secs, list(by_code.values())):
+        rows.append(normalize_k_row(_raw(date, code, None, "1" if code in risk else "0"), "STOCK",
+                                    last_close.get(code)))
+        if code in halted:
+            counts["suspend_d"] += 1
+        elif secs_by_code[code]["delist_date"] == date:
+            counts["delist_day"] += 1
+        else:
+            counts["inferred"].append(code)
+    for sec in secs:
+        if sec["kind"] != "INDEX" or not _alive(sec, date):
+            continue
+        row = index_rows.get(sec["code"])
+        if row is None:
+            raise ValueError(f"{date}: no index_daily row for {sec['code']}")
+        rows.append(normalize_k_row(_raw(date, sec["code"], row, ""), "INDEX", None))
+    counts["rows"] = len(rows)
+    return rows, counts
