@@ -19,6 +19,7 @@ API_URL = "https://api.tushare.pro"
 MAX_CALLS_PER_MINUTE = 180  # the 3000-point tier allows 200 a minute per interface; stay under it overall
 TUSHARE_BACKOFF_SECONDS = (5, 20, 60)  # rate-limit errors clear within a minute
 SOURCE_VERSION = "pro-http-api"
+DAILY_PAGE_LIMIT = 5000  # under the documented 6000-row cap; a full page always triggers a next-page request
 _STANDARD_TS = re.compile(r"^\d{6}\.(SH|SZ|BJ)$")
 
 
@@ -96,16 +97,22 @@ class TushareClient:
             raise TushareError(f"{api_name}: empty page with has_more")
         return rows, bool(data.get("has_more"))
 
-    def query(self, api_name, fields="", **params) -> list:
-        out = []
+    def query(self, api_name, fields="", page_limit=None, **params) -> list:
+        """All rows. Pages by `offset`; with `page_limit`, also asks for pages of that size and keeps paging while a
+        page comes back full, so a page silently cut at the server's cap is not taken as the end."""
+        out, previous = [], None
+        base = dict(params, limit=page_limit) if page_limit else dict(params)
         while True:
-            page_params = dict(params, offset=len(out)) if out else dict(params)
+            page_params = dict(base, offset=len(out)) if out else dict(base)
             rows, more = call_with_retry(lambda: self._page(api_name, fields, page_params),
                                          what=f"{api_name} {page_params}", relogin=lambda: None,
                                          logout=lambda: None, sleep=self._sleep, delays=TUSHARE_BACKOFF_SECONDS,
                                          log=self._log)
+            if previous is not None and rows == previous:
+                raise TushareError(f"{api_name}: page at offset {len(out)} did not advance")
+            previous = rows
             out.extend(rows)
-            if not more:
+            if not (more or (page_limit and len(rows) == page_limit)):
                 return out
 
     def trade_dates(self, start, end) -> list:
@@ -136,7 +143,8 @@ class TushareClient:
         return apply_code_changes(secs, self.changes)
 
     def daily(self, date) -> list:
-        return self.query("daily", "ts_code,open,high,low,close,pre_close,vol,amount", trade_date=compact(date))
+        return self.query("daily", "ts_code,open,high,low,close,pre_close,vol,amount", page_limit=DAILY_PAGE_LIMIT,
+                          trade_date=compact(date))
 
     def suspensions(self, date) -> list:
         return self.query("suspend_d", "ts_code,suspend_type,suspend_timing", trade_date=compact(date))

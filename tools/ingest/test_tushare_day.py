@@ -183,6 +183,13 @@ class MergeDayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sh600000"):
             merge(secs=[stock("sh600000"), *IDX_SECS], daily=[bar("600000.SH", close=Decimal("10.035"))])
 
+    def test_null_or_text_field_fails_naming_code(self):
+        for bad in (None, "", "n/a"):
+            with self.assertRaisesRegex(ValueError, "2025-03-03.*sh600000"):
+                merge(secs=[stock("sh600000"), *IDX_SECS], daily=[bar("600000.SH", close=bad)])
+        with self.assertRaisesRegex(ValueError, "2025-03-03.*sh000001"):
+            merge(index_rows={"sh000001": dict(IDX["sh000001"], vol=None)})
+
     def test_fractional_volume_fails(self):
         with self.assertRaisesRegex(ValueError, "sh600000"):
             merge(secs=[stock("sh600000"), *IDX_SECS], daily=[bar("600000.SH", vol=Decimal("1.005"))])

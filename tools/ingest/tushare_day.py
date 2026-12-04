@@ -2,7 +2,7 @@
 except reading the code-change table)."""
 import re
 from collections import namedtuple
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from d1_format import in_scope, normalize_k_row
@@ -106,8 +106,17 @@ def suspended_codes(date: str, secs: list, daily: list) -> list:
     return sorted(s["code"] for s in secs if s["kind"] == "STOCK" and _alive(s, date) and s["code"] not in have)
 
 
-def _values(row: dict) -> tuple:
-    return tuple(Decimal(str(row[k])) for k in PRICE_KEYS)
+def _values(row: dict, date: str = "", code: str = "") -> tuple:
+    out = []
+    for k in PRICE_KEYS:
+        try:
+            value = Decimal(str(row[k]))
+        except (InvalidOperation, KeyError):
+            raise ValueError(f"{date}: {code} {k} {row.get(k)!r} is not a number") from None
+        if not value.is_finite():
+            raise ValueError(f"{date}: {code} {k} {row.get(k)!r} is not a finite number")
+        out.append(value)
+    return tuple(out)
 
 
 def _raw(date: str, code: str, row, risk: str) -> dict:
@@ -115,7 +124,7 @@ def _raw(date: str, code: str, row, risk: str) -> dict:
     if row is None:
         return {"date": date, "code": code, "open": "", "high": "", "low": "", "close": "", "preclose": "",
                 "volume": "", "amount": "", "tradestatus": "0", "isST": risk}
-    v = dict(zip(PRICE_KEYS, _values(row)))
+    v = dict(zip(PRICE_KEYS, _values(row, date, code)))
     return {"date": date, "code": code, "open": str(v["open"]), "high": str(v["high"]), "low": str(v["low"]),
             "close": str(v["close"]), "preclose": str(v["pre_close"]),
             "volume": str(v["vol"] * 100),       # 手 -> shares
@@ -141,7 +150,7 @@ def merge_day(date: str, *, secs: list, daily: list, suspensions: list, risk: se
             if ch.new in by_code:
                 if ch.old not in by_code:
                     raise ValueError(f"{what}: new code has a row before the change but the old code has none")
-                if _values(by_code[ch.new]) != _values(by_code[ch.old]):
+                if _values(by_code[ch.new], date, ch.new) != _values(by_code[ch.old], date, ch.old):
                     raise ValueError(f"{what}: rows before the change differ")
                 del by_code[ch.new]
                 dropped.append(ch.new)
@@ -164,7 +173,7 @@ def merge_day(date: str, *, secs: list, daily: list, suspensions: list, risk: se
 
     seen = {}
     for code in sorted(by_code):
-        key = _values(by_code[code])
+        key = _values(by_code[code], date, code)
         if key in seen:
             raise ValueError(f"{date}: {seen[key]} and {code} have identical rows (missing code change?)")
         seen[key] = code

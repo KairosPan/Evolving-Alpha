@@ -6,7 +6,8 @@ from decimal import Decimal
 from pathlib import Path
 
 from retry import RequestFailed
-from tushare_client import API_URL, MAX_CALLS_PER_MINUTE, TushareClient, read_token, token_from
+from tushare_client import (API_URL, DAILY_PAGE_LIMIT, MAX_CALLS_PER_MINUTE, TushareClient, TushareError,
+                            read_token, token_from)
 from tushare_day import CodeChange
 
 TOKEN = "s3cr3t-token-value"
@@ -88,6 +89,25 @@ class QueryTests(unittest.TestCase):
                          ["600000.SH", "600001.SH", "600002.SH"])
         self.assertNotIn("offset", http.requests[0]["body"]["params"])
         self.assertEqual(http.requests[1]["body"]["params"]["offset"], 2)
+
+    def test_full_page_is_followed_even_without_has_more(self):
+        c, http, _ = client({"daily": [ok(["ts_code"], [["600000.SH"], ["600001.SH"]], False),
+                                       ok(["ts_code"], [["600002.SH"]], False)]})
+        rows = c.query("daily", "ts_code", page_limit=2, trade_date="20250303")
+        self.assertEqual([r["ts_code"] for r in rows], ["600000.SH", "600001.SH", "600002.SH"])
+        self.assertEqual(http.requests[0]["body"]["params"]["limit"], 2)
+        self.assertEqual(http.requests[1]["body"]["params"]["offset"], 2)
+
+    def test_page_that_does_not_advance_fails(self):
+        c, http, _ = client({"daily": [ok(["ts_code"], [["600000.SH"], ["600001.SH"]], True)]})
+        with self.assertRaisesRegex(TushareError, "did not advance"):
+            c.query("daily", "ts_code", trade_date="20250303")
+        self.assertEqual(len(http.requests), 2)
+
+    def test_daily_pages_by_limit(self):
+        c, http, _ = client({"daily": [ok(["ts_code"], [["600000.SH"]])]})
+        c.daily("2025-03-03")
+        self.assertEqual(http.requests[0]["body"]["params"]["limit"], DAILY_PAGE_LIMIT)
 
     def test_has_more_with_empty_page_fails(self):
         c, _, _ = client({"daily": [ok(["ts_code"], [], True)]})
