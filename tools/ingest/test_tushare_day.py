@@ -153,6 +153,13 @@ class MergeDayTests(unittest.TestCase):
             merge(secs=[stock("sh600000"), *IDX_SECS], daily=[bar("600000.SH")],
                   suspensions=[{"ts_code": "600000.SH", "suspend_type": "S", "suspend_timing": ""}])
 
+    def test_resumption_same_day_as_suspension_is_traded(self):
+        # 603003.SH on 2025-06-10: suspend_d has both S and R, and the stock traded (entered 退市整理期)
+        rows, n = merge(secs=[stock("sh603003"), *IDX_SECS], daily=[bar("603003.SH")],
+                        suspensions=[{"ts_code": "603003.SH", "suspend_type": "R", "suspend_timing": None},
+                                     {"ts_code": "603003.SH", "suspend_type": "S", "suspend_timing": None}])
+        self.assertEqual((by_code(rows)["sh603003"]["status"], n["traded"], n["suspend_d"]), ("T", 1, 0))
+
     def test_timed_suspension_with_row_is_traded(self):
         rows, n = merge(secs=[stock("sh600000"), *IDX_SECS], daily=[bar("600000.SH")],
                         suspensions=[{"ts_code": "600000.SH", "suspend_type": "S", "suspend_timing": "09:30-10:30"}])

@@ -141,3 +141,10 @@ npm run validate-store -- --store <scratch>/smoke-2018   # and smoke-2025
   tushare's `daily` (10.74 / 11.0 / 234.85, `vol` ×100, `amount` ×10⁵).
 - The first live attempt failed on `T600018.SH` (上港集箱, delisted 2006) in `stock_basic` `D`, a code outside the
   `NNNNNN.XX` pattern; the client now skips delisted securities with such codes and logs them.
+
+## Full backfill finding (2024-01-02..)
+
+`suspend_d` can carry both an `S` and an `R` row for one code on one day when the stock resumes that day: 603003.SH
+(龙宇股份, renamed 退市龙宇 on 2025-06-10) had `S` from 2025-06-03, then `R` and `S` on 2025-06-10, and a real `daily`
+row that day (3.84 → 2.49, its first day in the delisting arrangement period). The client treats an all-day `S` as a
+suspension only when the same day has no `R` for that code.

@@ -166,8 +166,10 @@ def merge_day(date: str, *, secs: list, daily: list, suspensions: list, risk: se
             raise ValueError(f"{date}: {code} has a daily row but is not listed that day "
                              f"(list {sec['list_date']}, delist {sec['delist_date'] or '-'})")
 
+    resumed = {ts_to_code(s["ts_code"]) for s in suspensions if s["suspend_type"] == "R"}
+    # an all-day S record counts unless the same day also has an R (resumption) record: the stock traded that day
     halted = {ts_to_code(s["ts_code"]) for s in suspensions
-              if s["suspend_type"] == "S" and not s.get("suspend_timing")}
+              if s["suspend_type"] == "S" and not s.get("suspend_timing")} - resumed
     for code in sorted(halted & set(by_code)):
         raise ValueError(f"{date}: {code} has a daily row and an all-day suspension record")
 
