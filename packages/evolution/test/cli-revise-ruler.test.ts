@@ -46,7 +46,7 @@ process.on("exit", () => rmSync(root, { recursive: true, force: true }));
 
 // A DEV stretch for the development-ledger cases: weekdays of the first half of 2019 (the only history days of these
 // stores, so the first 60% are DEV), with limit-up days so the playbooks signal.
-const DEV_CAL = weekdays("2019-01-02", "2019-06-28");
+const DEV_CAL = weekdays("2025-01-02", "2025-06-27");
 const DEV_ROWS: DailyBar[] = [A, B, GEM].flatMap((code, j) => {
   let pc = 1000;
   return DEV_CAL.map((d, i) => {

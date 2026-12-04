@@ -7,7 +7,7 @@ The certified flag the engine reads lives in `d1/certification.json` inside the 
 
 | Item | Value (fill in at certification time) |
 |---|---|
-| Historical range | first day: ____ ; last day: ____ (must cover `historyStart` 2018-01-02 .. the ruler's `historyEnd`) |
+| Historical range | first day: ____ ; last day: ____ (must cover `historyStart` 2024-01-02 .. the ruler's `historyEnd`) |
 | Data source and version | one of (strike the other; every day manifest's `source` must match): **baostock** `0.9.4` (daily bars, unadjusted `adjustflag="3"`, fields `date,code,open,high,low,close,preclose,volume,amount,tradestatus,isST`); calendar via `query_trade_dates`; security list via `query_stock_basic` — **or** **tushare** pro HTTP API, `source_version` `pro-http-api` (unadjusted `daily`, `suspend_d`, `stock_st`, `index_daily`); calendar via `trade_cal` (`SSE`); security list via `stock_basic` `L`/`D`/`P` plus `index_basic`, with code changes from `tools/ingest/tushare_code_changes.csv` |
 | Dataset hash | `datasetHash` printed by `validate-store`: ____ |
 | Ingest tool revision | git commit: ____ |
@@ -64,7 +64,7 @@ The certifier accepts or rejects that assumption.
 
 ```json
 {
-  "historyStart": "2018-01-02",
+  "historyStart": "2024-01-02",
   "historyEnd": "2026-11-27",
   "devFraction": 0.6,
   "valFraction": 0.25,
@@ -74,7 +74,7 @@ The certifier accepts or rejects that assumption.
 }
 ```
 
-`splitHash`: `ee3165ccf9a2246b8e60d46837a57825429cb78bb75f4782d6f85b72f4f396ae`
+`splitHash`: `d8c6e40134c3700ffc926d0a8e2aea777fcf353dd300e197f3af74f0e838627e`
 
 Freezing these values (and so the hash above) is part of certifying: after sign-off, changing any of them requires a new ruler and a new certification.
 If `historyEnd` or any other value is edited before sign-off, recompute the hash and update it here.

@@ -36,7 +36,7 @@ export const DAYS = CALENDAR.slice(0, 41);
 export const GENESIS = DAYS[10]!; // 2027-01-18
 export const FORWARD = DAYS.slice(11);
 /** Split calendar reaching back over the r0 history, so DEV dates resolve to a role. */
-export const SPLIT_DAYS = weekdays("2018-01-02", "2027-12-31");
+export const SPLIT_DAYS = weekdays("2024-01-02", "2027-12-31");
 
 function path(code: string, limitUpOn: IsoDate[] = []): DailyBar[] {
   let pc = 1000;

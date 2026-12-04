@@ -37,7 +37,7 @@ function bars(days: readonly IsoDate[]): Record<IsoDate, DailyBar[]> {
 /** The whole R0 history as calendar, bars for the first 90 days only (the missing tail is legal). */
 function devStore(): string {
   const dir = mkdtempSync(join(tmpdir(), "cli-e1-store-"));
-  const calendar = weekdays("2018-01-02", "2026-11-27");
+  const calendar = weekdays("2024-01-02", "2026-11-27");
   writeStoreDir(dir, { calendar, securities: [sec(CODE)], days: bars(calendar.slice(0, 90)) });
   return dir;
 }
@@ -91,7 +91,7 @@ test("replay --batch rejects --source, a missing range, and hidden roles without
   const store = devStore(), pb = playbookDir();
   assert.equal(cli(pb, "replay", "--store", store, "--batch", "test-batch", "--source", "demo:limit-up-follow", "--dev").status, 1);
   assert.equal(cli(pb, "replay", "--store", store, "--batch", "test-batch").status, 1);
-  const hidden = cli(pb, "replay", "--store", store, "--batch", "test-batch", "--from", "2018-04-02", "--to", "2026-01-02", "--allow-hidden-roles");
+  const hidden = cli(pb, "replay", "--store", store, "--batch", "test-batch", "--from", "2024-04-01", "--to", "2026-01-02", "--allow-hidden-roles");
   assert.equal(hidden.status, 3);
   assert.match(hidden.stderr, /lock missing/);
   assert.equal(existsSync(join(store, "ledger")), false);

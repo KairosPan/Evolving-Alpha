@@ -21,7 +21,7 @@ function weekdays(from: IsoDate, to: IsoDate): IsoDate[] {
   }
   return out;
 }
-const CALENDAR = weekdays("2018-01-02", "2026-11-27");
+const CALENDAR = weekdays("2024-01-02", "2026-11-27");
 const DATA_DAYS = CALENDAR.slice(0, 10);
 
 function bars(): Record<IsoDate, DailyBar[]> {
@@ -78,5 +78,5 @@ test("cli report exits 2 when the ledger was made under a different ruler", () =
 
 test("cli rejects an unknown source and a missing option", () => {
   assert.equal(cli("replay", "--store", "/nonexistent").status, 1);
-  assert.equal(cli("replay", "--store", "/nonexistent", "--from", "2018-01-02", "--to", "2018-01-05", "--source", "nope").status, 1);
+  assert.equal(cli("replay", "--store", "/nonexistent", "--from", "2024-01-02", "--to", "2024-01-05", "--source", "nope").status, 1);
 });

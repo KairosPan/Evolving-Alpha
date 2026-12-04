@@ -11,7 +11,7 @@ test("r0-draft pins the E0 values from appendix C and this plan", () => {
   assert.equal(RULER_R0_DRAFT.referenceHoldDays, 1);
   assert.equal(RULER_R0_DRAFT.incompleteDayMaxRatio, 0.1);
   assert.deepEqual(RULER_R0_DRAFT.split, {
-    historyStart: "2018-01-02", historyEnd: "2026-11-27", devFraction: 0.6, valFraction: 0.25,
+    historyStart: "2024-01-02", historyEnd: "2026-11-27", devFraction: 0.6, valFraction: 0.25,
     embargoTradingDays: 10, sealedWeekSalt: "lunhui-r0", sealedWeekShare: 0.25,
   });
   assert.deepEqual(RULER_R0_DRAFT.bootstrap, { blockLength: 5, resamples: 10_000, seed: 20261127 });

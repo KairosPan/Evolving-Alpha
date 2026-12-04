@@ -221,15 +221,15 @@ const hashA = reg.entries[0]!.compiled!.playbookHash;
 const fake = (event: LedgerEvent, k: number): LedgerRecord => ({ ...event, seq: k + 1, prevHash: "0".repeat(64), hash: `dev-${k}` } as LedgerRecord);
 const DEV_LEDGER: LedgerRecord[] = (() => {
   const out: LedgerEvent[] = [];
-  const devDays = ["2019-03-04", "2019-03-05", "2019-03-06", "2019-03-07", "2019-03-08", "2019-03-11", "2019-03-12", "2019-03-13", "2019-03-14",
-    "2019-03-15", "2019-03-18", "2019-03-19", "2019-03-20", "2019-03-21", "2019-03-22"];
+  const devDays = ["2025-03-03", "2025-03-04", "2025-03-05", "2025-03-06", "2025-03-07", "2025-03-10", "2025-03-11", "2025-03-12", "2025-03-13",
+    "2025-03-14", "2025-03-17", "2025-03-18", "2025-03-19", "2025-03-20", "2025-03-21"];
   devDays.forEach((d, i) => {
     const selected: string[] = [];
     for (const code of ["sh600001", "sh600002"]) {
       const signalId = `dev-${d}-${code}`;
       selected.push(signalId);
       const s: Signal = {
-        signalId, playbookId: "R05-D-a", playbookHash: hashA, code, signalDate: d, decisionDate: devDays[i + 1] ?? "2019-03-25", priority: 1,
+        signalId, playbookId: "R05-D-a", playbookHash: hashA, code, signalDate: d, decisionDate: devDays[i + 1] ?? "2025-03-24", priority: 1,
         entry: { mode: "OPEN_MARKETABLE", upperBoundCents: null }, exit: { maxHoldDays: 2, stopLossPct: null, takeProfitPct: null },
         state: { state: "UNKNOWN", ruleVersion: "none" }, snapshotId: "dev", env: "replay",
       };

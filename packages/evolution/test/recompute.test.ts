@@ -57,7 +57,7 @@ const CALENDAR = weekdays("2027-01-04", "2027-12-31");
 const DAYS = CALENDAR.slice(0, 85);
 const GENESIS = DAYS[10]!;
 const FORWARD = DAYS.slice(11);
-const SPLIT_DAYS = weekdays("2018-01-02", "2027-12-31");
+const SPLIT_DAYS = weekdays("2024-01-02", "2027-12-31");
 const A = "sh600010", B = "sh600011", C = "sz300750";
 
 function path(code: string, limitUp: (i: number) => boolean): DailyBar[] {
