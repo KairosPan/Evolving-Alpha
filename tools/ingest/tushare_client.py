@@ -4,6 +4,7 @@ Every request is a POST of {"api_name", "token", "params", "fields"} to API_URL.
 request body: it never appears in a URL, a log line, an exception message or a report.
 """
 import json
+import re
 import time
 import urllib.request
 from datetime import date as Date, timedelta
@@ -18,6 +19,7 @@ API_URL = "https://api.tushare.pro"
 MAX_CALLS_PER_MINUTE = 180  # the 3000-point tier allows 200 a minute per interface; stay under it overall
 TUSHARE_BACKOFF_SECONDS = (5, 20, 60)  # rate-limit errors clear within a minute
 SOURCE_VERSION = "pro-http-api"
+_STANDARD_TS = re.compile(r"^\d{6}\.(SH|SZ|BJ)$")
 
 
 class TushareError(RuntimeError):
@@ -116,6 +118,14 @@ class TushareClient:
         for status in ("L", "D", "P"):
             for r in self.query("stock_basic", "ts_code,list_date,delist_date", list_status=status):
                 if not r.get("list_date"):
+                    continue
+                if not _STANDARD_TS.match(r["ts_code"]):
+                    # e.g. T600018.SH (delisted 2006); a day whose `daily` carries such a code still fails in merge_day
+                    if not r.get("delist_date"):
+                        raise ValueError(f"listed security with an unsupported code: {r['ts_code']}")
+                    if self._log:
+                        self._log(f"skipping delisted security with an unsupported code: {r['ts_code']} "
+                                  f"(delisted {r['delist_date']})")
                     continue
                 secs.append({"code": ts_to_code(r["ts_code"]), "kind": "STOCK", "list_date": iso(r["list_date"]),
                              "delist_date": _iso_or_empty(r.get("delist_date"))})

@@ -166,6 +166,24 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(got["sh000001"], ("INDEX", "1991-07-15", ""))
         self.assertEqual(got["sz399006"], ("INDEX", "2010-06-01", ""))
 
+    def test_odd_delisted_code_is_skipped_and_logged_but_listed_one_fails(self):
+        def stock_basic(body):
+            rows = {"L": [["001872.SZ", "19930505", None]],
+                    "D": [["T600018.SH", "20000719", "20061020"]], "P": []}[body["params"]["list_status"]]
+            return ok(["ts_code", "list_date", "delist_date"], rows)
+        index_basic = lambda body: ok(["ts_code", "list_date"], [[body["params"]["ts_code"], "19910715"]])
+        lines = []
+        c, _, _ = client({"stock_basic": stock_basic, "index_basic": index_basic}, log=lines.append)
+        self.assertNotIn("T600018", " ".join(s["code"] for s in c.securities()))
+        self.assertTrue(any("T600018.SH" in l for l in lines))
+
+        def listed_odd(body):
+            rows = {"L": [["T600018.SH", "20000719", None]], "D": [], "P": []}[body["params"]["list_status"]]
+            return ok(["ts_code", "list_date", "delist_date"], rows)
+        c, _, _ = client({"stock_basic": listed_odd, "index_basic": index_basic})
+        with self.assertRaisesRegex(ValueError, "T600018.SH"):
+            c.securities()
+
     def test_trade_dates_iso_sorted(self):
         c, http, _ = client({"trade_cal": [ok(["cal_date"], [["20250305"], ["20250303"], ["20250304"]])]})
         self.assertEqual(c.trade_dates("2025-03-03", "2025-03-05"), ["2025-03-03", "2025-03-04", "2025-03-05"])
