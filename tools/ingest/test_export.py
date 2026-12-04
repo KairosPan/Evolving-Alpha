@@ -200,6 +200,19 @@ class SourceAndReportTests(unittest.TestCase):
             self.assertIn("600010", failed["error"])
 
 
+class FailureReportTests(unittest.TestCase):
+    def test_failure_report_lists_days_written_earlier_in_the_failing_month(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            bad = FakeClient(overrides={("sh.600010", "2026-02-13"): {"close": "10.0350"}})
+            with self.assertRaises(DayWriteError):
+                backfill(bad, store, "2026-02-12", "2026-02-24")
+            self.assertTrue(day_csv(store, "2026-02-12").exists())
+            [rep] = reports(store)
+            self.assertEqual((rep["status"], rep["written"]), ("failed", ["2026-02-12"]))
+            self.assertEqual(rep["days"], {"2026-02-12": {"rows": 4}})
+
+
 class CaptureTests(unittest.TestCase):
     def test_failed_earlier_capture_keeps_calendar_loadable(self):
         with tempfile.TemporaryDirectory() as d:

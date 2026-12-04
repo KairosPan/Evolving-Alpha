@@ -110,7 +110,9 @@ def _collect(client: Client, secs: list, dates: list, log=None) -> tuple:
 
 
 def _write_chunk(store: Path, dates: list, todo: set, by_date: dict, errors: dict, *, source: str,
-                 source_version: str, fetched_at: str, basis: str, log=None) -> list:
+                 source_version: str, fetched_at: str, basis: str, log=None, on_written=None) -> list:
+    """Writes the chunk's todo days in order; `on_written(date, rows)` runs after each day lands, so a caller sees
+    the days written before a later day fails."""
     written = []
     for date in dates:
         if date not in todo:
@@ -123,6 +125,8 @@ def _write_chunk(store: Path, dates: list, todo: set, by_date: dict, errors: dic
                   fetched_at=fetched_at, basis=basis)
         write_calendar(store, [date])
         written.append(date)
+        if on_written:
+            on_written(date, len(by_date[date]))
         if log:
             log(f"wrote {date} ({len(by_date[date])} rows)")
     return written
@@ -201,6 +205,11 @@ def backfill(client: Client, store: Path, start: str, end: str, *, force: bool =
         write_calendar(store, [d for d in dates if _has_manifest(store, d)])
         collector = _collector(client, store, secs, log)
         written, skipped = report["written"], report["skipped"]
+
+        def record(day, rows):
+            written.append(day)
+            rows_written[day] = rows
+
         for month in sorted({d[:7] for d in dates}):
             chunk = [d for d in dates if d[:7] == month]
             todo = {d for d in chunk if force or not _has_manifest(store, d)}
@@ -215,11 +224,9 @@ def backfill(client: Client, store: Path, start: str, end: str, *, force: bool =
                 by_date, errors = collector.collect(chunk, todo)
             else:
                 by_date, errors = _collect(client, secs, chunk, log)
-            done = _write_chunk(store, chunk, todo, by_date, errors, source=client.source,
-                                source_version=client.source_version, fetched_at=_fetched_at(now), basis="BACKFILL",
-                                log=log)
-            rows_written.update({d: len(by_date[d]) for d in done})
-            written.extend(done)
+            _write_chunk(store, chunk, todo, by_date, errors, source=client.source,
+                         source_version=client.source_version, fetched_at=_fetched_at(now), basis="BACKFILL", log=log,
+                         on_written=record)
         _merge_future_tail(store, dates)
         report["status"] = "ok"
         return {"written": list(written), "skipped": list(skipped)}
@@ -271,9 +278,8 @@ def capture(client: Client, store: Path, date: str, *, now: datetime, force: boo
             by_date, errors = _collect(client, secs, [date], log)
         written = _write_chunk(store, [date], {date}, by_date, errors, source=client.source,
                                source_version=client.source_version, fetched_at=_fetched_at(now), basis=basis,
-                               log=log)
-        rows_written.update({d: len(by_date[d]) for d in written})
-        report["written"].extend(written)
+                               log=log, on_written=lambda d, n: (report["written"].append(d),
+                                                                 rows_written.__setitem__(d, n)))
         report["status"] = "ok"
         return {"written": written, "skipped": [], "basis": basis}
     except Exception as e:
