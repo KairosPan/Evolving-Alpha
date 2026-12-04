@@ -120,3 +120,24 @@ double-counting.
 The spike scripts are throwaway and not in the repo: a 20-line HTTP helper (`POST {"api_name", "token", "params",
 "fields"}`, JSON decoded with `parse_float=Decimal`) and the calls listed above. Every number in this file comes from
 those calls on 2026-12-04.
+
+## Smoke run (client)
+
+2026-12-04, final client code (commit after `a93e4af`), real API, two throwaway stores outside the repo:
+
+```bash
+python3 tools/ingest/export.py backfill --source tushare --token-file ~/tk.csv --store <scratch>/smoke-2018 --start 2018-12-19 --end 2018-12-27
+python3 tools/ingest/export.py backfill --source tushare --token-file ~/tk.csv --store <scratch>/smoke-2025 --start 2025-04-28 --end 2025-05-06
+npm run validate-store -- --store <scratch>/smoke-2018   # and smoke-2025
+```
+
+- `validate-store`: 2018 store 7 days, 24 995 rows; 2025 store 4 days, 20 612 rows; both `missing rows: 0 across 0 days`.
+- 2018 report: `sz001872`'s duplicated rows dropped on 12-19 and 12-20; `sz000022` inferred suspended on 12-21, 12-24 and
+  12-25 and a delisting-day row on 12-26 at its last close 16.46; `sz001872` traded from 12-26 with `preclose` 16.46.
+  23 closes looked up by code for stocks already suspended on the first day.
+- 2025 report: 2025-04-30 has 4 delisting-day rows (`sh600070`, `sh600811`, `sz000040`, `sz300117`, each at its last close)
+  and no inferred suspensions in the window.
+- Spot check 2025-04-28: `sh600000` / `sz000001` / `sz300750` close 1074 / 1100 / 23485 cents, volume and amount equal to
+  tushare's `daily` (10.74 / 11.0 / 234.85, `vol` ×100, `amount` ×10⁵).
+- The first live attempt failed on `T600018.SH` (上港集箱, delisted 2006) in `stock_basic` `D`, a code outside the
+  `NNNNNN.XX` pattern; the client now skips delisted securities with such codes and logs them.
