@@ -153,6 +153,53 @@ class BackfillTests(unittest.TestCase):
             self.assertEqual(line, "sz000020,1530,1530,1530,1530,1530,0,0,S,0")
 
 
+def reports(store: Path) -> list:
+    return [json.loads(p.read_text()) for p in sorted((store / "ingest-reports").glob("*.json"))]
+
+
+class SourceAndReportTests(unittest.TestCase):
+    def test_manifest_source_comes_from_client(self):
+        with tempfile.TemporaryDirectory() as d:
+            backfill(FakeClient(), Path(d), "2026-02-12", "2026-02-12")
+            self.assertEqual(manifest(Path(d), "2026-02-12")["source"], "baostock")
+
+    def test_store_with_other_source_is_refused(self):
+        from tushare_fixture import FakeTushare
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            backfill(FakeClient(), store, "2026-02-12", "2026-02-12")
+            other = FakeTushare(calendar=["2026-02-13"], secs=[], bars={})
+            with self.assertRaisesRegex(ValueError, "baostock.*new store directory"):
+                backfill(other, store, "2026-02-13", "2026-02-13")
+            self.assertFalse(day_csv(store, "2026-02-13").exists())
+
+    def test_vanished_security_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            (store / "d1").mkdir()
+            (store / "d1/securities.csv").write_text("code,kind,list_date,delist_date\nsh600999,STOCK,2000-01-01,\n")
+            with self.assertRaisesRegex(ValueError, "sh600999"):
+                backfill(FakeClient(), store, "2026-02-12", "2026-02-12")
+
+    def test_report_written_on_success_and_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d)
+            now = datetime(2026, 2, 25, 0, 0, tzinfo=timezone.utc)
+            backfill(FakeClient(), store, "2026-02-12", "2026-02-12", now=now)
+            bad = FakeClient(overrides={("sh.600010", "2026-02-13"): {"close": "10.0350"}})
+            with self.assertRaises(DayWriteError):
+                backfill(bad, store, "2026-02-13", "2026-02-13", now=now)
+            names = sorted(p.name for p in (store / "ingest-reports").glob("*.json"))
+            self.assertEqual(names, ["20260225T000000Z-backfill-2.json", "20260225T000000Z-backfill.json"])
+            ok_, failed = reports(store)[1], reports(store)[0]
+            self.assertEqual((ok_["schema"], ok_["source"], ok_["status"], ok_["error"], ok_["written"]),
+                             ("ingest-report/1", "baostock", "ok", None, ["2026-02-12"]))
+            self.assertEqual(ok_["days"], {"2026-02-12": {"rows": 4}})
+            self.assertEqual(ok_["code_changes"], [])
+            self.assertEqual(failed["status"], "failed")
+            self.assertIn("600010", failed["error"])
+
+
 class CaptureTests(unittest.TestCase):
     def test_failed_earlier_capture_keeps_calendar_loadable(self):
         with tempfile.TemporaryDirectory() as d:

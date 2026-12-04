@@ -25,6 +25,7 @@ _TRADED = {
 
 
 class FakeClient:
+    source = "baostock"
     source_version = "0.9.4"
 
     def __init__(self, calendar=None, overrides=None, suspended=None):

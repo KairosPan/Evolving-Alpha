@@ -21,6 +21,8 @@ def _rows(rs) -> list:
 
 
 class BaostockClient:
+    source = "baostock"
+
     def __init__(self):
         self.source_version = importlib.metadata.version("baostock")
         self._login()
