@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createMarketBoardService } from "../market-board-service.mjs";
 import { createWorkbenchServer } from "../server.mjs";
-import { INDICES } from "../market-defaults.js";
+import { INDICES, INDEX_NAMES } from "../market-defaults.js";
 
 const themes = { list: () => [{ id: "robotics", name: "机器人", index: { symbol: "BK1090", name: "机器人概念", source: "eastmoney" },
   cores: [{ symbol: "sh603278", name: "大业股份", role: "龙头" }], followers: [{ symbol: "sz002896", name: "中大力德" }, { symbol: "sz002050", name: "三花智控" }] }] };
@@ -51,16 +51,16 @@ test("the whole board: every field the page reads, sector parts taken as the sec
   assert.ok(Date.parse(board.servedAt) >= before && Date.parse(board.servedAt) <= Date.now());
   assert.deepEqual(Object.keys(board), ["servedAt", "session", "quoteState", "sectorState", "sectorDate", "holdingsNote", "indices", "themes", "others"]);
   assert.deepEqual([board.session, board.quoteState, board.sectorState, board.sectorDate, board.holdingsNote], [{ isOpen: true }, "fresh", "fresh", "2026-12-04", null]);
-  assert.deepEqual(board.indices, INDICES.map((symbol) => ({ symbol, name: symbol, last: 10, changePercent: 1, qualityLabel: "实时" })));
+  assert.deepEqual(board.indices, INDICES.map((symbol) => ({ symbol, name: INDEX_NAMES[symbol], last: 10, changePercent: 1, quality: "current", qualityLabel: "实时" })));
   assert.deepEqual(board.themes, [{
     id: "robotics",
     name: "机器人",
     index: { name: "机器人概念", changePercent: -0.8, asOfDate: "2026-12-04" },
     breadth: { up: 1, down: 2, flat: 0, total: 3 },
-    leaders: [{ symbol: "sh603278", name: "大业股份", last: 10, changePercent: 1, qualityLabel: "实时", streakText: "4 连板后开板", relativePercent: 3.9, held: false }],
+    leaders: [{ symbol: "sh603278", name: "大业股份", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", streakText: "4 连板后开板", relativePercent: 3.9, held: false }],
     yours: [
-      { symbol: "sz002896", name: "中大力德", kind: "holding", last: 10, changePercent: 1, note: "持有 1200 股，浮盈 6.2%" },
-      { symbol: "sz002050", name: "三花智控", kind: "watch", last: 10, changePercent: 1, note: "自选" },
+      { symbol: "sz002896", name: "中大力德", kind: "holding", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", note: "持有 1200 股，浮盈 6.2%" },
+      { symbol: "sz002050", name: "三花智控", kind: "watch", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", note: "自选" },
     ],
     followers: [
       { symbol: "sz002896", name: "sz002896", changePercent: -1.9, status: "ok" },
@@ -68,9 +68,9 @@ test("the whole board: every field the page reads, sector parts taken as the sec
     ],
   }]);
   assert.deepEqual(board.others, [
-    { symbol: "sz000001", name: "平安银行", kind: "holding", last: 10, changePercent: 1, note: "持有 500 股，浮亏 4.3%" },
+    { symbol: "sz000001", name: "平安银行", kind: "holding", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", note: "持有 500 股，浮亏 4.3%" },
     // No theme names it and its quote's name is only the code, so the code stands in.
-    { symbol: "sh600000", name: "sh600000", kind: "watch", last: 10, changePercent: 1, note: "自选" },
+    { symbol: "sh600000", name: "sh600000", kind: "watch", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", note: "自选" },
   ]);
 });
 
@@ -122,7 +122,7 @@ const scripted = (steps) => {
   } };
 };
 
-test("quote state is the worst group's; the session is the first good response's; any failure blanks every price", async () => {
+test("quote state is the worst group's; the session is the first readable response's", async () => {
   for (const [steps, state, session] of [
     [["fresh", "fresh"], "fresh", { call: 0 }],
     [["fresh", "cached"], "cached", { call: 0 }],
@@ -133,9 +133,26 @@ test("quote state is the worst group's; the session is the first good response's
   ]) {
     const board = await build({ market: scripted(steps), watchlist: many });
     assert.deepEqual([board.quoteState, board.session], [state, session], steps.join());
-    const priced = rowsOf(board).filter((row) => row.last !== null || row.changePercent !== null);
-    assert.equal(priced.length, state === "unavailable" ? 0 : rowsOf(board).length, steps.join());
   }
+});
+
+test("a quote group that fails or answers unavailable blanks only its own codes", async () => {
+  // The 23 codes go out as indices, leader, holdings, then the watchlist, so
+  // the second group holds the last three watched codes.
+  const secondGroup = ["sh601113", "sh601114", "sh601115"];
+  for (const steps of [["fresh", "throw"], ["fresh", "unavailable"]]) {
+    const board = await build({ market: scripted(steps), watchlist: many });
+    assert.equal(board.quoteState, "unavailable", steps.join());
+    const rows = rowsOf(board);
+    assert.equal(rows.length, 4 + 1 + 1 + 17);
+    for (const row of rows)
+      assert.deepEqual([row.last, row.changePercent, row.quality, row.qualityLabel],
+        secondGroup.includes(row.symbol) ? [null, null, null, null] : [10, 1, "current", "实时"], `${steps} ${row.symbol}`);
+  }
+  // The first group failing blanks its rows (indices and leaders among them); the second keeps its prices.
+  const board = await build({ market: scripted(["throw", "fresh"]), watchlist: many });
+  assert.ok([...board.indices, ...board.themes[0].leaders, ...board.themes[0].yours].every((row) => row.last === null && row.quality === null));
+  assert.deepEqual(rowsOf(board).filter((row) => row.last !== null).map((row) => row.symbol), secondGroup);
 });
 
 test("a response the board cannot read counts as a failed one", async () => {
@@ -148,16 +165,37 @@ test("a response the board cannot read counts as a failed one", async () => {
   assert.equal(board.quoteState, "unavailable");
 });
 
-test("a price the market service does not vouch for is left out; its label says why", async () => {
-  const doubtful = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: null, quotes: symbols.map((s) =>
-    s === "sh603278" ? { ...q(s, 9.9, -1), quality: "stale", qualityLabel: "行情日期不匹配" }
-    : s === "sz002896" ? { ...q(s, 9.9, -1), quality: "missing", qualityLabel: "未返回行情" }
+test("stale quotes keep their prices, with the quality and its label beside them", async () => {
+  const stale = { quotes: async (symbols) => ({ cache: { state: "stale" }, session: null,
+    quotes: symbols.map((s) => ({ ...q(s, 9.9, -1), quality: "stale", qualityLabel: "上次成功行情" })) }) };
+  const board = await build({ market: stale });
+  assert.equal(board.quoteState, "stale");
+  const rows = rowsOf(board);
+  assert.equal(rows.length, 4 + 1 + 2 + 2, "indices, leaders, yours and others all checked");
+  for (const row of rows)
+    assert.deepEqual([row.last, row.changePercent, row.quality, row.qualityLabel], [9.9, -1, "stale", "上次成功行情"], row.symbol);
+  // Holdings notes still come from the holdings view.
+  assert.equal(board.themes[0].yours[0].note, "持有 1200 股，浮盈 6.2%");
+});
+
+test("a missing or invalid quote shows no price; a code without a quote has no quality", async () => {
+  const mixed = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: null, quotes: symbols.filter((s) => s !== "sh600000").map((s) =>
+    s === "sh603278" ? { ...q(s, 9.9, -1), quality: "missing", qualityLabel: "未返回行情" }
+    : s === "sz002896" ? { ...q(s, 9.9, -1), quality: "invalid", qualityLabel: "行情字段无效" }
     : s === "sz002050" ? { ...q(s, 9.9, null), quality: "close", qualityLabel: "收盘/休市行情" }
     : q(s, 10, 1)) }) };
-  const board = await build({ market: doubtful });
-  const [leader] = board.themes[0].leaders;
-  assert.deepEqual([leader.last, leader.changePercent, leader.qualityLabel], [null, null, "行情日期不匹配"]);
-  assert.deepEqual(board.themes[0].yours.map((y) => [y.symbol, y.last, y.changePercent]), [["sz002896", null, null], ["sz002050", 9.9, null]]);
+  const board = await build({ market: mixed });
+  const fields = (row) => [row.symbol, row.last, row.changePercent, row.quality, row.qualityLabel];
+  assert.deepEqual(board.themes[0].leaders.map(fields), [["sh603278", null, null, "missing", "未返回行情"]]);
+  assert.deepEqual(board.themes[0].yours.map(fields), [["sz002896", null, null, "invalid", "行情字段无效"], ["sz002050", 9.9, null, "close", "收盘/休市行情"]]);
+  assert.deepEqual(board.others.map(fields), [["sz000001", 10, 1, "current", "实时"], ["sh600000", null, null, null, null]]);
+});
+
+test("index names are fixed, right even when quotes are down", async () => {
+  const board = await build({ market: { quotes: async () => { throw new Error("x"); } } });
+  assert.deepEqual(board.indices.map((i) => i.name), ["上证指数", "深证成指", "创业板指", "沪深300"]);
+  assert.deepEqual(board.indices.map((i) => i.symbol), INDICES);
+  assert.ok(board.indices.every((i) => i.last === null && i.changePercent === null && i.quality === null && i.qualityLabel === null));
 });
 
 test("holdings that cannot be read: no holdings on the board, and a short note says why", async () => {
@@ -257,10 +295,11 @@ test("a leader whose bars miss the sector's day gets no streak wording", async (
 
 test("names are passed through as data, and the quote's name fills in where no theme names a code", async () => {
   const odd = { list: () => [{ id: "x", name: "<b>机器人</b>", index: null, cores: [{ symbol: "sh603278", name: "<img src=x onerror=alert(1)>", role: "龙头" }], followers: [] }] };
-  const named = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: null, quotes: symbols.map((s) => ({ ...q(s, 10, 1), name: s === "sh600000" ? "浦发银行 & <i>" : s === "sh000001" ? "上证指数" : s })) }) };
+  const named = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: null, quotes: symbols.map((s) => ({ ...q(s, 10, 1), name: s === "sh600000" ? "浦发银行 & <i>" : s === "sh000001" ? "SSE Composite" : s })) }) };
   const board = await build({ themes: odd, market: named });
   assert.equal(board.themes[0].name, "<b>机器人</b>");
   assert.equal(board.themes[0].leaders[0].name, "<img src=x onerror=alert(1)>");
+  // Index names are the fixed ones, whatever the quote calls them.
   assert.equal(board.indices[0].name, "上证指数");
   assert.equal(board.others.find((o) => o.symbol === "sh600000").name, "浦发银行 & <i>");
 });

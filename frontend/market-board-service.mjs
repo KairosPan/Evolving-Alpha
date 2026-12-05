@@ -3,12 +3,15 @@
 // owner's stocks in no theme come last. It combines the themes, sector,
 // quote, holdings and watchlist services and builds no HTML: names are
 // passed through as data. Only security codes go to market.quotes.
-import { INDICES } from "./market-defaults.js";
+import { INDICES, INDEX_NAMES } from "./market-defaults.js";
 import { streakText } from "./streak.mjs";
 
 const QUOTE_GROUP_SIZE = 20;
 // Worst state wins when the codes are quoted in several groups.
 const STATE_RANK = { fresh: 0, cached: 1, stale: 2, unavailable: 3 };
+// Qualities whose numbers are not a price at all. Any other quality (stale
+// included) shows its numbers, with the quality and its label beside them.
+const UNPRICED = new Set(["missing", "invalid"]);
 const HOLDINGS_UNREADABLE = "持仓暂时读不出来。";
 const WATCH_NOTE = "自选";
 
@@ -19,11 +22,6 @@ const knownState = (state) => typeof state === "string" && Object.hasOwn(STATE_R
 // A name that is only the stock's own code is no name: the market and themes
 // services put the code where they found none.
 const realName = (name, symbol) => (isText(name) && name !== symbol ? name : undefined);
-
-// A price counts only when the market service vouches for it: from this
-// session, or its close, and a number.
-const usable = (quote) =>
-  Boolean(quote) && (quote.quality === "current" || quote.quality === "close") && finite(quote.last);
 
 // A ratio as a percent to one decimal, without sign: binary noise dropped
 // first, then half away from zero (0.1235 reads 12.4).
@@ -67,9 +65,10 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
     return { positions: view.positions, note: null };
   }
 
-  // Codes only, at most 20 per request. Any failed or unreadable response
-  // makes the state "unavailable" and blanks every quote; the session is the
-  // first good response's.
+  // Codes only, at most 20 per request. A group that fails, cannot be read or
+  // answers "unavailable" leaves its own codes without a quote; the other
+  // groups keep theirs. The state is the worst group's (a failed one counts
+  // as "unavailable"); the session is the first readable response's.
   async function readQuotes(symbols) {
     const groups = [];
     for (let i = 0; i < symbols.length; i += QUOTE_GROUP_SIZE) groups.push(symbols.slice(i, i + QUOTE_GROUP_SIZE));
@@ -78,13 +77,14 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
       status === "fulfilled" && knownState(value?.cache?.state) && Array.isArray(value.quotes) ? value : null,
     );
     const session = responses.find(Boolean)?.session ?? null;
-    let state = responses.includes(null) ? "unavailable" : "fresh";
-    for (const response of responses)
-      if (response && STATE_RANK[response.cache.state] > STATE_RANK[state]) state = response.cache.state;
+    let state = "fresh";
     const bySymbol = new Map();
-    if (state !== "unavailable")
-      for (const response of responses)
-        for (const quote of response.quotes) if (typeof quote?.symbol === "string") bySymbol.set(quote.symbol, quote);
+    for (const response of responses) {
+      const groupState = response ? response.cache.state : "unavailable";
+      if (STATE_RANK[groupState] > STATE_RANK[state]) state = groupState;
+      if (groupState === "unavailable") continue;
+      for (const quote of response.quotes) if (typeof quote?.symbol === "string") bySymbol.set(quote.symbol, quote);
+    }
     return { state, session, bySymbol };
   }
 
@@ -119,17 +119,22 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
 
     const nameOf = (symbol, ...candidates) =>
       [...candidates, quotes.bySymbol.get(symbol)?.name].find((name) => realName(name, symbol)) ?? symbol;
-    const priceOf = (symbol) => {
+    // The quote's numbers when they are numbers and the quality allows a
+    // price, with the quality and its label (null without a quote).
+    const quoteOf = (symbol) => {
       const quote = quotes.bySymbol.get(symbol);
-      return usable(quote)
-        ? { last: quote.last, changePercent: finite(quote.changePercent) ? quote.changePercent : null }
-        : { last: null, changePercent: null };
+      const priced = Boolean(quote) && !UNPRICED.has(quote.quality);
+      return {
+        last: priced && finite(quote.last) ? quote.last : null,
+        changePercent: priced && finite(quote.changePercent) ? quote.changePercent : null,
+        quality: quote?.quality ?? null,
+        qualityLabel: quote?.qualityLabel ?? null,
+      };
     };
-    const labelOf = (symbol) => quotes.bySymbol.get(symbol)?.qualityLabel ?? null;
     const ownRow = ([symbol, entry]) =>
       entry.kind === "holding"
-        ? { symbol, name: nameOf(symbol, entry.position.name, memberNames.get(symbol)), kind: "holding", ...priceOf(symbol), note: holdingNote(entry.position) }
-        : { symbol, name: nameOf(symbol, memberNames.get(symbol)), kind: "watch", ...priceOf(symbol), note: WATCH_NOTE };
+        ? { symbol, name: nameOf(symbol, entry.position.name, memberNames.get(symbol)), kind: "holding", ...quoteOf(symbol), note: holdingNote(entry.position) }
+        : { symbol, name: nameOf(symbol, memberNames.get(symbol)), kind: "watch", ...quoteOf(symbol), note: WATCH_NOTE };
 
     const boardThemes = themeList.map((theme) => {
       const group = sectors.groups.get(theme.id);
@@ -150,8 +155,7 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
           return {
             symbol,
             name: nameOf(symbol, name),
-            ...priceOf(symbol),
-            qualityLabel: labelOf(symbol),
+            ...quoteOf(symbol),
             // Bars that stop before the sector's day would word an older day.
             streakText: item && item.status !== "missing" ? streakText(item.bars, { symbol }) : "",
             relativePercent: finite(item?.relativePercent) ? item.relativePercent : null,
@@ -170,7 +174,8 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
       sectorState: sectors.state,
       sectorDate: sectors.date,
       holdingsNote: owned.note,
-      indices: INDICES.map((symbol) => ({ symbol, name: nameOf(symbol), ...priceOf(symbol), qualityLabel: labelOf(symbol) })),
+      // Fixed names, right even when quotes are down.
+      indices: INDICES.map((symbol) => ({ symbol, name: INDEX_NAMES[symbol] ?? nameOf(symbol), ...quoteOf(symbol) })),
       themes: boardThemes,
       others: [...own].filter(([symbol]) => !inSomeTheme.has(symbol)).map(ownRow),
     };
