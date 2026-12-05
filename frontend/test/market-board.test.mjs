@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createMarketBoardService } from "../market-board-service.mjs";
 import { createWorkbenchServer } from "../server.mjs";
+import { createCoreSectorService } from "../core-sector-service.mjs";
 import { INDICES, INDEX_NAMES } from "../market-defaults.js";
 
 const themes = { list: () => [{ id: "robotics", name: "机器人", index: { symbol: "BK1090", name: "机器人概念", source: "eastmoney" },
@@ -280,6 +281,69 @@ test("the sector service's own state and date pass through; a theme it does not 
   for (const odd of [null, { date: "2026-12-04", groups: [] }, { date: "2026-12-04", cache: { state: "fresh" }, groups: "none" }]) {
     const blank = await build({ coreSectors: { snapshot: async () => odd } });
     assert.deepEqual([blank.sectorState, blank.sectorDate, blank.themes[0].index, blank.themes[0].followers], ["unavailable", null, null, []], JSON.stringify(odd));
+  }
+});
+
+// An observation with no bar for the sector's day, as the sector service gives it.
+const missingObs = (symbol, name = symbol) => ({ symbol, name, changePercent: null, status: "missing", asOfDate: null, bars: [] });
+
+const assertSectorDown = (board) => {
+  assert.deepEqual([board.sectorState, board.sectorDate], ["unavailable", null]);
+  assert.ok(board.themes.length > 0);
+  for (const theme of board.themes) {
+    assert.deepEqual([theme.index, theme.breadth, theme.followers], [null, null, []], theme.id);
+    for (const leader of theme.leaders) assert.deepEqual([leader.streakText, leader.relativePercent], ["", null], leader.symbol);
+  }
+};
+
+test("a sector snapshot that answers unavailable gives the sector-down shape, just like a throw", async () => {
+  // What the sector service answers on an outage: no throw, every observation missing.
+  const outage = { snapshot: async () => ({ date: "2026-12-04", cache: { state: "unavailable" }, groups: [{ id: "robotics",
+    index: missingObs("BK1090", "机器人概念"), breadth: { up: 0, down: 0, flat: 0, valid: 0, total: 2, averageChangePercent: null },
+    cores: [{ ...missingObs("sh603278"), relativePercent: null }],
+    followers: [{ ...missingObs("sz002896"), relativePercent: null }, { ...missingObs("sz002050"), relativePercent: null }] }] }) };
+  const board = await build({ coreSectors: outage });
+  assertSectorDown(board);
+  assert.equal(board.themes[0].leaders[0].last, 10, "leaders keep their quotes");
+
+  // The real sector service on a cold cache with every daily-bar fetch failing (no network).
+  const real = createCoreSectorService({
+    fetchDailyBarsImpl: async () => { throw new Error("down"); },
+    fetchSectorDailyBarsImpl: async () => { throw new Error("down"); },
+    now: () => new Date("2026-12-04T20:00:00+08:00"),
+    groups: () => themes.list(),
+  });
+  assert.equal((await real.snapshot({})).cache.state, "unavailable", "the real service answers, it does not throw");
+  assertSectorDown(await build({ coreSectors: real }));
+});
+
+test("a usable snapshot with one theme partly missing: that theme's index and breadth are null, the other theme keeps its numbers", async () => {
+  const two = { list: () => [...themes.list(), { id: "yang", name: "羊字辈", index: { symbol: "BK1001", name: "某板块", source: "eastmoney" },
+    cores: [{ symbol: "sz002242", name: "九阳股份", role: "龙头" }], followers: [{ symbol: "sz002696", name: "百洋股份", role: "跟" }] }] };
+  const partial = (yangBreadth) => ({ snapshot: async () => ({ date: "2026-12-04", cache: { state: "stale" }, groups: [
+    { id: "robotics", index: missingObs("BK1090", "机器人概念"), breadth: { up: 0, down: 0, flat: 0, valid: 0, total: 2 },
+      cores: [{ ...obs("sh603278", 3.1, [10, 11, 12.1, 13.31, 14.64, 15.09]), relativePercent: null }],
+      // A missing follower's change is null even if a number came with it.
+      followers: [{ ...missingObs("sz002896", "中大力德"), changePercent: -1.9, relativePercent: null }, { ...missingObs("sz002050", "三花智控"), relativePercent: null }] },
+    { id: "yang", index: { ...obs("BK1001", 1.2), name: "某板块" }, breadth: yangBreadth,
+      cores: [{ ...obs("sz002242", 2.5), relativePercent: 1.3 }], followers: [{ ...obs("sz002696", 0.7), name: "百洋股份", relativePercent: -0.5 }] },
+  ] }) });
+  const board = await build({ themes: two, coreSectors: partial({ up: 1, down: 0, flat: 0, valid: 1, total: 1 }) });
+  assert.deepEqual([board.sectorState, board.sectorDate], ["stale", "2026-12-04"]);
+  const [robotics, yang] = board.themes;
+  assert.deepEqual([robotics.index, robotics.breadth], [null, null]);
+  assert.deepEqual(robotics.followers, [
+    { symbol: "sz002896", name: "中大力德", changePercent: null, status: "missing" },
+    { symbol: "sz002050", name: "三花智控", changePercent: null, status: "missing" },
+  ]);
+  assert.equal(robotics.leaders[0].streakText, "4 连板后开板");
+  assert.deepEqual([yang.index, yang.breadth], [{ name: "某板块", changePercent: 1.2, asOfDate: "2026-12-04" }, { up: 1, down: 0, flat: 0, total: 1 }]);
+  assert.deepEqual(yang.followers, [{ symbol: "sz002696", name: "百洋股份", changePercent: 0.7, status: "ok" }]);
+  assert.deepEqual(yang.leaders.map((l) => [l.symbol, l.relativePercent]), [["sz002242", 1.3]]);
+  // A breadth whose valid count is not a positive number is null too.
+  for (const valid of [undefined, "1", -1, NaN, Infinity]) {
+    const odd = await build({ themes: two, coreSectors: partial({ up: 1, down: 0, flat: 0, valid, total: 1 }) });
+    assert.equal(odd.themes[1].breadth, null, String(valid));
   }
 });
 

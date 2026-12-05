@@ -35,12 +35,15 @@ function holdingNote({ qty, floatingPct }) {
 }
 
 export function createMarketBoardService({ themes, coreSectors, market, holdings, watchlist }) {
-  // Never rejects: a failed or unreadable snapshot is "unavailable".
+  // Never rejects. A failed or unreadable snapshot, or one that answers
+  // "unavailable" (the sector service does not throw on an outage: it marks
+  // every observation missing), is "unavailable" with no date and no groups.
   async function readSectors() {
     try {
       const snapshot = await coreSectors.snapshot({});
       if (!knownState(snapshot?.cache?.state) || !Array.isArray(snapshot.groups))
         throw new Error("Unreadable sector snapshot");
+      if (snapshot.cache.state === "unavailable") throw new Error("Sector data unavailable");
       return {
         state: snapshot.cache.state,
         date: snapshot.date ?? null,
@@ -141,15 +144,15 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
       const observed = new Map((group?.cores ?? []).map((item) => [item.symbol, item]));
       const leaders = new Set(theme.cores.map((core) => core.symbol));
       const members = new Set([...theme.cores, ...theme.followers].map((member) => member.symbol));
+      // An index with no bar for the sector's day, or a breadth with no
+      // follower to count, says nothing: it is null, not zeros.
+      const index = group?.index && group.index.status !== "missing" ? group.index : null;
+      const breadth = finite(group?.breadth?.valid) && group.breadth.valid > 0 ? group.breadth : null;
       return {
         id: theme.id,
         name: theme.name,
-        index: group?.index
-          ? { name: group.index.name, changePercent: group.index.changePercent, asOfDate: group.index.asOfDate }
-          : null,
-        breadth: group?.breadth
-          ? { up: group.breadth.up, down: group.breadth.down, flat: group.breadth.flat, total: group.breadth.total }
-          : null,
+        index: index && { name: index.name, changePercent: index.changePercent, asOfDate: index.asOfDate },
+        breadth: breadth && { up: breadth.up, down: breadth.down, flat: breadth.flat, total: breadth.total },
         leaders: theme.cores.map(({ symbol, name }) => {
           const item = observed.get(symbol);
           return {
@@ -163,7 +166,13 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
           };
         }),
         yours: [...own].filter(([symbol]) => members.has(symbol) && !leaders.has(symbol)).map(ownRow),
-        followers: (group?.followers ?? []).map(({ symbol, name, changePercent, status }) => ({ symbol, name, changePercent, status })),
+        // A follower with no bar for the sector's day stays, with no change and its status.
+        followers: (group?.followers ?? []).map(({ symbol, name, changePercent, status }) => ({
+          symbol,
+          name,
+          changePercent: status !== "missing" && finite(changePercent) ? changePercent : null,
+          status,
+        })),
       };
     });
 
