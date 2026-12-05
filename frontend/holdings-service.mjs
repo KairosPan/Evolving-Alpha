@@ -19,7 +19,7 @@ const RECENT_RECORDS = 20;
 const CHINA_OFFSET_MS = 8 * 3_600_000;
 // Worst state wins when the codes are quoted in several groups.
 const STATE_RANK = { fresh: 0, cached: 1, stale: 2, unavailable: 3 };
-const noQuotes = () => ({ state: "unavailable", bySymbol: new Map() });
+const noQuotes = () => ({ state: "unavailable", bySymbol: new Map(), session: undefined });
 const SOURCE = "自己买的";
 const T1_TEXT = "今天买的，明天才能卖";
 
@@ -43,6 +43,13 @@ function toYuan(value) {
 }
 
 const ratio = (part, whole) => (whole > 0 ? part / whole : null);
+
+// A real YYYY-MM-DD day (2026-02-30 does not round-trip).
+function isRealDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const day = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(day) && new Date(day).toISOString().slice(0, 10) === value;
+}
 
 // A price counts only when it is from this session (or its close) and is a number.
 const usable = (quote) =>
@@ -90,6 +97,54 @@ function recentRecords(records) {
 function displayName(quote, position) {
   const name = quote?.name;
   return typeof name === "string" && name.trim() && name.trim() !== position.symbol ? name.trim() : position.name;
+}
+
+// Codes to quote: what is held, plus what was sold on the latest day that had
+// a sale. The quote day can be before today (weekend, holiday, before 09:15),
+// and a stock sold out on it still needs its previous close for that day's
+// result. Codes only; nothing else about the trades.
+function quoteSymbols(ledger) {
+  const sells = ledger.active.filter((record) => record.kind === "trade" && record.side === "sell");
+  const lastSellDate = sells.reduce((latest, sell) => (sell.tradeDate > latest ? sell.tradeDate : latest), "");
+  const sold = sells.filter((sell) => sell.tradeDate === lastSellDate).map((sell) => sell.symbol);
+  return [...new Set([...ledger.positions.map((position) => position.symbol), ...sold])].sort();
+}
+
+// The day the quotes describe: the session's expectedQuoteDate. A response
+// with no session (or no request at all) means today; a session without a
+// real date, or no quotes, means unknown. Never guessed.
+function quoteDay(quotes, today) {
+  if (quotes.state === "unavailable") return null;
+  if (quotes.session == null) return today;
+  const date = quotes.session.expectedQuoteDate;
+  return isRealDate(date) ? date : null;
+}
+
+// The result of the quote day, from a fold whose `today` is that day: shares
+// held before it move from the previous close to the last price, shares
+// bought on it from their cost, shares sold on it from the previous close to
+// the sale price, less that day's fees. Holdings without a usable price are
+// left out (they are counted in `incomplete`). null when it cannot be told:
+// a trade is dated after the quote day, or a needed previous close is missing.
+function dayResult(day, quoteDate, priced) {
+  if (day.active.some((record) => record.kind === "trade" && record.tradeDate > quoteDate)) return null;
+  let pnl = -day.feesToday;
+  for (const position of day.positions) {
+    const quote = priced(position.symbol);
+    if (!quote) continue;
+    const heldBefore = position.qty - position.boughtTodayQty;
+    if (heldBefore > 0 && !finite(quote.previousClose)) return null;
+    pnl +=
+      (heldBefore > 0 ? (quote.last - quote.previousClose) * heldBefore : 0) +
+      quote.last * position.boughtTodayQty -
+      position.boughtTodayCost;
+  }
+  for (const sale of day.soldToday) {
+    const quote = priced(sale.symbol);
+    if (!quote || !finite(quote.previousClose)) return null;
+    pnl += (sale.price - quote.previousClose) * sale.qty;
+  }
+  return pnl;
 }
 
 const BLANK_TOTALS = Object.freeze({
@@ -142,9 +197,10 @@ export function createHoldingsService({
     return { record, duplicate: false, warnings };
   }
 
-  // Codes only, at most 20 per request. Any failure blanks every quote.
+  // Codes only, at most 20 per request. Any failure blanks every quote. The
+  // first response's session says which day the quotes describe.
   async function readQuotes(symbols) {
-    if (!symbols.length) return { state: "fresh", bySymbol: new Map() };
+    if (!symbols.length) return { state: "fresh", bySymbol: new Map(), session: undefined };
     const groups = [];
     for (let i = 0; i < symbols.length; i += QUOTE_GROUP_SIZE) groups.push(symbols.slice(i, i + QUOTE_GROUP_SIZE));
     let results;
@@ -163,7 +219,7 @@ export function createHoldingsService({
         if (typeof quote?.symbol === "string") bySymbol.set(quote.symbol, quote);
       }
     }
-    return state === "unavailable" ? noQuotes() : { state, bySymbol };
+    return state === "unavailable" ? noQuotes() : { state, bySymbol, session: results[0].session };
   }
 
   // The records do not add up: list them, but show no holdings or totals.
@@ -171,6 +227,7 @@ export function createHoldingsService({
     const voided = voidedIds(records);
     return {
       ...head,
+      resultDate: null,
       empty: false,
       hasOpening: records.some((record) => record.kind === "opening" && !voided.has(record.id)),
       damagedLines: damaged,
@@ -188,8 +245,11 @@ export function createHoldingsService({
   /**
    * The HoldingsView. Money is in yuan to the cent; `positionRatio`,
    * `todayPnlPct` and every `floatingPct` are ratios (0.062 = 6.2%), while
-   * `changePercent` is a percent exactly as the quote gives it. Never throws
-   * for a ledger that does not add up: `ledgerError` says why instead.
+   * `changePercent` is a percent exactly as the quote gives it. `todayPnl` is
+   * the result of `resultDate`, the day the quotes describe (Friday when
+   * viewed on Saturday); everything else, including `boughtToday`,
+   * `sellableQty` and the reminders, is as of the calendar `today`. Never
+   * throws for a ledger that does not add up: `ledgerError` says why instead.
    * @returns {Promise<object>}
    */
   async function view() {
@@ -206,31 +266,24 @@ export function createHoldingsService({
       throw error;
     }
 
-    // A stock sold out today still needs yesterday's close for today's result.
-    const symbols = [...new Set([...ledger.positions, ...ledger.soldToday].map((item) => item.symbol))].sort();
-    const quotes = await readQuotes(symbols);
+    const quotes = await readQuotes(quoteSymbols(ledger));
+    const priced = (symbol) => {
+      const quote = quotes.bySymbol.get(symbol);
+      return usable(quote) ? quote : null;
+    };
+    const resultDate = quoteDay(quotes, today);
 
     let marketValue = 0;
     let floatingPnl = 0;
     let costBasis = 0;
-    let todayPnl = -ledger.feesToday;
-    let todayKnown = true;
     let incomplete = 0;
     const positions = ledger.positions.map((position) => {
       const raw = quotes.bySymbol.get(position.symbol);
-      const quote = usable(raw) ? raw : null;
+      const quote = priced(position.symbol);
       if (quote) {
-        const heldBefore = position.qty - position.boughtTodayQty;
         marketValue += quote.last * position.qty;
         floatingPnl += (quote.last - position.avgCost) * position.qty;
         costBasis += position.avgCost * position.qty;
-        if (heldBefore > 0 && !finite(quote.previousClose)) todayKnown = false;
-        else {
-          todayPnl +=
-            (heldBefore > 0 ? (quote.last - quote.previousClose) * heldBefore : 0) +
-            quote.last * position.boughtTodayQty -
-            position.boughtTodayCost;
-        }
       } else incomplete += 1;
       const boughtToday = position.boughtTodayQty > 0;
       return {
@@ -248,18 +301,17 @@ export function createHoldingsService({
         reminders: boughtToday ? [{ kind: "t1", text: T1_TEXT }] : [],
       };
     });
-    for (const sale of ledger.soldToday) {
-      const raw = quotes.bySymbol.get(sale.symbol);
-      if (usable(raw) && finite(raw.previousClose)) todayPnl += (sale.price - raw.previousClose) * sale.qty;
-      else todayKnown = false;
-    }
 
     // No usable price for any holding means no totals at all, not zeros.
     const noPrices = quotes.state === "unavailable" || (positions.length > 0 && incomplete === positions.length);
     let totals = BLANK_TOTALS;
     if (!noPrices) {
       const value = toYuan(marketValue);
-      const dayPnl = todayKnown ? toYuan(todayPnl) : null;
+      // Fold again only when the quote day is not today; a ledger that folded
+      // once folds for any day (stored dates are not checked against today).
+      const day = resultDate === null ? null : resultDate === today ? ledger : foldLedger(records, { today: resultDate });
+      const pnl = day === null ? null : dayResult(day, resultDate, priced);
+      const dayPnl = pnl === null ? null : toYuan(pnl);
       const floating = toYuan(floatingPnl);
       totals = {
         marketValue: value,
@@ -273,6 +325,7 @@ export function createHoldingsService({
 
     return {
       ...head,
+      resultDate,
       empty: ledger.active.length === 0,
       hasOpening: ledger.active[0]?.kind === "opening",
       damagedLines: damaged,

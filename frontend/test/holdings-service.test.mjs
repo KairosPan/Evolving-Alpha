@@ -16,14 +16,23 @@ async function setup(market) {
   const calls = [];
   const fake = market ?? { quotes: async (symbols) => { calls.push(symbols); return { cache: { state: "fresh" }, quotes: QUOTES.filter((q) => symbols.includes(q.symbol)) }; } };
   let n = 0;
-  const service = createHoldingsService({ store: createStore({ dir }), market: fake, now: () => new Date("2026-12-04T10:42:00+08:00"), newId: () => `id-${++n}` });
+  let time = new Date("2026-12-04T10:42:00+08:00");
+  const service = createHoldingsService({ store: createStore({ dir }), market: fake, now: () => time, newId: () => `id-${++n}` });
   service.recordOpening({ opId: uuid(1), cash: 160000, positions: [] });
   service.recordTrade({ opId: uuid(2), side: "buy", symbol: "sz002242", qty: 500, price: 37.2, tradeDate: "2026-11-26" });
   service.recordTrade({ opId: uuid(3), side: "buy", symbol: "sz002696", qty: 1200, price: 15.52, tradeDate: "2026-11-30" });
   service.recordTrade({ opId: uuid(4), side: "buy", symbol: "sh600261", qty: 2000, price: 11.98 });
-  return { service, dir, calls };
+  return { service, dir, calls, setNow: (iso) => { time = new Date(iso); } };
 }
 const r2 = (x) => Math.round(x * 100) / 100;
+// A market whose response names the quote day, as the real market service does.
+const quotedOn = (expectedQuoteDate, calls = []) => ({
+  quotes: async (symbols) => {
+    calls.push(symbols);
+    return { cache: { state: "fresh" }, session: { expectedQuoteDate }, quotes: QUOTES.filter((q) => symbols.includes(q.symbol)) };
+  },
+});
+const SATURDAY = "2026-12-05T10:00:00+08:00";
 
 test("view adds up value, today's result and floating result", async () => {
   const { service } = await setup();
@@ -111,6 +120,7 @@ test("percentages are ratios; changePercent is passed through as the quote gives
   const { service } = await setup();
   const v = await service.view();
   assert.equal(v.ledgerError, null);
+  assert.equal(v.resultDate, v.today); // no session in the fake's response
   assert.equal(Math.round(v.todayPnlPct * 1e6), Math.round((-344 / (98816 + 61676 + 344)) * 1e6));
   assert.equal(Math.round(v.floatingPct * 1e6), Math.round((492 / (18600 + 18624 + 23960)) * 1e6));
   assert.equal(Math.round(v.positions[0].floatingPct * 1e6), Math.round(((35.6 - 37.2) / 37.2) * 1e6));
@@ -166,6 +176,7 @@ test("more than 20 holdings are quoted in groups of at most 20; one failing grou
   const flaky = createHoldingsService({ store: createStore({ dir }), market: { quotes: async (group) => { if (++seen === 2) throw new Error("x"); return market.quotes(group); } }, now: () => new Date("2026-12-04T10:42:00+08:00") });
   const f = await flaky.view();
   assert.deepEqual([f.quoteState, f.incomplete, f.marketValue, f.todayPnl, f.positions.every((p) => p.last === null)], ["unavailable", 21, null, null, true]);
+  assert.equal(f.resultDate, null);
 });
 
 test("a ledger that does not add up still gives a view that says so", async () => {
@@ -180,6 +191,7 @@ test("a ledger that does not add up still gives a view that says so", async () =
   );
   assert.deepEqual(v.records.map((r) => r.id), ["hand-1", "id-4", "id-3", "id-2", "id-1"]);
   assert.equal(calls.length, 0);
+  assert.equal(v.resultDate, null);
 });
 
 test("a line that cannot be read is counted and skipped", async () => {
@@ -196,8 +208,8 @@ test("nothing in effect: an empty view, no quote request, nothing written", asyn
   const service = createHoldingsService({ store: createStore({ dir }), market: { quotes: async (s) => { calls.push(s); throw new Error("not expected"); } }, now: () => new Date("2026-12-04T10:42:00+08:00"), newId: () => `id-${++n}` });
   const v = await service.view();
   assert.deepEqual(
-    [v.empty, v.hasOpening, v.cash, v.cashNegative, v.positions, v.records, v.quoteState, v.ledgerError, v.damagedLines, v.today, v.asOf],
-    [true, false, 0, false, [], [], "fresh", null, 0, "2026-12-04", "2026-12-04T02:42:00.000Z"],
+    [v.empty, v.hasOpening, v.cash, v.cashNegative, v.positions, v.records, v.quoteState, v.ledgerError, v.damagedLines, v.today, v.resultDate, v.asOf],
+    [true, false, 0, false, [], [], "fresh", null, 0, "2026-12-04", "2026-12-04", "2026-12-04T02:42:00.000Z"],
   );
   assert.equal(calls.length, 0);
   assert.equal(existsSync(dir), false);
@@ -211,4 +223,54 @@ test("nothing in effect: an empty view, no quote request, nothing written", asyn
   const voided = await service.view();
   assert.deepEqual([voided.empty, voided.hasOpening, voided.cash], [true, false, 0]);
   assert.deepEqual(voided.records.map((r) => [r.id, r.kind, r.voided]), [["id-1", "opening", true]]);
+});
+
+// ---- fix round 1: today's result follows the quote day ----
+
+test("on a closed day, today's result is the quote day's result", async () => {
+  const { service, setNow } = await setup(quotedOn("2026-12-04"));
+  setNow(SATURDAY);
+  const v = await service.view();
+  // Friday: (35.6 − 37) × 500 = −700; (16.48 − 16.3) × 1200 = +216; sh600261 bought Friday: 12.05 × 2000 − 23960 = +140
+  assert.deepEqual([v.today, v.resultDate, r2(v.todayPnl)], ["2026-12-05", "2026-12-04", -344]);
+  assert.equal(Math.round(v.todayPnlPct * 1e6), Math.round((-344 / (98816 + 61676 + 344)) * 1e6));
+  const bought = v.positions.find((p) => p.symbol === "sh600261");
+  assert.deepEqual([bought.boughtToday, bought.sellableQty, bought.reminders, bought.holdDays], [false, 2000, [], 0]);
+  assert.deepEqual([v.cash, v.marketValue, r2(v.floatingPnl)], [98816, 61676, 492]);
+});
+
+test("viewed the next day, the quote day's sell and fee are inside its result", async () => {
+  const { service, setNow } = await setup(quotedOn("2026-12-04"));
+  service.recordTrade({ opId: uuid(5), side: "sell", symbol: "sz002242", qty: 200, price: 36, fee: 5 }); // Friday
+  setNow(SATURDAY);
+  const v = await service.view();
+  // Friday: 300 kept (35.6 − 37) × 300 = −420; 200 sold (36 − 37) × 200 = −200; sz002696 +216; sh600261 +140; fee −5 → −269
+  assert.deepEqual([v.resultDate, r2(v.todayPnl), v.cash], ["2026-12-04", -269, 98816 + 7200 - 5]);
+});
+
+test("a stock sold out on the quote day is still quoted the next day", async () => {
+  const calls = [];
+  const { service, setNow } = await setup(quotedOn("2026-12-04", calls));
+  service.recordTrade({ opId: uuid(5), side: "sell", symbol: "sz002242", qty: 500, price: 36, fee: 5 }); // Friday
+  setNow(SATURDAY);
+  const v = await service.view();
+  assert.deepEqual(v.positions.map((p) => p.symbol), ["sz002696", "sh600261"]);
+  assert.ok(calls.flat().includes("sz002242"));
+  // Friday: sold (36 − 37) × 500 = −500; sz002696 +216; sh600261 +140; fee −5 → −149
+  assert.equal(r2(v.todayPnl), -149);
+});
+
+test("no known quote day: today's result is left blank, the rest is still priced", async () => {
+  const { service } = await setup(quotedOn(null));
+  const v = await service.view();
+  assert.deepEqual([v.resultDate, v.todayPnl, v.todayPnlPct, v.marketValue, r2(v.floatingPnl), v.quoteState], [null, null, null, 61676, 492, "fresh"]);
+});
+
+test("a trade dated after the quote day blanks the day's result instead of mixing days", async () => {
+  const { service, setNow } = await setup(quotedOn("2026-12-04"));
+  setNow("2026-12-07T08:30:00+08:00"); // Monday before 09:15: quotes still describe Friday
+  service.recordTrade({ opId: uuid(5), side: "buy", symbol: "sz002696", qty: 100, price: 16.5 });
+  const v = await service.view();
+  assert.deepEqual([v.today, v.resultDate, v.todayPnl, v.todayPnlPct], ["2026-12-07", "2026-12-04", null, null]);
+  assert.equal(typeof v.floatingPnl, "number");
 });
