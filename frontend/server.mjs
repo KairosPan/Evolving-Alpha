@@ -7,12 +7,15 @@ import { createAnalysisService } from "./analysis-service.mjs";
 import { createCoreSectorService } from "./core-sector-service.mjs";
 import { createStore, resolveDataDir } from "./workbench-store.mjs";
 import { createHoldingsService } from "./holdings-service.mjs";
+import { createWatchlistService } from "./watchlist-service.mjs";
 import { getWorkbenchPhase } from "./market-calendar.mjs";
 import { LedgerError } from "./trades-ledger.mjs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// Workbench API methods that never write; every other method needs the write guard.
+const READ_METHODS = new Set(["GET", "HEAD"]);
 const isPlainObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 // Request bodies: invalid UTF-8 throws. ignoreBOM keeps a leading BOM in the
@@ -45,6 +48,7 @@ export function createWorkbenchServer({
   analysis,
   store,
   holdings,
+  watchlist,
   getPhase = getWorkbenchPhase,
   listenPort = port,
 } = {}) {
@@ -53,6 +57,8 @@ export function createWorkbenchServer({
   const workbenchStore = () => (store ??= createStore({ dir: resolveDataDir() }));
   const holdingsService = () =>
     (holdings ??= createHoldingsService({ store: workbenchStore(), market }));
+  const watchlistService = () =>
+    (watchlist ??= createWatchlistService({ store: workbenchStore() }));
   // One token per server (the process runs one): the analysis routes take it
   // in X-Analysis-Token, the workbench writes in X-Workbench-Token.
   const requestToken = randomBytes(32).toString("hex");
@@ -108,21 +114,11 @@ export function createWorkbenchServer({
       });
     }
   };
-  // A workbench write: refused with 403 unless guardWrite passes.
-  const guarded = (handler) => async (req, res, params) => {
-    if (!guardWrite(req, "x-workbench-token")) {
-      json(res, 403, {
-        error: {
-          code: "REQUEST_REJECTED",
-          message: "请求校验失败，请刷新本机工作台后重试。",
-        },
-      });
-      return;
-    }
-    await handler(req, res, params);
-  };
   // Workbench API. Each route takes exactly the methods it lists (anything
   // else is 405) and no query string; handlers get the path's captures.
+  // Every method but GET and HEAD is a write: the dispatcher refuses it with
+  // 403 unless guardWrite passes, before the handler runs, so no write route
+  // can be registered without the guard.
   const apiRoutes = [
     {
       path: /^\/api\/session$/,
@@ -149,29 +145,47 @@ export function createWorkbenchServer({
     {
       path: /^\/api\/holdings\/opening$/,
       methods: {
-        POST: guarded(async (req, res) =>
+        POST: async (req, res) =>
           json(res, 201, holdingsService().recordOpening(await body(req))),
-        ),
       },
     },
     {
       path: /^\/api\/holdings\/trades$/,
       methods: {
-        POST: guarded(async (req, res) =>
+        POST: async (req, res) =>
           json(res, 201, holdingsService().recordTrade(await body(req))),
-        ),
       },
     },
     {
       path: /^\/api\/holdings\/records\/(.+)\/void$/,
       methods: {
-        POST: guarded(async (req, res, [id]) => {
+        POST: async (req, res, [id]) => {
           if (!UUID_RE.test(id)) throw badRequest("记录编号不对，刷新页面后再试。");
           const input = await body(req);
           if (!isPlainObject(input) || Object.keys(input).some((key) => key !== "opId"))
             throw badRequest("撤销只需要带操作标识。");
           json(res, 201, holdingsService().voidRecord(id, { opId: input.opId }));
-        }),
+        },
+      },
+    },
+    {
+      path: /^\/api\/watchlist$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, await watchlistService().list()),
+        PUT: async (req, res) => {
+          const input = await body(req);
+          if (!isPlainObject(input) || Object.keys(input).some((key) => key !== "symbols"))
+            throw badRequest("保存自选只需要带股票代码列表。");
+          let saved;
+          try {
+            saved = await watchlistService().replace(input.symbols);
+          } catch (error) {
+            // The service's reason is written for the page; pass it through.
+            if (error instanceof RangeError) throw badRequest(error.message);
+            throw error;
+          }
+          json(res, 200, saved);
+        },
       },
     },
   ];
@@ -242,6 +256,15 @@ export function createWorkbenchServer({
           return;
         }
         if (url.search) throw badRequest("这个接口不带查询参数。");
+        if (!READ_METHODS.has(req.method) && !guardWrite(req, "x-workbench-token")) {
+          json(res, 403, {
+            error: {
+              code: "REQUEST_REJECTED",
+              message: "请求校验失败，请刷新本机工作台后重试。",
+            },
+          });
+          return;
+        }
         await route.methods[req.method](req, res, route.params);
         return;
       }
