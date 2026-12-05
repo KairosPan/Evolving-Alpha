@@ -740,6 +740,28 @@ test("ruling 10: holdings go nowhere but this page's markup; every request is th
   assert.deepEqual(f.toasts, ["记下了。", "撤销了。"]);
 });
 
+test("final fix M3: past the trading calendar one line says the price dates cannot be checked, and the priced holdings count", async (t) => {
+  const CALENDAR = "交易日历只核实到 2026-12-31，价格日期没法核对。";
+  // The view holdings-service gives at 2027-01-04 with good quotes dated that day.
+  const view = { ...copy(VIEW), today: "2027-01-04", resultDate: null, calendarMissing: true, todayPnl: null, todayPnlPct: null };
+  const f = fixture(t, () => view);
+  f.page.setActive(true); await settle();
+  let html = f.page.render();
+  assert.match(html, /^<p class="wb-warn"><span>交易日历只核实到 2026-12-31，价格日期没法核对。<\/span><\/p><div class="wb-tiles">/);
+  assert.equal(html.split(CALENDAR).length, 2, "said once");
+  assert.doesNotMatch(html, /没有报价/);
+  assert.match(html, /今天[\s\S]*?<b>—<\/b>[\s\S]*浮动盈亏[\s\S]*\+492/);
+  // A quote too old to use is still counted as missing, beside the calendar line.
+  view.incomplete = 1;
+  f.click("refresh"); await settle();
+  html = f.page.render();
+  assert.match(html, /有 1 只没有报价，合计不含它们。[\s\S]*交易日历只核实到 2026-12-31/);
+  // Inside the calendar: no such line.
+  view.calendarMissing = false;
+  f.click("refresh"); await settle();
+  assert.doesNotMatch(f.page.render(), /交易日历/);
+});
+
 test("status lines: missing quotes, negative cash and unreadable lines each say so", async (t) => {
   const view = { ...copy(VIEW), incomplete: 1, cashNegative: true, damagedLines: 2 };
   view.positions[0] = { ...view.positions[0], last: null, changePercent: null, floatingPct: null };

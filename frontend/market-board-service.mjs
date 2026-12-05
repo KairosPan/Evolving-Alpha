@@ -179,6 +179,8 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
     return {
       servedAt: new Date().toISOString(),
       session: quotes.session,
+      // The quotes' session knows no quote day: the trading calendar has run out.
+      calendarMissing: quotes.session?.expectedQuoteDate === null,
       quoteState: quotes.state,
       sectorState: sectors.state,
       sectorDate: sectors.date,

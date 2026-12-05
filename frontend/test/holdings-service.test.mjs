@@ -303,6 +303,77 @@ test("the first quote day after the baseline has a day result", async () => {
   assert.deepEqual([v.resultDate, r2(v.todayPnl)], ["2026-12-07", -700]);
 });
 
+// ---- final fix M3: the trading calendar has run out ----
+
+// Quotes as market-service.mjs gives them once its calendar has run out: the
+// session has no expected quote day, so every quote is "stale" with the label
+// 行情日期未核验, and its validity carries the China date of its own time.
+const AFTER_CALENDAR = "2027-01-04T10:00:00+08:00";
+const unverified = (dates = {}, overrides = {}) => ({
+  quotes: async (symbols) => ({
+    cache: { state: "fresh" },
+    session: { date: "2027-01-04", status: "unknown", label: "交易日历未知", expectedQuoteDate: null, isOpen: false },
+    quotes: QUOTES.filter((q) => symbols.includes(q.symbol)).map((q) => ({
+      ...q, quality: "stale", qualityLabel: "行情日期未核验",
+      validity: { quoteDate: Object.hasOwn(dates, q.symbol) ? dates[q.symbol] : "2027-01-04", expectedQuoteDate: null, dateMatches: false },
+      ...overrides[q.symbol],
+    })),
+  }),
+});
+
+test("final fix M3: past the calendar, quotes dated today still value the holdings; the day's result stays blank", async () => {
+  const { service, setNow } = await setup(unverified());
+  setNow(AFTER_CALENDAR);
+  const v = await service.view();
+  assert.deepEqual(
+    [v.calendarMissing, v.today, v.resultDate, v.quoteState, v.incomplete, v.marketValue, r2(v.floatingPnl), v.todayPnl, v.todayPnlPct],
+    [true, "2027-01-04", null, "fresh", 0, 61676, 492, null, null],
+  );
+  assert.equal(Math.round(v.positionRatio * 1000), 384);
+  assert.equal(Math.round(v.floatingPct * 1e6), Math.round((492 / (18600 + 18624 + 23960)) * 1e6));
+  assert.deepEqual(v.positions.map((p) => [p.symbol, p.last, p.changePercent]), QUOTES.map((q) => [q.symbol, q.last, q.changePercent]));
+});
+
+test("final fix M3: past the calendar, a quote counts only when it is dated within the 10 days up to today", async () => {
+  for (const [label, dates, overrides, unused] of [
+    ["30 days back", { sz002242: "2026-12-05" }, {}, ["sz002242"]],
+    ["11 days back", { sz002242: "2026-12-24" }, {}, ["sz002242"]],
+    ["10 days back", { sz002242: "2026-12-25" }, {}, []],
+    ["tomorrow", { sz002242: "2027-01-05" }, {}, ["sz002242"]],
+    ["no date", { sz002242: null }, {}, ["sz002242"]],
+    ["not a real date", { sz002242: "2027-02-30" }, {}, ["sz002242"]],
+    ["no price", {}, { sz002242: { last: null } }, ["sz002242"]],
+    ["a time too far ahead", {}, { sz002242: { quality: "invalid", qualityLabel: "行情时间异常" } }, ["sz002242"]],
+    ["missing", {}, { sz002242: { quality: "missing", qualityLabel: "未返回行情" } }, ["sz002242"]],
+  ]) {
+    const { service, setNow } = await setup(unverified(dates, overrides));
+    setNow(AFTER_CALENDAR);
+    const v = await service.view();
+    assert.deepEqual(v.positions.filter((p) => p.last === null).map((p) => p.symbol), unused, label);
+    assert.equal(v.incomplete, unused.length, label);
+    // Without sz002242 (35.6 × 500 = 17,800; floating −800) the rest add up to 43,876 and +1,292.
+    assert.deepEqual([v.marketValue, r2(v.floatingPnl), v.todayPnl, v.calendarMissing], unused.length ? [43876, 1292, null, true] : [61676, 492, null, true], label);
+  }
+});
+
+test("final fix M3: inside the calendar nothing changes, and calendarMissing is false", async () => {
+  const { service, setNow } = await setup(quotedOn("2026-12-04"));
+  setNow(SATURDAY);
+  const v = await service.view();
+  assert.deepEqual([v.calendarMissing, v.resultDate, r2(v.todayPnl), v.marketValue], [false, "2026-12-04", -344, 61676]);
+  // While the session names the day, a quote rated stale is still left out, whatever its own date.
+  const dated = await setup({ quotes: async (symbols) => ({ ...(await unverified().quotes(symbols)), session: { expectedQuoteDate: "2026-12-04" } }) });
+  const d = await dated.service.view();
+  assert.deepEqual([d.calendarMissing, d.incomplete, d.marketValue], [false, 3, null]);
+  // No session in the response, no quotes at all, or a ledger that does not add up: not missing.
+  assert.equal((await (await setup()).service.view()).calendarMissing, false);
+  assert.equal((await (await setup({ quotes: async () => { throw new Error("down"); } })).service.view()).calendarMissing, false);
+  const broken = await setup(unverified());
+  await appendFile(join(broken.dir, "trades.jsonl"), `${JSON.stringify({ kind: "trade", id: "hand-1", opId: uuid(20), recordedAt: "2026-12-04T01:00:00.000Z", side: "sell", symbol: "sz000001", name: "sz000001", qty: 100, price: 10, fee: 0, tradeDate: "2026-12-03" })}\n`);
+  const b = await broken.service.view();
+  assert.deepEqual([b.ledgerError?.code, b.calendarMissing], ["INSUFFICIENT_SELLABLE", false]);
+});
+
 test("a cash-only opening never blanks the day result", async () => {
   const { service } = await openedOn(SATURDAY, quotedOn("2026-12-04"), { cash: 100000, positions: [] });
   service.recordTrade({ opId: uuid(2), side: "buy", symbol: "sz002242", qty: 500, price: 37.2, tradeDate: "2026-11-26" });

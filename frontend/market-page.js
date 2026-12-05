@@ -16,6 +16,7 @@ const MINUS = "−";
 const VIEWS = [["mine", "我关注的"], ["top", "今天最强的"]];
 const STALE_QUOTES = "行情暂时拿不到，下面是上一次的数据。";
 const NO_QUOTES = "行情暂时拿不到。";
+const NO_CALENDAR = "交易日历只核实到 2026-12-31，价格日期没法核对。";
 const NO_SECTORS = "板块日线暂时拿不到，题材的涨跌分布先不显示。";
 const STALE_SECTORS = "板块日线这次没拿到，下面是上一次的；有些涨跌分布可能缺。";
 // Sector states that need no sentence; any other one (stale, or one this page
@@ -246,6 +247,7 @@ export function createMarketPage({
     if (state.offline || state.boardFailed) lines.push(board ? STALE_QUOTES : NO_QUOTES);
     else if (board?.quoteState === "stale") lines.push(STALE_QUOTES);
     else if (board?.quoteState === "unavailable") lines.push(NO_QUOTES);
+    if (board?.calendarMissing === true) lines.push(NO_CALENDAR);
     if (board?.sectorState === "unavailable") lines.push(NO_SECTORS);
     else if (board && !SECTORS_IN_FULL.has(board.sectorState)) lines.push(STALE_SECTORS);
     return lines.map((text) => `<p class="wb-warn"><span>${esc(text)}</span></p>`).join("");

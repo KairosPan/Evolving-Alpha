@@ -50,8 +50,8 @@ test("the whole board: every field the page reads, sector parts taken as the sec
   const before = Date.now();
   const board = await build();
   assert.ok(Date.parse(board.servedAt) >= before && Date.parse(board.servedAt) <= Date.now());
-  assert.deepEqual(Object.keys(board), ["servedAt", "session", "quoteState", "sectorState", "sectorDate", "holdingsNote", "indices", "themes", "others"]);
-  assert.deepEqual([board.session, board.quoteState, board.sectorState, board.sectorDate, board.holdingsNote], [{ isOpen: true }, "fresh", "fresh", "2026-12-04", null]);
+  assert.deepEqual(Object.keys(board), ["servedAt", "session", "calendarMissing", "quoteState", "sectorState", "sectorDate", "holdingsNote", "indices", "themes", "others"]);
+  assert.deepEqual([board.session, board.calendarMissing, board.quoteState, board.sectorState, board.sectorDate, board.holdingsNote], [{ isOpen: true }, false, "fresh", "fresh", "2026-12-04", null]);
   assert.deepEqual(board.indices, INDICES.map((symbol) => ({ symbol, name: INDEX_NAMES[symbol], last: 10, changePercent: 1, quality: "current", qualityLabel: "实时" })));
   assert.deepEqual(board.themes, [{
     id: "robotics",
@@ -135,6 +135,20 @@ test("quote state is the worst group's; the session is the first readable respon
     const board = await build({ market: scripted(steps), watchlist: many });
     assert.deepEqual([board.quoteState, board.session], [state, session], steps.join());
   }
+});
+
+test("final fix M3: calendarMissing says the quotes' session knows no quote day", async () => {
+  const withSession = (session) => ({ quotes: async (symbols) => ({ cache: { state: "fresh" }, session, quotes: symbols.map((s) => q(s, 10, 1)) }) });
+  for (const [session, missing] of [
+    [{ status: "unknown", label: "交易日历未知", expectedQuoteDate: null, isOpen: false }, true],
+    [{ status: "morning", expectedQuoteDate: "2026-12-04", isOpen: true }, false],
+    [null, false],
+  ]) {
+    const board = await build({ market: withSession(session) });
+    assert.equal(board.calendarMissing, missing, JSON.stringify(session));
+  }
+  // No readable quote response: no session, so nothing to say about the calendar.
+  assert.equal((await build({ market: { quotes: async () => { throw new Error("down"); } } })).calendarMissing, false);
 });
 
 test("a quote group that fails or answers unavailable blanks only its own codes", async () => {

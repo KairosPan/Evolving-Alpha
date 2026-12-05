@@ -22,6 +22,11 @@ const STATE_RANK = { fresh: 0, cached: 1, stale: 2, unavailable: 3 };
 const noQuotes = () => ({ state: "unavailable", bySymbol: new Map(), session: undefined });
 const SOURCE = "自己买的";
 const T1_TEXT = "今天买的，明天才能卖";
+const DAY_MS = 86_400_000;
+// Past the trading calendar, how old a quote's own date may be and still count.
+const UNVERIFIED_QUOTE_DAYS = 10;
+// Qualities whose numbers are not a price at all (as on the market board).
+const UNPRICED = new Set(["missing", "invalid"]);
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 
@@ -54,6 +59,18 @@ function isRealDate(value) {
 // A price counts only when it is from this session (or its close) and is a number.
 const usable = (quote) =>
   Boolean(quote) && (quote.quality === "current" || quote.quality === "close") && finite(quote.last);
+
+// When the trading calendar has run out the market cannot say which day a
+// quote should describe, so it rates every quote stale. Such a quote still
+// values a holding when it is a price and its own date is a real day within
+// the 10 calendar days up to and including today.
+function usableUnverified(quote, today) {
+  if (!quote || UNPRICED.has(quote.quality) || !finite(quote.last)) return false;
+  const date = quote.validity?.quoteDate;
+  if (!isRealDate(date)) return false;
+  const age = (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${date}T00:00:00Z`)) / DAY_MS;
+  return age >= 0 && age <= UNVERIFIED_QUOTE_DAYS;
+}
 
 function checkOpId(opId) {
   if (typeof opId !== "string" || !UUID_RE.test(opId)) {
@@ -240,6 +257,7 @@ export function createHoldingsService({
       cash: null,
       cashNegative: false,
       quoteState: "unavailable",
+      calendarMissing: false,
       ...BLANK_TOTALS,
       incomplete: 0,
       positions: [],
@@ -254,8 +272,11 @@ export function createHoldingsService({
    * the result of `resultDate`, the day the quotes describe (Friday when
    * viewed on Saturday), and null when that day is not after an opening
    * holding's `asOf`; everything else, including `boughtToday`,
-   * `sellableQty` and the reminders, is as of the calendar `today`. Never
-   * throws for a ledger that does not add up: `ledgerError` says why instead.
+   * `sellableQty` and the reminders, is as of the calendar `today`.
+   * `calendarMissing` is true when the quotes came with a session that knows
+   * no quote day (the trading calendar has run out): prices are then taken by
+   * their own date (see usableUnverified) and the day's result stays null.
+   * Never throws for a ledger that does not add up: `ledgerError` says why instead.
    * @returns {Promise<object>}
    */
   async function view() {
@@ -273,9 +294,12 @@ export function createHoldingsService({
     }
 
     const quotes = await readQuotes(quoteSymbols(ledger));
+    // The quotes came with a session that knows no quote day: the trading
+    // calendar has run out. The day's result is then unknown (resultDate is null).
+    const calendarMissing = quotes.session?.expectedQuoteDate === null;
     const priced = (symbol) => {
       const quote = quotes.bySymbol.get(symbol);
-      return usable(quote) ? quote : null;
+      return usable(quote) || (calendarMissing && usableUnverified(quote, today)) ? quote : null;
     };
     const resultDate = quoteDay(quotes, today);
 
@@ -339,6 +363,7 @@ export function createHoldingsService({
       cash: ledger.cash,
       cashNegative: ledger.cashNegative,
       quoteState: quotes.state,
+      calendarMissing,
       ...totals,
       incomplete,
       positions,

@@ -21,6 +21,7 @@ const EMPTY = "还没有记录。先记期初的现金和已有持仓，或者�
 const REMINDER_SOURCES = '提醒只来自三处：打法写明的卖出规则、交易所的规则、消息页标了"注意"的公告。';
 const NO_ORDERS = "工作台不下单，只记你告诉它的成交。记错了可以撤销，不能改。";
 const NO_QUOTES = "行情暂时拿不到，盈亏先不算。";
+const NO_CALENDAR = "交易日历只核实到 2026-12-31，价格日期没法核对。";
 const NEGATIVE_CASH = "现金算出来是负的，检查一下期初现金。";
 const BROKEN = "成交记录对不上：";
 const NOT_READ = "持仓暂时读不出来，稍后再试。";
@@ -254,6 +255,7 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     else if (view) {
       if (view.quoteState === "unavailable") lines.push(NO_QUOTES);
       else if (finite(view.incomplete) && view.incomplete > 0) lines.push(`有 ${view.incomplete} 只没有报价，合计不含它们。`);
+      if (view.calendarMissing === true) lines.push(NO_CALENDAR);
       if (view.cashNegative === true) lines.push(NEGATIVE_CASH);
     }
     if (finite(view?.damagedLines) && view.damagedLines > 0) lines.push(`成交记录文件里有 ${view.damagedLines} 行读不出来，没有计入。`);

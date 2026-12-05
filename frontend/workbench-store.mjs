@@ -1,17 +1,8 @@
 // Local data directory for the workbench's own files (watchlist, themes, trades).
 // Reads never create files or directories; the directory appears on first write.
-import {
-  appendFileSync,
-  closeSync,
-  fstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+// A write is flushed to disk (fsync) before it returns, so a recorded trade
+// survives a power cut that follows the answer.
+import * as nodeFs from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -21,43 +12,56 @@ const FILE_MODE = 0o600;
 
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
-// True when the file is missing, empty, or its last byte is a newline.
-function endsWithNewline(path) {
-  let fd;
-  try {
-    fd = openSync(path, "r");
-  } catch (error) {
-    if (error.code === "ENOENT") return true;
-    throw error;
-  }
-  try {
-    const { size } = fstatSync(fd);
-    if (size === 0) return true;
-    const last = Buffer.alloc(1);
-    readSync(fd, last, 0, 1, size - 1);
-    return last[0] === 0x0a;
-  } finally {
-    closeSync(fd);
-  }
-}
-
 export function resolveDataDir(env = process.env, home = homedir()) {
   return env.LUNHUI_WORKBENCH_DATA || join(home, ".lunhui", "workbench");
 }
 
-export function createStore({ dir }) {
+/**
+ * @param {{ dir: string, fs?: typeof import("node:fs") }} options `fs` is the
+ * file system to use (node:fs unless a test passes a wrapper).
+ */
+export function createStore({ dir, fs = nodeFs }) {
   const pathOf = (name) => {
     if (typeof name !== "string" || !NAME.test(name))
       throw new RangeError(`workbench data file name not allowed: ${JSON.stringify(name)}`);
     return join(dir, name);
   };
-  const ensureDir = () => mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+  const ensureDir = () => fs.mkdirSync(dir, { recursive: true, mode: DIR_MODE });
   const readText = (path) => {
     try {
-      return readFileSync(path, "utf8");
+      return fs.readFileSync(path, "utf8");
     } catch (error) {
       if (error.code === "ENOENT") return null;
       throw error;
+    }
+  };
+  // True when the file is missing, empty, or its last byte is a newline.
+  const endsWithNewline = (path) => {
+    let fd;
+    try {
+      fd = fs.openSync(path, "r");
+    } catch (error) {
+      if (error.code === "ENOENT") return true;
+      throw error;
+    }
+    try {
+      const { size } = fs.fstatSync(fd);
+      if (size === 0) return true;
+      const last = Buffer.alloc(1);
+      fs.readSync(fd, last, 0, 1, size - 1);
+      return last[0] === 0x0a;
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+  // Opens `path` with `flags`, writes `text`, and flushes it to disk before closing.
+  const writeFlushed = (path, flags, text) => {
+    const fd = fs.openSync(path, flags, FILE_MODE);
+    try {
+      fs.writeFileSync(fd, text);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
     }
   };
 
@@ -74,10 +78,11 @@ export function createStore({ dir }) {
       ensureDir();
       const temp = `${path}.tmp-${process.pid}`;
       try {
-        writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: FILE_MODE });
-        renameSync(temp, path);
+        // The new content is on disk before it takes the old file's place.
+        writeFlushed(temp, "w", `${JSON.stringify(value, null, 2)}\n`);
+        fs.renameSync(temp, path);
       } catch (error) {
-        rmSync(temp, { force: true });
+        fs.rmSync(temp, { force: true });
         throw error;
       }
     },
@@ -88,7 +93,7 @@ export function createStore({ dir }) {
       // A crash can leave a half-written last line; start on a fresh line so the
       // new record is not glued onto the fragment and lost with it.
       const lead = endsWithNewline(path) ? "" : "\n";
-      appendFileSync(path, `${lead}${JSON.stringify(record)}\n`, { mode: FILE_MODE });
+      writeFlushed(path, "a", `${lead}${JSON.stringify(record)}\n`);
     },
 
     readLines(name) {

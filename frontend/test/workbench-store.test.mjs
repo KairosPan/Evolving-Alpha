@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, stat, appendFile, readdir } from "node:fs/promises";
+import * as nodeFs from "node:fs";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,6 +56,50 @@ test("lines that parse but are not objects are counted as damaged", async () => 
   store.appendLine("trades.jsonl", { id: "a" });
   await appendFile(join(dir, "trades.jsonl"), 'null\n42\n["x"]\n');
   assert.deepEqual(store.readLines("trades.jsonl"), { records: [{ id: "a" }], damaged: 3 });
+});
+
+test("final fix M4: each append and each JSON write is flushed to disk before it counts", async () => {
+  const dir = await fresh();
+  const log = [];
+  // The real file system, with fsync and rename recorded in the order they happen.
+  const fs = {
+    ...nodeFs,
+    fsyncSync: (fd) => { log.push(["fsync", fd]); return nodeFs.fsyncSync(fd); },
+    renameSync: (from, to) => { log.push(["rename", from, to]); return nodeFs.renameSync(from, to); },
+    closeSync: (fd) => { log.push(["close", fd]); return nodeFs.closeSync(fd); },
+  };
+  const store = createStore({ dir, fs });
+  const fsyncs = () => log.filter(([what]) => what === "fsync").length;
+
+  store.appendLine("trades.jsonl", { id: "a" });
+  assert.equal(fsyncs(), 1);
+  await appendFile(join(dir, "trades.jsonl"), '{"id":"c"'); // a half-written last line
+  store.appendLine("trades.jsonl", { id: "d" });
+  assert.equal(fsyncs(), 2);
+  // Still a fresh line after an unterminated one, and still private.
+  assert.deepEqual(store.readLines("trades.jsonl"), { records: [{ id: "a" }, { id: "d" }], damaged: 1 });
+  assert.equal((await stat(join(dir, "trades.jsonl"))).mode & 0o777, 0o600);
+
+  log.length = 0;
+  store.writeJson("themes.json", { v: 1 });
+  assert.equal(fsyncs(), 1);
+  // The temp file is flushed and closed before it replaces the real one.
+  const [fsync, close, rename] = log;
+  assert.deepEqual([fsync[0], close[0], rename[0]], ["fsync", "close", "rename"]);
+  assert.equal(fsync[1], close[1], "the file flushed is the file written");
+  assert.equal(rename[2], join(dir, "themes.json"));
+  assert.deepEqual(store.readJson("themes.json", null), { v: 1 });
+  assert.deepEqual(await readdir(dir), ["themes.json", "trades.jsonl"]);
+});
+
+test("final fix M4: a write that cannot be flushed leaves no temp file and the saved file as it was", async () => {
+  const dir = await fresh();
+  const store = createStore({ dir });
+  store.writeJson("themes.json", { v: 1 });
+  const failing = createStore({ dir, fs: { ...nodeFs, fsyncSync: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); } } });
+  assert.throws(() => failing.writeJson("themes.json", { v: 2 }), /EIO/);
+  assert.deepEqual(store.readJson("themes.json", null), { v: 1 });
+  assert.deepEqual(await readdir(dir), ["themes.json"]);
 });
 
 test("file names are restricted", () => {

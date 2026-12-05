@@ -330,6 +330,19 @@ test("final fix M1: sector data from an earlier read says so; fresh or cached se
   }
 });
 
+test("final fix M3: past the trading calendar the page says once that price dates cannot be checked", async (t) => {
+  const CALENDAR = "交易日历只核实到 2026-12-31，价格日期没法核对。";
+  const board = { ...copy(BOARD), calendarMissing: true, session: { isOpen: false, label: "交易日历未知", expectedQuoteDate: null } };
+  const f = fixture(t, routes({ board }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  assert.match(html, /^<p class="wb-warn"><span>交易日历只核实到 2026-12-31，价格日期没法核对。<\/span><\/p><div class="index-strip">/);
+  assert.equal(html.split(CALENDAR).length, 2, "said once");
+  board.calendarMissing = false;
+  f.click("refresh"); await settle();
+  assert.doesNotMatch(f.page.render(), /交易日历只核实到/);
+});
+
 test("breadth counts what has no data; a stale or missing quote shows its label, a live or closing one does not", async (t) => {
   const board = copy(BOARD);
   board.themes[0].breadth = { up: 3, down: 4, flat: 0, total: 8 };
