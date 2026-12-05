@@ -255,14 +255,20 @@ export function createCoreSectorService({
     });
     const loadedValues = [...loaded.values()];
     const available = loadedValues.filter((entry) => entry.data);
-    const cacheState = !available.length ? "unavailable"
+    const servedAt = new Date(clock()).toISOString();
+    // An empty list (only a groups function can give one) is missing
+    // nothing: it is fresh as of now.
+    const empty = !loadedValues.length;
+    const cacheState = empty ? "fresh"
+      : !available.length ? "unavailable"
       : loadedValues.some((entry) => ["stale", "unavailable"].includes(entry.cacheState)) ? "stale"
       : loadedValues.some((entry) => entry.cacheState === "fresh") ? "fresh" : "cached";
     return {
       date,
       defaultDate,
-      receivedAt: available.length ? new Date(Math.min(...available.map((entry) => entry.receivedAt))).toISOString() : null,
-      servedAt: new Date(clock()).toISOString(),
+      receivedAt: empty ? servedAt
+        : available.length ? new Date(Math.min(...available.map((entry) => entry.receivedAt))).toISOString() : null,
+      servedAt,
       cache: {
         state: cacheState,
         partial: loadedValues.some((entry) => entry.cacheState === "unavailable") && available.length > 0,

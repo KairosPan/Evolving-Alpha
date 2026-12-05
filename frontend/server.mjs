@@ -46,7 +46,8 @@ const allowed = new Set([
 /**
  * Stock names from market.quotes, asked at most 20 codes at a time. A failed
  * ask ends the lookup with the names found so far; the themes service puts
- * the code in place of any name not found.
+ * the code in place of any name not found. A quote without data carries its
+ * code as the name (market-service.mjs), so a name equal to the code is not found.
  */
 export function createNameResolver(market) {
   return async (symbols) => {
@@ -54,7 +55,8 @@ export function createNameResolver(market) {
     try {
       for (let start = 0; start < symbols.length; start += 20) {
         const { quotes } = await market.quotes(symbols.slice(start, start + 20));
-        for (const { symbol, name } of quotes) names.set(symbol, name);
+        for (const { symbol, name } of quotes)
+          if (typeof name === "string" && name.trim() && name !== symbol) names.set(symbol, name);
       }
     } catch {
       // Names are a convenience: what was found is kept, the codes stand in for the rest.

@@ -264,6 +264,40 @@ test("editing a theme keeps the saved names, roles and index name of what it sti
   assert.deepEqual(back.cores[1], { symbol: "sz002896", name: "名96", role: "龙头" });
 });
 
+test("a name that is only the code is no name: the next save of that theme looks it up again", async (t) => {
+  const asked = [];
+  let working = false;
+  const { themes } = await serviceIn(t, {
+    resolveNames: async (symbols) => (asked.push(symbols), working ? twoDigitNames(symbols) : new Map()),
+  });
+  const outage = await themes.upsert(valid({ id: "nuclear", cores: [{ symbol: "sh601985" }], followers: [{ symbol: "sz000777", name: "中核科技" }] }));
+  assert.deepEqual(outage.cores, [{ symbol: "sh601985", name: "sh601985", role: "龙头" }]);
+  assert.deepEqual(asked, [["sh601985"]]);
+
+  // Quotes are back: the same edit asks for exactly the code saved as its own name.
+  working = true;
+  asked.length = 0;
+  const recovered = await themes.upsert(valid({ id: "nuclear", cores: [{ symbol: "sh601985" }], followers: [{ symbol: "sz000777" }] }));
+  assert.deepEqual(asked, [["sh601985"]]);
+  assert.deepEqual(recovered.cores, [{ symbol: "sh601985", name: "名85", role: "龙头" }]);
+  assert.deepEqual(recovered.followers, [{ symbol: "sz000777", name: "中核科技", role: "同题材观察" }]);
+  assert.deepEqual(themes.list().at(-1), recovered);
+
+  // A name sent as the code itself counts as no name too; the saved name stands.
+  asked.length = 0;
+  const sentCode = await themes.upsert(valid({ id: "nuclear", cores: [{ symbol: "sh601985", name: "sh601985" }], followers: [{ symbol: "sz002130", name: "sz002130" }] }));
+  assert.deepEqual(asked, [["sz002130"]]);
+  assert.deepEqual(sentCode.cores[0].name, "名85");
+  assert.deepEqual(sentCode.followers[0].name, "名30");
+
+  // Still not found: the code stays as the stand-in.
+  working = false;
+  asked.length = 0;
+  const notFound = await themes.upsert(valid({ id: "nuclear", cores: [{ symbol: "sh601985" }], followers: [{ symbol: "sz300001" }] }));
+  assert.deepEqual(asked, [["sz300001"]]);
+  assert.equal(notFound.followers[0].name, "sz300001");
+});
+
 test("a refused theme leaves the saved list alone, and before the first save creates nothing", async (t) => {
   const { dir, file, themes } = await serviceIn(t);
   const refused = [
@@ -617,6 +651,16 @@ test("names are asked of market.quotes 20 codes at a time; a failed ask returns 
   asked.length = 0;
   assert.deepEqual(await resolve([]), new Map());
   assert.deepEqual(asked, [], "nothing to name: no request");
+});
+
+test("a quote whose name is just its code counts as not found", async () => {
+  // During an outage market.quotes answers with name: symbol instead of throwing.
+  const resolve = createNameResolver({
+    quotes: async (batch) => ({
+      quotes: batch.map((symbol) => ({ symbol, name: symbol === "sz000777" ? "中核科技" : symbol })),
+    }),
+  });
+  assert.deepEqual([...(await resolve(["sh601985", "sz000777", "sz300001"]))], [["sz000777", "中核科技"]]);
 });
 
 test("the default sector service reads the theme list when a snapshot is asked for, not before", async (t) => {

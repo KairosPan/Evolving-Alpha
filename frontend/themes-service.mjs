@@ -140,6 +140,11 @@ function membersOf(theme) {
   return members;
 }
 
+// The name, unless it is blank or only the stock's own code: the code is
+// what stands in when no name was found, so it is not a name.
+const realName = (name, symbol) => (isText(name) && name !== symbol ? name : undefined);
+const savedName = (members, symbol) => realName(members.get(symbol)?.name, symbol);
+
 export function createThemesService({ store, seed = CORE_GROUPS, resolveNames = async () => new Map() }) {
   // The saved list, or a copy of the seed while nothing is saved. Each call
   // hands out a fresh copy.
@@ -163,8 +168,10 @@ export function createThemesService({ store, seed = CORE_GROUPS, resolveNames = 
       const reason = problem(input, false);
       if (reason) throw new RangeError(reason);
       const earlier = membersOf(load().find((theme) => theme.id === input.id));
+      // A name that is only the code (saved while quotes were down, or sent
+      // so) counts as no name, so it is looked up again.
       const unnamed = [...input.cores, ...input.followers]
-        .filter((member) => member.name === undefined && !earlier.has(member.symbol))
+        .filter(({ symbol, name }) => (realName(name, symbol) ?? savedName(earlier, symbol)) === undefined)
         .map((member) => member.symbol);
       const found = unnamed.length ? await resolveNames(unnamed) : new Map();
       // Read again now that the names are in, so a save made meanwhile is kept.
@@ -178,7 +185,12 @@ export function createThemesService({ store, seed = CORE_GROUPS, resolveNames = 
         const kept = saved.get(symbol) ?? earlier.get(symbol);
         return {
           symbol,
-          name: name ?? kept?.name ?? (isText(found.get(symbol)) ? found.get(symbol) : symbol),
+          name:
+            realName(name, symbol) ??
+            savedName(saved, symbol) ??
+            savedName(earlier, symbol) ??
+            realName(found.get(symbol), symbol) ??
+            symbol,
           role: role ?? (kept?.leader === leader ? kept.role : leader ? LEADER_ROLE : FOLLOWER_ROLE),
         };
       };

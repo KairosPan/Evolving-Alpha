@@ -238,7 +238,7 @@ test("groups given as a function are read on every snapshot, so an edited list i
   await assert.rejects(() => f.service.snapshot(), RangeError, "a list that breaks the rules is refused at snapshot time");
 });
 
-test("a groups function that returns no groups gives an empty snapshot without fetching; a fixed empty list is still refused", async () => {
+test("a groups function that returns no groups gives a fresh empty snapshot without fetching; a fixed empty list is still refused", async () => {
   let fetches = 0;
   const count = async () => { fetches += 1; };
   const f = fixture({ groups: () => [], fetchDailyBarsImpl: count, fetchSectorDailyBarsImpl: count });
@@ -247,5 +247,9 @@ test("a groups function that returns no groups gives an empty snapshot without f
   assert.deepEqual(data.groups, []);
   assert.deepEqual(data.warnings, []);
   assert.equal(data.date, "2026-11-06");
+  // Nothing is missing from an empty list: it is fresh as of now.
+  assert.deepEqual(data.cache, { state: "fresh", partial: false, hasStale: false });
+  assert.equal(data.receivedAt, "2026-11-09T02:00:00.000Z");
+  assert.equal(data.servedAt, data.receivedAt);
   assert.throws(() => fixture({ groups: [] }), RangeError);
 });
