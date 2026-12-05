@@ -249,7 +249,12 @@ export function createAnalysisService({
     const next = {
       ...run,
       status: code === "CANCELLED" ? "cancelled" : "failed",
-      error: { code, message: safeErrors[code] },
+      error: {
+        code,
+        message: code === "INVALID_CONTEXT" && run.researchDate
+          ? `${run.researchDate} 的完整日线缺失或未通过证据校验，本轮未调用模型。`
+          : safeErrors[code],
+      },
       completedAt: stamp(),
     };
     delete next.result;
@@ -392,9 +397,32 @@ export function createAnalysisService({
         !input ||
         typeof input !== "object" ||
         Array.isArray(input) ||
-        Object.keys(input).some((k) => k !== "symbols")
+        Object.keys(input).some((k) => !["symbols", "researchDate"].includes(k))
       )
-        throw failure("INVALID_REQUEST", "请求仅支持 symbols 字段。 ");
+        throw failure(
+          "INVALID_REQUEST",
+          "请求仅支持 symbols 和 researchDate 字段。",
+        );
+      const researchDate = input.researchDate;
+      if (researchDate !== undefined) {
+        const parsed =
+          typeof researchDate === "string" &&
+          /^\d{4}-\d{2}-\d{2}$/.test(researchDate)
+            ? Date.parse(`${researchDate}T00:00:00Z`)
+            : NaN;
+        const today = new Date(now().getTime() + 8 * 3600_000)
+          .toISOString()
+          .slice(0, 10);
+        if (
+          !Number.isFinite(parsed) ||
+          new Date(parsed).toISOString().slice(0, 10) !== researchDate ||
+          researchDate >= today
+        )
+          throw failure(
+            "INVALID_REQUEST",
+            "researchDate 必须为北京时间今天之前的有效日期（YYYY-MM-DD）。",
+          );
+      }
       const symbols = validateSymbols(input.symbols || DEFAULT_SYMBOLS);
       if (symbols.length > 8)
         throw failure(
@@ -419,6 +447,7 @@ export function createAnalysisService({
         result: null,
         error: null,
       };
+      if (researchDate !== undefined) run.researchDate = researchDate;
       try {
         await acquireLock(run.id);
       } catch (error) {
@@ -430,7 +459,13 @@ export function createAnalysisService({
         throw error.code === "ANALYSIS_BUSY" ? error : storageFailure();
       }
       run.executionOwner = { ...ownedLock };
-      progress(run, "queued", "已创建只读研究任务，准备获取并冻结真实行情。");
+      progress(
+        run,
+        "queued",
+        researchDate
+          ? `已创建 ${researchDate} 历史日线研究任务，准备获取并冻结真实行情。`
+          : "已创建只读研究任务，准备获取并冻结真实行情。",
+      );
       runs.set(run.id, run);
       activeRunId = run.id;
       latestRunId = run.id;
@@ -481,7 +516,9 @@ export function createAnalysisService({
       progress(
         run,
         "collecting",
-        "读取报价及完整交易日日 K；不会发送模拟账户或订单。",
+        run.researchDate
+          ? `读取截至 ${run.researchDate} 的完整日 K；其他日期的报价不进入本轮证据。`
+          : "读取报价及完整交易日日 K；不会发送模拟账户或订单。",
       );
       // Finish historical reads before freezing quote time; later evidence cannot enter this run.
       const histories = [];
@@ -497,17 +534,27 @@ export function createAnalysisService({
       const snapshot = await market.snapshot(run.symbols);
       guard();
       if (
-        snapshot.cache?.state === "unavailable" ||
-        !snapshot.quotes?.some(
-          (q) => Number.isFinite(q.last) && q.last > 0 && q.quotedAt,
-        )
+        !run.researchDate &&
+        (snapshot.cache?.state === "unavailable" ||
+          !snapshot.quotes?.some(
+            (q) => Number.isFinite(q.last) && q.last > 0 && q.quotedAt,
+          ))
       )
         throw failure("NO_MARKET_DATA", "");
-      const context = buildAnalysisContext(snapshot, { histories });
+      const context = buildAnalysisContext(snapshot, {
+        histories,
+        researchDate: run.researchDate,
+      });
       run.snapshotId = context.snapshotId;
       run.context = context;
       run.status = "running";
-      progress(run, "snapshot", "行情已冻结，所有判断必须引用本轮证据编号。");
+      progress(
+        run,
+        "snapshot",
+        run.researchDate
+          ? `${run.researchDate} 历史日线已冻结，所有判断必须引用本轮证据编号。`
+          : "行情已冻结，所有判断必须引用本轮证据编号。",
+      );
       await persist(run);
       guard();
       const invoke =

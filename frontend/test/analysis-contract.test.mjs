@@ -316,6 +316,112 @@ test("history preserves adjustment, excludes current/future/invalid bars and lat
   rejects(wrongBasis, context);
 });
 
+test("dated research uses only daily bars through the requested date and keeps collection time", () => {
+  const source = snapshot({
+    asOf: "2026-11-09T02:00:00Z",
+    quotedAt: "2026-11-09T09:59:30+08:00",
+  });
+  const histories = [
+    history(
+      "sh600519",
+      [bar("2026-11-05"), bar("2026-11-06"), bar("2026-11-09")],
+      { receivedAt: "2026-11-09T01:59:00Z" },
+    ),
+  ];
+  const context = buildAnalysisContext(source, {
+    histories,
+    researchDate: "2026-11-06",
+  });
+  assert.equal(context.asOf, new Date(source.servedAt).toISOString());
+  assert.equal(context.researchDate, "2026-11-06");
+  assert.equal(context.universe.length, source.quotes.length);
+  assert.equal(context.quality.status, "HISTORICAL");
+  assert.deepEqual(context.quality.currentSymbols, []);
+  assert.equal(context.evidence.length, 1);
+  assert.equal(context.evidence[0].kind, "DAILY_HISTORY");
+  assert.equal(context.evidence[0].asOf, "2026-11-06T15:00:00+08:00");
+  assert.deepEqual(context.evidence[0].data.bars.map((b) => b[0]), [
+    "2026-11-05",
+    "2026-11-06",
+  ]);
+  assert.match(context.limitations.join(" "), /排除采集时的全部报价/);
+  assert.match(context.limitations.join(" "), /point-in-time/);
+  const changed = structuredClone(source);
+  changed.quotes.forEach((q) => { q.last = 99999; q.quotedAt = null; });
+  assert.equal(
+    buildAnalysisContext(changed, { histories, researchDate: "2026-11-06" }).snapshotId,
+    context.snapshotId,
+  );
+  assert.notEqual(
+    buildAnalysisContext(source, { histories, researchDate: "2026-11-05" }).snapshotId,
+    context.snapshotId,
+  );
+  rejects(result(context, "CURRENT"), context);
+  const output = result(context, "HISTORICAL");
+  output.summary = "十一月六日的历史日线供描述性观察，策略条件仍不可评估。";
+  output.observations[0].thesis = "十一月六日收盘高于开盘，仅描述本证券。";
+  assert.deepEqual(validateAnalysis(output, context), output);
+  context.researchDate = "2026-11-05";
+  rejects(output, context);
+});
+
+test("dated research identifies missing target-day bars without relabeling older history", () => {
+  const source = snapshot({ asOf: "2026-11-09T02:00:00Z" });
+  const context = buildAnalysisContext(source, {
+    researchDate: "2026-11-06",
+    histories: [
+      history("sh600519", [bar("2026-11-06")], {
+        receivedAt: "2026-11-09T01:59:00Z",
+      }),
+      history("sz000001", [bar("2026-11-05")], {
+        receivedAt: "2026-11-09T01:59:00Z",
+      }),
+    ],
+  });
+  assert.deepEqual(context.quality.historicalSymbols, ["sh600519", "sz000001"]);
+  assert.equal(context.quality.unusableSymbols.length, 6);
+  assert.equal(context.quality.targetDateMissingSymbols.length, 7);
+  assert.ok(context.quality.targetDateMissingSymbols.includes("sz000001"));
+  assert.ok(!context.quality.unusableSymbols.includes("sz000001"));
+  assert.equal(
+    context.evidence.find((e) => e.symbol === "sz000001").asOf,
+    "2026-11-05T15:00:00+08:00",
+  );
+  assert.match(context.limitations.join(" "), /sz000001 缺少 2026-11-06 完整日线/);
+  assert.throws(
+    () => buildAnalysisContext(source, {
+      researchDate: "2026-11-06",
+      histories: [history("sz000001", [bar("2026-11-05")], {
+        receivedAt: "2026-11-09T01:59:00Z",
+      })],
+    }),
+    { code: "INVALID_CONTEXT" },
+  );
+});
+
+test("dated research requires a strict past China date and verified target-day data", () => {
+  const source = snapshot({ asOf: "2026-11-08T17:00:00Z" });
+  for (const researchDate of [null, "", "2026-2-01", "2026-02-30", "2026-11-09", "2026-11-10"])
+    assert.throws(
+      () => buildAnalysisContext(source, { researchDate }),
+      { code: "INVALID_CONTEXT" },
+    );
+  for (const histories of [
+    [],
+    [history("sh600519", [bar("2026-11-06")], { receivedAt: "2026-11-10T00:00:00Z" })],
+    [history("sh600519", [bar("2026-11-06")], { receivedAt: "2026-11-05T00:00:00Z" })],
+    [history("sh600519", [{ ...bar("2026-11-06"), close: null }], { receivedAt: source.servedAt })],
+  ])
+    assert.throws(
+      () => buildAnalysisContext(source, { histories, researchDate: "2026-11-06" }),
+      { code: "INVALID_CONTEXT" },
+    );
+  const unchanged = buildAnalysisContext(snapshot());
+  assert.equal(unchanged.researchDate, undefined);
+  assert.equal(unchanged.quality.targetDateMissingSymbols, undefined);
+  assert.equal(unchanged.evidence[0].kind, "QUOTE");
+});
+
 test("maximum high-precision history remains below 30 KiB and truncation IDs are stable", () => {
   const source = snapshot();
   const bars = Array.from({ length: 100 }, (_, i) => ({

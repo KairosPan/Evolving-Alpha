@@ -57,6 +57,7 @@ export function createAnalysisUI({ onChange, toast, getSymbols }) {
     polling: false,
     uncertainStart: false,
     error: null,
+    researchDate: "",
     offline: !navigator.onLine,
   };
   const expanded = new Set();
@@ -132,6 +133,7 @@ export function createAnalysisUI({ onChange, toast, getSymbols }) {
     if (!run || typeof run.id !== "string" || !STATUSES.has(run.status))
       throw new Error("分析任务响应格式异常。");
     const previous = JSON.stringify(state.run);
+    if (!state.run && run.researchDate) state.researchDate = run.researchDate;
     state.run = run;
     state.activeRunId = ACTIVE.has(run.status) ? run.id : null;
     if (run.runtime) state.runtime = run.runtime;
@@ -222,11 +224,16 @@ export function createAnalysisUI({ onChange, toast, getSymbols }) {
     try {
       const run = await request("/api/analysis/runs", {
         method: "POST",
-        body: { symbols: getSymbols() },
+        body: {
+          symbols: getSymbols(),
+          ...(state.researchDate ? { researchDate: state.researchDate } : {}),
+        },
       });
       acceptRun(run);
       expanded.clear();
-      toast("已提交一轮真实分析，正在冻结行情证据");
+      toast(state.researchDate
+        ? `已提交 ${state.researchDate} 历史行情分析`
+        : "已提交一轮真实分析，正在冻结行情证据");
     } catch (error) {
       // A lost response is not proof that the server rejected the request.
       state.uncertainStart = true;
@@ -357,7 +364,11 @@ export function createAnalysisUI({ onChange, toast, getSymbols }) {
     let empty = "";
     if (!run)
       empty = `<div class="analysis-empty"><span class="analysis-empty-mark" aria-hidden="true">◎</span><div><h3>${!state.loaded ? "正在检查研究环境" : state.configured ? "还没有运行真实分析" : "完成本机配置后开始分析"}</h3><p>${state.configured ? "点击运行后，先冻结本轮行情，再由 DeepSeek Harness 生成带证据、反证与数据缺口的中文报告。这里不填充模板结论。" : esc(state.setupMessage)}</p></div></div>`;
-    return `<section class="panel analysis-panel" id="analysis-report"><div class="panel-header"><div><h2 class="panel-title">Agent 研究报告 <span class="badge gray">单轮 · 只读分析</span></h2><p class="panel-kicker">4 指数 + 前 4 只自选 · 最多 8 只 · 仅点击后运行</p></div><span class="badge ${run?.status === "completed" ? "green" : run?.status === "failed" || !state.configured ? "amber" : "gray"}">${esc(runLabel())}</span></div><div class="analysis-body">${state.error ? `<p class="analysis-error" role="alert">${esc(state.error)}</p>` : ""}${state.offline ? '<p class="analysis-error" role="status">网络已断开，运行状态尚未更新；恢复连接后继续核对。</p>' : ""}${state.loaded && !state.configured && run ? `<p class="analysis-setup">${esc(state.setupMessage)}</p>` : ""}${empty}${run ? `<div class="analysis-run-meta"><span>运行 <code>${esc(run.id)}</code></span><span>开始 ${esc(stamp(run.createdAt))}</span>${run.completedAt ? `<span>结束 ${esc(stamp(run.completedAt))}</span>` : ""}<span>${esc(runtime?.name || "DeepSeek Harness")}${runtime?.version ? ` ${esc(runtime.version)}` : ""} · ${esc(runtime?.model || "模型未标注")}</span></div>${context ? `<div class="analysis-snapshot"><span>冻结行情时间</span><strong>${esc(stamp(context.asOf))}</strong><span>北京时间</span>${universe.length ? `<p>${universe.map(esc).join(" · ")}</p>` : ""}${run.snapshotId ? `<code>${esc(run.snapshotId)}</code>` : ""}</div>` : ""}` : ""}${progressPanel()}${terminalError ? `<div class="analysis-failure"><h3>本轮未生成可用报告</h3><p>${esc(terminalError.message || "分析执行失败，请检查运行环境后重试。")}</p><small>${esc(terminalError.code || "")}</small></div>` : ""}${run?.status === "cancelled" ? '<div class="analysis-failure"><h3>本轮分析已取消</h3><p>未生成新的研究结论。重新运行将冻结新的行情快照。</p></div>' : ""}${run?.status === "completed" && !hasResult ? '<p class="analysis-error">任务已结束，但未返回可展示的完整报告；这里不生成替代结论。</p>' : ""}${resultPanel()}${list(context?.limitations).length ? `<section class="analysis-limitations"><h3>本轮证据边界</h3>${bullets(context.limitations, "")}</section>` : ""}${evidencePanel()}</div><div class="analysis-panel-footer"><p>每轮冻结独立快照。追加或删除自选不改变已有报告；重新运行取当前清单的前 4 只。</p><div class="row"><button class="btn" data-analysis="status" ${state.statusLoading || state.offline ? "disabled" : ""}>${state.statusLoading ? "检查中…" : !state.configured ? "检查配置" : "同步状态"}</button>${actions()}</div></div></section>`;
+    return `<section class="panel analysis-panel" id="analysis-report"><div class="panel-header"><div><h2 class="panel-title">Agent 研究报告 <span class="badge gray">单轮 · 只读分析</span></h2><p class="panel-kicker">4 指数 + 前 4 只自选 · 最多 8 只 · 仅点击后运行</p></div><span class="badge ${run?.status === "completed" ? "green" : run?.status === "failed" || !state.configured ? "amber" : "gray"}">${esc(runLabel())}</span></div><div class="analysis-body">${dateControls()}${state.error ? `<p class="analysis-error" role="alert">${esc(state.error)}</p>` : ""}${state.offline ? '<p class="analysis-error" role="status">网络已断开，运行状态尚未更新；恢复连接后继续核对。</p>' : ""}${state.loaded && !state.configured && run ? `<p class="analysis-setup">${esc(state.setupMessage)}</p>` : ""}${empty}${run ? `<div class="analysis-run-meta"><span>运行 <code>${esc(run.id)}</code></span><span>开始 ${esc(stamp(run.createdAt))}</span>${run.completedAt ? `<span>结束 ${esc(stamp(run.completedAt))}</span>` : ""}<span>${esc(runtime?.name || "DeepSeek Harness")}${runtime?.version ? ` ${esc(runtime.version)}` : ""} · ${esc(runtime?.model || "模型未标注")}</span></div>${context ? `<div class="analysis-snapshot">${context.researchDate ? `<span>历史研究日期</span><strong>${esc(context.researchDate)}</strong><span>日 K 截止日</span>` : ""}<span>证据采集冻结时间</span><strong>${esc(stamp(context.asOf))}</strong><span>北京时间</span>${universe.length ? `<p>${universe.map(esc).join(" · ")}</p>` : ""}${run.snapshotId ? `<code>${esc(run.snapshotId)}</code>` : ""}</div>` : ""}` : ""}${progressPanel()}${terminalError ? `<div class="analysis-failure"><h3>本轮未生成可用报告</h3><p>${esc(terminalError.message || "分析执行失败，请检查运行环境后重试。")}</p><small>${esc(terminalError.code || "")}</small></div>` : ""}${run?.status === "cancelled" ? '<div class="analysis-failure"><h3>本轮分析已取消</h3><p>未生成新的研究结论。重新运行将冻结新的行情快照。</p></div>' : ""}${run?.status === "completed" && !hasResult ? '<p class="analysis-error">任务已结束，但未返回可展示的完整报告；这里不生成替代结论。</p>' : ""}${resultPanel()}${list(context?.limitations).length ? `<section class="analysis-limitations"><h3>本轮证据边界</h3>${bullets(context.limitations, "")}</section>` : ""}${evidencePanel()}</div><div class="analysis-panel-footer"><p>每轮冻结独立快照。追加或删除自选不改变已有报告；重新运行取当前清单的前 4 只。</p><div class="row"><button class="btn" data-analysis="status" ${state.statusLoading || state.offline ? "disabled" : ""}>${state.statusLoading ? "检查中…" : !state.configured ? "检查配置" : "同步状态"}</button>${actions()}</div></div></section>`;
+  }
+  function dateControls() {
+    const yesterday = new Date(Date.now() + 8 * 3600_000 - 86400_000).toISOString().slice(0, 10);
+    return `<div class="analysis-date-controls"><label>研究日期 <input type="date" data-analysis-date aria-label="历史研究日期" value="${esc(state.researchDate)}" max="${yesterday}" ${busy() ? "disabled" : ""}></label><button class="btn" data-analysis="latest" ${busy() || !state.researchDate ? "disabled" : ""}>使用最新快照</button><p>${state.researchDate ? `仅研究截至 ${esc(state.researchDate)} 的完整日 K，不包含后续报价。` : "留空使用最新报价；选择过去日期可运行历史日线研究。"}</p></div>`;
   }
   function actions() {
     if (state.activeRunId)
@@ -368,7 +379,7 @@ export function createAnalysisUI({ onChange, toast, getSymbols }) {
         ? "等待状态确认"
         : state.run?.status === "failed"
           ? "重试分析"
-          : "运行一轮分析";
+          : state.researchDate ? `分析 ${state.researchDate}` : "运行一轮分析";
     return `<button class="btn primary" data-analysis="start" ${canStart() ? "" : "disabled"}>✧ ${label}</button>`;
   }
   function sourcePanel() {
@@ -384,6 +395,10 @@ export function createAnalysisUI({ onChange, toast, getSymbols }) {
     const element = event.target.closest("[data-analysis]");
     if (!element || element.disabled) return;
     const action = element.dataset.analysis;
+    if (action === "latest" && !busy()) {
+      state.researchDate = "";
+      changed();
+    }
     if (action === "start") start();
     if (action === "cancel") cancel();
     if (action === "status") refreshStatus();
@@ -400,6 +415,11 @@ export function createAnalysisUI({ onChange, toast, getSymbols }) {
         .getElementById(evidenceDomId(id))
         ?.scrollIntoView({ behavior: "smooth", block: "center" });
     }
+  });
+  document.addEventListener("change", (event) => {
+    if (event.target.dataset?.analysisDate === undefined || busy()) return;
+    state.researchDate = event.target.value || "";
+    changed();
   });
   document.addEventListener(
     "toggle",

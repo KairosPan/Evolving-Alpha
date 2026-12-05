@@ -155,7 +155,21 @@ export async function prepareHarnessRun({
       "INVALID_CONTEXT",
       "A frozen snapshot and validated research context are required.",
     );
-  const snapshotText = JSON.stringify(snapshot);
+  // Historical runs must not expose a later live quote through the other read tool.
+  // Use the already bounded evidence; never manufacture a close quote from a daily bar.
+  const snapshotText = JSON.stringify(
+    context.researchDate
+      ? {
+          provider: context.source,
+          mode: "HISTORICAL_DAILY_REVIEW",
+          researchDate: context.researchDate,
+          frozenAt: context.asOf,
+          universe: context.universe,
+          evidence: context.evidence,
+          note: "研究日期指日线截止日；冻结时间为实际采集时间。仅使用所附历史日线，不含其他日期的公开报价。",
+        }
+      : snapshot,
+  );
   const contextText = JSON.stringify(context);
   if (
     Buffer.byteLength(snapshotText) + Buffer.byteLength(contextText) >

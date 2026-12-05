@@ -4,6 +4,7 @@ import { dirname, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createMarketService, validateSymbols } from "./market-service.mjs";
 import { createAnalysisService } from "./analysis-service.mjs";
+import { createCoreSectorService } from "./core-sector-service.mjs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -20,12 +21,17 @@ const allowed = new Set([
   "app.js",
   "data.js",
   "market-ui.js",
+  "market-defaults.js",
+  "core-sector-ui.js",
+  "cycle-review-ui.js",
+  "cycle-review-data.js",
   "analysis-ui.js",
   "styles.css",
   "favicon.svg",
 ]);
 export function createWorkbenchServer({
   market = createMarketService(),
+  coreSectors = createCoreSectorService(),
   analysis,
   listenPort = port,
 } = {}) {
@@ -128,6 +134,36 @@ export function createWorkbenchServer({
       if (!["GET", "HEAD"].includes(req.method)) {
         res.writeHead(405);
         res.end();
+        return;
+      }
+      if (pathname === "/api/market/yang-quotes") {
+        if (url.searchParams.size) throw new RangeError("This watchlist is fixed");
+        if (req.method === "HEAD") {
+          res.writeHead(200, { "Cache-Control": "no-store" });
+          res.end();
+          return;
+        }
+        json(res, 200, await market.yangQuotes());
+        return;
+      }
+      if (pathname === "/api/market/core-sectors") {
+        if ([...url.searchParams.keys()].some((key) => key !== "date") ||
+            url.searchParams.getAll("date").length > 1)
+          throw new RangeError("Only one observation date is supported");
+        let date;
+        try {
+          date = coreSectors.validateDate(url.searchParams.get("date") || undefined);
+        } catch (error) {
+          if (!(error instanceof RangeError)) throw error;
+          json(res, 400, { error: { code: "INVALID_DATE", message: error.message } });
+          return;
+        }
+        if (req.method === "HEAD") {
+          res.writeHead(200, { "Cache-Control": "no-store" });
+          res.end();
+          return;
+        }
+        json(res, 200, await coreSectors.snapshot({ date }));
         return;
       }
       if (

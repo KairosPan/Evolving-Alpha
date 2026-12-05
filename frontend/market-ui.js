@@ -1,7 +1,7 @@
 import { createAnalysisUI } from "./analysis-ui.js";
-
-const INDICES = ["sh000001", "sz399001", "sz399006", "sh000300"];
-const DEFAULT_WATCH = ["sh600519", "sz000001", "sh601318", "sz000333"];
+import { createCoreSectorUI } from "./core-sector-ui.js";
+import { createCycleReviewUI } from "./cycle-review-ui.js";
+import { INDICES, DEFAULT_WATCH } from "./market-defaults.js";
 const NAMES = {
   sh000001: "上证指数",
   sz399001: "深证成指",
@@ -49,6 +49,9 @@ export function createMarketUI({ onChange, toast, openModal, closeModal }) {
   const state = {
     active: false,
     snapshot: null,
+    yang: null,
+    yangError: false,
+    yangExpanded: false,
     history: null,
     selected: INDICES[0],
     loading: false,
@@ -63,6 +66,8 @@ export function createMarketUI({ onChange, toast, openModal, closeModal }) {
     toast,
     getSymbols: () => [...INDICES, ...watch.slice(0, 4)],
   });
+  const coreSectors = createCoreSectorUI({ onChange });
+  const cycleReview = createCycleReviewUI({ onChange });
   let timer,
     requestId = 0,
     historyId = 0,
@@ -114,6 +119,17 @@ export function createMarketUI({ onChange, toast, openModal, closeModal }) {
     const timeout = setTimeout(() => c.abort(), 12000);
     state.loading = true;
     changed();
+    const yangRequest = request("/api/market/yang-quotes", c.signal).then((data) => {
+      if (id !== requestId) return;
+      if (!Array.isArray(data.members) || !data.breadth || !data.session)
+        throw new Error("题材报价响应格式异常");
+      state.yang = data;
+      state.yangError = false;
+    }).catch(() => {
+      if (id !== requestId) return;
+      state.yang = null;
+      state.yangError = true;
+    });
     try {
       const data = await request(
         `/api/market/snapshot?symbols=${[...INDICES, ...watch].join(",")}`,
@@ -131,6 +147,7 @@ export function createMarketUI({ onChange, toast, openModal, closeModal }) {
             ? "请求超时，保留上次快照"
             : "无法连接行情服务，保留上次快照";
     } finally {
+      await yangRequest;
       clearTimeout(timeout);
       if (id === requestId) {
         state.loading = false;
@@ -231,6 +248,36 @@ export function createMarketUI({ onChange, toast, openModal, closeModal }) {
       return `<button class="metric market-index ${state.selected === symbol ? "selected" : ""}" data-market="select" data-symbol="${symbol}" aria-pressed="${state.selected === symbol}"><span class="metric-label">${NAMES[symbol]}<span class="stock-code">${symbol.toUpperCase()}</span></span><span class="metric-value number ${tone(q?.changePercent)}">${num(q?.last)}</span><span class="market-index-bottom"><span class="${tone(q?.changePercent)}">${pct(q?.changePercent)} <small>${Number.isFinite(q?.change) ? `${q.change > 0 ? "+" : ""}${num(q.change)}` : "—"}</small></span>${quality(q)}</span></button>`;
     }).join("")}</div>`;
   }
+  function yangPanel() {
+    const data = state.offline ? null : state.yang;
+    const breadth = data?.breadth;
+    const core = data?.members.find((stock) => stock.symbol === data.coreSymbol);
+    const badge = state.offline ? "离线" : state.paused ? "已暂停" : data?.session.label || "等待报价";
+    const sourceTime = data?.quotedAt ? `最近有效报价 ${stamp(data.quotedAt)}（北京时间）` : "等待有效报价";
+    const rows = state.yangExpanded && data ? `
+      <div class="core-table-scroll" id="yang-quote-members"><table class="core-followers-table">
+        <thead><tr><th>样本</th><th>最新价（元）</th><th>涨跌幅</th><th>报价时间（北京）</th><th>状态</th></tr></thead>
+        <tbody>${data.members.map((stock) => `<tr>
+          <td><strong>${esc(stock.name)}</strong><small>${esc(stock.symbol.slice(2))}</small></td>
+          <td class="number">${num(stock.last)}</td>
+          <td class="number ${tone(stock.changePercent)}">${pct(stock.changePercent)}</td>
+          <td>${stamp(stock.quotedAt)}</td><td>${esc(stock.qualityLabel)}</td>
+        </tr>`).join("")}</tbody>
+      </table></div>` : "";
+    const summary = breadth ? `<div class="market-chart-head">
+      <span>${esc(core?.name)}（元）</span><strong class="number">${num(core?.last)}</strong>
+      <span class="${tone(core?.changePercent)}">${pct(core?.changePercent)}</span>
+      <span>样本等权均幅 <b class="${tone(breadth.averageChangePercent)}">${pct(breadth.averageChangePercent)}</b></span>
+      <span>${breadth.valid ? `${breadth.up} 涨 · ${breadth.down} 跌 · ${breadth.flat} 平` : "涨跌分布待更新"}</span>
+      <span class="market-chart-tip">同日有效 ${breadth.valid}/${breadth.total} · 含核心股</span>
+    </div>` : "";
+    const note = state.offline ? "网络已断开" : state.yangError || data?.error ? "最新报价获取失败" : sourceTime;
+    return `<section class="panel core-sector-panel"><div class="core-sector-header">
+      <div><h2 class="panel-title">羊字辈最新报价 <span class="badge gray">${esc(badge)}</span></h2>
+      <p>${esc(note)} · 独立于下方日线观察日期</p></div>
+      ${data ? `<button class="btn" data-market="yang-members" aria-expanded="${state.yangExpanded}">${state.yangExpanded ? "收起" : "展开"} ${breadth.total} 只样本</button>` : ""}
+    </div>${summary}${rows}</section>`;
+  }
   function watchlist() {
     return `<section class="panel market-watch"><div class="panel-header"><div><h2 class="panel-title">自选行情 <span class="badge gray">${watch.length} / 16</span></h2><p class="panel-kicker">默认标的用于展示行情接入，可自行增删</p></div><button class="btn" data-market="add" ${watch.length >= 16 ? "disabled" : ""}>＋ 添加自选</button></div><div class="table-scroll"><table class="data-table market-table"><thead><tr><th>证券</th><th>最新价（元）</th><th>涨跌幅</th><th>成交额</th><th>报价时间 / 状态</th><th>操作</th></tr></thead><tbody>${
       watch
@@ -251,7 +298,7 @@ export function createMarketUI({ onChange, toast, openModal, closeModal }) {
     return `<section class="panel market-source"><div class="panel-header"><h2 class="panel-title">行情连接</h2><span class="badge ${unhealthy() ? "amber" : "green"}">${unhealthy() ? "需关注" : "只读"}</span></div><div class="panel-body"><div class="market-source-logo"><span>Q</span><div><strong>腾讯公开行情</strong><p>沪深指数 / 主板股票</p></div></div><dl class="market-facts"><div><dt>交易状态</dt><dd>${esc(status())}</dd></div><div><dt>最近报价</dt><dd>${stamp(quoteTimes.at(-1))}</dd></div><div><dt>服务器获取</dt><dd>${stamp(data?.receivedAt)}</dd></div><div><dt>下个交易日</dt><dd>${esc(data?.session.nextTradingDate || "—")}</dd></div><div><dt>刷新频率</dt><dd>${state.paused ? "已暂停" : document.hidden ? "后台已暂停" : data?.session.isOpen ? "15 秒" : "60 秒"}</dd></div><div><dt>缓存状态</dt><dd>${{ fresh: "刚从上游获取", cached: "短期缓存", stale: "旧缓存 · 更新失败", unavailable: "无可用数据" }[data?.cache.state] || "等待连接"}</dd></div></dl>${state.error || data?.error ? `<p class="market-warning">${esc(state.error || data.error)}</p>` : ""}${(data?.warnings || []).length ? `<p class="market-warning">${data.warnings.map(esc).join("；")}</p>` : ""}<p class="market-small">时间均为北京时间。收盘快照与盘中更新分开标识；来源异常时保留旧值并显式标记。</p></div></section>${analysis.sourcePanel()}`;
   }
   function render(full = false) {
-    return `<div class="context-banner ${unhealthy() ? "retreat" : ""}" role="status"><span class="market-status-dot ${unhealthy() ? "warning" : ""}"></span><div><strong>${esc(status())}</strong>　${state.offline ? "网络恢复后自动重连，当前数值仅为旧快照。" : state.snapshot?.session.isOpen ? "按固定间隔获取公开报价，请以每只证券的报价时间为准。" : state.snapshot ? `最近交易日 ${esc(state.snapshot.session.expectedQuoteDate || "未知")}，当前展示最近可用报价。` : "正在连接真实行情源…"}</div><span class="banner-meta">${state.paused ? "自动刷新已暂停" : "Asia / Shanghai"}</span></div>${indices()}<div class="market-layout"><div class="market-main">${full ? watchlist() + chart() + analysis.render() : chart() + analysis.render() + watchlist()}</div><aside class="market-side">${sourcePanel()}</aside></div>`;
+    return `<div class="context-banner ${unhealthy() ? "retreat" : ""}" role="status"><span class="market-status-dot ${unhealthy() ? "warning" : ""}"></span><div><strong>${esc(status())}</strong>　${state.offline ? "网络恢复后自动重连，当前数值仅为旧快照。" : state.snapshot?.session.isOpen ? "按固定间隔获取公开报价，请以每只证券的报价时间为准。" : state.snapshot ? `最近交易日 ${esc(state.snapshot.session.expectedQuoteDate || "未知")}，当前展示最近可用报价。` : "正在连接真实行情源…"}</div><span class="banner-meta">${state.paused ? "自动刷新已暂停" : "Asia / Shanghai"}</span></div>${indices()}${yangPanel()}${cycleReview.render()}${coreSectors.render()}<div class="market-layout"><div class="market-main">${full ? watchlist() + chart() + analysis.render() : chart() + analysis.render() + watchlist()}</div><aside class="market-side">${sourcePanel()}</aside></div>`;
   }
   function persist() {
     try {
@@ -294,8 +341,13 @@ export function createMarketUI({ onChange, toast, openModal, closeModal }) {
     const el = e.target.closest("[data-market]");
     if (!el || el.disabled) return;
     const { market: action, symbol } = el.dataset;
+    if (action === "yang-members") {
+      state.yangExpanded = !state.yangExpanded;
+      changed();
+    }
     if (action === "refresh") {
       refresh();
+      coreSectors.refresh();
       if (!state.historyLoading) loadHistory();
     }
     if (action === "history-refresh") loadHistory();
@@ -390,6 +442,8 @@ export function createMarketUI({ onChange, toast, openModal, closeModal }) {
     setActive(active) {
       state.active = active;
       analysis.setActive(active);
+      coreSectors.setActive(active);
+      cycleReview.setActive(active);
       clearTimeout(timer);
       if (active) {
         refresh();

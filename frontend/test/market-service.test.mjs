@@ -149,6 +149,41 @@ test("snapshot coalesces reordered requests and uses 15s TTL", async () => {
   assert.equal(calls, 2);
 });
 
+test("fixed yang sample includes the core and excludes delayed, prior-day and incomplete quotes", async () => {
+  const h = harness();
+  let calls = 0;
+  const service = createMarketService({
+    ...h.options,
+    fetchQuotesImpl: async (symbols) => {
+      assert.equal(symbols.length, 10);
+      assert.ok(symbols.includes("sz300739"));
+      if (++calls > 1) throw new Error("upstream unavailable");
+      return [
+        quote("sz002242", h.now(), { changePercent: -10 }),
+        quote("sz300739", h.now(), { changePercent: 4 }),
+        quote("sz001317", h.now(), { changePercent: 0 }),
+        quote("sz002086", new Date(h.now().getTime() - 121_000)),
+        quote("sh600261", new Date("2026-09-29T15:00:00+08:00")),
+        quote("sz002708", h.now(), { changePercent: null }),
+      ];
+    },
+  });
+  await assert.rejects(service.snapshot("sz300739"), RangeError);
+  const data = await service.yangQuotes();
+  assert.equal(data.coreSymbol, "sz002242");
+  assert.equal(data.quotedAt, stamp(h.now()));
+  assert.deepEqual(data.breadth, { valid: 3, total: 10, up: 1, down: 1, flat: 1, averageChangePercent: -2 });
+  assert.equal(data.members.find((m) => m.symbol === "sz002086").last, null);
+  assert.equal(data.members.find((m) => m.symbol === "sz002708").qualityLabel, "涨跌数据缺失");
+  assert.equal((await service.yangQuotes()).cache.state, "cached");
+  h.advance(16_000);
+  const stale = await service.yangQuotes();
+  assert.equal(stale.cache.state, "stale");
+  assert.equal(stale.breadth.valid, 0);
+  assert.equal(stale.breadth.averageChangePercent, null);
+  assert.ok(stale.members.every((m) => m.last === null));
+});
+
 test("failure retains cache with stale qualities and enforces a 10s retry floor", async () => {
   const h = harness();
   let calls = 0;

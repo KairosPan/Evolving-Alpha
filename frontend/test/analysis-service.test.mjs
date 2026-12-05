@@ -199,6 +199,123 @@ test("no real market data never invokes Harness", async (t) => {
   assert.equal(done.error.code, "NO_MARKET_DATA");
   assert.equal(calls, 0);
 });
+
+const monday = "2026-11-09T01:20:00.000Z";
+const historicalBar = (date, close = 101) => ({
+  date,
+  open: 100,
+  high: 102,
+  low: 98,
+  close,
+  volumeShares: 10000,
+});
+function historicalMarket({ availableQuote = true, targetBar = true } = {}) {
+  return {
+    snapshot: async (symbols) => ({
+      provider: "tencent",
+      servedAt: monday,
+      receivedAt: monday,
+      cache: { state: availableQuote ? "fresh" : "unavailable" },
+      quotes: symbols.map((symbol) => ({
+        ...quote,
+        symbol,
+        last: availableQuote ? 999 : null,
+        quotedAt: availableQuote ? "2026-11-09T09:19:00+08:00" : null,
+        quality: availableQuote ? "current" : "missing",
+      })),
+    }),
+    history: async (symbol) => ({
+      symbol,
+      provider: "tencent",
+      receivedAt: monday,
+      adjustment: "qfq",
+      cache: { state: "fresh" },
+      bars: [
+        historicalBar("2026-11-05", 100),
+        ...(targetBar ? [historicalBar("2026-11-06")] : []),
+        historicalBar("2026-11-09", 102),
+      ],
+    }),
+  };
+}
+
+test("historical runs freeze Friday bars without Monday quotes and restore the research date", async (t) => {
+  let calls = 0;
+  const { service, directory } = await fixture(t, {
+    now: () => new Date(monday),
+    market: historicalMarket(),
+    runHarness: async ({ context }) => {
+      calls++;
+      assert.equal(context.researchDate, "2026-11-06");
+      assert.equal(context.asOf, monday);
+      assert.equal(context.evidence.some((e) => e.kind === "QUOTE"), false);
+      assert.equal(context.evidence[0].data.bars.at(-1)[0], "2026-11-06");
+      assert.equal(context.evidence[0].data.bars.length, 2);
+      assert.equal(JSON.stringify(context.evidence).includes("999"), false);
+      return { analysis: report(context) };
+    },
+  });
+  const run = await service.start({ symbols: ["sh600519"], researchDate: "2026-11-06" });
+  const done = await finished(service, run.id);
+  assert.equal(done.status, "completed");
+  assert.equal(done.researchDate, "2026-11-06");
+  assert.equal(calls, 1);
+  const restored = createAnalysisService({
+    directory,
+    market,
+    configure: async () => config,
+  });
+  const recovered = (await restored.status()).latestRun;
+  assert.equal(recovered.researchDate, "2026-11-06");
+  assert.equal(recovered.context.researchDate, "2026-11-06");
+  assert.equal(recovered.status, "completed");
+});
+
+test("historical daily research works without a usable current quote", async (t) => {
+  const { service } = await fixture(t, {
+    now: () => new Date(monday),
+    market: historicalMarket({ availableQuote: false }),
+  });
+  const done = await finished(service, (await service.start({
+    symbols: ["sh600519"],
+    researchDate: "2026-11-06",
+  })).id);
+  assert.equal(done.status, "completed");
+  assert.equal(done.context.evidence.every((e) => e.kind === "DAILY_HISTORY"), true);
+});
+
+test("missing requested-day bars fail before invoking Harness", async (t) => {
+  let calls = 0;
+  const { service } = await fixture(t, {
+    now: () => new Date(monday),
+    market: historicalMarket({ targetBar: false }),
+    runHarness: async () => { calls++; },
+  });
+  const done = await finished(service, (await service.start({
+    symbols: ["sh600519"],
+    researchDate: "2026-11-06",
+  })).id);
+  assert.equal(done.status, "failed");
+  assert.equal(done.error.code, "INVALID_CONTEXT");
+  assert.match(done.error.message, /2026-11-06/);
+  assert.equal(calls, 0);
+});
+
+test("historical dates must be real dates before Beijing today, validated before configuration", async (t) => {
+  let configured = 0;
+  const { service } = await fixture(t, {
+    now: () => new Date("2026-11-08T16:01:00Z"),
+    configure: async () => { configured++; return config; },
+  });
+  for (const researchDate of ["2026-11-09", "2026-11-10", "2026-02-30", "2026-2-03", "", null, 20261106, {}]) {
+    await assert.rejects(
+      () => service.start({ symbols: ["sh600519"], researchDate }),
+      (error) => error.code === "INVALID_REQUEST",
+    );
+  }
+  assert.equal(configured, 0);
+});
+
 test("unconfigured, excess symbols and unknown request fields fail before a run", async (t) => {
   const { service } = await fixture(t, {
     configure: async () => ({ configured: false, code: "MISSING_CREDENTIAL" }),

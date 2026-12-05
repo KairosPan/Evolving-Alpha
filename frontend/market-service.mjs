@@ -1,7 +1,9 @@
 import { fetchQuotes, fetchDailyBars } from "./market-provider.mjs";
 import { getMarketSession } from "./market-calendar.mjs";
+import { INDICES, DEFAULT_WATCH } from "./market-defaults.js";
+import { CORE_GROUPS } from "./core-sector-config.mjs";
 
-const INDEX_SYMBOLS = new Set(["sh000001", "sz399001", "sz399006", "sh000300"]);
+const INDEX_SYMBOLS = new Set(INDICES);
 const QUOTE_FIELDS = [
   "last",
   "previousClose",
@@ -18,16 +20,7 @@ const QUOTE_ERROR = "行情获取失败，请稍后重试。";
 const HISTORY_ERROR = "历史行情获取失败，请稍后重试。";
 const BUSY_ERROR = "行情服务繁忙，请稍后重试。";
 
-export const DEFAULT_SYMBOLS = Object.freeze([
-  "sh000001",
-  "sz399001",
-  "sz399006",
-  "sh000300",
-  "sh600519",
-  "sz000001",
-  "sh601318",
-  "sz000333",
-]);
+export const DEFAULT_SYMBOLS = Object.freeze([...INDICES, ...DEFAULT_WATCH]);
 
 export function validateSymbols(input = DEFAULT_SYMBOLS) {
   const values =
@@ -397,7 +390,10 @@ export function createMarketService({
   }
 
   async function snapshot(input) {
-    const symbols = validateSymbols(input);
+    return readQuotes(validateSymbols(input));
+  }
+
+  async function readQuotes(symbols) {
     const entry = entryFor(`quotes:${symbols.join(",")}`, clock());
     const state = entry
       ? await resolveEntry(
@@ -431,6 +427,46 @@ export function createMarketService({
       }
     }
     return { ...metadata(entry, state, time), quotes, session, warnings };
+  }
+
+  async function yangQuotes() {
+    const group = CORE_GROUPS.find((item) => item.id === "yang");
+    const stocks = [...group.cores, ...group.followers];
+    const { quotes, ...meta } = await readQuotes(stocks.map((stock) => stock.symbol));
+    const members = quotes.map((quote, i) => {
+      const timely = ["current", "close"].includes(quote.quality);
+      const included = timely && finite(quote.previousClose) && finite(quote.changePercent);
+      let qualityLabel = quote.qualityLabel;
+      if (timely && !included) qualityLabel = "涨跌数据缺失";
+      else if (quote.quality === "close" && meta.session.status === "preopen" &&
+               meta.session.date === meta.session.expectedQuoteDate) qualityLabel = "开盘集合竞价报价";
+      else if (quote.quality === "close" && meta.session.status === "lunch") qualityLabel = "午间休市报价";
+      return {
+        symbol: quote.symbol,
+        name: stocks[i].name,
+        last: timely ? quote.last : null,
+        changePercent: included ? quote.changePercent : null,
+        quotedAt: quote.quotedAt,
+        included,
+        qualityLabel,
+      };
+    });
+    const valid = members.filter((item) => item.included);
+    const up = valid.filter((item) => item.changePercent > 0).length;
+    const down = valid.filter((item) => item.changePercent < 0).length;
+    return {
+      ...meta,
+      coreSymbol: group.cores[0].symbol,
+      members,
+      quotedAt: valid.map((item) => item.quotedAt).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null,
+      breadth: {
+        valid: valid.length,
+        total: members.length,
+        up, down, flat: valid.length - up - down,
+        averageChangePercent: valid.length
+          ? valid.reduce((sum, item) => sum + item.changePercent, 0) / valid.length : null,
+      },
+    };
   }
 
   async function history(input) {
@@ -467,5 +503,5 @@ export function createMarketService({
       warnings,
     };
   }
-  return { snapshot, history };
+  return { snapshot, history, yangQuotes };
 }

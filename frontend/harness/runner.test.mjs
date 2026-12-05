@@ -177,6 +177,94 @@ test("runtime is pinned and prepared profile excludes broad tools and credential
   );
 });
 
+test("historical read tools exclude later quotes and retain dated daily calculations", async (t) => {
+  const dir = await temporary(t);
+  const snapshot = fixtureSnapshot();
+  snapshot.servedAt = "2026-11-09T01:12:00Z";
+  snapshot.receivedAt = "2026-11-09T01:11:59Z";
+  Object.assign(snapshot.quotes[0], {
+    quotedAt: "2026-11-09T09:11:58+08:00",
+    last: 876543.21,
+  });
+  const context = buildAnalysisContext(snapshot, {
+    researchDate: "2026-11-06",
+    histories: [
+      {
+        provider: "tencent",
+        symbol: "sh600519",
+        adjustment: "qfq",
+        receivedAt: "2026-11-09T01:11:00Z",
+        bars: [
+          ["2026-11-05", 100],
+          ["2026-11-06", 102],
+          ["2026-11-09", 110],
+        ].map(([date, close]) => ({
+          date,
+          open: close,
+          close,
+          high: close + 1,
+          low: close - 1,
+          volumeShares: 10000,
+        })),
+      },
+    ],
+  });
+  const prepared = await prepareHarnessRun({
+    snapshot,
+    context,
+    runDirectory: join(dir, "historical"),
+  });
+  const priorDirectory = process.env.LUNHUI_RUN_DIRECTORY;
+  const priorPackage = process.env.LUNHUI_DSH_PACKAGE;
+  process.env.LUNHUI_RUN_DIRECTORY = prepared.directory;
+  process.env.LUNHUI_DSH_PACKAGE = prepared.runtime.packagePath;
+  t.after(() => {
+    if (priorDirectory === undefined) delete process.env.LUNHUI_RUN_DIRECTORY;
+    else process.env.LUNHUI_RUN_DIRECTORY = priorDirectory;
+    if (priorPackage === undefined) delete process.env.LUNHUI_DSH_PACKAGE;
+    else process.env.LUNHUI_DSH_PACKAGE = priorPackage;
+  });
+  const registered = new Map();
+  await apply({
+    on() {},
+    tools: {
+      register: (tool) => registered.set(tool.name, tool),
+      guard() {},
+    },
+  });
+  const exec = { signal: new AbortController().signal };
+  const snapshotText = await registered
+    .get("read_market_snapshot")
+    .execute({}, exec);
+  const historical = JSON.parse(snapshotText);
+  assert.equal(historical.researchDate, "2026-11-06");
+  assert.equal(historical.frozenAt, new Date(snapshot.servedAt).toISOString());
+  assert.equal(historical.quotes, undefined);
+  assert.doesNotMatch(snapshotText, /876543\.21|09:11:58/);
+  assert.ok(historical.evidence.every((item) => item.kind === "DAILY_HISTORY"));
+  assert.equal(historical.evidence[0].data.bars.at(-1)[0], "2026-11-06");
+  const strategy = JSON.parse(
+    await registered.get("read_strategy_context").execute({}, exec),
+  );
+  assert.deepEqual(
+    validateAnalysis(strategy.schemaExample, context),
+    strategy.schemaExample,
+  );
+  assert.match(strategy.instructions, /context\.researchDate/);
+  assert.match(strategy.instructions, /point-in-time/);
+  assert.equal(strategy.derivedFactChecks.length, 1);
+  assert.deepEqual(strategy.derivedFactChecks[0].closingComparisons, [
+    {
+      fromDate: "2026-11-05",
+      toDate: "2026-11-06",
+      fromClose: 100,
+      toClose: 102,
+      changePercent: 2,
+    },
+  ]);
+  assert.equal(strategy.derivedFactChecks[0].calendarContinuityVerified, false);
+});
+
 test("official launcher mounts custom tools and refuses a request without credentials", async (t) => {
   const dir = await temporary(t);
   const snapshot = fixtureSnapshot();

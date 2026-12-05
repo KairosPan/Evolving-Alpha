@@ -84,6 +84,9 @@ function fixture(t, handler) {
     ui,
     calls,
     scrolls,
+    changeDate(value) {
+      listeners.get("change")({ target: { dataset: { analysisDate: "" }, value } });
+    },
     click(action, extra = {}) {
       listeners.get("click")({
         target: {
@@ -254,4 +257,39 @@ test("a lost start response reconciles status without resubmitting a paid reques
   assert.equal(f.calls.filter((call) => call.method === "POST").length, 1);
   assert.equal(f.ui.statusLabel(), "等待执行");
   assert.equal(f.polls(), 1);
+});
+
+test("historical selection sends the date only on explicit start and is locked during a run", async (t) => {
+  const f = fixture(t, (path) => path.endsWith("/status")
+    ? status()
+    : { ...queued, researchDate: "2026-11-06" });
+  f.ui.setActive(true);
+  await settle();
+  f.changeDate("2026-11-06");
+  assert.equal(f.calls.filter((call) => call.method === "POST").length, 0);
+  assert.match(f.ui.actions(), /分析 2026-11-06/);
+  f.click("start");
+  await settle();
+  const request = f.calls.find((call) => call.method === "POST");
+  assert.deepEqual(JSON.parse(request.body), { symbols, researchDate: "2026-11-06" });
+  f.changeDate("2026-11-05");
+  assert.match(f.ui.render(), /value="2026-11-06"[^>]*disabled/);
+});
+
+test("restored history identifies the research date separately and permits switching to latest", async (t) => {
+  const done = {
+    ...queued, status: "completed", researchDate: "2026-11-06",
+    context: { researchDate: "2026-11-06", asOf: "2026-11-09T01:20:00Z", evidence: [] },
+    result: { summary: "历史日线研究。", conclusion: "WAIT" },
+  };
+  const f = fixture(t, (path) => path.endsWith("/status") ? status(done) : queued);
+  f.ui.setActive(true);
+  await settle();
+  assert.match(f.ui.render(), /历史研究日期/);
+  assert.match(f.ui.render(), /证据采集冻结时间/);
+  f.click("latest");
+  assert.match(f.ui.actions(), /运行一轮分析/);
+  f.click("start");
+  await settle();
+  assert.deepEqual(JSON.parse(f.calls.find((call) => call.method === "POST").body), { symbols });
 });
