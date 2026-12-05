@@ -15,6 +15,9 @@ const root = dirname(fileURLToPath(import.meta.url));
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const isPlainObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
+// Request bodies: invalid UTF-8 throws. ignoreBOM keeps a leading BOM in the
+// text, so such a body still fails JSON.parse as it did before.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const port = Number(process.env.PORT || 4173);
 const types = {
   ".html": "text/html; charset=utf-8",
@@ -83,17 +86,21 @@ export function createWorkbenchServer({
         httpStatus: 415,
         code: "INVALID_REQUEST",
       });
-    let text = "";
+    // Bytes are collected and decoded once, so a character split across two
+    // chunks survives; bytes that are not UTF-8 are refused, never replaced.
+    const chunks = [];
+    let size = 0;
     for await (const chunk of req) {
-      text += chunk.toString("utf8");
-      if (Buffer.byteLength(text) > 4096)
+      size += chunk.length;
+      if (size > 4096)
         throw Object.assign(new Error("请求内容过大。"), {
           httpStatus: 413,
           code: "INVALID_REQUEST",
         });
+      chunks.push(chunk);
     }
     try {
-      return JSON.parse(text || "{}");
+      return JSON.parse(utf8.decode(Buffer.concat(chunks)) || "{}");
     } catch {
       throw Object.assign(new Error("请求不是有效 JSON。"), {
         httpStatus: 400,

@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { createWorkbenchServer } from "../server.mjs";
 import { LedgerError } from "../trades-ledger.mjs";
 
@@ -98,6 +100,62 @@ test("write bodies: malformed JSON is 400, more than 4096 bytes is 413", async (
   });
   assert.equal(raw.status, 400);
   assert.equal((await post("/api/holdings/trades", { opId: randomUUID(), pad: "x".repeat(5000) })).status, 413);
+  assert.equal(calls.length, 0);
+});
+
+// POST the chunks as separate writes, pausing after each one is flushed so the
+// server reads them one at a time. Errors after the response (the server may
+// close once it has answered) are ignored. `agent: false` closes the
+// connection afterwards: a request refused mid-body is never "idle" to the
+// server, so a pooled keep-alive socket would keep server.close() waiting.
+function postInChunks(base, path, token, chunks) {
+  return new Promise((resolve, reject) => {
+    let answered = false;
+    const req = request(`${base}${path}`, { method: "POST", agent: false, headers: { "Content-Type": "application/json", "X-Workbench-Token": token } }, (res) => {
+      answered = true;
+      const parts = [];
+      res.on("data", (part) => parts.push(part));
+      res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(parts).toString("utf8")) }));
+    });
+    req.on("error", (error) => answered || reject(error));
+    (async () => {
+      for (const chunk of chunks) {
+        await new Promise((done) => req.write(chunk, done));
+        await delay(20);
+      }
+      req.end();
+    })().catch((error) => answered || reject(error));
+  });
+}
+
+test("a character split across two chunks reaches the ledger intact", async (t) => {
+  const calls = [];
+  const spy = { ...ok, recordTrade: (input) => (calls.push(input), ok.recordTrade(input)) };
+  const { base, session } = await start(t, spy);
+  const trade = { opId: randomUUID(), side: "buy", symbol: "sz002242", name: "国轩高科", qty: 100, price: 37.2 };
+  const bytes = Buffer.from(JSON.stringify(trade));
+  const cut = bytes.indexOf(Buffer.from("轩")) + 1; // inside the 3-byte character
+  const res = await postInChunks(base, "/api/holdings/trades", session.requestToken, [bytes.subarray(0, cut), bytes.subarray(cut)]);
+  assert.equal(res.status, 201);
+  assert.deepEqual(calls, [trade]);
+});
+
+test("a body that is not valid UTF-8 is 400; one over 4096 bytes in several chunks is 413", async (t) => {
+  const calls = [];
+  const spy = { ...ok, recordTrade: (input) => (calls.push(input), ok.recordTrade(input)) };
+  const { base, session } = await start(t, spy);
+  const broken = Buffer.concat([Buffer.from(`{"opId":"${randomUUID()}","name":"`), Buffer.from([0xe5, 0x9b]), Buffer.from(`x"}`)]);
+  const invalid = await postInChunks(base, "/api/holdings/trades", session.requestToken, [broken]);
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(invalid.body, { error: { code: "INVALID_REQUEST", message: "请求不是有效 JSON。" } });
+  // A leading byte-order mark was refused before the decoder change, and still is.
+  const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify({ opId: randomUUID() }))]);
+  assert.equal((await postInChunks(base, "/api/holdings/trades", session.requestToken, [bom])).status, 400);
+
+  const big = Buffer.from(JSON.stringify({ opId: randomUUID(), pad: "x".repeat(5000) }));
+  const pieces = [0, 1200, 2400, 3600, 4800].map((at) => big.subarray(at, at + 1200));
+  const tooBig = await postInChunks(base, "/api/holdings/trades", session.requestToken, pieces);
+  assert.equal(tooBig.status, 413);
   assert.equal(calls.length, 0);
 });
 
