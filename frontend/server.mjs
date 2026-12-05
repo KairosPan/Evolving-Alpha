@@ -5,9 +5,16 @@ import { fileURLToPath } from "node:url";
 import { createMarketService, validateSymbols } from "./market-service.mjs";
 import { createAnalysisService } from "./analysis-service.mjs";
 import { createCoreSectorService } from "./core-sector-service.mjs";
+import { createStore, resolveDataDir } from "./workbench-store.mjs";
+import { createHoldingsService } from "./holdings-service.mjs";
+import { getWorkbenchPhase } from "./market-calendar.mjs";
+import { LedgerError } from "./trades-ledger.mjs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
 const root = dirname(fileURLToPath(import.meta.url));
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const isPlainObject = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
 const port = Number(process.env.PORT || 4173);
 const types = {
   ".html": "text/html; charset=utf-8",
@@ -33,10 +40,35 @@ export function createWorkbenchServer({
   market = createMarketService(),
   coreSectors = createCoreSectorService(),
   analysis,
+  store,
+  holdings,
+  getPhase = getWorkbenchPhase,
   listenPort = port,
 } = {}) {
   analysis ||= createAnalysisService({ market });
+  // Built on first use, so constructing the server reads and writes nothing.
+  const workbenchStore = () => (store ??= createStore({ dir: resolveDataDir() }));
+  const holdingsService = () =>
+    (holdings ??= createHoldingsService({ store: workbenchStore(), market }));
+  // One token per server (the process runs one): the analysis routes take it
+  // in X-Analysis-Token, the workbench writes in X-Workbench-Token.
   const requestToken = randomBytes(32).toString("hex");
+  const guardWrite = (req, headerName) => {
+    const origin = req.headers.origin;
+    const token = Buffer.from(String(req.headers[headerName] || ""));
+    const expected = Buffer.from(requestToken);
+    return (
+      (!origin || origin === `http://${req.headers.host}`) &&
+      req.headers["sec-fetch-site"] !== "cross-site" &&
+      token.length === expected.length &&
+      timingSafeEqual(token, expected)
+    );
+  };
+  const badRequest = (message) =>
+    Object.assign(new Error(message), {
+      httpStatus: 400,
+      code: "INVALID_REQUEST",
+    });
   const json = (res, status, data) => {
     res.writeHead(status, {
       "Content-Type": "application/json; charset=utf-8",
@@ -69,6 +101,80 @@ export function createWorkbenchServer({
       });
     }
   };
+  // A workbench write: refused with 403 unless guardWrite passes.
+  const guarded = (handler) => async (req, res, params) => {
+    if (!guardWrite(req, "x-workbench-token")) {
+      json(res, 403, {
+        error: {
+          code: "REQUEST_REJECTED",
+          message: "请求校验失败，请刷新本机工作台后重试。",
+        },
+      });
+      return;
+    }
+    await handler(req, res, params);
+  };
+  // Workbench API. Each route takes exactly the methods it lists (anything
+  // else is 405) and no query string; handlers get the path's captures.
+  const apiRoutes = [
+    {
+      path: /^\/api\/session$/,
+      methods: {
+        GET: (req, res) => {
+          const { phase, label, date, session } = getPhase(new Date());
+          json(res, 200, {
+            requestToken,
+            phase,
+            label,
+            date,
+            sessionLabel: session.label,
+            nextTradingDate: session.nextTradingDate,
+          });
+        },
+      },
+    },
+    {
+      path: /^\/api\/holdings$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, await holdingsService().view()),
+      },
+    },
+    {
+      path: /^\/api\/holdings\/opening$/,
+      methods: {
+        POST: guarded(async (req, res) =>
+          json(res, 201, holdingsService().recordOpening(await body(req))),
+        ),
+      },
+    },
+    {
+      path: /^\/api\/holdings\/trades$/,
+      methods: {
+        POST: guarded(async (req, res) =>
+          json(res, 201, holdingsService().recordTrade(await body(req))),
+        ),
+      },
+    },
+    {
+      path: /^\/api\/holdings\/records\/(.+)\/void$/,
+      methods: {
+        POST: guarded(async (req, res, [id]) => {
+          if (!UUID_RE.test(id)) throw badRequest("记录编号不对，刷新页面后再试。");
+          const input = await body(req);
+          if (!isPlainObject(input) || Object.keys(input).some((key) => key !== "opId"))
+            throw badRequest("撤销只需要带操作标识。");
+          json(res, 201, holdingsService().voidRecord(id, { opId: input.opId }));
+        }),
+      },
+    },
+  ];
+  const findApiRoute = (pathname) => {
+    for (const { path, methods } of apiRoutes) {
+      const match = path.exec(pathname);
+      if (match) return { methods, params: match.slice(1) };
+    }
+    return null;
+  };
   return http.createServer(async (req, res) => {
     try {
       const boundPort = req.socket.localPort || listenPort;
@@ -99,17 +205,7 @@ export function createWorkbenchServer({
           req.method === "POST" &&
           (pathname === "/api/analysis/runs" || match?.[2])
         ) {
-          const origin = req.headers.origin;
-          const token = Buffer.from(
-            String(req.headers["x-analysis-token"] || ""),
-          );
-          const expected = Buffer.from(requestToken);
-          if (
-            (origin && origin !== `http://${req.headers.host}`) ||
-            req.headers["sec-fetch-site"] === "cross-site" ||
-            token.length !== expected.length ||
-            !timingSafeEqual(token, expected)
-          ) {
+          if (!guardWrite(req, "x-analysis-token")) {
             json(res, 403, {
               error: {
                 code: "REQUEST_REJECTED",
@@ -129,6 +225,17 @@ export function createWorkbenchServer({
         json(res, 404, {
           error: { code: "NOT_FOUND", message: "没有找到该分析接口。" },
         });
+        return;
+      }
+      const route = findApiRoute(pathname);
+      if (route) {
+        if (!Object.hasOwn(route.methods, req.method)) {
+          res.writeHead(405, { Allow: Object.keys(route.methods).join(", ") });
+          res.end();
+          return;
+        }
+        if (url.search) throw badRequest("这个接口不带查询参数。");
+        await route.methods[req.method](req, res, route.params);
         return;
       }
       if (!["GET", "HEAD"].includes(req.method)) {
@@ -211,6 +318,12 @@ export function createWorkbenchServer({
       });
       res.end(req.method === "HEAD" ? undefined : fileBody);
     } catch (error) {
+      if (error instanceof LedgerError) {
+        json(res, error.code === "OPERATION_CONFLICT" ? 409 : 422, {
+          error: { code: error.code, message: error.message },
+        });
+        return;
+      }
       const invalid =
         error instanceof RangeError ||
         error instanceof URIError ||
