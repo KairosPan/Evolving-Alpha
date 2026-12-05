@@ -22,8 +22,10 @@
 //   promoted before the global proposal, which it would otherwise pre-empt (it removes the patch's edge). The brief's
 //   "day 60" cannot overlap a global observation started by a day-20 submission without a longer preregistered global G2,
 //   which the fader retirement would then pre-empt.
-// What the fixed seed (SEED_E4) actually does: better passes G1 (day 11) and is promoted (day 21); worse and late are
-// vetoed at G1 (day 11; late VAL_NOT_SIGNIFICANT); the allocation patch is promoted on day 36 and observed until day 56;
+// What the fixed seed (SEED_E4) did under the fallback-magnitude calibration: better passes G1 (day 11) and is promoted
+// (day 21); worse and late are vetoed at G1 (day 11; late VAL_NOT_SIGNIFICANT). Under the real-magnitude calibration with
+// screens (2026-12-04, G1 alpha 0.05) late also passes G1, is held by GLOBAL_OBSERVATION while the allocation patch is
+// observed, and is promoted (G2 WITHIN_PREDICTION, effective 2029-07-31); the rest is unchanged. The allocation patch is promoted on day 36 and observed until day 56;
 // the held proposal is the subtraction scan's retirement of fader (DEFERRED on days 39, 44, 49 and 54, GLOBAL_OBSERVATION;
 // promoted on day 59). Over 20 seeds (`npm run drill:e4:sweep`, task-13 report) the brief's assertions hold on 4: the
 // drill's 150-day validation segment gives a +1.5% variant much less G1 power than the E2 power table's 550-day one.

@@ -3,7 +3,7 @@
   "stats": {
     "nwLag": 4,
     "g1": {
-      "alpha": 0.04,
+      "alpha": 0.05,
       "nwLag": 4,
       "maxExcludedRatio": 0.1,
       "stateHarmZ": 1.6448536269514722,
@@ -59,7 +59,7 @@
       "relativeTailFactor": 1.1,
       "accountTailMin": -0.009,
       "accountMaxDrawdown": 0.045,
-      "playbookWeightCap": 0.1,
+      "playbookWeightCap": 0.075,
       "relativeBlockedPp": 0.05,
       "absExitBlockedMax": 0.05
     },
@@ -96,7 +96,7 @@
     "halfLifeSignals": 20,
     "onThreshold": 0.6,
     "offThreshold": 0.4,
-    "shareCap": 0.33,
+    "shareCap": 0.25,
     "maxDailyShareChange": 0.1,
     "shrinkStrength": 10,
     "sdDefault": 0.06,
@@ -104,11 +104,11 @@
     "minSdSamples": 5,
     "conservativeQuantile": 0.2
   },
-  "reportSha256": "a4ff5cf74ecbec142a388acfebd659a35a16d96e1677c0c2d036e12bf550ad06",
+  "reportSha256": "76dbeb282cde01b9b6d93de76a23158d22bf02f43b90d7d3bb9641fe6787bdf2",
   "magnitudes": {
-    "signalSd": 0.06,
-    "sameDayRho": 0.3,
-    "tailDf": 5,
-    "source": "default"
+    "signalSd": 0.07109053081556753,
+    "sameDayRho": 0.15804555821503577,
+    "tailDf": 7,
+    "source": "dev-reference-pool"
   }
 }

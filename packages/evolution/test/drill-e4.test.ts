@@ -81,9 +81,13 @@ test("a challenger never reaches the live allocation, the monitors or the budget
     if (r.type === "AllocationFrozen" && r.payload.effectiveDate < promo.payload.effectiveDate) assert.notEqual(r.payload.configHash, alloc.newDef.configHash);
     if (r.type === "MonitorChecked") assert.ok(!JSON.stringify(r.payload).includes("arm:challenger:"));
   }
-  // An unpromoted variant (late, worse) never enters a version, so never the live table or the budget instruction (both
-  // read only the hashes of the version in force).
-  for (const name of ["late", "worse"]) {
+  // An unpromoted variant never enters a version, so never the live table or the budget instruction (both read only the
+  // hashes of the version in force). Which variants go unpromoted depends on the seed and the calibration (worse always;
+  // late since the 2026-12-04 calibration is promoted), so the set is read from the ledger, not fixed here.
+  const promotedIds = new Set(records.flatMap((r) => (r.type === "Promotion" ? [r.payload.proposalId] : [])));
+  const unpromoted = ["late", "worse"].filter((name) => !promotedIds.has(idOf(name)));
+  assert.ok(unpromoted.includes("worse"), "the worse variant is never promoted");
+  for (const name of unpromoted) {
     const p = proposalOf.get(idOf(name))!;
     assert.ok(p.newDef.kind === "playbook");
     const hash = p.newDef.playbookHash;

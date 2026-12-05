@@ -30,7 +30,7 @@ test("the committed r1-stats.json still loads (its report binding holds) and get
   assert.equal(cal.stats.g1.minValDays, 10);
   assert.equal(cal.stats.g1.predictionZ, 1.96);
   assert.deepEqual(cal.stats.report, { blockLength: 5, resamples: 2000, seed: 20_270_101 });
-  assert.equal(cal.stats.g1.alpha, 0.04, "calibrated values are kept");
+  assert.equal(cal.stats.g1.alpha, 0.05, "calibrated values are kept"); // 2026-12-04 real-magnitude calibration with screens
   assert.equal(STATS_R1_INITIAL.g1.minValDays, 10);
   // withStatsDefaults keeps a value already present.
   const own = withStatsDefaults({ ...STATS_R1_INITIAL, g1: { ...STATS_R1_INITIAL.g1, minValDays: 15 } });
