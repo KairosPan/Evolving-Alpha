@@ -124,14 +124,16 @@ export function createThemeEditor({ openModal, closeModal, toast, getToken, onSa
     else if (result.ok) done("题材已保存。");
     else say(result.message ?? NOT_SAVED);
   }
-  // The first click only asks; the second sends. A theme already gone counts as deleted.
-  async function remove(button) {
+  // The first click only asks; the next single click sends: the second click
+  // of a double-click is not a confirmation. A theme already gone counts as deleted.
+  async function remove(button, again) {
     if (!existing) return;
     if (!armed) {
       armed = true;
       button.textContent = CONFIRM_LABEL;
       return;
     }
+    if (again) return;
     disarm();
     const result = await send("DELETE");
     if (!result) say(DELETE_NO_ANSWER);
@@ -145,12 +147,15 @@ export function createThemeEditor({ openModal, closeModal, toast, getToken, onSa
     if (busy) return;
     const el = event.target?.closest?.("[data-theme-editor]");
     const action = el && !el.disabled ? el.dataset.themeEditor : null;
+    // A double-click's second click is not a second entry: on this machine the
+    // answer to the first can land in between.
+    const again = event.detail > 1;
     if (action === "delete") {
-      remove(el);
+      remove(el, again);
       return;
     }
     disarm();
-    if (action === "save") save();
+    if (action === "save" && !again) save();
   });
   document.addEventListener("input", (event) => {
     if (FIELDS.includes(event.target?.id)) disarm();

@@ -76,10 +76,11 @@ function fixture(t, handler = server, options = {}) {
     get deleteButton() { return fields[DELETE_BUTTON]; },
     value: (id) => fields[`#${id}`]?.value,
     writes: (method) => calls.filter((c) => c.o?.method === method),
-    // A click on 保存, on 删掉这个题材, or on anything else ("elsewhere").
-    click(action) {
+    // A click on 保存, on 删掉这个题材, or on anything else ("elsewhere");
+    // `detail` 2 is a double-click's second click.
+    click(action, detail = 1) {
       const el = action === "save" ? saveButton : action === "delete" ? fields[DELETE_BUTTON] : null;
-      for (const fn of on("click")) fn({ target: { closest: (selector) => (selector === "[data-theme-editor]" ? el : null) } });
+      for (const fn of on("click")) fn({ detail, target: { closest: (selector) => (selector === "[data-theme-editor]" ? el : null) } });
     },
     // Typing into a field: its value changes and an input event bubbles up.
     type(id, value) {
@@ -338,6 +339,36 @@ test("ruling 4: while a save or a delete is out, further clicks do nothing", asy
   pending[1](); await settle();
   assert.equal(f.closed, 2);
   assert.equal(f.saved, 2);
+});
+
+test("final fix M2: a double-click's second click neither confirms a delete nor saves again", async (t) => {
+  const f = fixture(t);
+  f.editor.open(ROBOTICS);
+  f.click("delete", 1); await settle();
+  assert.equal(f.deleteButton.textContent, "确定删掉？再点一次");
+  f.click("delete", 2); await settle();
+  assert.equal(f.writes("DELETE").length, 0, "the second click of a double-click is not the confirmation");
+  assert.equal(f.deleteButton.textContent, "确定删掉？再点一次", "the delete still waits for its confirming click");
+  assert.equal(f.closed, 0);
+  f.click("delete", 1); await settle();
+  assert.equal(f.writes("DELETE").length, 1);
+  assert.equal(f.closed, 1);
+  // 保存: the answer to the first click lands before the second click of the double-click.
+  const g = fixture(t);
+  g.editor.open(ROBOTICS);
+  g.click("save", 1); await settle();
+  assert.equal(g.writes("PUT").length, 1);
+  g.click("save", 2); await settle();
+  assert.equal(g.writes("PUT").length, 1, "a double-click saves once");
+  assert.deepEqual([g.closed, g.saved, g.toasts], [1, 1, ["题材已保存。"]]);
+  // A refused save stays open; a double-click on it still sends once.
+  const h = fixture(t, (url, o) => (o.method === "PUT" ? refusal("原因") : server(url, o)));
+  h.editor.open(ROBOTICS);
+  h.click("save", 1); await settle();
+  h.click("save", 2); await settle();
+  assert.equal(h.writes("PUT").length, 1);
+  h.click("save", 1); await settle();
+  assert.equal(h.writes("PUT").length, 2, "a later single click saves again");
 });
 
 test("ruling 5: no answer keeps the dialog open with the network line; trying again reuses the theme's id", async (t) => {

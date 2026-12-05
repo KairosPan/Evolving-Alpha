@@ -316,6 +316,20 @@ test("quotes and sectors down on a board that came back: their lines, blanks and
   assert.match(f.page.render(), /行情暂时拿不到，下面是上一次的数据。/);
 });
 
+test("final fix M1: sector data from an earlier read says so; fresh or cached sector data says nothing", async (t) => {
+  const STALE_SECTORS = "板块日线这次没拿到，下面是上一次的；有些涨跌分布可能缺。";
+  for (const [sectorState, said] of [["stale", STALE_SECTORS], ["warm", STALE_SECTORS], [undefined, STALE_SECTORS], ["fresh", null], ["cached", null]]) {
+    const board = { ...copy(BOARD), sectorState };
+    const f = fixture(t, routes({ board }));
+    f.page.setActive(true); await settle();
+    const html = f.page.render();
+    const warnings = [...html.matchAll(/<p class="wb-warn"><span>([^<]*)<\/span><\/p>/g)].map((m) => m[1]);
+    assert.deepEqual(warnings, said ? [said] : [], String(sectorState));
+    assert.doesNotMatch(html, /板块日线暂时拿不到/, String(sectorState));
+    f.page.setActive(false);
+  }
+});
+
 test("breadth counts what has no data; a stale or missing quote shows its label, a live or closing one does not", async (t) => {
   const board = copy(BOARD);
   board.themes[0].breadth = { up: 3, down: 4, flat: 0, total: 8 };
