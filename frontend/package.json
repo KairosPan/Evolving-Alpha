@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "node server.mjs",
     "start": "node server.mjs",
-    "check": "node --check app.js && node --check data.js && node --check market-ui.js && node --check server.mjs && node --check market-provider.mjs && node --check market-service.mjs && node --check market-calendar.mjs && node --check analysis-ui.js && node --check analysis-config.mjs && node --check analysis-contract.mjs && node --check analysis-service.mjs && node --check harness/runner.mjs && node --check harness/plugin.mjs && node --check core-sector-config.mjs && node --check sector-provider.mjs && node --check core-sector-service.mjs && node --check core-sector-ui.js && node --check cycle-review-data.js && node --check cycle-review-ui.js",
+    "check": "node --check app.js && node --check data.js && node --check market-ui.js && node --check server.mjs && node --check market-provider.mjs && node --check market-service.mjs && node --check market-calendar.mjs && node --check analysis-ui.js && node --check analysis-config.mjs && node --check analysis-contract.mjs && node --check analysis-service.mjs && node --check harness/runner.mjs && node --check harness/plugin.mjs && node --check core-sector-config.mjs && node --check sector-provider.mjs && node --check core-sector-service.mjs && node --check core-sector-ui.js && node --check cycle-review-data.js && node --check cycle-review-ui.js && node --check workbench-store.mjs",
     "test": "node --test test/*.test.mjs harness/*.test.mjs"
   },
   "engines": {
