@@ -30,12 +30,12 @@ export interface PowerRow {
 }
 
 const STATE: MarketState = "EXPANSION";
-const PB = "p";
-const K = 2;
-const LAMBDA = 3;
+export const PB = "p";
+export const K = 2;
+export const LAMBDA = 3;
 const UNFILLABLE_SHARE = 0.1;
 const START: IsoDate = "2030-01-01";
-const VAL_DAYS = 550;
+export const VAL_DAYS = 550;
 const SEALED_DAYS = 330;
 const CONSERVATIVE_COST = 0.0005;
 const AA_SLOT_SHARE = 0.5;
@@ -49,14 +49,14 @@ function seeder(seed: number): () => number {
   return () => Math.floor(r() * 4294967296);
 }
 
-function playbook(m: Magnitudes, id: string, mean: number, signalsPerDay: number, missingShare = 0): SynthPlaybook {
+export function playbook(m: Magnitudes, id: string, mean: number, signalsPerDay: number, missingShare = 0): SynthPlaybook {
   return {
     id, family: "F", signalsPerDay, cells: { [STATE]: { mean, sd: m.signalSd } }, unfillableShare: UNFILLABLE_SHARE, missingShare,
     decayHalfLifeDays: null, reversal: null,
   };
 }
 
-function worldConfig(m: Magnitudes, days: number, playbooks: readonly SynthPlaybook[]): SynthConfig {
+export function worldConfig(m: Magnitudes, days: number, playbooks: readonly SynthPlaybook[]): SynthConfig {
   return { days, startDate: START, states: [STATE], transition: [[1]], initialState: STATE, playbooks, tailDf: m.tailDf, sameDayRho: m.sameDayRho, k: K };
 }
 

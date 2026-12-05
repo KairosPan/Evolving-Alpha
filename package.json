@@ -29,6 +29,7 @@
     "freeze-playbooks": "node packages/replay/src/cli.ts freeze-playbooks",
     "evolution": "node packages/evolution/src/cli.ts",
     "calibrate": "node packages/evaluation/scripts/calibrate.ts",
+    "decide-w": "node packages/evaluation/scripts/decide-w.ts",
     "freeze-ruler": "node packages/evaluation/scripts/freeze-ruler.ts",
     "freeze-addendum": "node packages/evolution/scripts/freeze-addendum.ts",
     "freeze-addendum-e4": "node packages/evolution/scripts/freeze-addendum-e4.ts",
