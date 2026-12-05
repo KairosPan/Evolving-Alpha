@@ -12,11 +12,21 @@ test("limit price rounds like the exchange", () => {
   assert.equal(limitUpCents(50, 20), 6000);
 });
 
-test("limit size depends on the board and on ST", () => {
+test("limit size depends on the board only, ST or not", () => {
   assert.equal(limitPercent("sz002242", "九阳股份"), 10);
   assert.equal(limitPercent("sh688836", "宇树科技"), 20);
   assert.equal(limitPercent("sz300750", "宁德时代"), 20);
-  assert.equal(limitPercent("sz002242", "*ST九阳"), 5);
+  assert.equal(limitPercent("sz002242", "*ST九阳"), 10);
+  assert.equal(limitPercent("sz300001"), 20);
+  assert.equal(limitPercent("sh688001"), 20);
+  assert.equal(limitPercent("sz300001", "ST示例"), 20);
+  assert.equal(limitPercent("sh688001", "*ST示例"), 20);
+});
+
+test("a main-board ST stock limits at 10%, not 5%", () => {
+  const st = { symbol: "sz002242", name: "*ST九阳" };
+  assert.equal(streakText(run(10, 11, 12.1, 13.31), st), "3 连板");
+  assert.equal(streakText(run(10, 10.5, 11.03, 11.58), st), "");   // +5% a day is no longer a limit-up
 });
 
 test("streak wording", () => {
@@ -51,7 +61,7 @@ test("unusable input gives empty wording, and bars are taken in the order given"
   assert.equal(streakText(base, null), "");
   assert.equal(streakText(base, { name: "示例" }), "");
   assert.equal(streakText(base, { symbol: "", name: "示例" }), "");
-  assert.equal(streakText(base, { symbol: "sz002242" }), "");
+  assert.equal(streakText(base, { symbol: "sz002242" }), "2 连板");   // name is not needed
 
   assert.equal(streakText([...run(9.5, 10, 11, 12.1, 13.31, 14.64)].reverse(), who), "");
   const repeated = run(10, 11);

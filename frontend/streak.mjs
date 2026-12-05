@@ -1,9 +1,10 @@
 // Limit-up streak wording from daily closes. Pure: no I/O, no clock.
 
-export function limitPercent(symbol, name) {
-  if (name.includes("ST")) return 5;
-  if (symbol.startsWith("sh68") || symbol.startsWith("sz30")) return 20;
-  return 10;
+// Daily price limit by board: STAR (sh68) and ChiNext (sz30) 20%, main board
+// 10%, ST or not. Main-board ST / *ST stocks moved from 5% to 10% on
+// 2026-07-06; bars before that date are outside the window this module reads.
+export function limitPercent(symbol) {
+  return symbol.startsWith("sh68") || symbol.startsWith("sz30") ? 20 : 10;
 }
 
 export function limitUpCents(prevClose, pct) {
@@ -16,14 +17,13 @@ const isUsableBar = (bar) => Number.isFinite(bar?.close) && bar.close > 0;
 // Returns "" for anything it cannot use instead of throwing.
 export function streakText(closes, stock) {
   const symbol = stock?.symbol;
-  const name = stock?.name;
-  if (typeof symbol !== "string" || symbol === "" || typeof name !== "string") return "";
+  if (typeof symbol !== "string" || symbol === "") return "";
   if (!Array.isArray(closes) || closes.length < 2) return "";
   for (const bar of closes) {
     if (!isUsableBar(bar)) return "";
   }
 
-  const pct = limitPercent(symbol, name);
+  const pct = limitPercent(symbol);
   // A day is limit-up when its close in cents is at least the limit price less
   // one cent, since forward-adjusted prices carry rounding.
   const isLimitUp = (i) =>
