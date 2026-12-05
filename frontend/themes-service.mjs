@@ -2,8 +2,10 @@
 // an optional sector index, shaped like the elements of CORE_GROUPS and kept
 // in themes.json as { v: 1, themes }. Nothing saved means the seed; reading
 // never writes. The first upsert or remove writes the whole current list.
+// Codes and the total size follow the sector service's own limits, so every
+// list kept here is one the sector board can show.
 import { CORE_GROUPS } from "./core-sector-config.mjs";
-import { SYMBOL_RE } from "./trades-ledger.mjs";
+import { isSectorStockSymbol, MAX_SECTOR_RESOURCES } from "./core-sector-service.mjs";
 
 const FILE = "themes.json";
 const MISSING = Symbol("missing");
@@ -69,8 +71,8 @@ function membersProblem({ cores, followers }, complete) {
   for (const member of [...cores, ...followers]) {
     if (!isPlainObject(member) || !hasOnly(member, MEMBER_KEYS))
       return "每只股票只能带代码、名字和角色。";
-    if (typeof member.symbol !== "string" || !SYMBOL_RE.test(member.symbol))
-      return "股票代码要是 sh60、sh68、sz00、sz30 开头再加 4 位数字，例如 sz002242。";
+    if (!isSectorStockSymbol(member.symbol))
+      return "股票代码要是沪市 sh60、sh688 或深市 sz00、sz30 开头的 8 位代码，例如 sz002242。";
     if (seen.has(member.symbol)) return `${member.symbol} 在这个题材里出现了两次。`;
     seen.add(member.symbol);
     if (fieldProblem(member.name, complete, isText) || fieldProblem(member.role, complete, isText))
@@ -104,6 +106,17 @@ function problem(theme, complete) {
   return indexProblem(theme.index, complete) ?? membersProblem(theme, complete) ?? sourcesProblem(theme.sources);
 }
 
+// Daily-bar series the sector board needs for a list: each stock and each
+// sector index once, however many themes share it.
+function resourceCount(themes) {
+  const keys = new Set();
+  for (const theme of themes) {
+    if (theme.index) keys.add(`index:${theme.index.symbol}`);
+    for (const member of [...theme.cores, ...theme.followers]) keys.add(`stock:${member.symbol}`);
+  }
+  return keys.size;
+}
+
 // The saved file must be exactly what upsert and remove write; anything else
 // is reported rather than read around.
 function isSavedList(saved) {
@@ -114,8 +127,17 @@ function isSavedList(saved) {
     Array.isArray(saved.themes) &&
     saved.themes.length <= MAX_THEMES &&
     saved.themes.every((theme) => problem(theme, true) === null) &&
-    new Set(saved.themes.map((theme) => theme.id)).size === saved.themes.length
+    new Set(saved.themes.map((theme) => theme.id)).size === saved.themes.length &&
+    resourceCount(saved.themes) <= MAX_SECTOR_RESOURCES
   );
+}
+
+// A theme's members by code, each marked with whether it is a leader.
+function membersOf(theme) {
+  const members = new Map();
+  for (const member of theme?.cores ?? []) members.set(member.symbol, { ...member, leader: true });
+  for (const member of theme?.followers ?? []) members.set(member.symbol, { ...member, leader: false });
+  return members;
 }
 
 export function createThemesService({ store, seed = CORE_GROUPS, resolveNames = async () => new Map() }) {
@@ -133,44 +155,57 @@ export function createThemesService({ store, seed = CORE_GROUPS, resolveNames = 
     list: load,
 
     // Adds a theme, or replaces the one with the same id in its place. A
-    // replaced theme keeps the description, universeNote and sources the
-    // input leaves out.
+    // replaced theme keeps what the input leaves out: its description,
+    // universeNote and sources; the saved name and role of each code it
+    // still has (a code moved between leaders and followers takes the new
+    // list's default role); the index name while the index code is unchanged.
     async upsert(input) {
       const reason = problem(input, false);
       if (reason) throw new RangeError(reason);
+      const earlier = membersOf(load().find((theme) => theme.id === input.id));
       const unnamed = [...input.cores, ...input.followers]
-        .filter((member) => member.name === undefined)
+        .filter((member) => member.name === undefined && !earlier.has(member.symbol))
         .map((member) => member.symbol);
       const found = unnamed.length ? await resolveNames(unnamed) : new Map();
-      const nameOf = (symbol) => (isText(found.get(symbol)) ? found.get(symbol) : symbol);
-      const member = (defaultRole) => ({ symbol, name, role }) => ({
-        symbol,
-        name: name ?? nameOf(symbol),
-        role: role ?? defaultRole,
-      });
-      // Read only now that the names are in, so a save made meanwhile is kept.
+      // Read again now that the names are in, so a save made meanwhile is kept.
       const themes = load();
       const at = themes.findIndex((theme) => theme.id === input.id);
       const old = at < 0 ? undefined : themes[at];
       if (!old && themes.length >= MAX_THEMES)
         throw new RangeError(`题材最多 ${MAX_THEMES} 个，先删掉一个再加。`);
+      const saved = membersOf(old);
+      const member = (leader) => ({ symbol, name, role }) => {
+        const kept = saved.get(symbol) ?? earlier.get(symbol);
+        return {
+          symbol,
+          name: name ?? kept?.name ?? (isText(found.get(symbol)) ? found.get(symbol) : symbol),
+          role: role ?? (kept?.leader === leader ? kept.role : leader ? LEADER_ROLE : FOLLOWER_ROLE),
+        };
+      };
+      const keptIndex =
+        input.index && old?.index?.symbol === input.index.symbol ? old.index : undefined;
       const theme = {
         id: input.id,
         name: input.name,
         description: input.description ?? old?.description ?? "",
         index: input.index && {
           symbol: input.index.symbol,
-          name: input.index.name ?? input.index.symbol,
-          source: "eastmoney",
+          name: input.index.name ?? keptIndex?.name ?? input.index.symbol,
+          source: "eastmoney", // the only source a theme can have, saved or sent
         },
-        cores: input.cores.map(member(LEADER_ROLE)),
-        followers: input.followers.map(member(FOLLOWER_ROLE)),
+        cores: input.cores.map(member(true)),
+        followers: input.followers.map(member(false)),
         universeNote: input.universeNote ?? old?.universeNote ?? "",
       };
       const sources = input.sources ?? old?.sources;
       if (sources) theme.sources = sources.map(({ label, url }) => ({ label, url }));
       if (old) themes[at] = theme;
       else themes.push(theme);
+      const count = resourceCount(themes);
+      if (count > MAX_SECTOR_RESOURCES)
+        throw new RangeError(
+          `所有题材合起来最多 ${MAX_SECTOR_RESOURCES} 只股票和板块指数（几个题材共用的只算一次），这样保存会有 ${count} 个。`,
+        );
       save(themes);
       return theme;
     },

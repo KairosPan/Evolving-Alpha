@@ -6,6 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CORE_GROUPS } from "../core-sector-config.mjs";
+import { createCoreSectorService, isSectorStockSymbol, MAX_SECTOR_RESOURCES } from "../core-sector-service.mjs";
 import { createNameResolver, createWorkbenchServer } from "../server.mjs";
 import { createStore } from "../workbench-store.mjs";
 import { createThemesService } from "../themes-service.mjs";
@@ -33,6 +34,9 @@ async function serviceIn(t, options = {}) {
 const valid = (change = {}) => ({ id: "x", name: "题材", index: null, cores: [{ symbol: "sh601985" }], followers: [], ...change });
 const codes = (count, start = 0) =>
   Array.from({ length: count }, (_, i) => ({ symbol: `sz0020${String(start + i).padStart(2, "0")}` }));
+// Codes sz001000 upward: none of them is in the seed.
+const freshCodes = (count, start = 0) => Array.from({ length: count }, (_, i) => ({ symbol: `sz00${1000 + start + i}` }));
+const bare = (members) => members.map(({ symbol }) => ({ symbol }));
 
 test("the seed is listed without writing; upsert adds, remove drops; a theme that breaks a rule is refused", async (t) => {
   const { dir, themes } = await serviceIn(t);
@@ -98,7 +102,8 @@ test("upsert of an existing theme replaces it in place and keeps the description
   assert.equal(edited.description, yang.description);
   assert.equal(edited.universeNote, yang.universeNote);
   assert.deepEqual(edited.sources, yang.sources);
-  assert.deepEqual(edited.cores, [{ symbol: "sz002242", name: "名42", role: "龙头" }]);
+  assert.deepEqual(edited.cores, yang.cores); // codes it already had keep their saved names and roles
+  assert.deepEqual(edited.followers, [yang.followers[0]]);
   assert.deepEqual(themes.list().map((t) => t.id), ["yang", "robotics", "media", "lighting"]);
   assert.deepEqual(themes.list()[0], edited);
 
@@ -165,9 +170,98 @@ test("limits: 8 themes, 1 to 4 leaders, up to 12 followers, 12-character names, 
     { cores: [{ symbol: "sh601985" }], followers: [{ symbol: "sh601985" }] },
     { followers: [{ symbol: "sz000777" }, { symbol: "sz000777" }] },
     { cores: [{ symbol: "sh601985" }, { symbol: "sh601985" }] },
+    // Codes the sector board cannot fetch, though they look like A-share codes.
+    { cores: [{ symbol: "sh689001" }] },
+    { followers: [{ symbol: "sh680001" }] },
   ];
   for (const change of refused)
     await assert.rejects(() => themes.upsert(valid({ id: "d", ...change })), RangeError, JSON.stringify(change));
+});
+
+test("every seed theme keeps the rules, and the whole seed fits the sector board", async (t) => {
+  const { themes } = await serviceIn(t, { seed: [], resolveNames: async () => assert.fail("seed themes carry every name") });
+  for (const seedTheme of CORE_GROUPS) {
+    for (const member of [...seedTheme.cores, ...seedTheme.followers])
+      assert.ok(isSectorStockSymbol(member.symbol), `${seedTheme.id}: ${member.symbol}`);
+    assert.deepEqual(await themes.upsert(structuredClone(seedTheme)), seedTheme, seedTheme.id);
+  }
+  assert.deepEqual(themes.list(), CORE_GROUPS);
+  assert.doesNotThrow(() => createCoreSectorService({ groups: themes.list() }));
+});
+
+test("all themes together stay within the sector board's limit on stocks and indices; shared ones count once", async (t) => {
+  const { file, themes } = await serviceIn(t, { seed: [] });
+  // Three themes of 16 stocks and an index each (51), then 12 stocks and an index: exactly 64.
+  const full = (id, start, index, followers = 12) =>
+    valid({ id, index: { symbol: index }, cores: freshCodes(4, start), followers: freshCodes(followers, start + 4) });
+  await themes.upsert(full("a", 0, "BK0001"));
+  await themes.upsert(full("b", 16, "BK0002"));
+  await themes.upsert(full("c", 32, "BK0003"));
+  assert.equal(MAX_SECTOR_RESOURCES, 64);
+  await themes.upsert(full("d", 48, "BK0004", 8));
+  assert.equal(themes.list().length, 4);
+  const atCap = readFileSync(file, "utf8");
+
+  for (const over of [
+    valid({ id: "e", cores: freshCodes(1, 100) }), // one new stock
+    valid({ id: "e", index: { symbol: "BK0009" }, cores: freshCodes(1, 0) }), // one new index
+    full("d", 48, "BK0004", 9), // a replaced theme that grows
+  ]) {
+    const error = await themes.upsert(over).then(() => null, (refusal) => refusal);
+    assert.ok(error instanceof RangeError, JSON.stringify(over));
+    assert.match(error.message, /最多 64 只/);
+    assert.equal(readFileSync(file, "utf8"), atCap);
+  }
+  // Codes and an index other themes already use add nothing.
+  await themes.upsert(valid({ id: "e", index: { symbol: "BK0001" }, cores: freshCodes(4, 0), followers: freshCodes(12, 16) }));
+  assert.equal(themes.list().length, 5);
+});
+
+test("editing a theme keeps the saved names, roles and index name of what it still has; only new codes are looked up", async (t) => {
+  const asked = [];
+  const { themes } = await serviceIn(t, { resolveNames: async (symbols) => (asked.push(symbols), twoDigitNames(symbols)) });
+  const robotics = CORE_GROUPS[1];
+  const edited = await themes.upsert({
+    id: "robotics",
+    name: robotics.name,
+    index: { symbol: robotics.index.symbol },
+    cores: bare(robotics.cores),
+    followers: bare(robotics.followers),
+  });
+  assert.deepEqual(edited, robotics);
+  assert.deepEqual(asked, [], "every code already has a saved name");
+
+  // sz002896 moves up to the leaders, sh688836 down to the followers; sz002031 is new.
+  const moved = await themes.upsert({
+    id: "robotics",
+    name: "机器人",
+    index: { symbol: "BK1090" },
+    cores: [{ symbol: "sh603278" }, { symbol: "sz002896" }],
+    followers: [{ symbol: "sh688836" }, { symbol: "sh603667", role: "电机" }, { symbol: "sz002031" }, { symbol: "sz300718", name: "长盛" }],
+  });
+  assert.deepEqual(asked, [["sz002031"]]);
+  assert.deepEqual(moved.cores, [
+    { symbol: "sh603278", name: "大业股份", role: "用户关注核心" },
+    { symbol: "sz002896", name: "中大力德", role: "龙头" }, // moved: keeps its name, takes the leader default
+  ]);
+  assert.deepEqual(moved.followers, [
+    { symbol: "sh688836", name: "宇树科技", role: "同题材观察" },
+    { symbol: "sh603667", name: "五洲新春", role: "电机" },
+    { symbol: "sz002031", name: "名31", role: "同题材观察" },
+    { symbol: "sz300718", name: "长盛", role: "同题材 / 行业观察" },
+  ]);
+  assert.deepEqual(moved.index, robotics.index);
+  assert.equal(moved.description, robotics.description);
+  assert.equal(moved.universeNote, robotics.universeNote);
+
+  // A different index code does not inherit the old index's name; a code
+  // dropped and added back is looked up again.
+  asked.length = 0;
+  const reindexed = await themes.upsert({ id: "robotics", name: "机器人", index: { symbol: "BK0001" }, cores: [{ symbol: "sh603278" }], followers: [] });
+  assert.deepEqual(reindexed.index, { symbol: "BK0001", name: "BK0001", source: "eastmoney" });
+  const back = await themes.upsert({ id: "robotics", name: "机器人", index: { symbol: "BK0001" }, cores: [{ symbol: "sh603278" }, { symbol: "sz002896" }], followers: [] });
+  assert.deepEqual(asked, [["sz002896"]]);
+  assert.deepEqual(back.cores[1], { symbol: "sz002896", name: "名96", role: "龙头" });
 });
 
 test("a refused theme leaves the saved list alone, and before the first save creates nothing", async (t) => {
@@ -267,6 +361,18 @@ test("a damaged or wrong-shape themes.json is reported, never swapped for the se
     { v: 1, themes: [{ ...stored, extra: 1 }] },
     { v: 1, themes: [stored, stored] },
     { v: 1, themes: Array.from({ length: 9 }, (_, i) => ({ ...stored, id: `t${i}` })) },
+    { v: 1, themes: [{ ...stored, cores: [{ symbol: "sh689009", name: "九号公司", role: "龙头" }] }] },
+    // Five themes of 16 different stocks: 80, over the sector board's 64.
+    {
+      v: 1,
+      themes: Array.from({ length: 5 }, (_, i) => ({
+        ...stored,
+        id: `t${i}`,
+        index: null,
+        cores: freshCodes(4, i * 16).map(({ symbol }) => ({ symbol, name: symbol, role: "龙头" })),
+        followers: freshCodes(12, i * 16 + 4).map(({ symbol }) => ({ symbol, name: symbol, role: "同题材观察" })),
+      })),
+    },
   ]) {
     const text = JSON.stringify(content);
     writeFileSync(file, text);
@@ -319,7 +425,7 @@ test("PUT /api/themes/:id needs the token; GET reads back; DELETE answers 204, t
   assert.equal((await send("PUT", "/api/themes/Bad!", nuclear)).status, 400);
   assert.equal((await send("DELETE", "/api/themes/Bad!")).status, 400);
 
-  const removed = await send("DELETE", "/api/themes/nuclear");
+  const removed = await send("DELETE", "/api/themes/nuclear", undefined, { "Content-Type": null });
   assert.equal(removed.status, 204);
   assert.equal(await removed.text(), "");
   assert.deepEqual(await (await fetch(`${base}/api/themes`)).json(), { themes: CORE_GROUPS });
@@ -341,7 +447,7 @@ test("PUT /api/themes/:id needs the token; GET reads back; DELETE answers 204, t
   assert.equal((await send("PUT", "/api/themes/nuclear?x=1", nuclear)).status, 400);
 });
 
-test("PUT takes a theme without opId whose id matches the path; DELETE takes no content; reasons come back as 400", async (t) => {
+test("PUT takes a theme without opId whose id matches the path; DELETE takes no body; reasons come back as 400", async (t) => {
   const calls = [];
   const spy = {
     list: () => [{ id: "yang" }],
@@ -366,12 +472,14 @@ test("PUT takes a theme without opId whose id matches the path; DELETE takes no 
     assert.equal(res.status, 400, JSON.stringify(body));
     assert.equal((await res.json()).error.code, "INVALID_REQUEST");
   }
-  for (const body of [{ opId: randomUUID() }, { id: "yang" }, [], "yang"]) {
+  // Any body at all, JSON or not, with or without a Content-Type.
+  for (const body of [{}, { opId: randomUUID() }, { id: "yang" }, [], "yang"]) {
     const res = await send("DELETE", "/api/themes/yang", body);
     assert.equal(res.status, 400, JSON.stringify(body));
+    assert.deepEqual(await res.json(), { error: { code: "INVALID_REQUEST", message: "删除题材不用带内容。" } });
   }
+  assert.equal((await send("DELETE", "/api/themes/yang", "yang", { "Content-Type": null })).status, 400);
   assert.equal((await send("PUT", "/api/themes/nuclear", nuclear, { "Content-Type": "text/plain" })).status, 415);
-  assert.equal((await send("DELETE", "/api/themes/yang", undefined, { "Content-Type": null })).status, 415);
   assert.deepEqual(calls, []);
 
   for (const body of [nuclear, { ...nuclear, id: "nuclear" }]) {
@@ -384,8 +492,13 @@ test("PUT takes a theme without opId whose id matches the path; DELETE takes no 
   calls.length = 0;
   assert.equal((await send("DELETE", "/api/themes/media")).status, 404);
   assert.deepEqual(calls, [], "a theme that is not listed is not removed");
-  assert.equal((await send("DELETE", "/api/themes/yang", {})).status, 204);
-  assert.deepEqual(calls, [["remove", "yang"]]);
+  // No Content-Type is needed; one that is sent is not looked at.
+  for (const headers of [{ "Content-Type": null }, { "Content-Type": "text/plain" }, {}]) {
+    const res = await send("DELETE", "/api/themes/yang", undefined, headers);
+    assert.equal(res.status, 204, JSON.stringify(headers));
+    assert.equal(await res.text(), "");
+  }
+  assert.deepEqual(calls, [["remove", "yang"], ["remove", "yang"], ["remove", "yang"]]);
 });
 
 test("PUT with the real service: a theme that breaks a rule is 400 with its reason; other failures are 503", async (t) => {
@@ -399,7 +512,7 @@ test("PUT with the real service: a theme that breaks a rule is 400 with its reas
     }
     assert.fail(`upsert(${JSON.stringify(input)}) should have refused`);
   };
-  for (const change of [{ name: "" }, { cores: [] }, { cores: [{ symbol: "bj830001" }] }, { index: { symbol: "1090" } }, { followers: codes(13) }, { index: undefined }]) {
+  for (const change of [{ name: "" }, { cores: [] }, { cores: [{ symbol: "bj830001" }] }, { cores: [{ symbol: "sh689001" }] }, { index: { symbol: "1090" } }, { followers: codes(13) }, { index: undefined }]) {
     const body = { ...nuclear, ...change };
     const res = await send("PUT", "/api/themes/nuclear", body);
     assert.equal(res.status, 400, JSON.stringify(change));

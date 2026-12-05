@@ -43,9 +43,16 @@ function normalize(raw, symbol, today, index) {
   };
 }
 
+const SECTOR_STOCK_RE = /^(?:sh60\d{4}|sh688\d{3}|sz00\d{4}|sz30\d{4})$/;
+/** Stock codes the board fetches daily bars for: sh60, sh688, sz00, sz30. */
+export const isSectorStockSymbol = (symbol) =>
+  typeof symbol === "string" && SECTOR_STOCK_RE.test(symbol);
+/** Daily-bar series one snapshot may need: distinct stocks plus distinct sector indices. */
+export const MAX_SECTOR_RESOURCES = 64;
+
 // Checks a group list and copies it, with the daily-bar resources it needs.
-function universeOf(groups) {
-  if (!Array.isArray(groups) || !groups.length || groups.length > 8)
+function universeOf(groups, { allowEmpty = false } = {}) {
+  if (!Array.isArray(groups) || (!groups.length && !allowEmpty) || groups.length > 8)
     throw new RangeError("Invalid core-sector groups");
   const universe = structuredClone(groups);
   const resources = new Map();
@@ -55,20 +62,21 @@ function universeOf(groups) {
       throw new RangeError("Invalid core-sector group");
     if (group.index) resources.set(`index:${group.index.symbol}`, { ...group.index, index: true });
     for (const stock of [...group.cores, ...group.followers]) {
-      if (!/^(?:sh60\d{4}|sh688\d{3}|sz00\d{4}|sz30\d{4})$/.test(stock.symbol))
+      if (!isSectorStockSymbol(stock.symbol))
         throw new RangeError("Invalid observation symbol");
       resources.set(`stock:${stock.symbol}`, { ...stock, index: false });
     }
   }
-  if (resources.size > 64) throw new RangeError("Observation universe too large");
+  if (resources.size > MAX_SECTOR_RESOURCES) throw new RangeError("Observation universe too large");
   return { universe, resources };
 }
 
 /**
  * Read-only observation universe; no user-provided upstream URLs. `groups` is
- * a fixed list, checked here, or a function returning the current list, read
- * and checked on every snapshot. Daily bars are cached per symbol, so an
- * edited list fetches only the stocks it adds.
+ * a fixed, non-empty list, checked here, or a function returning the current
+ * list, read and checked on every snapshot; an empty current list gives an
+ * empty snapshot. Daily bars are cached per symbol, so an edited list fetches
+ * only the stocks it adds.
  */
 export function createCoreSectorService({
   fetchDailyBarsImpl = fetchDailyBars,
@@ -216,7 +224,7 @@ export function createCoreSectorService({
   async function snapshot({ date: input } = {}) {
     const time = clock();
     const { date, defaultDate } = validatedDate(input, time);
-    const { universe, resources } = fixed ?? universeOf(groups());
+    const { universe, resources } = fixed ?? universeOf(groups(), { allowEmpty: true });
     const loaded = new Map(await Promise.all([...resources].map(async ([key, resource]) => [key, await load(key, resource)])));
     const warnings = [];
     const resultGroups = universe.map((group) => {

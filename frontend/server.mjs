@@ -142,6 +142,13 @@ export function createWorkbenchServer({
       });
     }
   };
+  // True when a request carries any body bytes. The whole body is read and
+  // dropped, so nothing is left unread on the connection.
+  const hasBody = async (req) => {
+    let size = 0;
+    for await (const chunk of req) size += chunk.length;
+    return size > 0;
+  };
   // Workbench API. Each route takes exactly the methods it lists (anything
   // else is 405) and no query string; handlers get the path's captures.
   // Every method but GET and HEAD is a write: the dispatcher refuses it with
@@ -244,11 +251,10 @@ export function createWorkbenchServer({
           }
           json(res, 200, { theme });
         },
+        // Takes no body, so no Content-Type is needed; any body is refused.
         DELETE: async (req, res, [id]) => {
           if (!THEME_ID_RE.test(id)) throw badRequest("题材编号不对，刷新页面后再试。");
-          const input = await body(req);
-          if (!isPlainObject(input) || Object.keys(input).length)
-            throw badRequest("删除题材不用带内容。");
+          if (await hasBody(req)) throw badRequest("删除题材不用带内容。");
           const service = themesService();
           if (!service.list().some((theme) => theme.id === id)) {
             json(res, 404, {

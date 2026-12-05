@@ -234,6 +234,18 @@ test("groups given as a function are read on every snapshot, so an edited list i
   // Only the new stock is fetched; the others are still inside their cache window.
   assert.deepEqual(requested, ["sz002050"]);
 
-  current.length = 0;
+  current[0].followers.push({ symbol: "sh689009", name: "九号公司" });
   await assert.rejects(() => f.service.snapshot(), RangeError, "a list that breaks the rules is refused at snapshot time");
+});
+
+test("a groups function that returns no groups gives an empty snapshot without fetching; a fixed empty list is still refused", async () => {
+  let fetches = 0;
+  const count = async () => { fetches += 1; };
+  const f = fixture({ groups: () => [], fetchDailyBarsImpl: count, fetchSectorDailyBarsImpl: count });
+  const data = await f.service.snapshot();
+  assert.equal(fetches, 0);
+  assert.deepEqual(data.groups, []);
+  assert.deepEqual(data.warnings, []);
+  assert.equal(data.date, "2026-11-06");
+  assert.throws(() => fixture({ groups: [] }), RangeError);
 });
