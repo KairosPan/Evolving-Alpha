@@ -35,14 +35,20 @@ const types = {
 const allowed = new Set([
   "index.html",
   "app.js",
-  "data.js",
-  "market-ui.js",
+  "shell-ui.js",
+  "page-io.js",
+  "market-page.js",
+  "watch-editor.js",
+  "theme-editor.js",
+  "holdings-page.js",
+  "evolution-page.js",
   "market-defaults.js",
   "core-sector-ui.js",
   "cycle-review-ui.js",
   "cycle-review-data.js",
   "analysis-ui.js",
-  "styles.css",
+  "workbench.css",
+  "legacy-modules.css",
   "favicon.svg",
 ]);
 /**

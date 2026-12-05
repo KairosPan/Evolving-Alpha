@@ -1,0 +1,73 @@
+// The workbench shell: the five tabs, the top bar and footer around the page on
+// screen, the route a hash names, the note on a tab not built yet, and putting
+// new markup on screen without disturbing what the owner is doing. app.js
+// builds the pages and wires them to these.
+import { esc } from "./page-io.js";
+
+export const TABS = [["market", "行情"], ["mode", "模式"], ["news", "消息"], ["holdings", "持仓"], ["evolution", "进化"]];
+
+const PLACEHOLDERS = {
+  mode: "模式和纠错还没接上。它们要读进化账本，在第二段接入。",
+  news: "消息栏还没接上，在第三段接入。",
+};
+
+// "#evolution/ai" is { tab: "evolution", sub: "ai" }. A hash that names no tab
+// (empty, or the old shell's #overview and #watchlist) is the market tab.
+export function routeFromHash(hash) {
+  const [tab, ...rest] = String(hash ?? "").replace(/^#/, "").split("/");
+  if (!TABS.some(([id]) => id === tab)) return { tab: "market", sub: null };
+  return { tab, sub: rest.join("/") || null };
+}
+
+// The phase label and the clock are text; pageHtml is the page's own markup.
+export function renderShell({ tab, phaseLabel, clock, pageHtml, theme }) {
+  const nav = TABS.map(([id, label]) => `<a href="#${id}"${id === tab ? ' aria-current="page"' : ""}>${label}</a>`).join("");
+  return `<div class="wb-page"><header class="wb-top"><div class="wb-logo">轮回</div><nav class="wb-nav" aria-label="一级栏">${nav}</nav>` +
+    `<span class="wb-phase">${esc(phaseLabel)}</span> <b class="wb-clock">${esc(clock)}</b> <span class="wb-chip is-off">模式未接入</span></header>` +
+    `<main>${pageHtml}</main>` +
+    `<footer class="wb-foot"><button type="button" data-action="theme">${theme === "dark" ? "浅色" : "深色"}</button></footer></div>`;
+}
+
+// What a tab not built yet shows; nothing for the others.
+export function placeholderPage(tab) {
+  return Object.hasOwn(PLACEHOLDERS, tab) ? `<p class="wb-empty">${esc(PLACEHOLDERS[tab])}</p>` : "";
+}
+
+// The focused control's caret or selection, or null when it has none (a
+// button, a date field).
+function caretOf(el) {
+  try {
+    const { selectionStart: start, selectionEnd: end, selectionDirection: direction } = el;
+    return typeof start === "number" && typeof end === "number" ? { start, end, direction } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Puts `html` into `root` now, before returning: a page that empties a form by
+ * re-rendering relies on the old form being gone before the next click. Then
+ * puts back what replacing the markup took away: keyboard focus, on the element
+ * with the same id when the focused one had an id and was inside `root`; the
+ * caret or selection in a text field; and the window's scroll position.
+ */
+export function renderInto(root, html, doc = globalThis.document) {
+  const view = doc.defaultView;
+  const x = view?.scrollX ?? 0, y = view?.scrollY ?? 0;
+  const focused = doc.activeElement;
+  const id = focused && focused !== doc.body ? focused.id : "";
+  const caret = id ? caretOf(focused) : null;
+  root.innerHTML = html;
+  // Focus still on the same element means it was outside `root` (in the dialog).
+  const again = id && doc.activeElement !== focused ? doc.getElementById(id) : null;
+  if (again) {
+    again.focus({ preventScroll: true });
+    if (caret) {
+      try {
+        again.setSelectionRange(caret.start, caret.end, caret.direction ?? undefined);
+      } catch { /* the new element takes no caret */ }
+    }
+  }
+  // Only when it moved: scrolling to where the window already is would cut short a smooth scroll.
+  if (view && (view.scrollX !== x || view.scrollY !== y)) view.scrollTo(x, y);
+}
