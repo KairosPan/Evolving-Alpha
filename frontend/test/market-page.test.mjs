@@ -107,17 +107,17 @@ function fixture(t, handler, storage = { getItem: () => null, removeItem() {} },
   return {
     page, calls, toasts, modals, edits, fields,
     get closed() { return closed; },
-    click(action, data = {}) {
-      const el = { dataset: { marketPage: action, ...data } };
-      for (const fn of on("click")) fn({ target: { closest: (selector) => (selector === "[data-market-page]" ? el : null) } });
+    // A click on an element carrying data-<hook>="<action>"; the hook defaults to the page's own.
+    click(action, data = {}, hook = "market-page") {
+      const key = hook.replace(/-(\w)/g, (_, c) => c.toUpperCase());
+      const el = { dataset: { [key]: action, ...data } };
+      for (const fn of on("click")) fn({ target: { closest: (selector) => (selector === `[data-${hook}]` ? el : null) } });
     },
     toggle(open) {
       for (const fn of on("toggle")) fn({ target: { open, matches: (selector) => selector === "[data-market-page-review]" } });
     },
-    enter(id) {
-      let prevented = false;
-      for (const fn of on("keydown")) fn({ key: "Enter", target: { id }, preventDefault: () => { prevented = true; } });
-      return prevented;
+    visible() {
+      for (const fn of on("visibilitychange")) fn({});
     },
   };
 }
@@ -306,18 +306,23 @@ test("quotes and sectors down on a board that came back: their lines, blanks and
   assert.match(f.page.render(), /行情暂时拿不到，下面是上一次的数据。/);
 });
 
-test("breadth counts what has no data; a non-live quote shows its label beside the change", async (t) => {
+test("breadth counts what has no data; a stale or missing quote shows its label, a live or closing one does not", async (t) => {
   const board = copy(BOARD);
   board.themes[0].breadth = { up: 3, down: 4, flat: 0, total: 8 };
+  board.indices[0] = { ...board.indices[0], quality: "close", qualityLabel: "收盘/休市行情" };
+  board.indices[1] = { ...board.indices[1], quality: "stale", qualityLabel: "行情延迟" };
   board.themes[0].yours[0] = { ...board.themes[0].yours[0], quality: "close", qualityLabel: "收盘/休市行情" };
+  board.themes[0].yours[1] = { ...board.themes[0].yours[1], quality: "missing", qualityLabel: "未返回行情", last: null, changePercent: null };
   board.others[0] = { ...board.others[0], quality: "stale", qualityLabel: "上次成功行情", changePercent: -2.04 };
   const f = fixture(t, routes({ board }));
   f.page.setActive(true); await settle();
   const html = f.page.render();
   assert.match(html, /样本 8 只：3 涨 4 跌，1 只没数据/);
-  assert.match(html, /中大力德[\s\S]*?持有 1200 股，浮盈 6\.2%<span class="wb-flag">收盘\/休市行情<\/span>/);
+  assert.match(html, /中大力德[\s\S]*?持有 1200 股，浮盈 6\.2%<\/div><\/div>/);
+  assert.match(html, /三花智控[\s\S]*?<div>—<\/div><div>—<\/div><div><span class="wb-flag">未返回行情<\/span><\/div>/);
   assert.match(html, /平安银行[\s\S]*?<div class="down">−2\.0%<\/div><div>持有 500 股，浮亏 4\.3%<span class="wb-flag">上次成功行情<\/span>/);
-  assert.equal((html.match(/时点有效/g) || []).length, 0, "a live quote carries no label");
+  assert.match(html, /深证成指[\s\S]*?−2\.31%<\/span> <span class="wb-flag">行情延迟<\/span>/);
+  assert.doesNotMatch(html, /收盘\/休市行情|时点有效/);
 });
 
 test("the holdings note shows once, above the list", async (t) => {
@@ -385,6 +390,55 @@ test("the freshness line, refresh and pause", async (t) => {
   assert.match(f.page.render(), /data-market-page="pause"[^>]*>继续<\/button>/);
 });
 
+test("the freshness line says the session once", async (t) => {
+  const board = { ...copy(BOARD), servedAt: "2026-12-04T07:00:03.000Z", session: { isOpen: false, label: "常规竞价已结束" } };
+  const f = fixture(t, routes({ board }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  assert.match(html, /class="freshness">行情 15:00:03，腾讯（常规竞价已结束）；板块 2026-12-04 日线<button/);
+  assert.equal(html.split("常规竞价已结束").length, 2);
+});
+
+test("refresh() reads the board again now while active, the pool too in that view, and nothing while inactive", async (t) => {
+  const board = copy(BOARD), strongest = copy(STRONGEST);
+  // The pool answers a macrotask later than the board, so only a promise that waits for it sees it.
+  const f = fixture(t, async (url, o) => {
+    if (url === "/api/market/strongest") await new Promise((resolve) => setImmediate(resolve));
+    return routes({ board, strongest })(url, o);
+  });
+  const count = (url) => f.calls.filter((c) => c.url === url).length;
+  await f.page.refresh();
+  assert.equal(f.calls.length, 0);
+  f.page.setActive(true); await settle();
+  assert.equal(count("/api/market/board"), 1);
+  board.indices[0].last = 3612.5;
+  await f.page.refresh(); // settles once the read is done, without waiting further
+  assert.equal(count("/api/market/board"), 2);
+  assert.match(f.page.render(), /上证指数<\/span> <b>3,612\.50<\/b>/);
+  f.click("view", { view: "top" }); await settle();
+  const pools = count("/api/market/strongest");
+  strongest.groups[1].industry = "通信设备";
+  await f.page.refresh();
+  assert.deepEqual([count("/api/market/board"), count("/api/market/strongest")], [3, pools + 1]);
+  assert.match(f.page.render(), /通信设备/);
+  f.page.setActive(false);
+  const before = f.calls.length;
+  await f.page.refresh();
+  assert.equal(f.calls.length, before);
+});
+
+test("a board read already out is not doubled when the page becomes visible again", async (t) => {
+  const pending = [];
+  const f = fixture(t, (url, o) => (url === "/api/market/board" ? new Promise((resolve) => pending.push(resolve)) : routes({})(url, o)));
+  f.page.setActive(true); await settle();
+  f.visible(); await settle();
+  assert.equal(pending.length, 1);
+  pending[0](copy(BOARD)); await settle();
+  f.visible(); await settle();
+  assert.equal(pending.length, 2);
+  pending[1](copy(BOARD)); await settle();
+});
+
 test("polls every 15 s while the session is open, 60 s otherwise, and not while paused", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const board = copy(BOARD);
@@ -411,72 +465,32 @@ test("polls every 15 s while the session is open, 60 s otherwise, and not while 
   assert.equal(boards(), 4);
 });
 
-test("editing the watchlist: main board only, at most 16, saved with the token", async (t) => {
+// The watchlist editor's own rules are in watch-editor.test.mjs; these check the page's wiring.
+test("编辑自选 opens the watchlist dialog with the board's names; a save reads the board again", async (t) => {
   const f = fixture(t, routes({ board: BOARD }));
   f.page.setActive(true); await settle();
   f.click("edit-watch");
-  const [title, body, footer] = f.modals.at(-1);
+  const [title, body] = f.modals.at(-1);
   assert.equal(title, "编辑自选");
-  assert.match(body, /value="sz002050" checked[^>]*>\s*三花智控 002050[\s\S]*value="sh600000" checked[^>]*>\s*浦发银行 600000/);
-  assert.match(body, /<label for="watch-add">[\s\S]*id="watch-add"/);
-  assert.match(footer, /data-market-page="save-watch"/);
-  const error = { textContent: "", hidden: true };
+  assert.match(body, /value="sz002050" checked>\s*三花智控 002050[\s\S]*value="sh600000" checked>\s*浦发银行 600000/);
   Object.assign(f.fields, {
-    "[data-watch-keep]": [{ value: "sz002050", checked: true }, { value: "sh600000", checked: false }],
-    "#watch-add": { value: "600519 300750" },
-    "#watch-error": error,
+    "[data-watch-editor-keep]": [{ value: "sz002050", checked: true }, { value: "sh600000", checked: false }],
+    "#watch-add": { value: "600519" },
+    "#watch-error": { textContent: "", hidden: true },
   });
-  f.click("save-watch"); await settle();
-  assert.match(error.textContent, /300750 不是沪深主板代码/);
-  assert.equal(error.hidden, false);
-  f.fields["#watch-add"] = { value: Array.from({ length: 16 }, (_, i) => `6011${String(i).padStart(2, "0")}`).join(" ") };
-  f.click("save-watch"); await settle();
-  assert.match(error.textContent, /自选最多 16 只/);
-  assert.ok(!f.calls.some((c) => c.o?.method === "PUT"));
-  f.fields["#watch-add"] = { value: "600519，sz000002" };
-  assert.equal(f.enter("watch-add"), true);
-  await settle();
-  const put = f.calls.find((c) => c.o?.method === "PUT");
-  assert.equal(put.url, "/api/watchlist");
-  assert.equal(put.o.headers["X-Workbench-Token"], "tok");
-  assert.deepEqual(JSON.parse(put.o.body), { symbols: ["sz002050", "sh600519", "sz000002"] });
+  f.click("save", {}, "watch-editor"); await settle();
+  assert.deepEqual(f.page.getWatch(), ["sz002050", "sh600519"]);
   assert.equal(f.closed, 1);
-  assert.deepEqual(f.page.getWatch(), ["sz002050", "sh600519", "sz000002"]);
   assert.equal(f.calls.filter((c) => c.url === "/api/market/board").length, 2);
 });
 
-test("a refused watchlist save shows the server's reason in the dialog and keeps it open", async (t) => {
-  const handler = routes({ board: BOARD });
-  const f = fixture(t, (url, o) => o?.method === "PUT" ? httpError(400, { error: { code: "INVALID_REQUEST", message: "自选最多 16 只。" } }) : handler(url, o));
-  f.page.setActive(true); await settle();
-  f.click("edit-watch");
-  const error = { textContent: "", hidden: true };
-  Object.assign(f.fields, { "[data-watch-keep]": [], "#watch-add": { value: "" }, "#watch-error": error });
-  f.click("save-watch"); await settle();
-  assert.equal(error.textContent, "自选最多 16 只。");
-  assert.equal(f.closed, 0);
-  assert.deepEqual(f.page.getWatch(), ["sz002050", "sh600000"]);
-});
-
-test("getWatch gives the watchlist codes only; nothing migrates when the server list is the owner's", async (t) => {
-  const storage = new Map([["lunhui.watch.v1", JSON.stringify(["sz002242"])]]);
-  const f = fixture(t, routes({ board: BOARD }), { getItem: (k) => storage.get(k) ?? null, removeItem: (k) => storage.delete(k) });
+test("getWatch gives the watchlist codes only, read once across visits", async (t) => {
+  const f = fixture(t, routes({ board: BOARD }));
   assert.deepEqual(f.page.getWatch(), []);
   f.page.setActive(true); await settle();
   assert.deepEqual(f.page.getWatch(), ["sz002050", "sh600000"]);
-  assert.ok(!f.calls.some((c) => c.o?.method === "PUT"));
-  assert.equal(storage.has("lunhui.watch.v1"), true);
-  // Read once: a second visit does not ask again.
   f.page.setActive(false); f.page.setActive(true); await settle();
   assert.equal(f.calls.filter((c) => c.url === "/api/watchlist").length, 1);
-});
-
-test("a browser list that is not main-board codes stays where it is", async (t) => {
-  const storage = new Map([["lunhui.watch.v1", JSON.stringify(["sz300750"])]]);
-  const f = fixture(t, routes({ board: BOARD, watchlist: { symbols: ["sz002685"], isDefault: true } }), { getItem: (k) => storage.get(k) ?? null, removeItem: (k) => storage.delete(k) });
-  f.page.setActive(true); await settle();
-  assert.ok(!f.calls.some((c) => c.o?.method === "PUT"));
-  assert.deepEqual(f.page.getWatch(), ["sz002685"]);
 });
 
 test("改 opens the editor with the saved theme; 加一个题材 opens it empty", async (t) => {

@@ -2,14 +2,13 @@
 // today. It shows the board the server builds (themes, their leaders, the
 // owner's own stocks), the day's strongest industries from the limit-up pool,
 // and the selected leader's daily candles. Board data stays on this page:
-// other modules get the watchlist codes only.
+// other modules get the watchlist codes only (the watchlist editor gets names).
 import { createCoreSectorUI } from "./core-sector-ui.js";
 import { INDICES, INDEX_NAMES } from "./market-defaults.js";
+import { createWatchEditor } from "./watch-editor.js";
 
 const TIMEOUT_MS = 12000;
 const HISTORY_TTL_MS = 300000;
-const LEGACY_WATCH_KEY = "lunhui.watch.v1";
-const MAX_WATCH = 16;
 const MAX_THEME_NAME = 12;
 const MAX_FOLLOWERS = 12;
 const MAIN_BOARD = /^(sh60\d{4}|sz00\d{4})$/;
@@ -57,8 +56,10 @@ const relative = (value) => {
 const streakWords = ({ streak, brokenCount }) => `${streak === 1 ? "首板" : `${streak} 连板`}${brokenCount > 0 ? `，炸过 ${brokenCount} 次` : ""}`;
 const themeName = (industry) => [...industry].slice(0, MAX_THEME_NAME).join("");
 const share = (part, total) => (finite(part) && total > 0 ? Math.max(0, Math.min(100, (part / total) * 100)) : 0).toFixed(1);
-// A quote that is not a live one says so beside its change.
-const flag = (row) => (row.quality && row.quality !== "current" && isText(row.qualityLabel) ? `<span class="wb-flag">${esc(row.qualityLabel)}</span>` : "");
+// A quote that is neither live nor an ordinary close says so beside its
+// change; the session itself is said once, on the freshness line.
+const QUIET_QUALITIES = new Set(["current", "close"]);
+const flag = (row) => (row.quality && !QUIET_QUALITIES.has(row.quality) && isText(row.qualityLabel) ? `<span class="wb-flag">${esc(row.qualityLabel)}</span>` : "");
 const shownChange = (row) => (finite(row.last) ? row.changePercent : null);
 const byChange = (a, b) => (!finite(a.changePercent) ? (finite(b.changePercent) ? 1 : 0) : !finite(b.changePercent) ? -1 : b.changePercent - a.changePercent);
 const validBar = (bar) => typeof bar?.date === "string" && ["open", "high", "low", "close"].every((key) => finite(bar[key]) && bar[key] > 0);
@@ -100,18 +101,24 @@ export function createMarketPage({
     board: null, boardFailed: false, loading: false,
     pool: null, poolFailed: false,
     theme: null, symbol: null, // the selected theme and leader; the first of each when unset or gone
-    reviewOpen: false, following: false, savingWatch: false,
-    watch: [], watchLoaded: false,
+    reviewOpen: false, following: false,
   };
   const history = new Map(); // code -> { bars, adjustment, at }
   const reads = new Set(); // reads still out, cancelled when the page is left
-  let timer, boardId = 0, poolId = 0, historyId = 0, watchId = 0;
+  let timer, boardId = 0, poolId = 0, historyId = 0;
   let historyFor = null, historyLoading = false, historyFailed = null;
   const changed = () => { if (state.active) onChange(); };
 
   const themes = () => list(state.board?.themes);
   const selectedTheme = () => themes().find((theme) => theme.id === state.theme) ?? themes()[0] ?? null;
   const selectedLeader = (theme = selectedTheme()) => theme?.leaders.find((leader) => leader.symbol === state.symbol) ?? theme?.leaders[0] ?? null;
+  // A code's name as the board knows it, for the watchlist dialog.
+  function nameOf(symbol) {
+    const rows = [...themes().flatMap((theme) => [...theme.leaders, ...theme.yours]), ...list(state.board?.others)];
+    const name = rows.find((row) => row.symbol === symbol)?.name;
+    return isText(name) && name !== symbol ? name : "";
+  }
+  const watchEditor = createWatchEditor({ openModal, closeModal, toast, getToken, storage, nameOf, onChanged: () => reload() });
 
   async function failure(response) {
     let message = null;
@@ -153,38 +160,39 @@ export function createMarketPage({
   function schedule() {
     clearTimeout(timer);
     if (state.active && !state.paused && !state.offline && !document.hidden)
-      timer = setTimeout(refresh, state.board?.session?.isOpen ? 15000 : 60000);
+      timer = setTimeout(poll, state.board?.session?.isOpen ? 15000 : 60000);
   }
-  async function refresh() {
-    if (!state.active || state.loading) return;
+  // Reads the board, and the pool when that view shows; settles when both are done.
+  async function readBoard() {
     clearTimeout(timer);
     if (state.offline) return changed();
     const id = ++boardId;
     state.loading = true;
-    if (state.view === "top") loadPool();
+    const pool = state.view === "top" ? loadPool() : undefined;
     changed();
+    let data = null;
     try {
-      const data = await read("/api/market/board");
-      if (id !== boardId) return;
-      if (!isBoard(data)) throw new Error("行情响应格式异常");
-      state.board = data;
-      state.boardFailed = false;
-    } catch {
-      if (id === boardId) state.boardFailed = true;
-    } finally {
-      if (id === boardId) {
-        state.loading = false;
-        changed();
-        schedule();
-        loadHistory(selectedLeader()?.symbol);
-      }
+      data = await read("/api/market/board");
+      if (!isBoard(data)) data = null;
+    } catch { /* counted as a failed read below */ }
+    if (id === boardId) {
+      if (data) state.board = data;
+      state.boardFailed = !data;
+      state.loading = false;
+      changed();
+      schedule();
+      loadHistory(selectedLeader()?.symbol);
     }
+    await pool;
   }
-  // Starts over now; a board request already out is ignored when it lands.
+  // The timer's read: skipped while a read is already out.
+  const poll = () => (state.active && !state.loading ? readBoard() : Promise.resolve());
+  // Starts over now; a board read already out is ignored when it lands.
   function reload() {
+    if (!state.active) return Promise.resolve();
     boardId++;
     state.loading = false;
-    refresh();
+    return readBoard();
   }
   async function loadPool() {
     const id = ++poolId;
@@ -220,34 +228,6 @@ export function createMarketPage({
       if (id === historyId) { historyLoading = false; changed(); }
     }
   }
-  async function loadWatch() {
-    if (state.watchLoaded) return;
-    const id = ++watchId;
-    try {
-      const data = await read("/api/watchlist");
-      if (id !== watchId || !Array.isArray(data?.symbols)) return;
-      state.watch = data.symbols.filter((symbol) => typeof symbol === "string");
-      state.watchLoaded = true;
-      if (data.isDefault === true) await moveBrowserWatch();
-    } catch { /* asked again the next time the page opens */ }
-  }
-  // The old page kept the watchlist in this browser. While the server still
-  // has its defaults, a list the old page wrote moves up once.
-  async function moveBrowserWatch() {
-    let saved;
-    try { saved = JSON.parse(storage?.getItem(LEGACY_WATCH_KEY) ?? "null"); } catch { return; }
-    if (!Array.isArray(saved) || !saved.every((symbol) => typeof symbol === "string" && MAIN_BOARD.test(symbol))) return;
-    const symbols = [...new Set(saved)].slice(0, MAX_WATCH);
-    try {
-      const result = await write("/api/watchlist", { symbols });
-      state.watch = Array.isArray(result?.symbols) ? result.symbols : symbols;
-    } catch {
-      return; // stays in the browser and is tried again on the next load
-    }
-    try { storage.removeItem(LEGACY_WATCH_KEY); } catch { /* the server's copy is the one read from now on */ }
-    reload();
-  }
-
   async function follow(industry) {
     const group = list(state.pool?.groups).find((item) => item.industry === industry);
     if (!group || state.following) return;
@@ -283,52 +263,6 @@ export function createMarketPage({
     const theme = list(data?.themes).find((item) => item?.id === id);
     if (theme) editTheme(theme);
     else { toast("没有这个题材了。"); reload(); }
-  }
-
-  const nameOf = (symbol) => {
-    const rows = [...themes().flatMap((theme) => [...theme.leaders, ...theme.yours]), ...list(state.board?.others)];
-    const name = rows.find((row) => row.symbol === symbol)?.name;
-    return isText(name) && name !== symbol ? name : "";
-  };
-  function editWatch() {
-    if (!state.watchLoaded) {
-      toast("自选还没读出来，稍后再试。");
-      loadWatch();
-      return;
-    }
-    const boxes = state.watch.map((symbol) =>
-      `<label><input type="checkbox" data-watch-keep value="${esc(symbol)}" checked> ${esc([nameOf(symbol), symbol.slice(2)].filter(Boolean).join(" "))}</label>`).join("");
-    openModal("编辑自选",
-      `<p>只放沪深主板股票：沪市 60 开头，深市 00 开头，最多 ${MAX_WATCH} 只。去掉勾就是删掉。</p>` +
-      `<div class="wb-form">${boxes}<label for="watch-add">再加几只：输 6 位代码，用空格隔开<input id="watch-add" class="wb-in" autocomplete="off" placeholder="600519 000001"></label></div>` +
-      `<p id="watch-error" class="wb-warn" role="alert" hidden></p>`,
-      `<button type="button" class="wb-btn plain" data-action="close-modal">取消</button><button type="button" class="wb-btn" data-market-page="save-watch">保存</button>`);
-  }
-  async function saveWatch() {
-    if (state.savingWatch) return;
-    const error = document.querySelector("#watch-error");
-    const say = (text) => { if (error) { error.textContent = text; error.hidden = false; } };
-    const kept = [...document.querySelectorAll("[data-watch-keep]")].filter((box) => box.checked).map((box) => box.value);
-    const added = [];
-    for (const token of String(document.querySelector("#watch-add")?.value ?? "").split(/[\s,，、]+/).filter(Boolean)) {
-      const code = /^\d{6}$/.test(token) ? (token.startsWith("6") ? "sh" : "sz") + token : token.toLowerCase();
-      if (!MAIN_BOARD.test(code)) { say(`${token} 不是沪深主板代码：沪市 60 开头，深市 00 开头。`); return; }
-      added.push(code);
-    }
-    const symbols = [...new Set([...kept, ...added])];
-    if (symbols.length > MAX_WATCH) { say(`自选最多 ${MAX_WATCH} 只，现在是 ${symbols.length} 只。`); return; }
-    state.savingWatch = true;
-    try {
-      const result = await write("/api/watchlist", { symbols });
-      state.watch = Array.isArray(result?.symbols) ? result.symbols : symbols;
-      closeModal();
-      toast("自选已保存。");
-      reload();
-    } catch (failed) {
-      say(failed.userMessage ?? NOT_SAVED);
-    } finally {
-      state.savingWatch = false;
-    }
   }
 
   // ---- markup ----
@@ -432,7 +366,8 @@ export function createMarketPage({
   }
   function freshness() {
     const board = state.board;
-    const parts = [`行情 ${board ? clock(board.servedAt, true) : "—"}，腾讯`];
+    const session = isText(board?.session?.label) ? `（${board.session.label}）` : "";
+    const parts = [`行情 ${board ? clock(board.servedAt, true) : "—"}，腾讯${session}`];
     if (isText(board?.sectorDate)) parts.push(`板块 ${board.sectorDate} 日线`);
     if (state.paused) parts.push("已暂停");
     return `<p class="freshness">${esc(parts.join("；"))}<button type="button" data-market-page="refresh">刷新</button>` +
@@ -467,19 +402,13 @@ export function createMarketPage({
     if (action === "pause") {
       state.paused = !state.paused;
       if (state.paused) clearTimeout(timer);
-      else refresh();
+      else poll();
       changed();
     }
     if (action === "follow") follow(industry);
-    if (action === "edit-watch") editWatch();
-    if (action === "save-watch") saveWatch();
+    if (action === "edit-watch") watchEditor.open();
     if (action === "edit-theme") openThemeEditor(themeId);
     if (action === "add-theme") editTheme(null);
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.target?.id !== "watch-add" || !state.active) return;
-    event.preventDefault();
-    saveWatch();
   });
   // <details> toggles do not bubble, so this listens while capturing.
   document.addEventListener("toggle", (event) => {
@@ -489,7 +418,7 @@ export function createMarketPage({
   }, true);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) clearTimeout(timer);
-    else if (!state.paused) refresh();
+    else if (!state.paused) poll();
   });
   globalThis.addEventListener?.("offline", () => {
     state.offline = true;
@@ -499,24 +428,26 @@ export function createMarketPage({
   globalThis.addEventListener?.("online", () => {
     state.offline = false;
     changed();
-    if (!state.paused) refresh();
+    if (!state.paused) poll();
   });
 
   return {
     render,
-    getWatch: () => [...state.watch],
+    getWatch: () => watchEditor.symbols(),
+    // Reads the board again now (and the pool if that view shows); nothing while inactive.
+    refresh: reload,
     setActive(active) {
       if (state.active === active) return;
       state.active = active;
       clearTimeout(timer);
       coreSectorUI.setActive(active && state.reviewOpen);
       if (active) {
-        loadWatch();
-        refresh();
+        watchEditor.load();
+        poll();
         return;
       }
       // Leaving: whatever is still out is cancelled, and ignored if it lands.
-      boardId++; poolId++; historyId++; watchId++;
+      boardId++; poolId++; historyId++;
       for (const { controller, timeout } of reads) { clearTimeout(timeout); controller.abort(); }
       reads.clear();
       state.loading = false;
