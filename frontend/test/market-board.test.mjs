@@ -99,14 +99,16 @@ test("only codes reach market.quotes: nothing about quantities or costs", async 
   assert.deepEqual(calls.flat().sort(), [...INDICES, "sh603278", "sz002896", "sz000001", "sz002050", "sh600000"].sort());
 });
 
-// 16 watched codes outside every theme: 4 indices + 1 leader + 2 holdings + 16 = 23 codes, two calls.
+// 16 watched codes outside every theme: 4 indices + 1 leader + 16 = 21 codes known
+// at once, asked in two calls; then the 2 held codes no one else lists, in a third.
 const many = { list: () => ({ symbols: Array.from({ length: 16 }, (_, i) => `sh6011${String(i).padStart(2, "0")}`), isDefault: false }) };
 
 test("more than 20 codes are asked in groups of at most 20, each code once", async () => {
   const calls = [];
   const spy = { quotes: async (symbols) => { calls.push(symbols); return { cache: { state: "fresh" }, session: null, quotes: symbols.map((s) => q(s, 10, 1)) }; } };
   const board = await build({ market: spy, watchlist: many });
-  assert.deepEqual(calls.map((c) => c.length), [20, 3]);
+  assert.deepEqual(calls.map((c) => c.length), [20, 1, 2]);
+  assert.deepEqual(calls[2], ["sz002896", "sz000001"]);
   assert.equal(new Set(calls.flat()).size, 23);
   assert.equal(board.others.length, 17);
   assert.ok(board.others.every((row) => row.last === 10));
@@ -124,13 +126,16 @@ const scripted = (steps) => {
 };
 
 test("quote state is the worst group's; the session is the first readable response's", async () => {
+  // Calls 0 and 1 are the codes known up front; call 2 the held codes no one else lists.
   for (const [steps, state, session] of [
-    [["fresh", "fresh"], "fresh", { call: 0 }],
-    [["fresh", "cached"], "cached", { call: 0 }],
-    [["stale", "cached"], "stale", { call: 0 }],
-    [["unavailable", "fresh"], "unavailable", { call: 0 }],
-    [["throw", "fresh"], "unavailable", { call: 1 }],
-    [["throw", "throw"], "unavailable", null],
+    [["fresh", "fresh", "fresh"], "fresh", { call: 0 }],
+    [["fresh", "cached", "fresh"], "cached", { call: 0 }],
+    [["stale", "cached", "fresh"], "stale", { call: 0 }],
+    [["fresh", "fresh", "stale"], "stale", { call: 0 }],
+    [["unavailable", "fresh", "fresh"], "unavailable", { call: 0 }],
+    [["throw", "fresh", "fresh"], "unavailable", { call: 1 }],
+    [["throw", "throw", "fresh"], "unavailable", { call: 2 }],
+    [["throw", "throw", "throw"], "unavailable", null],
   ]) {
     const board = await build({ market: scripted(steps), watchlist: many });
     assert.deepEqual([board.quoteState, board.session], [state, session], steps.join());
@@ -152,22 +157,29 @@ test("final fix M3: calendarMissing says the quotes' session knows no quote day"
 });
 
 test("a quote group that fails or answers unavailable blanks only its own codes", async () => {
-  // The 23 codes go out as indices, leader, holdings, then the watchlist, so
-  // the second group holds the last three watched codes.
-  const secondGroup = ["sh601113", "sh601114", "sh601115"];
-  for (const steps of [["fresh", "throw"], ["fresh", "unavailable"]]) {
+  // The 21 codes known up front go out as indices, leader, then the watchlist,
+  // so the second group holds the last watched code; the held codes no one
+  // else lists make the third.
+  const secondGroup = ["sh601115"];
+  const heldGroup = ["sz002896", "sz000001"];
+  for (const [steps, blank] of [
+    [["fresh", "throw", "fresh"], secondGroup],
+    [["fresh", "unavailable", "fresh"], secondGroup],
+    [["fresh", "fresh", "throw"], heldGroup],
+    [["fresh", "fresh", "unavailable"], heldGroup],
+  ]) {
     const board = await build({ market: scripted(steps), watchlist: many });
     assert.equal(board.quoteState, "unavailable", steps.join());
     const rows = rowsOf(board);
     assert.equal(rows.length, 4 + 1 + 1 + 17);
     for (const row of rows)
       assert.deepEqual([row.last, row.changePercent, row.quality, row.qualityLabel],
-        secondGroup.includes(row.symbol) ? [null, null, null, null] : [10, 1, "current", "实时"], `${steps} ${row.symbol}`);
+        blank.includes(row.symbol) ? [null, null, null, null] : [10, 1, "current", "实时"], `${steps} ${row.symbol}`);
   }
-  // The first group failing blanks its rows (indices and leaders among them); the second keeps its prices.
-  const board = await build({ market: scripted(["throw", "fresh"]), watchlist: many });
-  assert.ok([...board.indices, ...board.themes[0].leaders, ...board.themes[0].yours].every((row) => row.last === null && row.quality === null));
-  assert.deepEqual(rowsOf(board).filter((row) => row.last !== null).map((row) => row.symbol), secondGroup);
+  // The first group failing blanks its rows (indices and leaders among them); the others keep their prices.
+  const board = await build({ market: scripted(["throw", "fresh", "fresh"]), watchlist: many });
+  assert.ok([...board.indices, ...board.themes[0].leaders].every((row) => row.last === null && row.quality === null));
+  assert.deepEqual(rowsOf(board).filter((row) => row.last !== null).map((row) => row.symbol).sort(), [...secondGroup, ...heldGroup].sort());
 });
 
 test("a response the board cannot read counts as a failed one", async () => {
@@ -369,6 +381,68 @@ test("a leader whose bars miss the sector's day gets no streak wording", async (
   } };
   const board = await build({ coreSectors: missing });
   assert.deepEqual([board.themes[0].leaders[0].streakText, board.themes[0].leaders[0].relativePercent], ["", null]);
+});
+
+// ---- final fix S1: nothing waits on the holdings that need not, and the sector read is capped ----
+
+test("final fix S1: the holdings, the sector read and the quotes of every code known up front start together", async () => {
+  const started = [];
+  let releaseHoldings;
+  const gate = new Promise((resolve) => { releaseHoldings = resolve; });
+  const slowHoldings = { view: async () => { started.push("holdings"); await gate; return holdings.view(); } };
+  const sectors = { snapshot: async () => { started.push("sectors"); return coreSectors.snapshot(); } };
+  const calls = [];
+  const spy = { quotes: async (symbols) => { calls.push(symbols); started.push("quotes"); return market.quotes(symbols); } };
+  const pending = build({ holdings: slowHoldings, coreSectors: sectors, market: spy });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([...started].sort(), ["holdings", "quotes", "sectors"], "all three are out while the holdings are not in yet");
+  // Indices, leaders and the watchlist go out at once; held codes no one else lists wait for the holdings.
+  assert.deepEqual(calls, [[...INDICES, "sh603278", "sz002050", "sh600000", "sz002896"]]);
+  releaseHoldings();
+  const board = await pending;
+  assert.deepEqual(calls.slice(1), [["sz000001"]]);
+  assert.deepEqual(board.others.map((o) => [o.symbol, o.kind, o.last]), [["sz000001", "holding", 10], ["sh600000", "watch", 10]]);
+  assert.equal(board.themes[0].yours[0].kind, "holding");
+});
+
+test("final fix S1: a sector read that never answers is cut off and counts as unavailable", async () => {
+  const never = { snapshot: () => new Promise(() => {}) };
+  let guard;
+  const board = await Promise.race([
+    build({ coreSectors: never, sectorTimeoutMs: 20 }),
+    new Promise((resolve) => { guard = setTimeout(resolve, 2000, "still waiting"); }),
+  ]);
+  clearTimeout(guard);
+  assert.notEqual(board, "still waiting");
+  assertSectorDown(board);
+  assert.equal(board.themes[0].leaders[0].last, 10, "the quotes are kept");
+});
+
+test("final fix S1: by default the sector read gets 8 seconds", async (t) => {
+  // A hand clock for setTimeout / clearTimeout; setImmediate stays real.
+  let now = 0, nextId = 1;
+  const timers = new Map();
+  for (const [name, value] of Object.entries({
+    setTimeout: (fn, ms = 0) => { timers.set(nextId, { at: now + ms, fn }); return nextId++; },
+    clearTimeout: (id) => { timers.delete(id); },
+  })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => Object.defineProperty(globalThis, name, original));
+  }
+  const tick = (ms) => { now += ms; for (const [id, timer] of [...timers]) if (timer.at <= now && timers.delete(id)) timer.fn(); };
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve)); };
+  let board = null;
+  build({ coreSectors: { snapshot: () => new Promise(() => {}) } }).then((value) => { board = value; });
+  await settle();
+  tick(7999); await settle();
+  assert.equal(board, null);
+  tick(1); await settle();
+  assert.equal(board?.sectorState, "unavailable");
+  // A sector read that answers in time leaves no timer behind.
+  const quick = await build();
+  assert.equal(quick.sectorState, "fresh");
+  assert.equal(timers.size, 0);
 });
 
 test("names are passed through as data, and the quote's name fills in where no theme names a code", async () => {

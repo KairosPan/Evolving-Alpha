@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CORE_GROUPS } from "../core-sector-config.mjs";
@@ -533,6 +534,34 @@ test("PUT takes a theme without opId whose id matches the path; DELETE takes no 
     assert.equal(await res.text(), "");
   }
   assert.deepEqual(calls, [["remove", "yang"], ["remove", "yang"], ["remove", "yang"]]);
+});
+
+test("final fix S10: a DELETE with a body is refused at its first byte, without reading the rest", async (t) => {
+  const calls = [];
+  const spy = { list: () => [{ id: "yang" }], upsert: async () => {}, remove: (id) => calls.push(id) };
+  const { base, port } = await start(t, { themes: spy });
+  const { requestToken } = await (await fetch(`${base}/api/session`)).json();
+  let req, guard;
+  // A large first piece of a body that never ends: the answer must not wait for the rest.
+  const answer = await new Promise((resolve) => {
+    req = request({ host: "127.0.0.1", port, path: "/api/themes/yang", method: "DELETE", agent: false,
+      headers: { "Content-Type": "application/json", "X-Workbench-Token": requestToken, "Transfer-Encoding": "chunked" } }, (res) => {
+      const parts = [];
+      res.on("data", (part) => parts.push(part));
+      res.on("end", () => resolve({ status: res.statusCode, connection: res.headers.connection, body: JSON.parse(Buffer.concat(parts).toString("utf8")) }));
+    });
+    req.on("error", () => {}); // the server closes the connection while the body is still open
+    req.write("x".repeat(64 * 1024));
+    guard = setTimeout(() => resolve("no answer while the body was still open"), 2000);
+  });
+  clearTimeout(guard);
+  req.destroy();
+  assert.deepEqual(answer, { status: 400, connection: "close", body: { error: { code: "INVALID_REQUEST", message: "删除题材不用带内容。" } } });
+  assert.deepEqual(calls, []);
+  // Without a body it still deletes.
+  const { send } = await start(t, { themes: spy });
+  assert.equal((await send("DELETE", "/api/themes/yang", undefined, { "Content-Type": null })).status, 204);
+  assert.deepEqual(calls, ["yang"]);
 });
 
 test("PUT with the real service: a theme that breaks a rule is 400 with its reason; other failures are 503", async (t) => {

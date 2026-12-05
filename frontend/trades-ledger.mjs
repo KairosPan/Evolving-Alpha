@@ -418,7 +418,9 @@ function replay(records, { today, isKnownTradingDate, nextIndex }) {
         symbol: position.symbol,
         name: position.name,
         qty: position.qty,
-        sellableQty: position.qty - boughtTodayQty,
+        // A stored sell dated after today can leave fewer shares than were
+        // bought today; nothing can be sold then, never a negative amount.
+        sellableQty: Math.max(0, position.qty - boughtTodayQty),
         avgCost: position.avgCost,
         openedOn: position.openedOn,
         boughtTodayQty,

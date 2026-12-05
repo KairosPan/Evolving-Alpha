@@ -83,13 +83,17 @@ export function createWorkbenchServer({
   strongest,
   board,
   getPhase = getWorkbenchPhase,
+  // The clock of the workbench routes: the session's phase, and the holdings
+  // and strongest-list services the server builds itself. Tests set it so they
+  // do not depend on the wall clock.
+  now = () => new Date(),
   listenPort = port,
 } = {}) {
   analysis ||= createAnalysisService({ market });
   // Built on first use, so constructing the server reads and writes nothing.
   const workbenchStore = () => (store ??= createStore({ dir: resolveDataDir() }));
   const holdingsService = () =>
-    (holdings ??= createHoldingsService({ store: workbenchStore(), market }));
+    (holdings ??= createHoldingsService({ store: workbenchStore(), market, now }));
   const watchlistService = () =>
     (watchlist ??= createWatchlistService({ store: workbenchStore() }));
   const themesService = () =>
@@ -97,7 +101,7 @@ export function createWorkbenchServer({
       store: workbenchStore(),
       resolveNames: createNameResolver(market),
     }));
-  const strongestService = () => (strongest ??= createStrongestService());
+  const strongestService = () => (strongest ??= createStrongestService({ now }));
   // The sector board follows the editable theme list, read at each snapshot.
   coreSectors ??= createCoreSectorService({ groups: () => themesService().list() });
   const boardService = () =>
@@ -163,13 +167,34 @@ export function createWorkbenchServer({
       });
     }
   };
-  // True when a request carries any body bytes. The whole body is read and
-  // dropped, so nothing is left unread on the connection.
-  const hasBody = async (req) => {
-    let size = 0;
-    for await (const chunk of req) size += chunk.length;
-    return size > 0;
-  };
+  // True when a request carries any body bytes. Reading stops at the first
+  // byte, however long the body is: the caller answers with Connection: close,
+  // so what is left unread goes with the connection.
+  const hasBody = (req) =>
+    new Promise((resolve, reject) => {
+      const done = () => {
+        req.off("data", onData);
+        req.off("end", onEnd);
+        req.off("error", onError);
+        req.pause();
+      };
+      const onData = (chunk) => {
+        if (chunk.length === 0) return;
+        done();
+        resolve(true);
+      };
+      const onEnd = () => {
+        done();
+        resolve(false);
+      };
+      const onError = (error) => {
+        done();
+        reject(error);
+      };
+      req.on("data", onData);
+      req.on("end", onEnd);
+      req.on("error", onError);
+    });
   // Workbench API. Each route takes exactly the methods it lists (anything
   // else is 405) and no query string; handlers get the path's captures.
   // Every method but GET and HEAD is a write: the dispatcher refuses it with
@@ -180,7 +205,7 @@ export function createWorkbenchServer({
       path: /^\/api\/session$/,
       methods: {
         GET: (req, res) => {
-          const { phase, label, date, session } = getPhase(new Date());
+          const { phase, label, date, session } = getPhase(now());
           json(res, 200, {
             requestToken,
             phase,
@@ -287,7 +312,11 @@ export function createWorkbenchServer({
         // Takes no body, so no Content-Type is needed; any body is refused.
         DELETE: async (req, res, [id]) => {
           if (!THEME_ID_RE.test(id)) throw badRequest("题材编号不对，刷新页面后再试。");
-          if (await hasBody(req)) throw badRequest("删除题材不用带内容。");
+          if (await hasBody(req)) {
+            // The rest of the body is never read: the connection closes after the answer.
+            res.setHeader("Connection", "close");
+            throw badRequest("删除题材不用带内容。");
+          }
           const service = themesService();
           if (!service.list().some((theme) => theme.id === id)) {
             json(res, 404, {
@@ -369,7 +398,8 @@ export function createWorkbenchServer({
           return;
         }
         if (url.search) throw badRequest("这个接口不带查询参数。");
-        if (!READ_METHODS.has(req.method) && !guardWrite(req, "x-workbench-token")) {
+        const write = !READ_METHODS.has(req.method);
+        if (write && !guardWrite(req, "x-workbench-token")) {
           json(res, 403, {
             error: {
               code: "REQUEST_REJECTED",
@@ -378,7 +408,22 @@ export function createWorkbenchServer({
           });
           return;
         }
-        await route.methods[req.method](req, res, route.params);
+        try {
+          await route.methods[req.method](req, res, route.params);
+        } catch (error) {
+          // A TypeError in a write is a fault here, not in the request: it is
+          // logged, and the page is told plainly that nothing was recorded.
+          // The reasons the services give on purpose (LedgerError, and the
+          // RangeErrors the handlers turn into 400s) pass through unchanged.
+          if (write && error instanceof TypeError) {
+            console.error(error);
+            throw Object.assign(new Error("服务出错了，这一笔没有记上。"), {
+              httpStatus: 500,
+              code: "INTERNAL_ERROR",
+            });
+          }
+          throw error;
+        }
         return;
       }
       if (!["GET", "HEAD"].includes(req.method)) {

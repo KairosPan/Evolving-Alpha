@@ -25,6 +25,13 @@ test("folds cash, average cost and what can be sold today", () => {
   assert.equal(s.positions[0].openedOn, "2026-11-26");
 });
 
+test("final fix S9: a stored sell dated after today never makes what can be sold today negative", () => {
+  // 100 bought before today and 200 today; a sell of 250 is stored with a later date
+  // (sellable on its own day: all 300). Folded for today, 50 are held, all bought today.
+  const s = foldLedger([buy("sz002242", 100, 10, "2026-12-03"), buy("sz002242", 200, 10, today), sell("sz002242", 250, 11, "2026-12-07")], { today });
+  assert.deepEqual(s.positions.map((p) => [p.symbol, p.qty, p.boughtTodayQty, p.sellableQty]), [["sz002242", 50, 200, 0]]);
+});
+
 test("moving average on buys, unchanged by sells", () => {
   const s = foldLedger([buy("sz002242", 1000, 10, "2026-12-01"), buy("sz002242", 1000, 12, "2026-12-02"), sell("sz002242", 500, 13, "2026-12-03")], { today });
   assert.deepEqual([s.positions[0].qty, s.positions[0].avgCost, s.cash], [1500, 11, -15500]);

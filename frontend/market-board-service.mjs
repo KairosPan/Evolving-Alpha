@@ -7,6 +7,9 @@ import { INDICES, INDEX_NAMES } from "./market-defaults.js";
 import { streakText } from "./streak.mjs";
 
 const QUOTE_GROUP_SIZE = 20;
+// The sector read is cut off after this long, so the board answers well inside
+// the browser's 20-second read limit.
+const SECTOR_TIMEOUT_MS = 8000;
 // Worst state wins when the codes are quoted in several groups.
 const STATE_RANK = { fresh: 0, cached: 1, stale: 2, unavailable: 3 };
 // Qualities whose numbers are not a price at all. Any other quality (stale
@@ -34,11 +37,17 @@ function holdingNote({ qty, floatingPct }) {
   return `${held}，${floatingPct < 0 ? "浮亏" : "浮盈"} ${percentText(floatingPct)}%`;
 }
 
-export function createMarketBoardService({ themes, coreSectors, market, holdings, watchlist }) {
+const sectorsDown = () => ({ state: "unavailable", date: null, groups: new Map() });
+
+function worstState(a, b) {
+  return STATE_RANK[b] > STATE_RANK[a] ? b : a;
+}
+
+export function createMarketBoardService({ themes, coreSectors, market, holdings, watchlist, sectorTimeoutMs = SECTOR_TIMEOUT_MS }) {
   // Never rejects. A failed or unreadable snapshot, or one that answers
   // "unavailable" (the sector service does not throw on an outage: it marks
   // every observation missing), is "unavailable" with no date and no groups.
-  async function readSectors() {
+  async function readSnapshot() {
     try {
       const snapshot = await coreSectors.snapshot({});
       if (!knownState(snapshot?.cache?.state) || !Array.isArray(snapshot.groups))
@@ -50,7 +59,18 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
         groups: new Map(snapshot.groups.map((group) => [group?.id, group])),
       };
     } catch {
-      return { state: "unavailable", date: null, groups: new Map() };
+      return sectorsDown();
+    }
+  }
+  // A snapshot that takes longer than sectorTimeoutMs counts as unavailable;
+  // the sector service carries on and may have it ready for the next board.
+  async function readSectors() {
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(sectorsDown()), sectorTimeoutMs); });
+    try {
+      return await Promise.race([readSnapshot(), late]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -84,7 +104,7 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
     const bySymbol = new Map();
     for (const response of responses) {
       const groupState = response ? response.cache.state : "unavailable";
-      if (STATE_RANK[groupState] > STATE_RANK[state]) state = groupState;
+      state = worstState(state, groupState);
       if (groupState === "unavailable") continue;
       for (const quote of response.quotes) if (typeof quote?.symbol === "string") bySymbol.set(quote.symbol, quote);
     }
@@ -95,8 +115,16 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
     // A damaged themes or watchlist file is reported, not read around.
     const themeList = await themes.list();
     const watched = (await watchlist.list()).symbols;
-    const sectorsRead = readSectors(); // runs alongside the holdings and the quotes
-    const owned = await readHoldings();
+    const leaderSymbols = themeList.flatMap((theme) => theme.cores.map((core) => core.symbol));
+
+    // Started together: the sector read, the holdings, and the quotes of every
+    // code known now. Held codes that nothing else lists can only be quoted
+    // once the holdings are in.
+    const sectorsRead = readSectors();
+    const holdingsRead = readHoldings();
+    const known = new Set([...INDICES, ...leaderSymbols, ...watched]);
+    const knownQuotesRead = readQuotes([...known]);
+    const owned = await holdingsRead;
 
     // The owner's codes: holdings in the holdings view's order, then the
     // watchlist in its order. Held and watched counts as held, once.
@@ -114,11 +142,18 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
         if (!memberNames.has(symbol) && realName(name, symbol)) memberNames.set(symbol, name);
       }
 
-    const leaderSymbols = themeList.flatMap((theme) => theme.cores.map((core) => core.symbol));
-    const [sectors, quotes] = await Promise.all([
+    const heldOnly = [...own.keys()].filter((symbol) => !known.has(symbol));
+    const [sectors, knownQuotes, heldQuotes] = await Promise.all([
       sectorsRead,
-      readQuotes([...new Set([...INDICES, ...leaderSymbols, ...own.keys()])]),
+      knownQuotesRead,
+      heldOnly.length ? readQuotes(heldOnly) : null,
     ]);
+    // One view of both: the worst state; the session of the first readable response.
+    const quotes = !heldQuotes ? knownQuotes : {
+      state: worstState(knownQuotes.state, heldQuotes.state),
+      session: knownQuotes.session ?? heldQuotes.session,
+      bySymbol: new Map([...knownQuotes.bySymbol, ...heldQuotes.bySymbol]),
+    };
 
     const nameOf = (symbol, ...candidates) =>
       [...candidates, quotes.bySymbol.get(symbol)?.name].find((name) => realName(name, symbol)) ?? symbol;

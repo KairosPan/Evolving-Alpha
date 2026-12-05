@@ -9,6 +9,8 @@ import { esc, readJson, writeJson } from "./page-io.js";
 import { createWatchEditor } from "./watch-editor.js";
 
 const HISTORY_TTL_MS = 300000;
+// The board waits for the holdings, the quotes and up to 8 s of sector data.
+const BOARD_TIMEOUT_MS = 20000;
 const MAX_THEME_NAME = 12;
 const MAX_FOLLOWERS = 12;
 const MAIN_BOARD = /^(sh60\d{4}|sz00\d{4})$/;
@@ -126,11 +128,11 @@ export function createMarketPage({
 
   // One read of each kind at a time: a new read aborts the one it replaces,
   // and leaving the page aborts them all. Writes are never aborted.
-  async function read(kind, url) {
+  async function read(kind, url, options = {}) {
     reads[kind]?.abort();
     const controller = (reads[kind] = new AbortController());
     try {
-      return await readJson(url, { signal: controller.signal });
+      return await readJson(url, { ...options, signal: controller.signal });
     } finally {
       if (reads[kind] === controller) delete reads[kind];
     }
@@ -151,7 +153,7 @@ export function createMarketPage({
     changed();
     let data = null;
     try {
-      data = await read("board", "/api/market/board");
+      data = await read("board", "/api/market/board", { timeoutMs: BOARD_TIMEOUT_MS });
       if (!isBoard(data)) data = null;
     } catch { /* counted as a failed read below */ }
     if (id === boardId) {
@@ -385,7 +387,10 @@ export function createMarketPage({
     if (action === "follow") follow(industry);
     if (action === "edit-watch") watchEditor.open();
     if (action === "edit-theme") openThemeEditor(themeId);
-    if (action === "add-theme") editTheme(null);
+    if (action === "add-theme") {
+      themesId++; // a 改 read still out must not replace the empty dialog
+      editTheme(null);
+    }
   });
   // <details> toggles do not bubble, so this listens while capturing.
   document.addEventListener("toggle", (event) => {

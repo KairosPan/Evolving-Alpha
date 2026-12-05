@@ -8,13 +8,15 @@ import { esc, readJson, writeJson } from "./page-io.js";
 
 const HOLDINGS = "/api/holdings";
 const POLL_MS = 30000;
+// How long the line about the write just taken stays, unless typing retires it first.
+const DONE_MS = 60000;
 const CHINA_OFFSET_MS = 8 * 3600000;
 const MINUS = "−";
 const SIDES = [["buy", "买入"], ["sell", "卖出"]];
 // Form controls by id, and the key each one fills in the page's copy of the form.
-const TRADE_FIELDS = { "trade-symbol": "symbol", "trade-qty": "qty", "trade-price": "price", "trade-date": "date" };
+const TRADE_FIELDS = { "trade-symbol": "symbol", "trade-qty": "qty", "trade-price": "price", "trade-fee": "fee", "trade-date": "date" };
 const OPENING_FIELDS = { "opening-cash": "cash", "opening-positions": "positions" };
-const BLANK_TRADE = { symbol: "", qty: "", price: "", date: null }; // date null: the view's today
+const BLANK_TRADE = { symbol: "", qty: "", price: "", fee: "", date: null }; // date null: the view's quote day
 const BLANK_OPENING = { cash: "", positions: "" };
 const CONFIRM_VOID = "确定撤销？再点一次";
 const EMPTY = "还没有记录。先记期初的现金和已有持仓，或者直接记第一笔成交。";
@@ -31,6 +33,7 @@ const VOID_NO_ANSWER = "没撤销上，网络不通。再撤销一次会接着�
 const NOT_RECORDED = "没记上，稍后再试。";
 const NOT_VOIDED = "没撤销上，稍后再试。";
 const NO_DATE = "成交日期要填。";
+const NO_FEE = "费用要是数字。";
 const NO_CASH = "期初现金要填一个不小于 0 的数。";
 const FILL_TRADE = "先把证券、数量和成交价填上。";
 const FILL_CASH = "先填期初的现金。";
@@ -86,7 +89,11 @@ function heldFor(position) {
   return finite(position.holdDays) ? `持有 ${position.holdDays} 天` : "";
 }
 
-export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => crypto.randomUUID() }) {
+/**
+ * `timers` ({ setTimeout, clearTimeout }) runs the 30 s poll and the 60 s the
+ * line about a write stays; tests pass a hand clock.
+ */
+export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => crypto.randomUUID(), timers = globalThis }) {
   const state = {
     active: false, view: null, failed: false, loading: false,
     side: "buy", trade: { ...BLANK_TRADE }, opening: { ...BLANK_OPENING },
@@ -97,19 +104,28 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
   };
   // The opId of each operation, kept until an HTTP answer comes for it.
   const ops = { trade: null, opening: null, voids: new Map() };
-  let timer, readId = 0, reading = null;
+  let timer, doneTimer, readId = 0, reading = null;
   const changed = () => { if (state.active) onChange(); };
+  // The line about the last write goes: the owner started a new entry, or its time ran out.
+  function retireDone() {
+    timers.clearTimeout(doneTimer);
+    if (!state.done) return;
+    state.done = null;
+    changed();
+  }
   const say = (where, text) => { state.notes[where] = text; changed(); };
+  // An untouched date box holds the quote day (Friday on a weekend), else today.
+  const defaultDate = () => (isDate(state.view?.resultDate) ? state.view.resultDate : state.view?.today) ?? "";
 
   // ---- reading ----
 
   function schedule() {
-    clearTimeout(timer);
-    if (state.active && !document.hidden) timer = setTimeout(poll, POLL_MS);
+    timers.clearTimeout(timer);
+    if (state.active && !document.hidden) timer = timers.setTimeout(poll, POLL_MS);
   }
   // A new read aborts the one it replaces; leaving the page aborts it too.
   async function readView() {
-    clearTimeout(timer);
+    timers.clearTimeout(timer);
     const id = ++readId;
     reading?.abort();
     const controller = (reading = new AbortController());
@@ -121,11 +137,9 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     } catch { /* counted as a failed read below */ }
     if (id !== readId) return;
     reading = null;
-    // Only a read started after a write's answer can retire its line.
-    if (state.done && id >= state.done.from) {
-      if (data) state.done = null;
-      else state.done.stale = true;
-    }
+    // A read started after a write's answer says whether the list shows it:
+    // a failed one adds the "not refreshed" note to its line, a good one takes it away.
+    if (state.done && id >= state.done.from) state.done.stale = !data;
     if (data) state.view = data;
     state.failed = !data;
     state.loading = false;
@@ -161,13 +175,16 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     reload();
   }
   // A write the server took is said at once, in a toast and in a line under its
-  // control, so knowing it is in never rests on the read that follows.
+  // control, so knowing it is in never rests on the read that follows. The line
+  // stays until the owner starts typing a new entry or 60 seconds pass.
   function took(where, data, confirmation, line) {
     const duplicate = data?.duplicate === true;
     if (!duplicate) toast(confirmation);
     const warnings = list(data?.warnings).filter(isText);
     if (warnings.length) toast(sentence(warnings.join("；")));
+    timers.clearTimeout(doneTimer);
     state.done = { where, text: duplicate ? DUPLICATE : line, from: readId + 1, stale: false };
+    doneTimer = timers.setTimeout(retireDone, DONE_MS);
   }
   // The form as the page shows it; the page's copy follows, so a re-render keeps it.
   function readForm(fields, values) {
@@ -183,10 +200,13 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
   async function recordTrade() {
     const form = readForm(TRADE_FIELDS, state.trade);
     if (![form.symbol, form.qty, form.price].every(isText)) return say("trade", FILL_TRADE);
-    const tradeDate = form.date ?? state.view?.today ?? "";
+    const tradeDate = form.date ?? defaultDate();
     if (!isText(tradeDate)) return say("trade", NO_DATE);
+    // The fee is optional: a blank box sends none, anything else must be a number.
+    const fee = isText(form.fee) ? toNumber(form.fee) : undefined;
+    if (fee === null) return say("trade", NO_FEE);
     ops.trade ??= newOpId();
-    const body = { opId: ops.trade, side: state.side, symbol: form.symbol.trim(), qty: toNumber(form.qty), price: toNumber(form.price), tradeDate };
+    const body = { opId: ops.trade, side: state.side, symbol: form.symbol.trim(), qty: toNumber(form.qty), price: toNumber(form.price), ...(fee === undefined ? {} : { fee }), tradeDate };
     const result = await send("trade", `${HOLDINGS}/trades`, body);
     if (!result) return say("trade", NO_ANSWER); // the next click resends under the same opId
     ops.trade = null;
@@ -321,7 +341,8 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
       input("trade-symbol", "证券", form.symbol, ' spellcheck="false" placeholder="6 位代码"') +
       input("trade-qty", "数量", form.qty, ' inputmode="numeric" placeholder="股"') +
       input("trade-price", "成交价", form.price, ' inputmode="decimal" placeholder="元"') +
-      `<label for="trade-date">成交日期<input id="trade-date" class="wb-in" type="date" value="${esc(form.date ?? state.view?.today ?? "")}"></label>` +
+      input("trade-fee", "费用（可以不填）", form.fee, ' inputmode="decimal" placeholder="元"') +
+      `<label for="trade-date">成交日期<input id="trade-date" class="wb-in" type="date" value="${esc(form.date ?? defaultDate())}"></label>` +
       `<button type="button" class="wb-btn" data-holdings="submit"${disabled()}>记下</button></div>${doneLine("trade")}${note("trade")}<p class="wb-cap">${esc(NO_ORDERS)}</p>`;
   }
 
@@ -381,13 +402,10 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     if (!state.active || !kind) return;
     state[kind][(kind === "trade" ? TRADE_FIELDS : OPENING_FIELDS)[id]] = String(event.target.value ?? "");
     ops[kind] ??= newOpId();
-    if (state.done) {
-      state.done = null;
-      changed();
-    }
+    retireDone();
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) clearTimeout(timer);
+    if (document.hidden) timers.clearTimeout(timer);
     else poll();
   });
 
@@ -397,7 +415,7 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
       if (state.active === active) return;
       state.active = active;
       state.armed = null;
-      clearTimeout(timer);
+      timers.clearTimeout(timer);
       if (active) {
         poll();
         return;

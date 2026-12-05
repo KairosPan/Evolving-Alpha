@@ -52,6 +52,11 @@
 * {
   box-sizing: border-box;
 }
+/* Room for the scrollbar is kept on every tab, so the header does not shift
+   sideways between a short page and a long one. */
+html {
+  scrollbar-gutter: stable;
+}
 body {
   margin: 0;
   background: var(--bg);
@@ -855,6 +860,10 @@ details:not(.panel details) > summary {
   padding: 0 0 8px;
   border-bottom: 1px solid var(--line);
   color: var(--ink3);
+}
+/* The column widths are in em: the head's grid keeps the rows' font size so
+   both resolve the same tracks, and only its labels are small. */
+.hd-head > * {
   font-size: 13px;
 }
 .hd-head > :nth-child(3),

@@ -95,6 +95,28 @@ test("a saved file that is damaged or not a valid list is reported, never swappe
   }
 });
 
+test("final fix S12: an explicit save replaces a damaged watchlist.json; reading never does", async (t) => {
+  const { dir, file, service } = await serviceIn(t);
+  mkdirSync(dir);
+  for (const damaged of ["{", JSON.stringify({ v: 2, symbols: ["sz002242"] })]) {
+    writeFileSync(file, damaged);
+    assert.throws(() => service.list());
+    assert.equal(readFileSync(file, "utf8"), damaged, "reading leaves it as it was");
+    assert.deepEqual(service.replace(["sz002242", "sh600261"]), { symbols: ["sz002242", "sh600261"], isDefault: false });
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { v: 1, symbols: ["sz002242", "sh600261"] });
+    assert.deepEqual(service.list(), { symbols: ["sz002242", "sh600261"], isDefault: false });
+  }
+  // A list the rules refuse leaves the damaged file alone.
+  writeFileSync(file, "{");
+  assert.throws(() => service.replace(["sh688001"]), RangeError);
+  assert.equal(readFileSync(file, "utf8"), "{");
+  // Through the route: PUT saves over it too.
+  const { send } = await start(t, { watchlist: service });
+  const saved = await send("PUT", "/api/watchlist", { symbols: ["sz000001"] });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { v: 1, symbols: ["sz000001"] });
+});
+
 async function start(t, options) {
   const server = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, ...options });
   await new Promise((res, rej) => server.once("error", rej).listen(0, "127.0.0.1", res));

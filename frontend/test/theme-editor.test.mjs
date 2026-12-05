@@ -28,6 +28,7 @@ const ROBOTICS = {
 };
 const IDS = ["theme-name", "theme-index", "theme-cores", "theme-followers"];
 const DELETE_BUTTON = '[data-theme-editor="delete"]';
+const SAVE_BUTTON = '[data-theme-editor="save"]';
 const unescape = (text) => text.replace(/&(lt|gt|quot|#39|amp);/g, (_, name) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", amp: "&" })[name]);
 
 function fixture(t, handler = server, options = {}) {
@@ -43,8 +44,12 @@ function fixture(t, handler = server, options = {}) {
       if (found) fields[`#${id}`] = { id, value: unescape(found[1]) };
     }
     if (/<p id="theme-error"[^>]* hidden>/.test(body)) fields["#theme-error"] = { textContent: "", hidden: true };
+    const saving = /<p id="theme-saving"[^>]* hidden>([^<]*)<\/p>/.exec(body);
+    if (saving) fields["#theme-saving"] = { textContent: saving[1], hidden: true };
     const remove = /<button [^>]*data-theme-editor="delete"[^>]*>([^<]*)<\/button>/.exec(footer);
     if (remove) fields[DELETE_BUTTON] = { dataset: { themeEditor: "delete" }, textContent: remove[1] };
+    const save = /<button [^>]*data-theme-editor="save"[^>]*>([^<]*)<\/button>/.exec(footer);
+    if (save) fields[SAVE_BUTTON] = { dataset: { themeEditor: "save" }, textContent: save[1], disabled: false };
   }
   const globals = {
     document: {
@@ -67,19 +72,20 @@ function fixture(t, handler = server, options = {}) {
     closeModal: () => closed++, toast: (text) => toasts.push(text),
     getToken: () => "tok", onSaved: () => saved++, ...options,
   });
-  const saveButton = { dataset: { themeEditor: "save" }, textContent: "保存" };
   return {
     editor, calls, toasts, modals, fields,
     get closed() { return closed; },
     get saved() { return saved; },
     get error() { return fields["#theme-error"]; },
+    get saving() { return fields["#theme-saving"]; },
     get deleteButton() { return fields[DELETE_BUTTON]; },
+    get saveButton() { return fields[SAVE_BUTTON]; },
     value: (id) => fields[`#${id}`]?.value,
     writes: (method) => calls.filter((c) => c.o?.method === method),
     // A click on 保存, on 删掉这个题材, or on anything else ("elsewhere");
     // `detail` 2 is a double-click's second click.
     click(action, detail = 1) {
-      const el = action === "save" ? saveButton : action === "delete" ? fields[DELETE_BUTTON] : null;
+      const el = action === "save" ? fields[SAVE_BUTTON] : action === "delete" ? fields[DELETE_BUTTON] : null;
       for (const fn of on("click")) fn({ detail, target: { closest: (selector) => (selector === "[data-theme-editor]" ? el : null) } });
     },
     // Typing into a field: its value changes and an input event bubbles up.
@@ -230,6 +236,16 @@ test("ruling 2: codes split on spaces, commas, semicolons and newlines; six digi
   assert.deepEqual(body.followers.map((m) => m.symbol), ["sz002896", "sz300750", "sh600519", "sz000001", "sz002050", "sz000002", "sh688017"]);
 });
 
+test("final fix S11: 、 separates codes too", async (t) => {
+  const f = fixture(t);
+  f.editor.open(null);
+  f.fill({ "theme-name": "机器人", "theme-cores": "603278、002896", "theme-followers": "600519、000001、 300750" });
+  f.click("save"); await settle();
+  const body = JSON.parse(f.writes("PUT")[0].o.body);
+  assert.deepEqual(body.cores, [{ symbol: "sh603278" }, { symbol: "sz002896" }]);
+  assert.deepEqual(body.followers.map((m) => m.symbol), ["sh600519", "sz000001", "sz300750"]);
+});
+
 test("ruling 2: an unreadable code, a repeat, or a limit broken is said in the form and nothing is sent", async (t) => {
   const f = fixture(t);
   f.editor.open(ROBOTICS);
@@ -240,7 +256,7 @@ test("ruling 2: an unreadable code, a repeat, or a limit broken is said in the f
     [{ "theme-followers": "830799" }, "这个代码看不懂：830799"],
     [{ "theme-followers": "200002" }, "这个代码看不懂：200002"],
     [{ "theme-cores": "BK1090" }, "这个代码看不懂：BK1090"],
-    [{ "theme-followers": "600519、000001" }, "这个代码看不懂：600519、000001"],
+    [{ "theme-followers": "600519/000001" }, "这个代码看不懂：600519/000001"],
     [{ "theme-followers": "002896 sz002896" }, "重复了：sz002896"],
     [{ "theme-cores": "603278", "theme-followers": "sh603278" }, "重复了：sh603278"],
     [{ "theme-cores": "sh603278", "theme-followers": "002896 SZ002896" }, "重复了：sz002896"],
@@ -369,6 +385,37 @@ test("final fix M2: a double-click's second click neither confirms a delete nor 
   assert.equal(h.writes("PUT").length, 1);
   h.click("save", 1); await settle();
   assert.equal(h.writes("PUT").length, 2, "a later single click saves again");
+});
+
+test("final fix S7: while a save or a delete is out, the old error goes, 保存 is disabled and a quiet 正在保存… shows instead", async (t) => {
+  const pending = [];
+  let answer = () => refusal("第一次的原因");
+  const f = fixture(t, (url, o) => new Promise((resolve) => pending.push(() => resolve(answer(url, o)))));
+  f.editor.open(ROBOTICS);
+  const [, body] = f.modals[0];
+  // In the error line's place, as a quiet line rather than a warning.
+  assert.match(body, /<p id="theme-saving" class="wb-cap" role="status" hidden>正在保存…<\/p><p id="theme-error" class="wb-warn" role="alert" hidden><\/p>/);
+  assert.deepEqual([f.saving.hidden, f.saveButton.disabled], [true, false]);
+  f.click("save"); await settle();
+  assert.deepEqual([f.saving.hidden, f.saveButton.disabled], [false, true]);
+  pending.shift()(); await settle();
+  assert.deepEqual([f.error.textContent, f.error.hidden, f.saving.hidden, f.saveButton.disabled], ["第一次的原因", false, true, false]);
+  // The next attempt clears that reason while it is out.
+  answer = () => refusal("第二次的原因");
+  f.click("save"); await settle();
+  assert.deepEqual([f.error.textContent, f.error.hidden, f.saving.hidden, f.saveButton.disabled], ["", true, false, true]);
+  pending.shift()(); await settle();
+  assert.deepEqual([f.error.textContent, f.error.hidden, f.saving.hidden, f.saveButton.disabled], ["第二次的原因", false, true, false]);
+  // A delete that is out does the same, and a success closes the dialog.
+  answer = server;
+  f.click("delete"); f.click("delete"); await settle();
+  assert.deepEqual([f.error.textContent, f.error.hidden, f.saving.hidden, f.saveButton.disabled], ["", true, false, true]);
+  pending.shift()(); await settle();
+  assert.deepEqual([f.closed, f.saving.hidden, f.saveButton.disabled], [1, true, false]);
+  // A form the page refuses sends nothing and shows no 正在保存….
+  f.editor.open(null);
+  f.click("save"); await settle();
+  assert.deepEqual([f.calls.length, f.saving.hidden, f.error.textContent], [3, true, "题材名字要有 1 到 12 个字。"]);
 });
 
 test("ruling 5: no answer keeps the dialog open with the network line; trying again reuses the theme's id", async (t) => {

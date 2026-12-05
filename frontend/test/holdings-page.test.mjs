@@ -80,6 +80,21 @@ function fixture(t, handler, { fields = {}, ...options } = {}) {
   // so a read still out lands on an inactive page.
   let page;
   t.after(() => page?.setActive(false));
+  // The page's timers, on whatever setTimeout is installed when each is set (a
+  // test's fakeClock, or the real one). Any still pending when the test ends is
+  // dropped, so none outlives it.
+  const pendingTimers = new Map();
+  let timerKey = 0;
+  const timers = {
+    setTimeout(fn, ms) {
+      const key = ++timerKey, clear = globalThis.clearTimeout;
+      const id = globalThis.setTimeout(() => { pendingTimers.delete(key); fn(); }, ms);
+      pendingTimers.set(key, () => clear(id));
+      return key;
+    },
+    clearTimeout(key) { pendingTimers.get(key)?.(); pendingTimers.delete(key); },
+  };
+  t.after(() => { for (const clear of pendingTimers.values()) clear(); pendingTimers.clear(); });
   for (const [name, value] of Object.entries(globals)) {
     const original = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
@@ -87,7 +102,7 @@ function fixture(t, handler, { fields = {}, ...options } = {}) {
   }
   page = createHoldingsPage({
     onChange: () => page.render(), toast: (text) => toasts.push(text), getToken: () => "tok",
-    newOpId: () => `op-${++ops}`, ...options,
+    newOpId: () => `op-${++ops}`, timers, ...options,
   });
   const render = page.render;
   page.render = () => follow(render());
@@ -194,8 +209,8 @@ test("a recorded trade clears the form, reads the holdings again and toasts 记�
   assert.deepEqual(f.toasts, ["记下了。", "买入数量不是 100 的整数倍。"]);
   assert.equal(f.reads().length, 2);
   html = f.page.render();
-  // The read after it came back, so the line about it is gone.
-  assert.doesNotMatch(html, /刚记下/);
+  // The read after it came back; the line about it stays (until typing or 60 s).
+  assert.match(html, /<p class="wb-cap">刚记下：卖出 002242 150 股，37\.20<\/p>/);
   assert.match(html, /id="trade-symbol"[^>]* value=""[\s\S]*id="trade-qty"[^>]* value=""[\s\S]*id="trade-price"[^>]* value=""[\s\S]*id="trade-date"[^>]* value="2026-12-04"/);
   assert.match(html, /data-side="buy" aria-pressed="true"/);
   f.type("trade-symbol", "600261"); f.type("trade-qty", "100"); f.type("trade-price", "12"); f.type("trade-date", "2026-12-04");
@@ -270,16 +285,17 @@ test("a recorded trade is said at once: 记下了, then the warnings, and a line
   assert.match(html, /id="trade-symbol"[^>]* value=""[\s\S]*id="trade-qty"[^>]* value=""[\s\S]*id="trade-price"[^>]* value=""/);
   assert.equal(feed(html), before, "the list is still the last one read");
   assert.match(html, /持仓这次没读出来，下面是上一次的。/);
-  // Another failed read keeps the line; the next good one retires it.
+  // Another failed read keeps the note; the next good one takes the note away and keeps the line.
   f.click("refresh"); await settle();
   assert.match(f.page.render(), /刚记下：卖出 002242 150 股，37\.20（列表暂时没刷新，不用再记一次。）/);
   down = false;
   f.click("refresh"); await settle();
   html = f.page.render();
-  assert.doesNotMatch(html, /刚记下|不用再记一次|上一次的/);
+  assert.match(html, /<p class="wb-cap">刚记下：卖出 002242 150 股，37\.20<\/p>/);
+  assert.doesNotMatch(html, /不用再记一次|上一次的/);
 });
 
-test("the line shows as soon as the answer comes, before the read after it lands, and goes with that read or with typing", async (t) => {
+test("the line shows as soon as the answer comes, before the read after it lands, stays after it, and goes with typing", async (t) => {
   const pending = [];
   let hold = false;
   const f = fixture(t, (url, o) => (o?.method === "POST" ? RECORDED : hold ? new Promise((resolve) => pending.push(resolve)) : VIEW), { fields: FIELDS });
@@ -289,8 +305,8 @@ test("the line shows as soon as the answer comes, before the read after it lands
   assert.equal(pending.length, 1, "the read after the answer is still out");
   assert.match(f.page.render(), /<p class="wb-cap">刚记下：买入 002242 100 股，37\.20<\/p>/);
   pending[0](copy(VIEW)); await settle();
-  assert.doesNotMatch(f.page.render(), /刚记下/);
-  // Starting a new entry retires it too, before any read. (The form was cleared:
+  assert.match(f.page.render(), /<p class="wb-cap">刚记下：买入 002242 100 股，37\.20<\/p>/, "a good read no longer retires it");
+  // Starting a new entry retires it, before any read. (The form was cleared:
   // the next trade is typed in, and its symbol goes out without its edges.)
   f.type("trade-symbol", " 600261 "); f.type("trade-qty", "200"); f.type("trade-price", "12");
   f.click("submit"); await settle();
@@ -340,7 +356,55 @@ test("an opening and a void are confirmed the same way, each line beside its own
   assert.match(html, /<h2>最近的记录<\/h2><p class="wb-cap">刚撤销了一笔（列表暂时没刷新，不用再记一次。）<\/p><ol class="wb-feed">/);
   down = false;
   g.click("refresh"); await settle();
-  assert.doesNotMatch(g.page.render(), /刚撤销/);
+  assert.match(g.page.render(), /<h2>最近的记录<\/h2><p class="wb-cap">刚撤销了一笔<\/p><ol class="wb-feed">/);
+});
+
+// A hand clock passed to the page as its timers (setImmediate stays real, so settle() works).
+function manualTimers() {
+  let now = 0, nextId = 1;
+  const timers = new Map();
+  return {
+    setTimeout: (fn, ms = 0) => { timers.set(nextId, { at: now + ms, fn }); return nextId++; },
+    clearTimeout: (id) => { timers.delete(id); },
+    tick(ms) {
+      now += ms;
+      const due = [...timers].filter(([, timer]) => timer.at <= now).sort((a, b) => a[1].at - b[1].at);
+      for (const [id, timer] of due) if (timers.delete(id)) timer.fn();
+    },
+  };
+}
+
+test("final fix S14: the line stays through good reads and goes after 60 s or with typing, whichever comes first", async (t) => {
+  const clock = manualTimers();
+  const f = fixture(t, (url, o) => (o?.method === "POST" ? RECORDED : VIEW), { fields: FIELDS, timers: clock });
+  const line = /<p class="wb-cap">刚记下：买入 002242 100 股，37\.20<\/p>/;
+  f.page.setActive(true); await settle();
+  f.click("submit"); await settle();
+  assert.match(f.page.render(), line);
+  // The 30 s poll reads the holdings again; the line stays.
+  clock.tick(30000); await settle();
+  assert.equal(f.reads().length, 3);
+  assert.match(f.page.render(), line);
+  clock.tick(29999); await settle();
+  assert.match(f.page.render(), line);
+  clock.tick(1); await settle();
+  assert.doesNotMatch(f.page.render(), /刚记下/);
+  // A newer entry has its own 60 s: the older one's time running out does not take its line.
+  f.type("trade-symbol", "002242"); f.type("trade-qty", "100"); f.type("trade-price", "37.2");
+  f.click("submit"); await settle();
+  clock.tick(40000); await settle();
+  f.click("void", { id: uuid(104) }); f.click("void", { id: uuid(104) }); await settle();
+  assert.match(f.page.render(), /<p class="wb-cap">刚撤销了一笔<\/p>/);
+  clock.tick(20000); await settle();
+  assert.match(f.page.render(), /<p class="wb-cap">刚撤销了一笔<\/p>/, "60 s after the trade, 20 s after the void");
+  clock.tick(40000); await settle();
+  assert.doesNotMatch(f.page.render(), /刚撤销/);
+  // Typing before the 60 s retires it at once.
+  f.type("trade-symbol", "002242"); f.type("trade-qty", "100"); f.type("trade-price", "37.2");
+  f.click("submit"); await settle();
+  assert.match(f.page.render(), line);
+  f.type("trade-qty", "2");
+  assert.doesNotMatch(f.page.render(), /刚记下/);
 });
 
 // ---- review fix round 1 ----
@@ -480,6 +544,51 @@ test("ruling 3: the date box starts at the view's today and its value is what is
   f.click("submit"); await settle();
   assert.equal(f.posts().length, 2);
   assert.match(f.page.render(), /data-holdings="submit">记下<\/button><\/div><p class="wb-warn" role="alert"><span>成交日期要填。<\/span><\/p>/);
+});
+
+test("final fix S3: the date box starts at the quote day, so on a Saturday it is Friday; without one, today", async (t) => {
+  const saturday = { ...copy(VIEW), today: "2026-12-05", resultDate: "2026-12-04" };
+  const f = fixture(t, (url, o) => (o?.method === "POST" ? RECORDED : saturday));
+  f.page.setActive(true); await settle();
+  assert.match(f.page.render(), /<input id="trade-date" class="wb-in" type="date" value="2026-12-04">/);
+  f.type("trade-symbol", "002242"); f.type("trade-qty", "100"); f.type("trade-price", "37.2");
+  f.click("submit"); await settle();
+  assert.equal(JSON.parse(f.posts()[0].o.body).tradeDate, "2026-12-04");
+  // No known quote day (the calendar has run out): today.
+  const unknown = { ...copy(VIEW), today: "2027-01-04", resultDate: null };
+  const g = fixture(t, () => unknown);
+  g.page.setActive(true); await settle();
+  assert.match(g.page.render(), /<input id="trade-date" class="wb-in" type="date" value="2027-01-04">/);
+});
+
+test("final fix S2: an optional 费用 box; a fee goes out only when filled, and one that is not a number is refused here", async (t) => {
+  const f = fixture(t, (url, o) => (o?.method === "POST" ? RECORDED : VIEW));
+  f.page.setActive(true); await settle();
+  assert.match(f.page.render(), /<label for="trade-price">[\s\S]*<label for="trade-fee">费用（可以不填）<input id="trade-fee" class="wb-in" inputmode="decimal"[^>]* value=""><\/label>[\s\S]*<label for="trade-date">/);
+  const fill = (fee) => {
+    f.type("trade-symbol", "002242"); f.type("trade-qty", "100"); f.type("trade-price", "37.2");
+    if (fee !== undefined) f.type("trade-fee", fee);
+  };
+  for (const bad of ["abc", "-1", "5元", "1,000"]) {
+    fill(bad);
+    f.click("submit"); await settle();
+    assert.match(f.page.render(), /data-holdings="submit">记下<\/button><\/div><p class="wb-warn" role="alert"><span>费用要是数字。<\/span><\/p>/, bad);
+  }
+  assert.equal(f.posts().length, 0);
+  fill(" 5.2 ");
+  f.click("submit"); await settle();
+  assert.deepEqual(JSON.parse(f.posts()[0].o.body), { opId: "op-1", side: "buy", symbol: "002242", qty: 100, price: 37.2, fee: 5.2, tradeDate: "2026-12-04" });
+  // The success empties the box; left blank, no fee goes out.
+  assert.match(f.page.render(), /id="trade-fee"[^>]* value=""/);
+  fill();
+  f.click("submit"); await settle();
+  assert.ok(!("fee" in JSON.parse(f.posts()[1].o.body)));
+  fill("   ");
+  f.click("submit"); await settle();
+  assert.ok(!("fee" in JSON.parse(f.posts()[2].o.body)), "a box of spaces is blank");
+  fill("0");
+  f.click("submit"); await settle();
+  assert.equal(JSON.parse(f.posts()[3].o.body).fee, 0);
 });
 
 test("ruling 4: 记期初 takes the cash and one holding per line; a line it cannot read is said and nothing is sent", async (t) => {

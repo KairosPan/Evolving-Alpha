@@ -19,6 +19,25 @@ test("hidden means hidden, whatever display a class gives the element", async ()
   assert.ok(css.indexOf("[hidden]{") < css.indexOf(".wb-page{"));
 });
 
+// The declarations of the first rule whose selector list is exactly `selector`, comments aside.
+const rule = (css, selector) => {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const found = new RegExp(`(?:^|\\})\\s*${selector.replace(/[.*+?^${}()|[\]\\>]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(plain);
+  return found ? found[1].replace(/\s/g, "") : null;
+};
+
+test("final fix S5: the holdings head and rows size their columns from the same font size", async () => {
+  const css = await read("workbench.css");
+  // The column widths are in em: the 13px goes on the head's cells, not on the grid itself.
+  assert.ok(!rule(css, ".hd-head").includes("font-size"), rule(css, ".hd-head"));
+  assert.ok(rule(css, ".hd-head > *")?.includes("font-size:13px"));
+});
+
+test("final fix S6: the page keeps room for the scrollbar, so the header does not shift between short and long tabs", async () => {
+  const css = await read("workbench.css");
+  assert.equal(rule(css, "html"), "scrollbar-gutter:stable;");
+});
+
 test("nothing from the old shell or the synthetic pages survives", async () => {
   for (const name of ["workbench.css", "legacy-modules.css"]) {
     const css = await read(name);

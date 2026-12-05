@@ -7,7 +7,7 @@ import { esc, writeJson } from "./page-io.js";
 const MAX_NAME = 12;
 const MAX_CORES = 4;
 const MAX_FOLLOWERS = 12;
-const SEPARATORS = /[\s,，;；]+/;
+const SEPARATORS = /[\s,，;；、]+/;
 const FIELDS = ["theme-name", "theme-index", "theme-cores", "theme-followers"];
 const DELETE_LABEL = "删掉这个题材";
 const CONFIRM_LABEL = "确定删掉？再点一次";
@@ -15,6 +15,7 @@ const SAVE_NO_ANSWER = "没存上，网络不通。再点一次保存。";
 const DELETE_NO_ANSWER = "没删掉，网络不通。稍后再试。";
 const NOT_SAVED = "没保存上，稍后再试。";
 const NOT_DELETED = "没删掉，稍后再试。";
+const SAVING = "正在保存…";
 
 const list = (value) => (Array.isArray(value) ? value : []);
 const codesOf = (members) => list(members).map((member) => member?.symbol).filter((symbol) => typeof symbol === "string").join(" ");
@@ -70,6 +71,19 @@ export function createThemeEditor({ openModal, closeModal, toast, getToken, onSa
     error.textContent = text;
     error.hidden = false;
   }
+  // While a save or a delete is out: the last attempt's error goes, 保存 is
+  // disabled, and a quiet 正在保存… stands where the error line was.
+  function showSending(sending) {
+    const error = document.querySelector("#theme-error");
+    if (sending && error) {
+      error.textContent = "";
+      error.hidden = true;
+    }
+    const line = document.querySelector("#theme-saving");
+    if (line) line.hidden = !sending;
+    const button = document.querySelector('[data-theme-editor="save"]');
+    if (button) button.disabled = sending;
+  }
   function disarm() {
     if (!armed) return;
     armed = false;
@@ -91,7 +105,7 @@ export function createThemeEditor({ openModal, closeModal, toast, getToken, onSa
       codes("theme-followers", `跟着走的（最多 ${MAX_FOLLOWERS} 个代码）`, theme?.followers, 3) +
       "</div>" +
       '<p class="wb-cap">代码之间用空格、逗号或换行隔开，6 位数字会自动补上 sh 或 sz。</p>' +
-      '<p id="theme-error" class="wb-warn" role="alert" hidden></p>',
+      `<p id="theme-saving" class="wb-cap" role="status" hidden>${SAVING}</p><p id="theme-error" class="wb-warn" role="alert" hidden></p>`,
       (existing ? `<button type="button" class="wb-btn plain" data-theme-editor="delete">${DELETE_LABEL}</button>` : "") +
       '<button type="button" class="wb-btn plain" data-action="close-modal">取消</button><button type="button" class="wb-btn" data-theme-editor="save">保存</button>');
   }
@@ -100,11 +114,13 @@ export function createThemeEditor({ openModal, closeModal, toast, getToken, onSa
   async function send(method, body) {
     busy = true;
     try {
+      showSending(true);
       return await writeJson(method, `/api/themes/${encodeURIComponent(id)}`, body, { getToken });
     } catch {
       return null;
     } finally {
       busy = false;
+      showSending(false);
     }
   }
   function done(text) {

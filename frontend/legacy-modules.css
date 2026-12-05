@@ -1,6 +1,6 @@
 /* Styles of the three modules kept from the old workbench (core sectors, cycle review,
-   AI analysis) and the shared pieces they and the dialog use, moved out of styles.css
-   with their declarations unchanged. Load this file after workbench.css.
+   AI analysis) and the shared pieces they and the dialog use, moved out of the old shell's
+   stylesheet with their declarations unchanged. Load this file after workbench.css.
 
    The old variable names point at the new tokens. The mapping is set on [data-theme]
    as well as :root: a custom property that refers to another is resolved where it is

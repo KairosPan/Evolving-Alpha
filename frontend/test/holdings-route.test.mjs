@@ -49,6 +49,56 @@ test("ledger refusals come back as 422 with the reason, conflicts as 409", async
   assert.equal((await b.post("/api/holdings/trades", {})).status, 409);
 });
 
+test("final fix S4: a write that breaks for a reason nobody planned is a logged 500, not a 400", async (t) => {
+  const logged = [];
+  const original = console.error;
+  console.error = (...args) => logged.push(args);
+  t.after(() => { console.error = original; });
+  const bug = new TypeError("Cannot read properties of undefined (reading 'qty')");
+  const broken = { ...ok, recordTrade: () => { throw bug; }, recordOpening: () => { throw new TypeError("x is not a function"); } };
+  const { post } = await start(t, broken);
+  const SERVER_ERROR = { error: { code: "INTERNAL_ERROR", message: "服务出错了，这一笔没有记上。" } };
+  const res = await post("/api/holdings/trades", { opId: randomUUID() });
+  assert.equal(res.status, 500);
+  assert.deepEqual(await res.json(), SERVER_ERROR);
+  const opened = await post("/api/holdings/opening", { opId: randomUUID(), cash: 1 });
+  assert.equal(opened.status, 500);
+  assert.deepEqual(await opened.json(), SERVER_ERROR);
+  assert.equal(logged.length, 2);
+  assert.equal(logged[0].includes(bug), true, "the error itself is logged");
+  // A refusal the ledger means to make is still a 422 with its reason, and is not logged.
+  const refusing = await start(t, { ...ok, recordTrade: () => { throw new LedgerError("INVALID_TRADE", "原因写在这里"); } });
+  assert.equal((await refusing.post("/api/holdings/trades", {})).status, 422);
+  assert.equal(logged.length, 2);
+});
+
+test("final fix S4: a reason a service gives on purpose keeps its 400; reads are left as they were", async (t) => {
+  const logged = [];
+  const original = console.error;
+  console.error = (...args) => logged.push(args);
+  t.after(() => { console.error = original; });
+  const server = createWorkbenchServer({
+    market: {}, coreSectors: {}, analysis: {},
+    holdings: { ...ok, view: async () => { throw new TypeError("read bug"); } },
+    watchlist: { list: () => ({ symbols: [], isDefault: true }), replace: () => { throw new RangeError("自选最多 16 只。"); } },
+    themes: { list: () => [], upsert: async () => { throw new TypeError("write bug"); }, remove: () => {} },
+  });
+  await new Promise((res, rej) => server.once("error", rej).listen(0, "127.0.0.1", res));
+  t.after(() => new Promise((res) => server.close(res)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const { requestToken } = await (await fetch(`${base}/api/session`)).json();
+  const put = (path, body) => fetch(base + path, { method: "PUT", headers: { "Content-Type": "application/json", "X-Workbench-Token": requestToken }, body: JSON.stringify(body) });
+  const refused = await put("/api/watchlist", { symbols: [] });
+  assert.equal(refused.status, 400);
+  assert.deepEqual(await refused.json(), { error: { code: "INVALID_REQUEST", message: "自选最多 16 只。" } });
+  const theme = await put("/api/themes/nuclear", { name: "核电", index: null, cores: [{ symbol: "sh601985" }], followers: [] });
+  assert.equal(theme.status, 500);
+  assert.equal((await theme.json()).error.message, "服务出错了，这一笔没有记上。");
+  // GET is not a write: unchanged.
+  assert.equal((await fetch(`${base}/api/holdings`)).status, 400);
+  assert.equal(logged.length, 1);
+});
+
 const REJECTED = { error: { code: "REQUEST_REJECTED", message: "请求校验失败，请刷新本机工作台后重试。" } };
 
 test("a refused write gets the fixed reason and never reaches the service", async (t) => {

@@ -401,16 +401,33 @@ test("the default service is built on first use and asks only the fixed address"
     return new Response(JSON.stringify({ data: null }));
   };
   t.after(() => { globalThis.fetch = realFetch; });
-  const server = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {} });
+  // The server's clock, so the test does not depend on the wall clock: Monday 2026-11-30, 10:00 in Beijing.
+  const server = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, now: at("2026-11-30T10:00:00+08:00") });
   assert.equal(outbound.length, 0, "constructing the server makes no request");
   await new Promise((res, rej) => server.once("error", rej).listen(0, "127.0.0.1", res));
   t.after(() => new Promise((res) => server.close(res)));
   const res = await realFetch(`http://127.0.0.1:${server.address().port}/api/market/strongest`);
   assert.equal(res.status, 200);
   const body = await res.json();
-  // Only 2026 has a trading calendar: past it the service says so and asks nothing.
-  assert.ok(["empty", "unavailable"].includes(body.state), body.state);
-  assert.ok(outbound.length <= 1);
-  for (const url of outbound)
-    assert.deepEqual([...new URL(url).searchParams.keys()], ["ut", "dpt", "Pageindex", "pagesize", "sort", "date"]);
+  assert.deepEqual([body.date, body.state], ["2026-11-30", "empty"]);
+  assert.equal(outbound.length, 1);
+  const url = new URL(outbound[0]);
+  assert.deepEqual([...url.searchParams.keys()], ["ut", "dpt", "Pageindex", "pagesize", "sort", "date"]);
+  assert.equal(url.searchParams.get("date"), "20261130");
+});
+
+test("final fix S13: past the calendar the default service says so and asks nothing, whatever the wall clock says", async (t) => {
+  const realFetch = globalThis.fetch;
+  const outbound = [];
+  globalThis.fetch = async (url) => { outbound.push(String(url)); throw new Error(`unexpected request to ${url}`); };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const server = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, now: at("2027-01-04T10:00:00+08:00") });
+  await new Promise((res, rej) => server.once("error", rej).listen(0, "127.0.0.1", res));
+  t.after(() => new Promise((res) => server.close(res)));
+  const body = await (await realFetch(`http://127.0.0.1:${server.address().port}/api/market/strongest`)).json();
+  assert.deepEqual([body.state, body.message], ["unavailable", "交易日历缺失，不知道该取哪一天。"]);
+  assert.equal(outbound.length, 0);
+  // The session route reads the same clock.
+  const session = await (await realFetch(`http://127.0.0.1:${server.address().port}/api/session`)).json();
+  assert.deepEqual([session.phase, session.date], ["unknown", "2027-01-04"]);
 });

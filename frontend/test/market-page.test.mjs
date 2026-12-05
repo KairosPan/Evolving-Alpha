@@ -554,6 +554,27 @@ test("polls every 15 s while the session is open, 60 s otherwise, and not while 
   assert.equal(boards(), 4);
 });
 
+test("final fix S1: the board read waits up to 20 s, the other reads 12 s", async (t) => {
+  // No answer ever comes; like a real fetch, the read fails once it is aborted.
+  const hang = (o) => new Promise((resolve, reject) => o.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }))));
+  const f = fixture(t, (url, o) => (url === "/api/market/board" ? hang(o) : routes({})(url, o)));
+  const clock = fakeClock(t);
+  f.page.setActive(true); await settle();
+  const [board] = f.calls.filter((c) => c.url === "/api/market/board");
+  clock.tick(19999); await settle();
+  assert.equal(board.o.signal.aborted, false, "still waiting after 12 s");
+  clock.tick(1); await settle();
+  assert.equal(board.o.signal.aborted, true);
+  assert.match(f.page.render(), /行情暂时拿不到。/);
+  // The strongest list keeps the shared 12 s limit.
+  const g = fixture(t, (url, o) => (url === "/api/market/strongest" ? hang(o) : routes({ board: BOARD })(url, o)));
+  g.page.setActive(true); await settle();
+  g.click("view", { view: "top" }); await settle();
+  const [read] = g.calls.filter((c) => c.url === "/api/market/strongest");
+  clock.tick(12000); await settle();
+  assert.equal(read.o.signal.aborted, true);
+});
+
 // The watchlist editor's own rules are in watch-editor.test.mjs; these check the page's wiring.
 test("编辑自选 opens the watchlist dialog with the board's names; a save reads the board again", async (t) => {
   const f = fixture(t, routes({ board: BOARD }));
@@ -644,6 +665,25 @@ test("two quick 改 clicks: the replaced themes read is dropped silently and the
   assert.deepEqual(reads.map((c) => c.o.signal.aborted), [true, false]);
   assert.deepEqual(f.toasts, []);
   assert.deepEqual(f.edits, [THEMES.themes[0]]);
+});
+
+test("final fix S11: 加一个题材 after 改 drops the 改 read still out, so it cannot replace the empty dialog", async (t) => {
+  // The themes read answers on the next turn, as a real one would, unless aborted.
+  const themesRead = (url, o) => new Promise((resolve, reject) => {
+    o.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+    setImmediate(() => resolve(copy(THEMES)));
+  });
+  const f = fixture(t, (url, o) => (url === "/api/themes" ? themesRead(url, o) : routes({ board: BOARD })(url, o)));
+  f.page.setActive(true); await settle();
+  f.click("edit-theme", { themeId: "robotics" });
+  f.click("add-theme");
+  assert.deepEqual(f.edits, [null]);
+  await settle();
+  assert.deepEqual(f.edits, [null], "the late 改 read opened nothing");
+  assert.deepEqual(f.toasts, []);
+  // 改 still works afterwards.
+  f.click("edit-theme", { themeId: "robotics" }); await settle();
+  assert.deepEqual(f.edits, [null, THEMES.themes[0]]);
 });
 
 test("the review by date sits in a closed disclosure and is active only while open on this page", async (t) => {
