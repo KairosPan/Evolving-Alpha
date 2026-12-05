@@ -125,8 +125,13 @@ function quoteDay(quotes, today) {
 // bought on it from their cost, shares sold on it from the previous close to
 // the sale price, less that day's fees. Holdings without a usable price are
 // left out (they are counted in `incomplete`). null when it cannot be told:
-// a trade is dated after the quote day, or a needed previous close is missing.
+// the quote day is not after the opening baseline (an opening holding stands
+// as of the end of its asOf day, at its cost, so any day up to and including
+// asOf is unknown), a trade is dated after the quote day, or a needed
+// previous close is missing.
 function dayResult(day, quoteDate, priced) {
+  const opening = day.active[0]?.kind === "opening" ? day.active[0] : null;
+  if (opening?.positions.some((held) => held.asOf >= quoteDate)) return null;
   if (day.active.some((record) => record.kind === "trade" && record.tradeDate > quoteDate)) return null;
   let pnl = -day.feesToday;
   for (const position of day.positions) {
@@ -247,7 +252,8 @@ export function createHoldingsService({
    * `todayPnlPct` and every `floatingPct` are ratios (0.062 = 6.2%), while
    * `changePercent` is a percent exactly as the quote gives it. `todayPnl` is
    * the result of `resultDate`, the day the quotes describe (Friday when
-   * viewed on Saturday); everything else, including `boughtToday`,
+   * viewed on Saturday), and null when that day is not after an opening
+   * holding's `asOf`; everything else, including `boughtToday`,
    * `sellableQty` and the reminders, is as of the calendar `today`. Never
    * throws for a ledger that does not add up: `ledgerError` says why instead.
    * @returns {Promise<object>}

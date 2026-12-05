@@ -274,3 +274,39 @@ test("a trade dated after the quote day blanks the day's result instead of mixin
   assert.deepEqual([v.today, v.resultDate, v.todayPnl, v.todayPnlPct], ["2026-12-07", "2026-12-04", null, null]);
   assert.equal(typeof v.floatingPnl, "number");
 });
+
+// ---- fix round 1b: no day result on or before the opening baseline ----
+
+async function openedOn(iso, market, opening) {
+  const dir = join(await mkdtemp(join(tmpdir(), "wb-")), "data");
+  let time = new Date(iso);
+  let n = 0;
+  const service = createHoldingsService({ store: createStore({ dir }), market, now: () => time, newId: () => `id-${++n}` });
+  service.recordOpening({ opId: uuid(1), ...opening });
+  return { service, setNow: (next) => { time = new Date(next); } };
+}
+
+test("the quote day on or before an opening position's asOf has no day result", async () => {
+  // Entered on Saturday with asOf blank → 2026-12-04, the quote day itself.
+  const { service } = await openedOn(SATURDAY, quotedOn("2026-12-04"), { cash: 1000, positions: [{ symbol: "sz002242", qty: 500, cost: 30 }] });
+  const v = await service.view();
+  assert.deepEqual([v.resultDate, v.todayPnl, v.todayPnlPct], ["2026-12-04", null, null]);
+  // (35.6 − 30) × 500 = 2800 floating; 35.6 × 500 = 17800 market value
+  assert.deepEqual([r2(v.floatingPnl), v.marketValue, v.positions[0].last], [2800, 17800, 35.6]);
+});
+
+test("the first quote day after the baseline has a day result", async () => {
+  const { service, setNow } = await openedOn(SATURDAY, quotedOn("2026-12-07"), { cash: 1000, positions: [{ symbol: "sz002242", qty: 500, cost: 30 }] });
+  setNow("2026-12-07T10:00:00+08:00");
+  const v = await service.view();
+  // Monday: (35.6 − 37) × 500 = −700
+  assert.deepEqual([v.resultDate, r2(v.todayPnl)], ["2026-12-07", -700]);
+});
+
+test("a cash-only opening never blanks the day result", async () => {
+  const { service } = await openedOn(SATURDAY, quotedOn("2026-12-04"), { cash: 100000, positions: [] });
+  service.recordTrade({ opId: uuid(2), side: "buy", symbol: "sz002242", qty: 500, price: 37.2, tradeDate: "2026-11-26" });
+  const v = await service.view();
+  // Friday: (35.6 − 37) × 500 = −700
+  assert.deepEqual([v.resultDate, r2(v.todayPnl)], ["2026-12-04", -700]);
+});
