@@ -1,0 +1,367 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { fetchLimitUpPool, parseLimitUpPool } from "../limit-up-provider.mjs";
+import { createStrongestService, rankIndustries } from "../strongest-service.mjs";
+import { createWorkbenchServer } from "../server.mjs";
+
+const payload = { data: { tc: 4, pool: [
+  { c: "000555", m: 0, n: "甲", zdp: 9.97, lbc: 2, zbc: 0, fbt: 92500, hybk: "IT服务" },
+  { c: "002268", m: 0, n: "乙", zdp: 10.02, lbc: 3, zbc: 1, fbt: 93000, hybk: "IT服务" },
+  { c: "603038", m: 1, n: "丙", zdp: 10.03, lbc: 1, zbc: 1, fbt: 100000, hybk: "装修建材" },
+  { c: "830001", m: 2, n: "丁", zdp: 30, lbc: 1, zbc: 0, fbt: 93100, hybk: "其他" },
+] } };
+
+test("parse keeps Shanghai and Shenzhen stocks only", () => {
+  const { total, stocks } = parseLimitUpPool(payload);
+  assert.equal(total, 4);
+  assert.deepEqual(stocks.map((s) => [s.symbol, s.streak, s.brokenCount, s.industry]), [
+    ["sz000555", 2, 0, "IT服务"], ["sz002268", 3, 1, "IT服务"], ["sh603038", 1, 1, "装修建材"]]);
+  assert.deepEqual(parseLimitUpPool({ data: null }), { total: 0, stocks: [] });
+  assert.throws(() => parseLimitUpPool({ data: { pool: "nope" } }), { code: "PROVIDER_FORMAT" });
+});
+
+test("industries rank by limit-up count; the leader has the longest streak", () => {
+  const groups = rankIndustries(parseLimitUpPool(payload).stocks);
+  assert.deepEqual(groups.map((g) => [g.industry, g.limitUpCount, g.leader.symbol, g.leader.streak]), [
+    ["IT服务", 2, "sz002268", 3], ["装修建材", 1, "sh603038", 1]]);
+});
+
+test("the service caches, serves stale after a failure, and never throws", async () => {
+  let clock = Date.parse("2026-12-04T10:00:00+08:00"), calls = 0, fail = false;
+  const service = createStrongestService({
+    now: () => new Date(clock),
+    fetchPoolImpl: async (date) => { calls++; assert.equal(date, "20261204"); if (fail) throw new Error("timeout"); return parseLimitUpPool(payload); },
+  });
+  assert.equal((await service.snapshot()).state, "ok");
+  await service.snapshot();
+  assert.equal(calls, 1);                                   // 60 秒内不重复请求
+  clock += 61000; fail = true;
+  const stale = await service.snapshot();
+  assert.deepEqual([stale.state, stale.groups.length], ["stale", 2]);
+});
+
+test("nothing cached and the provider down: unavailable, with a plain message", async () => {
+  const service = createStrongestService({ now: () => new Date("2026-12-04T10:00:00+08:00"), fetchPoolImpl: async () => { throw new Error("x"); } });
+  assert.deepEqual(await service.snapshot().then((s) => [s.state, s.message, s.groups]), ["unavailable", "涨停池暂时拿不到。", []]);
+});
+
+test("no calendar: say so instead of guessing a date", async () => {
+  const service = createStrongestService({ now: () => new Date("2027-01-04T10:00:00+08:00"), fetchPoolImpl: async () => { throw new Error("must not be called"); } });
+  assert.deepEqual(await service.snapshot().then((s) => [s.state, s.message]), ["unavailable", "交易日历缺失，不知道该取哪一天。"]);
+});
+
+// ---- parser: what a real pool may leave out or add ----
+
+test("the parser keeps every listed field and tolerates extra or missing optional ones", () => {
+  const { stocks } = parseLimitUpPool(payload);
+  assert.deepEqual(stocks[1], {
+    symbol: "sz002268", name: "乙", changePercent: 10.02, streak: 3, brokenCount: 1, firstSealTime: 93000, industry: "IT服务",
+  });
+  const odd = parseLimitUpPool({ rc: 0, extra: true, data: { tc: 9, qdate: 20261204, pool: [
+    { c: "600001", m: 1, n: "缺行业", zdp: 10, lbc: 1, zbc: 0, fbt: 93000, p: 1000, zttj: { days: 1, ct: 1 } },
+    { c: "600002", m: 1, n: "空行业", hybk: "  " },
+    { c: "600003", m: 1, lbc: 0, zdp: "10.01", zbc: null, fbt: "93000" },
+    { c: "600004", m: 1, lbc: 2.5, zdp: Infinity, zbc: NaN, fbt: -Infinity },
+    { c: "600005", m: 1, lbc: "3" },
+    { c: "600006", m: 1, lbc: -2 },
+    { m: 1, n: "没代码", lbc: 5 },
+    { c: "600007", n: "没市场" },
+    { c: "600008", m: "1", n: "市场是字符串" },
+    { c: "600009", m: 3, n: "别的市场" },
+    { c: 600010, m: 1, n: "代码是数字" },
+    { c: "60001", m: 1, n: "五位代码" },
+    null,
+    "600011",
+  ] } });
+  assert.equal(odd.total, 9);
+  assert.deepEqual(odd.stocks, [
+    { symbol: "sh600001", name: "缺行业", changePercent: 10, streak: 1, brokenCount: 0, firstSealTime: 93000, industry: "其他" },
+    { symbol: "sh600002", name: "空行业", changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, industry: "其他" },
+    { symbol: "sh600003", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, industry: "其他" },
+    { symbol: "sh600004", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, industry: "其他" },
+    { symbol: "sh600005", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, industry: "其他" },
+    { symbol: "sh600006", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, industry: "其他" },
+  ]);
+});
+
+test("a pool without a usable count counts its entries; a repeated code counts once", () => {
+  const pool = [
+    { c: "000001", m: 0, lbc: 2, hybk: "银行" },
+    { c: "000001", m: 0, lbc: 9, hybk: "银行" },
+    { c: "920001", m: 2 },
+  ];
+  const parsed = parseLimitUpPool({ data: { pool } });
+  assert.equal(parsed.total, 3);
+  assert.deepEqual(parsed.stocks.map((s) => [s.symbol, s.streak]), [["sz000001", 2]]);
+  assert.equal(parseLimitUpPool({ data: { tc: "3", pool } }).total, 3);
+  assert.equal(parseLimitUpPool({ data: { tc: 0, pool: [] } }).total, 0);
+});
+
+test("anything but a pool array, or data: null, is a format error", () => {
+  for (const bad of [null, undefined, "{}", [], {}, { data: undefined }, { data: [] }, { data: "x" }, { data: {} }, { data: { pool: {} } }, { data: { pool: null } }])
+    assert.throws(() => parseLimitUpPool(bad), { code: "PROVIDER_FORMAT" }, JSON.stringify(bad));
+});
+
+// ---- provider: one fixed request, never retried ----
+
+const okResponse = (body = payload) => new Response(JSON.stringify(body));
+
+test("fetch sends only the fixed query and the date, with the page's Referer", async () => {
+  const seen = [];
+  const result = await fetchLimitUpPool("20261204", { fetchImpl: async (url, options) => {
+    seen.push({ url, options });
+    return okResponse();
+  } });
+  assert.equal(seen.length, 1);
+  const url = new URL(seen[0].url);
+  assert.equal(`${url.origin}${url.pathname}`, "https://push2ex.eastmoney.com/getTopicZTPool");
+  assert.deepEqual([...url.searchParams], [
+    ["ut", "7eea3edcaed734bea9cbfc24409ed989"], ["dpt", "wz.ztzt"], ["Pageindex", "0"],
+    ["pagesize", "200"], ["sort", "fbt:asc"], ["date", "20261204"]]);
+  const { signal, ...rest } = seen[0].options;
+  assert.ok(signal instanceof AbortSignal);
+  assert.deepEqual(rest, {
+    redirect: "error",
+    headers: { Accept: "application/json", Referer: "https://quote.eastmoney.com/ztb/detail", "User-Agent": "Lunhui-Market-Dashboard/1.0" },
+  });
+  assert.deepEqual(result, parseLimitUpPool(payload));
+});
+
+test("a failed request is not retried: HTTP error, network error, timeout", async () => {
+  for (const [fetchImpl, expected] of [
+    [async () => new Response("down", { status: 503 }), { code: "PROVIDER_HTTP_ERROR" }],
+    [async () => { throw new TypeError("fetch failed"); }, TypeError],
+    [() => new Promise(() => {}), { code: "PROVIDER_TIMEOUT" }],
+    [async () => new Response(new ReadableStream({ start() {} })), { code: "PROVIDER_TIMEOUT" }],
+  ]) {
+    let calls = 0;
+    await assert.rejects(fetchLimitUpPool("20261204", { timeoutMs: 20, fetchImpl: (...args) => { calls++; return fetchImpl(...args); } }), expected);
+    assert.equal(calls, 1);
+  }
+});
+
+test("oversized, non-JSON or misshapen bodies are refused", async () => {
+  const fetchWith = (response) => fetchLimitUpPool("20261204", { fetchImpl: async () => response });
+  await assert.rejects(fetchWith(new Response("x", { headers: { "content-length": "300000" } })), { code: "RESPONSE_TOO_LARGE" });
+  await assert.rejects(fetchWith(new Response("x".repeat(300000))), { code: "RESPONSE_TOO_LARGE" });
+  await assert.rejects(fetchWith(new Response(`cb(${JSON.stringify(payload)})`)), { code: "PROVIDER_FORMAT" });
+  await assert.rejects(fetchWith(new Response(new Uint8Array([0x7b, 0xff, 0x7d]))), { code: "PROVIDER_FORMAT" });
+  await assert.rejects(fetchWith(okResponse({ data: { pool: "nope" } })), { code: "PROVIDER_FORMAT" });
+  assert.deepEqual(await fetchWith(okResponse({ rc: 102, data: null })), { total: 0, stocks: [] });
+});
+
+test("a bad date or bad settings never reach the network", async () => {
+  let calls = 0;
+  const fetchImpl = async () => { calls++; return okResponse(); };
+  for (const date of ["2026-12-04", "20261304", "20260230", "2026124", 20261204, undefined])
+    await assert.rejects(fetchLimitUpPool(date, { fetchImpl }), RangeError, String(date));
+  for (const options of [{ fetchImpl: "fetch" }, { fetchImpl, timeoutMs: 0 }, { fetchImpl, timeoutMs: 30001 }, { fetchImpl, timeoutMs: 1.5 }])
+    await assert.rejects(fetchLimitUpPool("20261204", options), TypeError);
+  assert.equal(calls, 0);
+});
+
+// ---- ranking ties ----
+
+const stock = (symbol, industry, streak, firstSealTime) =>
+  ({ symbol, name: symbol, changePercent: 10, streak, brokenCount: 0, firstSealTime, industry });
+
+test("leader ties go to the earliest seal, then the smaller code; a missing seal time is last", () => {
+  const [group] = rankIndustries([
+    stock("sz000003", "电力", 2, null),
+    stock("sz000002", "电力", 2, 93000),
+    stock("sh600001", "电力", 1, 92500),
+    stock("sz000001", "电力", 2, 93000),
+  ]);
+  assert.deepEqual(group.members.map((s) => s.symbol), ["sz000001", "sz000002", "sz000003", "sh600001"]);
+  assert.equal(group.leader.symbol, "sz000001");
+  assert.equal(group.limitUpCount, 4);
+  assert.deepEqual(rankIndustries([]), []);
+});
+
+test("group ties go to the leader's longer streak, then the industry name", () => {
+  const groups = rankIndustries([
+    stock("sz000001", "乙行业", 2, 93000),
+    stock("sz000002", "甲行业", 2, 93000),
+    stock("sz000003", "丙行业", 4, 93000),
+    stock("sz000004", "丁行业", 1, 93000),
+    stock("sz000005", "丁行业", 1, 93000),
+  ]);
+  assert.deepEqual(groups.map((g) => [g.industry, g.limitUpCount]), [["丁行业", 2], ["丙行业", 1], ["乙行业", 1], ["甲行业", 1]]);
+});
+
+// ---- service: one request per window, never throws ----
+
+const at = (iso) => () => new Date(iso);
+
+test("concurrent callers share one in-flight request", async () => {
+  let calls = 0, release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const service = createStrongestService({
+    now: at("2026-12-04T10:00:00+08:00"),
+    fetchPoolImpl: async () => { calls++; await gate; return parseLimitUpPool(payload); },
+  });
+  const pending = [service.snapshot(), service.snapshot(), service.snapshot()];
+  assert.equal(calls, 1);
+  release();
+  const results = await Promise.all(pending);
+  assert.equal(calls, 1);
+  assert.deepEqual(results.map((r) => r.state), ["ok", "ok", "ok"]);
+});
+
+test("a failure is not retried until the window passes", async () => {
+  let clock = Date.parse("2026-12-04T10:00:00+08:00"), calls = 0;
+  const service = createStrongestService({ now: () => new Date(clock), fetchPoolImpl: async () => { calls++; throw new Error("down"); } });
+  assert.equal((await service.snapshot()).state, "unavailable");
+  clock += 59_999;
+  assert.equal((await service.snapshot()).state, "unavailable");
+  assert.equal(calls, 1);
+  clock += 1;
+  await service.snapshot();
+  assert.equal(calls, 2);
+});
+
+test("outside trading hours the window is five minutes", async () => {
+  let clock = Date.parse("2026-12-04T16:00:00+08:00"), calls = 0;
+  const service = createStrongestService({ now: () => new Date(clock), fetchPoolImpl: async () => { calls++; return parseLimitUpPool(payload); } });
+  await service.snapshot();
+  clock += 299_999;
+  assert.equal((await service.snapshot()).state, "ok");
+  assert.equal(calls, 1);
+  clock += 1;
+  await service.snapshot();
+  assert.equal(calls, 2);
+});
+
+test("a fresh result carries its date, time received, count and groups", async () => {
+  const service = createStrongestService({ now: at("2026-12-04T10:00:00+08:00"), fetchPoolImpl: async () => parseLimitUpPool(payload) });
+  const snap = await service.snapshot();
+  assert.deepEqual(Object.keys(snap), ["date", "state", "receivedAt", "total", "groups", "message"]);
+  assert.deepEqual([snap.date, snap.state, snap.receivedAt, snap.total, snap.message], ["2026-12-04", "ok", "2026-12-04T02:00:00.000Z", 4, null]);
+  assert.deepEqual(snap.groups, rankIndustries(parseLimitUpPool(payload).stocks));
+  snap.groups.length = 0;
+  assert.equal((await service.snapshot()).groups.length, 2, "a caller cannot change the cached result");
+});
+
+test("an empty pool is a result, not a failure", async () => {
+  const service = createStrongestService({ now: at("2026-12-04T09:16:00+08:00"), fetchPoolImpl: async () => parseLimitUpPool({ data: null }) });
+  assert.deepEqual(await service.snapshot(), {
+    date: "2026-12-04", state: "empty", receivedAt: "2026-12-04T01:16:00.000Z", total: 0, groups: [], message: null,
+  });
+});
+
+test("stale keeps the date and time of the result it shows", async () => {
+  let clock = Date.parse("2026-12-04T10:00:00+08:00"), fail = false;
+  const service = createStrongestService({ now: () => new Date(clock), fetchPoolImpl: async () => { if (fail) throw new Error("down"); return parseLimitUpPool(payload); } });
+  await service.snapshot();
+  clock += 120_000; fail = true;
+  const stale = await service.snapshot();
+  assert.deepEqual([stale.date, stale.state, stale.receivedAt, stale.total], ["2026-12-04", "stale", "2026-12-04T02:00:00.000Z", 4]);
+  fail = false; clock += 60_000;
+  assert.equal((await service.snapshot()).state, "ok");
+});
+
+test("when the trading day turns inside a window, the old day is shown as stale until the window passes", async () => {
+  let clock = Date.parse("2026-12-07T09:14:30+08:00");
+  const dates = [];
+  const service = createStrongestService({ now: () => new Date(clock), fetchPoolImpl: async (date) => { dates.push(date); return parseLimitUpPool(payload); } });
+  assert.deepEqual(await service.snapshot().then((s) => [s.date, s.state]), ["2026-12-04", "ok"]);
+  clock = Date.parse("2026-12-07T09:15:00+08:00");
+  assert.deepEqual(await service.snapshot().then((s) => [s.date, s.state]), ["2026-12-04", "stale"]);
+  assert.deepEqual(dates, ["20261204"]);
+  clock = Date.parse("2026-12-07T09:15:30+08:00");
+  assert.deepEqual(await service.snapshot().then((s) => [s.date, s.state]), ["2026-12-07", "ok"]);
+  assert.deepEqual(dates, ["20261204", "20261207"]);
+});
+
+test("snapshot never throws, whatever the provider, clock or calendar does", async () => {
+  const good = parseLimitUpPool(payload).stocks[0];
+  const providers = [
+    () => { throw new Error("sync"); },
+    async () => { throw new Error("async"); },
+    () => Promise.reject("not even an Error"),
+    async () => null,
+    async () => ({}),
+    async () => ({ total: 1, stocks: "nope" }),
+    async () => ({ total: -1, stocks: [] }),
+    async () => ({ total: "1", stocks: [good] }),
+    async () => ({ total: 1, stocks: [null] }),
+    async () => ({ total: 1, stocks: [{ ...good, symbol: "bj830001" }] }),
+    async () => ({ total: 1, stocks: [{ ...good, streak: 0 }] }),
+    async () => ({ total: 1, stocks: [{ ...good, industry: "" }] }),
+    async () => ({ total: 1, stocks: [{ ...good, brokenCount: null }] }),
+    async () => ({ total: 2, stocks: [good, good] }),
+  ];
+  for (const fetchPoolImpl of providers) {
+    const snap = await createStrongestService({ now: at("2026-12-04T10:00:00+08:00"), fetchPoolImpl }).snapshot();
+    assert.deepEqual([snap.state, snap.message, snap.groups, snap.total, snap.receivedAt], ["unavailable", "涨停池暂时拿不到。", [], 0, null], String(fetchPoolImpl));
+  }
+  for (const options of [
+    { now: () => { throw new Error("clock"); } },
+    { now: () => "2026-12-04" },
+    { now: () => new Date(NaN) },
+    { getMarketSessionImpl: () => { throw new Error("calendar"); } },
+    { getMarketSessionImpl: () => null },
+    { getMarketSessionImpl: () => ({ expectedQuoteDate: "2026-13-01", isOpen: true }) },
+  ]) {
+    let calls = 0;
+    const service = createStrongestService({ now: at("2026-12-04T10:00:00+08:00"), fetchPoolImpl: async () => { calls++; return parseLimitUpPool(payload); }, ...options });
+    assert.equal((await service.snapshot()).state, "unavailable");
+    assert.equal(calls, 0);
+  }
+});
+
+test("cache windows must be positive durations", () => {
+  for (const options of [{ openTtlMs: 0 }, { closedTtlMs: -1 }, { openTtlMs: NaN }, { closedTtlMs: "300000" }])
+    assert.throws(() => createStrongestService(options), RangeError);
+});
+
+// ---- route ----
+
+async function start(t, options) {
+  const server = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, ...options });
+  await new Promise((res, rej) => server.once("error", rej).listen(0, "127.0.0.1", res));
+  t.after(() => new Promise((res) => server.close(res)));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+test("GET /api/market/strongest answers with the service's snapshot", async (t) => {
+  const fake = { date: "2026-12-04", state: "ok", receivedAt: "2026-12-04T02:00:00.000Z", total: 1, groups: [{ industry: "IT服务", limitUpCount: 1 }], message: null };
+  let calls = 0;
+  const base = await start(t, { strongest: { snapshot: async () => { calls++; return fake; } } });
+  const res = await fetch(`${base}/api/market/strongest`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await res.json(), fake);
+  const query = await fetch(`${base}/api/market/strongest?date=20261204`);
+  assert.equal(query.status, 400);
+  assert.equal((await query.json()).error.code, "INVALID_REQUEST");
+  for (const method of ["POST", "HEAD"]) {
+    const res = await fetch(`${base}/api/market/strongest`, { method });
+    assert.equal(res.status, 405, method);
+    assert.equal(res.headers.get("allow"), "GET", method);
+  }
+  assert.equal(calls, 1);
+});
+
+test("the default service is built on first use and asks only the fixed address", async (t) => {
+  const realFetch = globalThis.fetch;
+  const outbound = [];
+  globalThis.fetch = async (url) => {
+    outbound.push(String(url));
+    if (!String(url).startsWith("https://push2ex.eastmoney.com/getTopicZTPool?")) throw new Error(`unexpected request to ${url}`);
+    return new Response(JSON.stringify({ data: null }));
+  };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const server = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {} });
+  assert.equal(outbound.length, 0, "constructing the server makes no request");
+  await new Promise((res, rej) => server.once("error", rej).listen(0, "127.0.0.1", res));
+  t.after(() => new Promise((res) => server.close(res)));
+  const res = await realFetch(`http://127.0.0.1:${server.address().port}/api/market/strongest`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  // Only 2026 has a trading calendar: past it the service says so and asks nothing.
+  assert.ok(["empty", "unavailable"].includes(body.state), body.state);
+  assert.ok(outbound.length <= 1);
+  for (const url of outbound)
+    assert.deepEqual([...new URL(url).searchParams.keys()], ["ut", "dpt", "Pageindex", "pagesize", "sort", "date"]);
+});

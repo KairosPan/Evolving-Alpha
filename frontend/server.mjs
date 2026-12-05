@@ -9,6 +9,7 @@ import { createStore, resolveDataDir } from "./workbench-store.mjs";
 import { createHoldingsService } from "./holdings-service.mjs";
 import { createWatchlistService } from "./watchlist-service.mjs";
 import { createThemesService, THEME_ID_RE, THEME_KEYS } from "./themes-service.mjs";
+import { createStrongestService } from "./strongest-service.mjs";
 import { getWorkbenchPhase } from "./market-calendar.mjs";
 import { LedgerError } from "./trades-ledger.mjs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -72,6 +73,7 @@ export function createWorkbenchServer({
   holdings,
   watchlist,
   themes,
+  strongest,
   getPhase = getWorkbenchPhase,
   listenPort = port,
 } = {}) {
@@ -87,6 +89,7 @@ export function createWorkbenchServer({
       store: workbenchStore(),
       resolveNames: createNameResolver(market),
     }));
+  const strongestService = () => (strongest ??= createStrongestService());
   // The sector board follows the editable theme list, read at each snapshot.
   coreSectors ??= createCoreSectorService({ groups: () => themesService().list() });
   // One token per server (the process runs one): the analysis routes take it
@@ -229,6 +232,12 @@ export function createWorkbenchServer({
       path: /^\/api\/themes$/,
       methods: {
         GET: async (req, res) => json(res, 200, { themes: themesService().list() }),
+      },
+    },
+    {
+      path: /^\/api\/market\/strongest$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, await strongestService().snapshot()),
       },
     },
     {

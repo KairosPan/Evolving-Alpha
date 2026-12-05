@@ -1,0 +1,139 @@
+import { fetchLimitUpPool } from "./limit-up-provider.mjs";
+import { getMarketSession } from "./market-calendar.mjs";
+
+const NO_CALENDAR = "交易日历缺失，不知道该取哪一天。";
+const POOL_DOWN = "涨停池暂时拿不到。";
+const SYMBOL_RE = /^(?:sh|sz)\d{6}$/;
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const orNull = (value, check) => value === null || check(value);
+// Code-unit order: the same on every machine, whatever its locale.
+const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+function validDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
+}
+
+// Longest streak first, then the earliest first seal (an unknown time comes
+// last), then the smaller code.
+const leaderOrder = (a, b) =>
+  b.streak - a.streak ||
+  (a.firstSealTime ?? Infinity) - (b.firstSealTime ?? Infinity) ||
+  compareText(a.symbol, b.symbol);
+
+/**
+ * Group limit-up stocks by industry. Members are in leader order, so the
+ * leader is the first member. Groups go by limit-up count, then the leader's
+ * streak, then the industry name.
+ */
+export function rankIndustries(stocks) {
+  const byIndustry = new Map();
+  for (const stock of stocks) {
+    const members = byIndustry.get(stock.industry) ?? [];
+    members.push(stock);
+    byIndustry.set(stock.industry, members);
+  }
+  return [...byIndustry].map(([industry, members]) => {
+    members.sort(leaderOrder);
+    return { industry, limitUpCount: members.length, leader: members[0], members };
+  }).sort((a, b) =>
+    b.limitUpCount - a.limitUpCount ||
+    b.leader.streak - a.leader.streak ||
+    compareText(a.industry, b.industry));
+}
+
+// What parseLimitUpPool produces; anything else from the provider is a failure.
+function checkedPool(pool) {
+  if (!isObject(pool) || !Number.isSafeInteger(pool.total) || pool.total < 0 || !Array.isArray(pool.stocks))
+    throw new TypeError("Malformed limit-up pool");
+  const seen = new Set();
+  const stocks = pool.stocks.map((stock) => {
+    if (!isObject(stock) || typeof stock.symbol !== "string" || !SYMBOL_RE.test(stock.symbol) || seen.has(stock.symbol) ||
+        !orNull(stock.name, (name) => typeof name === "string") ||
+        !orNull(stock.changePercent, Number.isFinite) ||
+        !Number.isSafeInteger(stock.streak) || stock.streak < 1 ||
+        !Number.isFinite(stock.brokenCount) ||
+        !orNull(stock.firstSealTime, Number.isFinite) ||
+        typeof stock.industry !== "string" || !stock.industry)
+      throw new TypeError("Malformed limit-up stock");
+    seen.add(stock.symbol);
+    const { symbol, name, changePercent, streak, brokenCount, firstSealTime, industry } = stock;
+    return { symbol, name, changePercent, streak, brokenCount, firstSealTime, industry };
+  });
+  return { total: pool.total, stocks };
+}
+
+/**
+ * The day's limit-up pool grouped by industry, for the quote date the
+ * trading calendar expects. At most one upstream request per window (60 s
+ * while the session is open, 300 s otherwise), counted from when the request
+ * starts, whatever its outcome or date; concurrent callers share the request
+ * in flight. When the trading day turns inside a window, the previous day's
+ * result is shown as stale until the window passes.
+ *
+ * snapshot() never throws:
+ * { date, state: "ok" | "empty" | "stale" | "unavailable", receivedAt, total, groups, message }
+ * `date` and `receivedAt` belong to the result shown; `message` is set only
+ * when unavailable.
+ */
+export function createStrongestService({
+  fetchPoolImpl = fetchLimitUpPool,
+  getMarketSessionImpl = getMarketSession,
+  now = () => new Date(),
+  openTtlMs = 60_000,
+  closedTtlMs = 300_000,
+} = {}) {
+  if (![openTtlMs, closedTtlMs].every((ms) => Number.isFinite(ms) && ms > 0))
+    throw new RangeError("Invalid limit-up cache windows");
+  let last = null; // the last good result: { date, total, groups, receivedAt }
+  let lastFailed = false; // whether the latest request failed
+  let requestedAt = -Infinity;
+  let inFlight = null;
+
+  function clock() {
+    const value = now();
+    if (!(value instanceof Date) || !Number.isFinite(value.getTime()))
+      throw new RangeError("Invalid clock");
+    return value.getTime();
+  }
+  async function request(date) {
+    try {
+      const pool = checkedPool(await fetchPoolImpl(date.replaceAll("-", "")));
+      last = { date, total: pool.total, groups: rankIndustries(pool.stocks), receivedAt: clock() };
+      lastFailed = false;
+    } catch {
+      lastFailed = true;
+    }
+  }
+  const unavailable = (date, message) =>
+    ({ date, state: "unavailable", receivedAt: null, total: 0, groups: [], message });
+
+  async function snapshot() {
+    try {
+      const time = clock();
+      const session = getMarketSessionImpl(new Date(time));
+      const date = session?.expectedQuoteDate;
+      if (!validDate(date)) return unavailable(null, NO_CALENDAR);
+      const windowMs = session.isOpen === true ? openTtlMs : closedTtlMs;
+      if (!inFlight && time - requestedAt >= windowMs) {
+        requestedAt = time;
+        inFlight = request(date).finally(() => { inFlight = null; });
+      }
+      await inFlight;
+      if (!last) return unavailable(date, POOL_DOWN);
+      const state = lastFailed || last.date !== date ? "stale" : last.groups.length ? "ok" : "empty";
+      return {
+        date: last.date,
+        state,
+        receivedAt: new Date(last.receivedAt).toISOString(),
+        total: last.total,
+        groups: structuredClone(last.groups),
+        message: null,
+      };
+    } catch {
+      return unavailable(null, POOL_DOWN);
+    }
+  }
+  return { snapshot };
+}
