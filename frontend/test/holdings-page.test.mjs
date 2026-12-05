@@ -42,9 +42,25 @@ const FIELDS = { "trade-symbol": "002242", "trade-qty": "100", "trade-price": "3
 const RECORDED = { record: { id: uuid(900) }, duplicate: false, warnings: [] };
 const ERROR_SELLABLE = { error: { code: "INSUFFICIENT_SELLABLE", message: "可卖数量不够：今天买的明天才能卖。" } };
 
+const unescape = (text) => text.replace(/&(lt|gt|quot|#39|amp);/g, (_, name) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", amp: "&" })[name]);
+
+// The page in a fake shell. As in the real shell, every onChange re-renders the
+// page (pass `onChange` to model a shell that has not re-rendered yet), and the
+// form controls follow the markup: after each render a control holds what its
+// rendered value says, unless the test typed into it (or set it up through
+// `fields`) since the render before.
 function fixture(t, handler, { fields = {}, ...options } = {}) {
   const listeners = new Map(), calls = [], toasts = [], elements = {};
-  for (const [id, value] of Object.entries(fields)) elements[`#${id}`] = { id, value };
+  for (const [id, value] of Object.entries(fields)) elements[`#${id}`] = { id, value, typed: true };
+  function follow(html) {
+    const shown = [...html.matchAll(/<input id="([\w-]+)"[^>]*? value="([^"]*)"/g), ...html.matchAll(/<textarea id="([\w-]+)"[^>]*>([^<]*)<\/textarea>/g)];
+    for (const [, id, value] of shown) {
+      const el = (elements[`#${id}`] ??= { id, value: "" });
+      if (!el.typed) el.value = unescape(value);
+      el.typed = false;
+    }
+    return html;
+  }
   let ops = 0;
   const on = (type) => listeners.get(type) ?? [];
   const globals = {
@@ -70,9 +86,11 @@ function fixture(t, handler, { fields = {}, ...options } = {}) {
     t.after(() => original ? Object.defineProperty(globalThis, name, original) : delete globalThis[name]);
   }
   page = createHoldingsPage({
-    onChange() {}, toast: (text) => toasts.push(text), getToken: () => "tok",
+    onChange: () => page.render(), toast: (text) => toasts.push(text), getToken: () => "tok",
     newOpId: () => `op-${++ops}`, ...options,
   });
+  const render = page.render;
+  page.render = () => follow(render());
   return {
     page, calls, toasts, elements,
     get opIds() { return ops; },
@@ -91,6 +109,7 @@ function fixture(t, handler, { fields = {}, ...options } = {}) {
     type(id, value) {
       const field = (elements[`#${id}`] ??= { id, value: "" });
       field.value = value;
+      field.typed = true;
       for (const fn of on("input")) fn({ target: field });
     },
     // The browser tab is hidden or shown again.
@@ -247,13 +266,13 @@ test("a recorded trade is said at once: 记下了, then the warnings, and a line
   assert.equal(f.reads().length, 2, "the read after the answer was made, and failed");
   assert.deepEqual(f.toasts, ["记下了。", "买入数量不是 100 的整数倍。"]);
   let html = f.page.render();
-  assert.match(html, /data-holdings="submit">记下<\/button><\/div><p class="wb-cap">刚记下：卖出 002242 150 股，37\.2（列表暂时没刷新，不用再记一次。）<\/p>/);
+  assert.match(html, /data-holdings="submit">记下<\/button><\/div><p class="wb-cap">刚记下：卖出 002242 150 股，37\.20（列表暂时没刷新，不用再记一次。）<\/p>/);
   assert.match(html, /id="trade-symbol"[^>]* value=""[\s\S]*id="trade-qty"[^>]* value=""[\s\S]*id="trade-price"[^>]* value=""/);
   assert.equal(feed(html), before, "the list is still the last one read");
   assert.match(html, /持仓这次没读出来，下面是上一次的。/);
   // Another failed read keeps the line; the next good one retires it.
   f.click("refresh"); await settle();
-  assert.match(f.page.render(), /刚记下：卖出 002242 150 股，37\.2（列表暂时没刷新，不用再记一次。）/);
+  assert.match(f.page.render(), /刚记下：卖出 002242 150 股，37\.20（列表暂时没刷新，不用再记一次。）/);
   down = false;
   f.click("refresh"); await settle();
   html = f.page.render();
@@ -268,12 +287,15 @@ test("the line shows as soon as the answer comes, before the read after it lands
   hold = true;
   f.click("submit"); await settle();
   assert.equal(pending.length, 1, "the read after the answer is still out");
-  assert.match(f.page.render(), /<p class="wb-cap">刚记下：买入 002242 100 股，37\.2<\/p>/);
+  assert.match(f.page.render(), /<p class="wb-cap">刚记下：买入 002242 100 股，37\.20<\/p>/);
   pending[0](copy(VIEW)); await settle();
   assert.doesNotMatch(f.page.render(), /刚记下/);
-  // Starting a new entry retires it too, before any read.
+  // Starting a new entry retires it too, before any read. (The form was cleared:
+  // the next trade is typed in, and its symbol goes out without its edges.)
+  f.type("trade-symbol", " 600261 "); f.type("trade-qty", "200"); f.type("trade-price", "12");
   f.click("submit"); await settle();
-  assert.match(f.page.render(), /刚记下：买入 002242 100 股，37\.2<\/p>/);
+  assert.equal(JSON.parse(f.posts()[1].o.body).symbol, "600261");
+  assert.match(f.page.render(), /刚记下：买入 600261 200 股，12\.00<\/p>/);
   f.type("trade-qty", "2");
   assert.doesNotMatch(f.page.render(), /刚记下/);
   pending[1](copy(VIEW)); await settle();
@@ -319,6 +341,75 @@ test("an opening and a void are confirmed the same way, each line beside its own
   down = false;
   g.click("refresh"); await settle();
   assert.doesNotMatch(g.page.render(), /刚撤销/);
+});
+
+// ---- review fix round 1 ----
+
+test("fix 1: a double-click on 记下 records once, even when the 201 lands between its two clicks", async (t) => {
+  const cases = [
+    ["trade", "submit", VIEW, FIELDS, /<p class="wb-cap">刚记下：买入 002242 100 股，37\.20<\/p>/],
+    ["opening", "opening-submit", EMPTY, { "opening-cash": "160000" }, /<p class="wb-cap">刚记下：期初<\/p>/],
+  ];
+  // The shell re-renders at once (the form is then empty), or has not re-rendered yet (the form still shows the entry).
+  for (const [kind, action, view, fields, line] of cases) for (const rerenders of [true, false]) {
+    const label = `${kind}, ${rerenders ? "re-rendered" : "not re-rendered"}`;
+    const pending = [];
+    let hold = false;
+    const f = fixture(t, (url, o) => (o?.method === "POST" ? RECORDED : hold ? new Promise((resolve) => pending.push(resolve)) : view),
+      { fields, ...(rerenders ? {} : { onChange() {} }) });
+    f.page.setActive(true); await settle();
+    hold = true;
+    f.click(action, {}, 1); await settle();
+    assert.equal(f.posts().length, 1, label);
+    assert.equal(pending.length, 1, `${label}: the 201 is in, the read after it is still out`);
+    f.click(action, {}, 2); await settle();
+    assert.equal(f.posts().length, 1, label);
+    const html = f.page.render();
+    assert.match(html, line, label);
+    assert.doesNotMatch(html, /role="alert"/, label);
+    pending[0](copy(view)); await settle();
+  }
+});
+
+test("fix 1: an entry the page can see is empty is refused with no request, and the line about the last one stays", async (t) => {
+  const pending = [];
+  let hold = false;
+  const f = fixture(t, (url, o) => (o?.method === "POST" ? RECORDED : hold ? new Promise((resolve) => pending.push(resolve)) : VIEW));
+  f.page.setActive(true); await settle();
+  for (const [symbol, qty, price] of [["", "", ""], ["  ", "100", "37.2"], ["002242", "", "37.2"], ["002242", "100", " "]]) {
+    f.type("trade-symbol", symbol); f.type("trade-qty", qty); f.type("trade-price", price);
+    f.click("submit"); await settle();
+    assert.match(f.page.render(), /data-holdings="submit">记下<\/button><\/div><p class="wb-warn" role="alert"><span>先把证券、数量和成交价填上。<\/span><\/p>/, JSON.stringify([symbol, qty, price]));
+  }
+  assert.equal(f.posts().length, 0);
+  // One recorded, then a separate click on the form the success emptied.
+  f.type("trade-symbol", "002242"); f.type("trade-qty", "100"); f.type("trade-price", "37.2");
+  hold = true;
+  f.click("submit"); await settle();
+  f.click("submit"); await settle();
+  assert.equal(f.posts().length, 1);
+  assert.match(f.page.render(), /<p class="wb-cap">刚记下：买入 002242 100 股，37\.20<\/p><p class="wb-warn" role="alert"><span>先把证券、数量和成交价填上。<\/span><\/p>/);
+  pending[0](copy(VIEW)); await settle();
+  // An opening with no cash.
+  const g = fixture(t, (url, o) => (o?.method === "POST" ? RECORDED : EMPTY));
+  g.page.setActive(true); await settle();
+  for (const cash of ["", "   "]) {
+    g.type("opening-cash", cash);
+    g.click("opening-submit"); await settle();
+    assert.match(g.page.render(), /data-holdings="opening-submit">记下<\/button><\/div><p class="wb-warn" role="alert"><span>先填期初的现金。<\/span><\/p>/);
+  }
+  assert.equal(g.posts().length, 0);
+});
+
+test("fix 1: a shell render that throws as a write starts does not leave 记下 stuck", async (t) => {
+  let boom = false;
+  const f = fixture(t, (url, o) => (o?.method === "POST" ? RECORDED : VIEW), { fields: FIELDS, onChange() { if (boom) { boom = false; throw new Error("render failed"); } } });
+  f.page.setActive(true); await settle();
+  boom = true;
+  f.click("submit"); await settle();
+  assert.equal(f.posts().length, 0, "the render failed before the request went out");
+  f.click("submit"); await settle();
+  assert.deepEqual(f.posts().map((c) => JSON.parse(c.o.body).opId), ["op-1"]);
 });
 
 // ---- the addendum's rulings ----
@@ -378,11 +469,13 @@ test("ruling 3: the date box starts at the view's today and its value is what is
   f.type("trade-symbol", "002242"); f.type("trade-qty", "100"); f.type("trade-price", "37.2");
   f.click("submit"); await settle();
   assert.equal(JSON.parse(f.posts()[0].o.body).tradeDate, "2026-12-04");
-  // A past date, as typed.
+  // A past date, as typed (the form was cleared by the success).
+  f.type("trade-symbol", "002242"); f.type("trade-qty", "100"); f.type("trade-price", "37.2");
   f.type("trade-date", "2026-12-03");
   f.click("submit"); await settle();
   assert.equal(JSON.parse(f.posts()[1].o.body).tradeDate, "2026-12-03");
   // A cleared date box is said in the form; the server is not left to pick the day.
+  f.type("trade-symbol", "002242"); f.type("trade-qty", "100"); f.type("trade-price", "37.2");
   f.type("trade-date", "");
   f.click("submit"); await settle();
   assert.equal(f.posts().length, 2);
@@ -396,9 +489,12 @@ test("ruling 4: 记期初 takes the cash and one holding per line; a line it can
   assert.match(html, /<h2>记期初<\/h2><div class="wb-form"><label for="opening-cash">[^<]+<input id="opening-cash" class="wb-in"[^>]* required/);
   assert.match(html, /<label for="opening-positions">[^<]+<textarea id="opening-positions" class="wb-in"/);
   assert.match(html, /data-holdings="opening-submit">记下<\/button>/);
-  // The cash is required.
-  f.click("opening-submit"); await settle();
-  assert.match(f.page.render(), /期初现金要填一个不小于 0 的数。/);
+  // The cash is required (blank is item 2 of fix round 1); filled in, it must be a number of at least 0.
+  for (const cash of ["-1", "abc", "1,000"]) {
+    f.type("opening-cash", cash);
+    f.click("opening-submit"); await settle();
+    assert.match(f.page.render(), /期初现金要填一个不小于 0 的数。/, cash);
+  }
   f.type("opening-cash", "160000");
   for (const bad of ["002242 500", "002242 500 37.20 x", "002242 0 37.2", "002242 500 -1", "002242 abc 37.2", "002242,500,37.2", "002242 500 0"]) {
     f.type("opening-positions", `600261 2000 11.98\n${bad}\n`);

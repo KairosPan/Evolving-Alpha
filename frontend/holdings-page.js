@@ -31,6 +31,8 @@ const NOT_RECORDED = "没记上，稍后再试。";
 const NOT_VOIDED = "没撤销上，稍后再试。";
 const NO_DATE = "成交日期要填。";
 const NO_CASH = "期初现金要填一个不小于 0 的数。";
+const FILL_TRADE = "先把证券、数量和成交价填上。";
+const FILL_CASH = "先填期初的现金。";
 const RECORDED = "记下了。";
 const VOIDED = "撤销了。";
 const DUPLICATE = "这一笔之前已经记过了，没有重复记。";
@@ -139,10 +141,10 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
   // The answer, or null when none came (offline, timed out, or no token to send).
   // What an earlier attempt said there goes as this one starts.
   async function send(where, url, body) {
-    state.notes[where] = null;
-    state.busy = true;
-    changed();
     try {
+      state.notes[where] = null;
+      state.busy = true;
+      changed();
       return await writeJson("POST", url, body, { getToken });
     } catch {
       return null;
@@ -175,25 +177,29 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     return values;
   }
 
+  // A form the page can see is empty is refused here, with no request; that
+  // does not touch the line about the entry just recorded.
   async function recordTrade() {
     const form = readForm(TRADE_FIELDS, state.trade);
+    if (![form.symbol, form.qty, form.price].every(isText)) return say("trade", FILL_TRADE);
     const tradeDate = form.date ?? state.view?.today ?? "";
     if (!isText(tradeDate)) return say("trade", NO_DATE);
     ops.trade ??= newOpId();
-    const body = { opId: ops.trade, side: state.side, symbol: form.symbol, qty: toNumber(form.qty), price: toNumber(form.price), tradeDate };
+    const body = { opId: ops.trade, side: state.side, symbol: form.symbol.trim(), qty: toNumber(form.qty), price: toNumber(form.price), tradeDate };
     const result = await send("trade", `${HOLDINGS}/trades`, body);
     if (!result) return say("trade", NO_ANSWER); // the next click resends under the same opId
     ops.trade = null;
     if (result.ok) {
       Object.assign(state, { side: "buy", trade: { ...BLANK_TRADE } });
       const side = SIDES.find(([id]) => id === body.side)[1];
-      took("trade", result.data, RECORDED, `刚记下：${side} ${body.symbol} ${body.qty} 股，${body.price}`);
+      took("trade", result.data, RECORDED, `刚记下：${side} ${body.symbol} ${body.qty} 股，${price(body.price)}`);
     }
     answered("trade", result, NOT_RECORDED);
   }
 
   async function recordOpening() {
     const form = readForm(OPENING_FIELDS, state.opening);
+    if (!isText(form.cash)) return say("opening", FILL_CASH);
     const cash = toNumber(form.cash);
     if (cash === null) return say("opening", NO_CASH);
     const positions = [];
@@ -358,8 +364,11 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     }
     if (action === "refresh") poll();
     if (state.busy) return;
-    if (action === "submit") recordTrade();
-    if (action === "opening-submit" && state.view?.empty === true) recordOpening();
+    // A double-click's second click is not a second entry: on this machine the
+    // answer to the first can land in between.
+    const again = event.detail > 1;
+    if (action === "submit" && !again) recordTrade();
+    if (action === "opening-submit" && !again && state.view?.empty === true) recordOpening();
     if (action === "void" && isText(el.dataset.id)) voidRecord(el.dataset.id, event.detail ?? 1);
   });
   // Typing is kept so a re-render does not lose it; the first keystroke of a
