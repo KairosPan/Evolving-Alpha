@@ -108,7 +108,7 @@ test("spec revision 2026-11-28: loading refuses r1 screens that disagree with r1
   const withScreens = (screens: unknown): unknown => ({ ...structuredClone(base), stats: { ...structuredClone(base.stats), screens } });
   try {
     writeSignedChain(dir, base);
-    assert.equal(loadEvolutionConfig(i).ruler.stats.screens.playbookWeightCap, 0.10); // consistent chain loads
+    assert.equal(loadEvolutionConfig(i).ruler.stats.screens.playbookWeightCap, 0.075); // consistent chain loads
     writeSignedChain(dir, withScreens({ ...SCREEN_R1_INITIAL, accountTailMin: -0.0091 }));
     assert.throws(() => loadEvolutionConfig(i), (e: unknown) => e instanceof RiskPolicyError && /accountTailMin -0.0091/.test(e.message));
     writeSignedChain(dir, withScreens({ ...SCREEN_R1_INITIAL, accountMaxDrawdown: 0.15 }));

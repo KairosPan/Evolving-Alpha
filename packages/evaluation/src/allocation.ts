@@ -16,10 +16,11 @@ export interface AllocationConfig {
 
 /**
  * shareCap is bounded by the ruler (spec revision 2026-11-28, §8.6 and §10.4): at most playbookWeightCap ÷ grossExposureCap
- * (initially 10% ÷ 30% = 1/3; G0 vetoes a patch above it). 0.33 sits just below 1/3 so it never lands on the boundary.
+ * (7.5% ÷ 30% = 0.25 since the pre-registered w decision of 2026-12-04, docs/calibration/w-decision.md; G0 vetoes a patch above it).
+ * 0.25 lies on the bound; shareCapAboveBound tolerates float noise in the passing direction.
  */
 export const ALLOCATION_CONFIG_INITIAL: AllocationConfig = {
-  priorWeightCapSignals: 20, halfLifeSignals: 40, onThreshold: 0.60, offThreshold: 0.40, shareCap: 0.33,
+  priorWeightCapSignals: 20, halfLifeSignals: 40, onThreshold: 0.60, offThreshold: 0.40, shareCap: 0.25,
   maxDailyShareChange: 0.10, shrinkStrength: 10, sdDefault: 0.06, sdFloor: 0.02, minSdSamples: 5, conservativeQuantile: 0.20,
 };
 

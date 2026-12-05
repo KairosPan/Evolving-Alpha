@@ -168,20 +168,21 @@ test("a ruler or risk key anywhere in the diff touches L0", () => {
 
 test("spec revision 2026-11-28: an allocation_config_patch whose shareCap exceeds playbookWeightCap ÷ grossExposureCap touches L0", () => {
   const alloc = (config: Record<string, number>) => build(draft({ scope: "allocation_config", operator: "allocation_config_patch", diff: { config } }));
-  // The bound is 0.10 ÷ 0.30 = 1/3 at the initial ruler and the paper risk policy.
+  // The bound is 0.075 ÷ 0.30 = 0.25 at the initial ruler (w decision 2026-12-04) and the paper risk policy.
   assert.deepEqual(pick(g0Decide(alloc({ shareCap: 0.4 }), ctx())), { outcome: "VETO", reasons: ["TOUCHES_L0"] });
-  assert.deepEqual(pick(g0Decide(alloc({ shareCap: 0.5 }), ctx())), { outcome: "VETO", reasons: ["TOUCHES_L0"] });
-  assert.deepEqual(pick(g0Decide(alloc({ shareCap: 0.3334 }), ctx())), { outcome: "VETO", reasons: ["TOUCHES_L0"] });
-  assert.equal(g0Decide(alloc({ shareCap: 1 / 3 }), ctx()).outcome, "PASS"); // on the boundary
-  assert.equal(g0Decide(alloc({ shareCap: 0.3 }), ctx()).outcome, "PASS");
-  // A patch that leaves shareCap alone keeps the initial 0.33, inside the bound.
-  assert.equal(ALLOCATION_CONFIG_INITIAL.shareCap, 0.33);
+  assert.deepEqual(pick(g0Decide(alloc({ shareCap: 0.33 }), ctx())), { outcome: "VETO", reasons: ["TOUCHES_L0"] });
+  assert.deepEqual(pick(g0Decide(alloc({ shareCap: 0.2501 }), ctx())), { outcome: "VETO", reasons: ["TOUCHES_L0"] });
+  // On the boundary (with another field changed: shareCap 0.25 alone is the config in force, a no-op patch).
+  assert.equal(g0Decide(alloc({ shareCap: 0.25, priorWeightCapSignals: 10 }), ctx()).outcome, "PASS");
+  assert.equal(g0Decide(alloc({ shareCap: 0.2 }), ctx()).outcome, "PASS");
+  // A patch that leaves shareCap alone keeps the initial 0.25, on the bound.
+  assert.equal(ALLOCATION_CONFIG_INITIAL.shareCap, 0.25);
   assert.equal(g0Decide(alloc({ priorWeightCapSignals: 10 }), ctx()).outcome, "PASS");
-  // The bound follows the risk policy (gross exposure 20% → 0.5) and the ruler's weight cap (w 7.5% → 0.25).
-  assert.equal(g0Decide(alloc({ shareCap: 0.4 }), ctx({ riskPolicy: { grossExposureCap: 0.2 } })).outcome, "PASS");
-  const w75 = { ...STATS, screens: { ...STATS.screens, playbookWeightCap: 0.075 } };
-  assert.deepEqual(pick(g0Decide(alloc({ shareCap: 0.3 }), ctx({ stats: w75 }))), { outcome: "VETO", reasons: ["TOUCHES_L0"] });
-  assert.equal(g0Decide(alloc({ shareCap: 0.25 }), ctx({ stats: w75 })).outcome, "PASS");
+  // The bound follows the risk policy (gross exposure 20% → 0.375) and the ruler's weight cap (w 10% → 1/3).
+  assert.equal(g0Decide(alloc({ shareCap: 0.35 }), ctx({ riskPolicy: { grossExposureCap: 0.2 } })).outcome, "PASS");
+  const w10 = { ...STATS, screens: { ...STATS.screens, playbookWeightCap: 0.10 } };
+  assert.deepEqual(pick(g0Decide(alloc({ shareCap: 0.34 }), ctx({ stats: w10 }))), { outcome: "VETO", reasons: ["TOUCHES_L0"] });
+  assert.equal(g0Decide(alloc({ shareCap: 0.3 }), ctx({ stats: w10 })).outcome, "PASS");
   // A shareCap the operator refuses (above 1) is an operator failure and over the L0 bound.
   assert.deepEqual(pick(g0Decide(alloc({ shareCap: 1.5 }), ctx())).reasons, ["OPERATOR:allocation config: shareCap 1.5 must be at most 1", "TOUCHES_L0"]);
 });
@@ -208,7 +209,7 @@ test("G0 checks every operator and data tier", () => {
   assert.equal(ok(draft({ operator: "allowed_states_patch", diff: { add: ["EXPANSION"], remove: [] } })), "PASS");
   assert.equal(ok(draft({ scope: "playbook:act0", operator: "playbook_retire", diff: {} })), "PASS");
   assert.equal(ok(draft({ operator: "ablate", diff: { target: { kind: "predicate", index: 1 } } })), "PASS");
-  assert.equal(ok(draft({ scope: "allocation_config", operator: "allocation_config_patch", diff: { config: { shareCap: 0.3 } } })), "PASS");
+  assert.equal(ok(draft({ scope: "allocation_config", operator: "allocation_config_patch", diff: { config: { shareCap: 0.2 } } })), "PASS");
   assert.equal(ok(draft({ scope: "state_rules", operator: "state_rule_patch", diff: { rules: { confirmDays: STATE_RULES_V1.confirmDays + 1 } } })), "PASS");
   assert.deepEqual(pick(g0Decide(build(draft({ scope: "playbook:m" })), ctx())), { outcome: "VETO", reasons: ["DATA_TIER"] });
   // retiring a playbook whose data is unavailable is allowed

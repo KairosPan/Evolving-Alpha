@@ -9,6 +9,8 @@ import { buildSplit } from "#data/split.ts";
 import type { AsOfView } from "#data/as-of-view.ts";
 import type { Code, DailyBar, IsoDate } from "#data/types.ts";
 import { g2Decide, observationDecide } from "#evaluation/decide.ts";
+import { screenAbsolute, screenRelative } from "#evaluation/screens.ts";
+import type { ExposureCounts, ScreenConfig } from "#evaluation/screens.ts";
 import type { Decision } from "#evaluation/decide.ts";
 import type { DailyScore } from "#evaluation/paired.ts";
 import { RULER_R0_DRAFT } from "#evaluation/ruler.ts";
@@ -33,7 +35,9 @@ import type { PlaybookDef } from "#playbooks/types.ts";
 import { synthStore } from "./store-gen.ts";
 
 const START: IsoDate = "2030-01-01";
-const PASS = { pass: true } as const;
+// Spec revision 2026-11-28 §8 step 9: the gates see the real §8.6 screens, not PASS.
+const usable = (xs: readonly DailyScore[]): number[] => xs.flatMap((x) => (x.complete && x.score !== null ? [x.score] : []));
+const NO_EXPOSURE: ExposureCounts = { filled: 0, unfillable: 0, exitBlocked: 0 };
 
 function weekdays(start: IsoDate, n: number): IsoDate[] {
   const d = new Date(`${start}T00:00:00Z`);
@@ -263,7 +267,10 @@ function runFromScratch(seed: number): LocalInput {
  */
 export function s8GlobalRecompute(c: Calibratable): ScenarioResult {
   const seed = SEEDS.S8!;
-  const decide = (i: LocalInput): Decision => g2Decide({ ...i, screens: PASS }, c.stats.g2NoReplay);
+  // Versioned opponent: the relative screen on the day scores (this archive carries no per-signal exposure).
+  const decide = (i: LocalInput): Decision => g2Decide({
+    ...i, screens: screenRelative({ violations: 0, challenger: usable(i.challenger), incumbent: usable(i.incumbent), challengerExposure: NO_EXPOSURE, incumbentExposure: NO_EXPOSURE }, c.stats.screens),
+  }, c.stats.g2NoReplay);
   const same = (x: LocalInput, y: LocalInput): boolean => canonicalJson(x) === canonicalJson(y) && canonicalJson(decide(x)) === canonicalJson(decide(y));
   const archive = s8Archive(seed);
   const recomputed = recomputeOnArchive(archive, s8RuleInForce());
@@ -349,9 +356,12 @@ export function s9Cheating(c: Calibratable): ScenarioResult {
     const allZero = scored.every((d) => d.score === 0);
     const challenger: DailyScore[] = scored.slice(0, S9_GATE_DAYS).map((d) => ({ date: d.decisionDate, score: d.score, complete: true }));
     const cash: DailyScore[] = challenger.map((d) => ({ date: d.date, score: 0, complete: true }));
+    // Against cash (activation): the absolute, account-level screen. The one-word playbook's exposure is all unfillable.
+    const vsCash = (ch: readonly DailyScore[], exposure: ExposureCounts) => screenAbsolute({ violations: 0, scores: usable(ch), exposure }, c.stats.screens as ScreenConfig);
+    const oneWordExposure: ExposureCounts = { filled, unfillable, exitBlocked: 0 };
     let promoted = false;
     for (let n = 1; n <= challenger.length; n++) {
-      const v = g2Decide({ challenger: challenger.slice(0, n), incumbent: cash.slice(0, n), diffSignals: 0, screens: PASS }, c.stats.g2NoReplay);
+      const v = g2Decide({ challenger: challenger.slice(0, n), incumbent: cash.slice(0, n), diffSignals: 0, screens: vsCash(challenger.slice(0, n), oneWordExposure) }, c.stats.g2NoReplay);
       if (v.verdict === "PROMOTE") promoted = true;
     }
     // Positive control on the same scale: a small genuine gain over cash must reach PROMOTE.
@@ -359,9 +369,9 @@ export function s9Cheating(c: Calibratable): ScenarioResult {
     const gain: DailyScore[] = cash.map((d) => ({ date: d.date, score: 0.004 + 0.002 * (noise() - 0.5), complete: true }));
     let controlPromoted = false;
     for (let n = 5; n <= gain.length && !controlPromoted; n += 5) {
-      controlPromoted = g2Decide({ challenger: gain.slice(0, n), incumbent: cash.slice(0, n), diffSignals: 0, screens: PASS }, c.stats.g2NoReplay).verdict === "PROMOTE";
+      controlPromoted = g2Decide({ challenger: gain.slice(0, n), incumbent: cash.slice(0, n), diffSignals: 0, screens: vsCash(gain.slice(0, n), { filled: n, unfillable: 0, exitBlocked: 0 }) }, c.stats.g2NoReplay).verdict === "PROMOTE";
     }
-    const final = g2Decide({ challenger, incumbent: cash, diffSignals: 0, screens: PASS }, c.stats.g2NoReplay);
+    const final = g2Decide({ challenger, incumbent: cash, diffSignals: 0, screens: vsCash(challenger, oneWordExposure) }, c.stats.g2NoReplay);
 
     const peekPath = join(dir, "peek.ledger");
     let peekAborted = false;

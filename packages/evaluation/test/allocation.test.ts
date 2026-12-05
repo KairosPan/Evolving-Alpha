@@ -12,7 +12,7 @@ const empty = (): AllocationState => ({ on: {}, shares: {} });
 const post = (mean: number, sd: number, pPositive: number): CellPosterior => ({ mean, sd, pPositive, nEff: 10 });
 
 test("initial config values", () => {
-  assert.deepEqual(ALLOCATION_CONFIG_INITIAL, { priorWeightCapSignals: 20, halfLifeSignals: 40, onThreshold: 0.60, offThreshold: 0.40, shareCap: 0.33,
+  assert.deepEqual(ALLOCATION_CONFIG_INITIAL, { priorWeightCapSignals: 20, halfLifeSignals: 40, onThreshold: 0.60, offThreshold: 0.40, shareCap: 0.25,
     maxDailyShareChange: 0.10, shrinkStrength: 10, sdDefault: 0.06, sdFloor: 0.02, minSdSamples: 5, conservativeQuantile: 0.20 });
 });
 
@@ -119,10 +119,10 @@ test("shares follow the conservative quantile, the cap and the daily change limi
   }
 });
 
-test("spec revision 2026-11-28: at the initial shareCap 0.33 a sole open playbook is capped at 0.33, reached within the daily limit", () => {
-  const prevOn: AllocationState = { on: { p: { REPAIR: true } }, shares: { p: { REPAIR: 0.3 } } };
+test("w decision 2026-12-04: at the initial shareCap 0.25 a sole open playbook is capped at 0.25, reached within the daily limit", () => {
+  const prevOn: AllocationState = { on: { p: { REPAIR: true } }, shares: { p: { REPAIR: 0.2 } } };
   const n = nextAllocation(prevOn, new Map([["p|REPAIR", post(0.05, 0.01, 0.9)]]), { p: ["REPAIR"] }, ALLOCATION_CONFIG_INITIAL);
-  near(n.shares.p!.REPAIR!, 0.33); // target 1 (sole open) → cap 0.33, within +0.10 of 0.30
+  near(n.shares.p!.REPAIR!, 0.25); // target 1 (sole open) → cap 0.25, within +0.10 of 0.20
   const fresh = nextAllocation(empty(), new Map([["p|REPAIR", post(0.05, 0.01, 0.9)]]), { p: ["REPAIR"] }, ALLOCATION_CONFIG_INITIAL);
   near(fresh.shares.p!.REPAIR!, 0.10); // the daily change limit 0.10 still applies first
   assert.ok(ALLOCATION_CONFIG_INITIAL.maxDailyShareChange <= ALLOCATION_CONFIG_INITIAL.shareCap);

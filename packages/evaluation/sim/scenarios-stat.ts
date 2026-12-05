@@ -2,6 +2,7 @@
 // Every scenario is deterministic: repetition i uses SEEDS[id] + i, from which all sub-seeds of that repetition are drawn
 // in a fixed order. The synthetic world is one playbook in one market state (the gates are state-agnostic), K = 2 slots,
 // Poisson(3) signals per day, 10% unfillable, cell sd / same-day correlation / tails from the magnitudes.
+// The gates see the real §8.6 screens (screenRelative against the versioned opponent), not PASS (spec revision 2026-11-28 §8 step 9).
 import type { IsoDate } from "#data/types.ts";
 import type { MarketState } from "#ledger/types.ts";
 import { cellPosteriors, nextAllocation } from "#evaluation/allocation.ts";
@@ -11,9 +12,10 @@ import type { G2Config, ObservationConfig, Prediction } from "#evaluation/decide
 import { runMonitor } from "#evaluation/monitors.ts";
 import type { DailyScore } from "#evaluation/paired.ts";
 import { mulberry32 } from "#evaluation/prng.ts";
-import type { ScreenResult } from "#evaluation/screens.ts";
+import { screenRelative } from "#evaluation/screens.ts";
+import type { ExposureCounts, ScreenConfig, ScreenResult } from "#evaluation/screens.ts";
 import { boundarySchedule } from "#evaluation/sequential.ts";
-import { dayScores, generateWorld, pairedVariant, unitT } from "#evaluation/synth.ts";
+import { dayExposure, dayScores, generateWorld, pairedVariant, unitT } from "#evaluation/synth.ts";
 import type { SynthConfig, SynthPlaybook, SynthSignal, SynthWorld, VariantSpec } from "#evaluation/synth.ts";
 import {
   BASE_MAGNITUDES, FALSE_PROMOTIONS_PER_QUARTER_MAX, FLIP_MIN_SUCCESS, FLIP_WITHIN_SIGNALS, MISSING_MIN_PAUSED_SHARE, MONITOR_FALSE_TRIGGER_PER_ARMED_DAY_MAX, POWER_MONOTONE_SLACK, REPS,
@@ -39,7 +41,6 @@ export const VAL_DAYS = 550;
 const SEALED_DAYS = 330;
 const CONSERVATIVE_COST = 0.0005;
 const AA_SLOT_SHARE = 0.5;
-const PASS: ScreenResult = { pass: true };
 
 // ---------- helpers ----------
 
@@ -85,6 +86,35 @@ function counts(w: SynthWorld, n: number): { signals: number; filled: number; un
 
 interface Segment {
   cfg: SynthConfig; world: SynthWorld; variant: VariantSpec; challenger: DailyScore[]; incumbent: DailyScore[]; diffSignals: number;
+  challengerSignals: SynthSignal[];
+}
+
+/** The engine's `usable`: complete days with a score. */
+const usable = (xs: readonly DailyScore[]): number[] => xs.flatMap((x) => (x.complete && x.score !== null ? [x.score] : []));
+
+/** Exposure summed over the first n days, from per-day counts (prefix sums, so each look is O(1)). */
+function exposurePrefix(perDay: readonly ExposureCounts[]): (n: number) => ExposureCounts {
+  const f = [0], u = [0];
+  for (const e of perDay) { f.push(f.at(-1)! + e.filled); u.push(u.at(-1)! + e.unfillable); }
+  return (n) => ({ filled: f[Math.min(n, perDay.length)]!, unfillable: u[Math.min(n, perDay.length)]!, exitBlocked: 0 });
+}
+
+/**
+ * Design §8.6 screens against a versioned opponent (not cash), as the engine applies them: screenRelative on the usable day
+ * scores and the selected signals' exposure of the first t days. Spec revision 2026-11-28 §8 step 9: the E2 scenarios run
+ * with the screens instead of PASS.
+ */
+export function relativeScreensAt(screens: ScreenConfig, ch: readonly DailyScore[], inc: readonly DailyScore[],
+  chExp: readonly ExposureCounts[], incExp: readonly ExposureCounts[]): (t: number) => ScreenResult {
+  const ce = exposurePrefix(chExp), ie = exposurePrefix(incExp);
+  return (t) => screenRelative({
+    violations: 0, challenger: usable(ch.slice(0, t)), incumbent: usable(inc.slice(0, t)), challengerExposure: ce(t), incumbentExposure: ie(t),
+  }, screens);
+}
+
+function segmentScreensAt(screens: ScreenConfig, seg: Segment): (t: number) => ScreenResult {
+  return relativeScreensAt(screens, seg.challenger, seg.incumbent,
+    dayExposure(seg.world.dates, seg.challengerSignals, PB, K), dayExposure(seg.world.dates, seg.world.signals, PB, K));
 }
 
 /** One independently generated paired segment: incumbent cell mean 0, challenger = pairedVariant with the given spec. */
@@ -107,7 +137,7 @@ interface Outcome { verdict: Final; day: number }
  * Reaching maxDays without one (only possible when excluded days shift the decision-day count) is recorded as INSUFFICIENT.
  */
 function runG2(pair: { challenger: readonly DailyScore[]; incumbent: readonly DailyScore[] }, cfg: G2Config,
-  diffSignalsAt: (t: number) => number, behaviour?: { prediction: Prediction; world: SynthWorld }): Outcome {
+  diffSignalsAt: (t: number) => number, screensAt: (t: number) => ScreenResult, behaviour?: { prediction: Prediction; world: SynthWorld }): Outcome {
   for (const { day: t } of boundarySchedule(cfg.maxDays, cfg.checkInterval, cfg.alpha)) {
     // g2Decide reads diffSignals only past minDays and only against minDiffSignals; when it cannot matter it is not computed.
     const diffSignals = cfg.minDiffSignals > 0 && t >= cfg.minDays ? diffSignalsAt(t) : 0;
@@ -118,7 +148,7 @@ function runG2(pair: { challenger: readonly DailyScore[]; incumbent: readonly Da
       observed = { signalsPerDay: c.signals / t, fillRate: denom > 0 ? c.filled / denom : 0 };
     }
     const d = g2Decide({
-      challenger: pair.challenger.slice(0, t), incumbent: pair.incumbent.slice(0, t), diffSignals, screens: PASS,
+      challenger: pair.challenger.slice(0, t), incumbent: pair.incumbent.slice(0, t), diffSignals, screens: screensAt(t),
       prediction: behaviour?.prediction, observed,
     }, cfg);
     if (d.verdict !== "CONTINUE") return { verdict: d.verdict, day: t };
@@ -128,7 +158,7 @@ function runG2(pair: { challenger: readonly DailyScore[]; incumbent: readonly Da
 
 function noReplay(c: Calibratable, m: Magnitudes, v: Omit<VariantSpec, "seed">, next: () => number, missingShare = 0): Outcome {
   const seg = pairedSegment(m, c.stats.g2NoReplay.maxDays, v, next(), next(), missingShare);
-  return runG2(seg, c.stats.g2NoReplay, segmentDiffSignalsAt(seg));
+  return runG2(seg, c.stats.g2NoReplay, segmentDiffSignalsAt(seg), segmentScreensAt(c.stats.screens, seg));
 }
 
 /**
@@ -144,12 +174,12 @@ function withReplay(c: Calibratable, m: Magnitudes, v: Omit<VariantSpec, "seed">
     val: { challenger: val.challenger, incumbent: val.incumbent },
     valConservative: { challenger: conservative, incumbent: val.incumbent },
     sealed: [{ challenger: sealed.challenger, incumbent: sealed.incumbent }],
-    trialIndex, neighborMeans: [], byState: [], screens: PASS,
+    trialIndex, neighborMeans: [], byState: [], screens: segmentScreensAt(c.stats.screens, val)(VAL_DAYS),
     valCounts: { days: VAL_DAYS, ...counts(val.world, VAL_DAYS) },
   }, c.stats.g1);
   if (g1.verdict === "VETO") return { verdict: "VETO", day: 0 };
   const fwd = pairedSegment(m, c.stats.g2WithReplay.maxDays, v, fw, fv);
-  return runG2(fwd, c.stats.g2WithReplay, segmentDiffSignalsAt(fwd), { prediction: g1.prediction!, world: fwd.world });
+  return runG2(fwd, c.stats.g2WithReplay, segmentDiffSignalsAt(fwd), segmentScreensAt(c.stats.screens, fwd), { prediction: g1.prediction!, world: fwd.world });
 }
 
 function median(xs: readonly number[]): number | null {
@@ -428,7 +458,8 @@ export function s10Shrink(c: Calibratable, p: Profile, m: Magnitudes = BASE_MAGN
         }
         return d;
       };
-      if (runG2({ challenger, incumbent }, cfgG2, diffSignalsAt).verdict === "PROMOTE") promoted++;
+      const screensAt = relativeScreensAt(c.stats.screens, challenger, incumbent, dayExposure(world.dates, world.signals, "keep", K), dayExposure(union.dates, union.signals, "inc", K));
+      if (runG2({ challenger, incumbent }, cfgG2, diffSignalsAt, screensAt).verdict === "PROMOTE") promoted++;
     }
     rate.set(dropMean, promoted / R);
     metrics[`promote@${dropMean}`] = promoted / R;

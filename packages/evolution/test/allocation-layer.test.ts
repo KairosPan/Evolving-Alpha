@@ -106,7 +106,7 @@ test("evidence: one cell per active playbook and state, in signal order, with th
 });
 
 test("static shares stay at the activation-day value", () => {
-  /* 启用生效日的冻结表 p.REPAIR = 0.1；之后两天自适应升到 0.2、0.3 → static.shares.p.REPAIR 始终为 0.1 */
+  /* 启用生效日的冻结表 p.REPAIR = 0.1；之后两天自适应升到 0.2、0.25（份额上限 0.25）→ static.shares.p.REPAIR 始终为 0.1 */
   const base = fixture();
   assert.equal(staticShares(base.records, activeP).shares.p?.REPAIR ?? 0, 0); // no table for the activation day yet
   const f1 = freezeAllocation(base);
@@ -114,7 +114,7 @@ test("static shares stay at the activation-day value", () => {
   const f2 = freezeAllocation(fixture({ records: r2, effectiveDate: "2026-12-04" }));
   const r3 = [...r2, ...records([frozenEvent(f2)])];
   const f3 = freezeAllocation(fixture({ records: r3, effectiveDate: "2026-12-07" }));
-  assert.deepEqual([f1, f2, f3].map((f) => Number(f.adaptive.shares.p!.REPAIR!.toFixed(12))), [0.1, 0.2, 0.3]);
+  assert.deepEqual([f1, f2, f3].map((f) => Number(f.adaptive.shares.p!.REPAIR!.toFixed(12))), [0.1, 0.2, 0.25]);
   for (const f of [f1, f2, f3]) assert.ok(Math.abs(f.static.shares.p!.REPAIR! - 0.1) < 1e-12);
   assert.ok(Math.abs(staticShares(r3, activeP).shares.p!.REPAIR! - 0.1) < 1e-12);
   const st = freezeAllocation(fixture({ records: r3, effectiveDate: "2026-12-07", mode: "STATIC" }));

@@ -35,14 +35,14 @@ const OPEN_DECISION = `## 签字前待决事项（Open decision before signing�
 **这些是 r1（L0）层面的事项，工程侧不替用户做。**
 
 尾部筛查的去留已由所有者决定（规格修订 2026-11-28，\`docs/superpowers/specs/2026-11-28-tail-screen-revision.md\`）：
-绝对筛查改为账户层口径。打法日分先乘以单打法账户权重上限 \`playbookWeightCap\`（\`w\`，初值 10%），其 5% 条件均值不低于
+绝对筛查改为账户层口径。打法日分先乘以单打法账户权重上限 \`playbookWeightCap\`（\`w\` = 7.5%，2026-12-04 按预注册规则定，见 \`docs/calibration/w-decision.md\`），其 5% 条件均值不低于
 \`accountTailMin\`（−0.9% = 日损闸门 × 0.9），复利最大回撤不超过 \`accountMaxDrawdown\`（4.5% = 回撤闸门 × 0.9）。
-这两个限值与本附录的 \`riskPolicyVersion\` 在加载时核对，配比 \`shareCap\` 不得超过 \`w ÷ 总敞口上限\`（初值 0.33，G0 执行）。
+这两个限值与本附录的 \`riskPolicyVersion\` 在加载时核对，配比 \`shareCap\` 不得超过 \`w ÷ 总敞口上限\`（= 0.25，G0 执行）。
 旧口径（满仓日分对 −3% / 15%）在单信号标准差 6% 时否决每一个 G1，已弃用。
 
 签字前仍待完成（修订稿第 8 节第 6–14 步，顺序执行，任何一步的结果都不得作为回头改参数的理由）：
 
-1. 日线回补并认证后，按规格第 8.6 节的预注册规则（修订稿第 4 节）定下 \`w\`（10% 或 7.5%；7.5% 时 \`shareCap\` 为 0.25）。
+1. ~~日线回补并认证后定下 \`w\`~~：已完成（D1 认证 2026-12-04；\`w\` = 7.5%，\`shareCap\` = 0.25）。
 2. 用真实量级带筛查重跑 E2 全部场景与 S6，重新生成功效表。现有功效表是在筛查全部 PASS 的前提下算出的。
 3. E3 合成演练（Task 13，\`packages/evolution/test/drill-e3.test.ts\`，当前仍标记为 todo）按预注册方式重跑后才去掉 todo。
 

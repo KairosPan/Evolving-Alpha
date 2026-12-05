@@ -417,9 +417,9 @@ function live(events: readonly LedgerEvent[]): unknown {
 
 test("allocation_config_patch in stepDay: a ChallengerTableFrozen every day between AllocationFrozen and ExecutionRef, recomputable from the ledger; live outputs unchanged", () => {
   const plain = [...BASE], withC = [...BASE];
-  // shareCap 0.25 (inside the L0 bound): at the initial cap 0.33 (spec revision 2026-11-28) both tables already sit at the
+  // shareCap 0.2 (inside the L0 bound): at the initial cap 0.25 (w decision 2026-12-04) both tables already sit at the
   // cap in this window, so a faster share change alone no longer gives the challenger a different table.
-  const p = submitted(withC, { scope: "allocation_config", operator: "allocation_config_patch", diff: { config: { onThreshold: 0.55, maxDailyShareChange: 0.2, shareCap: 0.25 } } }, "LLM", FORWARD[3]!);
+  const p = submitted(withC, { scope: "allocation_config", operator: "allocation_config_patch", diff: { config: { onThreshold: 0.55, maxDailyShareChange: 0.2, shareCap: 0.2 } } }, "LLM", FORWARD[3]!);
   const armId = challengerArmId(p.proposalId);
   let challengerDays = 0;
   // The days cross a month end: the subtraction scan (E4 Task 13) ablates the active playbook, vetoed at G1 here.

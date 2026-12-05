@@ -177,12 +177,11 @@ function rulingSection(r: CalibrationResult): string[] {
 const fmtNum = (v: number): string => String(Number(v.toPrecision(12)));
 
 /**
- * Record of the regeneration that followed the 2026-11-28 tail-screen revision (account-level absolute screen, shareCap
- * 0.33). The scenarios still pass `screens: PASS` and the magnitudes are still the fallback; the revision's steps 6–11
- * (backfill and certification, fixing w, real magnitudes, E2 and S6 rerun with screens, a new power table) replace it.
+ * The 2026-11-28 tail-screen revision, steps 7–11: w fixed by the pre-registered rule (7.5%, shareCap 0.25), and every
+ * E2 scenario now sees the real §8.6 screens instead of PASS. The magnitude source is stated in its own section.
  */
 const SCREEN_REVISION_NOTE =
-  "- **本次重生成跟随 2026-11-28 尾部筛查修订**（`docs/superpowers/specs/2026-11-28-tail-screen-revision.md`）：r1 的绝对筛查改为账户层口径（`screens.accountTailMin` / `accountMaxDrawdown` / `playbookWeightCap`），配比 `shareCap` 初值由 0.50 改为 0.33。场景仍传入 `screens: PASS`、量级仍为回退值，因此本报告仍是临时的：待修订稿第 8 节第 6–11 步（日线回补并认证、定 `w`、真实量级重估、带筛查重跑 E2 全部场景与 S6、生成新功效表）完成后重算。";
+  "- **跟随 2026-11-28 尾部筛查修订第 8 节第 7–11 步**（`docs/superpowers/specs/2026-11-28-tail-screen-revision.md`）：`w`（`screens.playbookWeightCap`）按第 4.1 节预登记口径定为 7.5%（`docs/calibration/w-decision.md`），配比 `shareCap` 相应为 0.25；**所有 E2 场景带 r1 第 8.6 节筛查运行**，不再按通过处理——对版本对手（S1–S3、S8、S10、S11 的 G1/G2）用相对口径（尾部、回撤、受阻份额，按所选信号计），对现金（S9）用账户层绝对口径。筛查只会减少晋级，所以误晋级上限不会因此变差，变的是功效表。量级来源见下节。";
 
 /**
  * Full-profile outputs: the report and power table always; r1-stats.json (bound to the report by its sha256) only when

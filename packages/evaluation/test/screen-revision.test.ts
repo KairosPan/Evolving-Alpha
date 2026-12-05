@@ -22,12 +22,12 @@ const statsWith = (screens: unknown): StatsConfig => ({ ...structuredClone(STATS
 
 test("the initial stats and the committed r1-stats.json carry the account-level screen fields", () => {
   assert.deepEqual(
-    [STATS_R1_INITIAL.screens.accountTailMin, STATS_R1_INITIAL.screens.accountMaxDrawdown, STATS_R1_INITIAL.screens.playbookWeightCap], [-0.009, 0.045, 0.10]);
+    [STATS_R1_INITIAL.screens.accountTailMin, STATS_R1_INITIAL.screens.accountMaxDrawdown, STATS_R1_INITIAL.screens.playbookWeightCap], [-0.009, 0.045, 0.075]);
   const cal = loadCalibratedOrInitial();
   assert.equal(cal.calibrated, true);
   assert.deepEqual(cal.stats.screens, SCREEN_R1_INITIAL, "calibration does not move the screens");
-  assert.equal(cal.allocation.shareCap, 0.33);
-  assert.equal(ALLOCATION_CONFIG_INITIAL.shareCap, 0.33);
+  assert.equal(cal.allocation.shareCap, 0.25);
+  assert.equal(ALLOCATION_CONFIG_INITIAL.shareCap, 0.25);
 });
 
 test("statsConfigProblem names a missing account field and a retired one; withStatsDefaults never fills them", () => {
@@ -55,7 +55,7 @@ test("loadCalibratedOrInitial refuses a stats file without the account fields or
     write(statsWith({ ...SCREEN_R1_INITIAL, playbookWeightCap: 0 }));
     assert.throws(() => loadCalibratedOrInitial(file, report), (e: unknown) => e instanceof StatsConfigError && /playbookWeightCap/.test(e.message));
     write(structuredClone(STATS_R1_INITIAL) as StatsConfig);
-    assert.equal(loadCalibratedOrInitial(file, report).stats.screens.playbookWeightCap, 0.10);
+    assert.equal(loadCalibratedOrInitial(file, report).stats.screens.playbookWeightCap, 0.075);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

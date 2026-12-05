@@ -3,6 +3,7 @@ import type { MarketState, Outcome, Signal } from "#ledger/types.ts";
 import { playbookDayScore } from "#evaluation/day-score.ts";
 import type { DailyScore } from "#evaluation/paired.ts";
 import { mulberry32 } from "#evaluation/prng.ts";
+import type { ExposureCounts } from "#evaluation/screens.ts";
 
 export interface CellTruth { mean: number; sd: number }
 export interface SynthPlaybook {
@@ -146,6 +147,27 @@ function scoreDays(dates: readonly IsoDate[], signals: readonly SynthSignal[], p
 
 export function dayScores(world: SynthWorld, playbookId: string, k: number): DailyScore[] {
   return scoreDays(world.dates, world.signals, playbookId, k);
+}
+
+/**
+ * Per-day exposure of the signals playbookDayScore selects (top k), counted as the engine's `exposure` counts them:
+ * FILLED and UNFILLABLE among the selected; synthetic outcomes never block an exit (blockedDays 0).
+ */
+export function dayExposure(dates: readonly IsoDate[], signals: readonly SynthSignal[], playbookId: string, k: number): ExposureCounts[] {
+  const byDay = new Map<number, SynthSignal[]>();
+  for (const s of signals) {
+    if (s.playbookId !== playbookId) continue;
+    const list = byDay.get(s.day);
+    if (list) list.push(s); else byDay.set(s.day, [s]);
+  }
+  return dates.map((_, day) => {
+    const list = byDay.get(day) ?? [];
+    const sigs: Signal[] = [];
+    const outcomes = new Map<string, Outcome>();
+    for (const s of list) { const l = toLedger(s); sigs.push(l.signal); outcomes.set(s.signalId, l.outcome); }
+    const picked = playbookDayScore(sigs, outcomes, k).selected.map((id) => outcomes.get(id)!);
+    return { filled: picked.filter((o) => o.status === "FILLED").length, unfillable: picked.filter((o) => o.status === "UNFILLABLE").length, exitBlocked: 0 };
+  });
 }
 
 export interface VariantSpec { diffSlotShare: number; deltaPerSignal: number; seed: number }

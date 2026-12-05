@@ -126,7 +126,7 @@ test("spec revision 2026-11-28: freeze-ruler writes the account screen fields in
     for (const k of ["accountTailMin", "accountMaxDrawdown", "playbookWeightCap"] as const) assert.equal(written.stats.screens[k], SCREEN_R1_INITIAL[k], k);
     assert.equal("absCvarMin" in written.stats.screens || "absMaxDrawdown" in written.stats.screens, false);
     assert.deepEqual(r1.stats.screens, SCREEN_R1_INITIAL);
-    assert.match(readFileSync(ok.paths.signoff, "utf8"), /"playbookWeightCap": 0\.1/);
+    assert.match(readFileSync(ok.paths.signoff, "utf8"), /"playbookWeightCap": 0\.075/);
   } finally { rmSync(ok.dir, { recursive: true, force: true }); }
   const { accountTailMin: _t, accountMaxDrawdown: _d, playbookWeightCap: _w, ...kept } = SCREEN_R1_INITIAL;
   const cases: Array<[Parameters<typeof fixture>[0], RegExp]> = [
@@ -182,10 +182,11 @@ test("freeze-ruler reports a split mismatch as a refusal, protects an existing s
   assert.ok(renderSignoff(null).includes("不在签字覆盖范围内"));
 });
 
-test("final review I7 and the 2026-11-28 revision: the r1 sign-off states the screens were PASS in calibration, the account-level screen, and the observation alpha", () => {
+test("final review I7 and the 2026-11-28 revision: the r1 sign-off states the calibration ran with the screens, the account-level screen at w = 7.5%, and the observation alpha", () => {
   const committed = readFileSync(new URL("../../../docs/ruler/r1-signoff.md", import.meta.url), "utf8");
   for (const t of [renderSignoff(null), committed]) {
-    assert.ok(t.includes("`screens: PASS`") && t.includes("不包含第 8.6 节筛查的影响") && t.includes("第 9 步"));
+    assert.ok(t.includes("E2 校准带筛查") && t.includes("包含筛查的影响") && t.includes("第 9 步") && !t.includes("`screens: PASS`"));
+    assert.ok(t.includes("7.5%") && t.includes("w-decision.md") && t.includes("= 0.25"));
     assert.ok(t.includes("账户层口径") && t.includes("`playbookWeightCap`") && t.includes("`accountTailMin`") && t.includes("`accountMaxDrawdown`"));
     assert.ok(t.includes("−0.9%") && t.includes("4.5%") && t.includes("shareCap ≤ w ÷ 总敞口上限") && t.includes("TOUCHES_L0"));
     assert.ok(!t.includes("启用的功效为 0"), "the retired full-budget screen's 'activation power is 0' is no longer stated as current");

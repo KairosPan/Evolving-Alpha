@@ -35,7 +35,7 @@ export interface ScreenConfig {
 }
 export const SCREEN_R1_INITIAL: ScreenConfig = {
   tailQ: 0.05, relativeTailFactor: 1.1,
-  accountTailMin: -0.009, accountMaxDrawdown: 0.045, playbookWeightCap: 0.10,
+  accountTailMin: -0.009, accountMaxDrawdown: 0.045, playbookWeightCap: 0.075,
   relativeBlockedPp: 0.05, absExitBlockedMax: 0.05,
 };
 export type ScreenResult = { pass: true } | { pass: false; failed: "VIOLATIONS" | "TAIL" | "BLOCKED"; detail: string };
