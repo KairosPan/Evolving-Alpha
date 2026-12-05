@@ -32,3 +32,12 @@ test("trading-day helpers", () => {
   assert.equal(tradingDaysBetween("2026-12-04", "2026-12-04"), 0);
   assert.equal(tradingDaysBetween("2026-12-31", "2027-01-04"), null);
 });
+
+test("malformed or impossible dates are unknown, not answered", () => {
+  for (const date of ["2026-02-30", "2026-13-01", "2026-0x", "2026-06", ["2026-12-04"], 20261204]) {
+    assert.equal(isKnownTradingDate(date), null, String(date));
+  }
+  assert.equal(tradingDaysBetween("2026-0x", "2026-12-04"), null);
+  assert.equal(tradingDaysBetween("2026-12-01", "2026-12-0x"), null);
+  assert.equal(tradingDaysBetween("2026-12-01", "2026-02-30"), null);
+});

@@ -186,23 +186,39 @@ export function getMarketSession(now = new Date()) {
   return result;
 }
 
+// Caller-supplied dates must be real YYYY-MM-DD days; Date.parse rolls
+// 2026-02-30 over to March and returns NaN for month 13, so round-trip it.
+function isKnownDate(date) {
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return false;
+  }
+  const day = utcDay(date);
+  return (
+    Number.isFinite(day) &&
+    new Date(day).toISOString().slice(0, 10) === date &&
+    isCovered(date)
+  );
+}
+
 /**
  * Whether a China calendar date (YYYY-MM-DD) is a trading day.
  * @param {string} date
- * @returns {boolean|null} null when the date is outside verified coverage.
+ * @returns {boolean|null} null when the date is malformed or outside verified
+ * coverage.
  */
 export function isKnownTradingDate(date) {
-  return isCovered(date) ? isTradingDate(date) : null;
+  return isKnownDate(date) ? isTradingDate(date) : null;
 }
 
 /**
  * Count trading days strictly after `from` and on or before `to`.
  * @param {string} from
  * @param {string} to
- * @returns {number|null} null when either end is outside verified coverage.
+ * @returns {number|null} null when either end is malformed or outside verified
+ * coverage.
  */
 export function tradingDaysBetween(from, to) {
-  if (!isCovered(from) || !isCovered(to)) return null;
+  if (!isKnownDate(from) || !isKnownDate(to)) return null;
   let count = 0;
   for (
     let day = adjacentTradingDate(from, 1);
