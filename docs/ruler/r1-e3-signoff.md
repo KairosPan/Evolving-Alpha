@@ -13,11 +13,11 @@ Status: TEMPLATE（尚未生成；运行 `npm run freeze-addendum` 后填入哈�
 这两个限值与本附录的 `riskPolicyVersion` 在加载时核对，配比 `shareCap` 不得超过 `w ÷ 总敞口上限`（= 0.25，G0 执行）。
 旧口径（满仓日分对 −3% / 15%）在单信号标准差 6% 时否决每一个 G1，已弃用。
 
-签字前仍待完成（修订稿第 8 节第 6–14 步，顺序执行，任何一步的结果都不得作为回头改参数的理由）：
+修订稿第 8 节第 6–14 步（顺序执行，任何一步的结果都不得作为回头改参数的理由）：
 
 1. ~~日线回补并认证后定下 `w`~~：已完成（D1 认证 2026-12-04；`w` = 7.5%，`shareCap` = 0.25）。
-2. 用真实量级带筛查重跑 E2 全部场景与 S6，重新生成功效表。现有功效表是在筛查全部 PASS 的前提下算出的。
-3. E3 合成演练（Task 13，`packages/evolution/test/drill-e3.test.ts`，当前仍标记为 todo）按预注册方式重跑后才去掉 todo。
+2. ~~用真实量级带筛查重跑 E2 全部场景与 S6~~：已完成（`b62a73e`，全部通过，G1 alpha 0.05；`docs/calibration/r1-calibration.md`）。
+3. ~~E3 合成演练按预注册方式重跑~~：已完成（预登记 `docs/superpowers/specs/2026-12-04-e3-drill-preregistration.md`，200 个种子一次跑完，全部验收项通过：`docs/calibration/e3-drill-prereg-result.md`）；`packages/evolution/test/drill-e3.test.ts` 的固定种子 todo 已退役。
 
 r1 一变，本附录的 parentRulerHash 随之失效，需重新运行 `npm run freeze-addendum` 再签。
 
