@@ -10,13 +10,15 @@ const payload = { data: { tc: 4, pool: [
   { c: "603038", m: 1, n: "丙", zdp: 10.03, lbc: 1, zbc: 1, fbt: 100000, hybk: "装修建材" },
   { c: "830001", m: 2, n: "丁", zdp: 30, lbc: 1, zbc: 0, fbt: 93100, hybk: "其他" },
 ] } };
+const at = (iso) => () => new Date(iso);
 
 test("parse keeps Shanghai and Shenzhen stocks only", () => {
   const { total, stocks } = parseLimitUpPool(payload);
   assert.equal(total, 4);
   assert.deepEqual(stocks.map((s) => [s.symbol, s.streak, s.brokenCount, s.industry]), [
     ["sz000555", 2, 0, "IT服务"], ["sz002268", 3, 1, "IT服务"], ["sh603038", 1, 1, "装修建材"]]);
-  assert.deepEqual(parseLimitUpPool({ data: null }), { total: 0, stocks: [] });
+  // Fix round 1 added `received` and `truncated` to the parser result.
+  assert.deepEqual(parseLimitUpPool({ data: null }), { total: 0, received: 0, stocks: [], truncated: false });
   assert.throws(() => parseLimitUpPool({ data: { pool: "nope" } }), { code: "PROVIDER_FORMAT" });
 });
 
@@ -74,6 +76,8 @@ test("the parser keeps every listed field and tolerates extra or missing optiona
     "600011",
   ] } });
   assert.equal(odd.total, 9);
+  assert.equal(odd.received, 14);
+  assert.equal(odd.truncated, false);
   assert.deepEqual(odd.stocks, [
     { symbol: "sh600001", name: "缺行业", changePercent: 10, streak: 1, brokenCount: 0, firstSealTime: 93000, industry: "其他" },
     { symbol: "sh600002", name: "空行业", changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, industry: "其他" },
@@ -92,9 +96,52 @@ test("a pool without a usable count counts its entries; a repeated code counts o
   ];
   const parsed = parseLimitUpPool({ data: { pool } });
   assert.equal(parsed.total, 3);
+  assert.equal(parsed.truncated, false);
   assert.deepEqual(parsed.stocks.map((s) => [s.symbol, s.streak]), [["sz000001", 2]]);
   assert.equal(parseLimitUpPool({ data: { tc: "3", pool } }).total, 3);
+  assert.equal(parseLimitUpPool({ data: { tc: "350", pool } }).truncated, false);
   assert.equal(parseLimitUpPool({ data: { tc: 0, pool: [] } }).total, 0);
+});
+
+test("only codes the workbench can quote are kept", () => {
+  const { stocks, received } = parseLimitUpPool({ data: { tc: 10, pool: [
+    { c: "600000", m: 1 }, { c: "688001", m: 1 }, { c: "000001", m: 0 }, { c: "300001", m: 0 }, { c: "001979", m: 0 },
+    { c: "830001", m: 0 }, { c: "920001", m: 0 }, { c: "200001", m: 0 }, { c: "900901", m: 1 },
+    { c: "000001", m: 1 },
+  ] } });
+  assert.equal(received, 10);
+  assert.deepEqual(stocks.map((s) => s.symbol), ["sh600000", "sh688001", "sz000001", "sz300001", "sz001979"]);
+  for (const symbol of ["sz830001", "sz920001", "sz200001", "sh900901", "sh000001"])
+    assert.ok(!stocks.some((s) => s.symbol === symbol), symbol);
+});
+
+// 200 entries received out of a pool of 350: the page must say it is cut off.
+const bigPool = { data: { tc: 350, pool: Array.from({ length: 200 }, (_, i) =>
+  ({ c: String(600000 + i), m: 1, n: `股${i}`, zdp: 10, lbc: 1 + (i % 3), zbc: 0, fbt: 93000 + i, hybk: `行业${i % 7}` })) } };
+
+test("a pool cut off at one page is flagged, counted against the entries received", () => {
+  const big = parseLimitUpPool(bigPool);
+  assert.deepEqual([big.total, big.received, big.stocks.length, big.truncated], [350, 200, 200, true]);
+  // The brief's fixture: four received (one Beijing row dropped) out of four.
+  const small = parseLimitUpPool(payload);
+  assert.deepEqual([small.total, small.received, small.stocks.length, small.truncated], [4, 4, 3, false]);
+});
+
+test("a truncated pool is still ok, with a plain message saying how much is shown", async () => {
+  const big = await createStrongestService({ now: at("2026-12-04T10:00:00+08:00"), fetchPoolImpl: async () => parseLimitUpPool(bigPool) }).snapshot();
+  assert.deepEqual([big.state, big.total, big.truncated, big.message], ["ok", 350, true, "涨停的太多，这里只有前 200 只（共 350 只）。"]);
+  assert.equal(big.groups.reduce((sum, g) => sum + g.limitUpCount, 0), 200);
+  const small = await createStrongestService({ now: at("2026-12-04T10:00:00+08:00"), fetchPoolImpl: async () => parseLimitUpPool(payload) }).snapshot();
+  assert.deepEqual([small.state, small.truncated, small.message], ["ok", false, null]);
+});
+
+test("a stale result keeps its truncation note", async () => {
+  let clock = Date.parse("2026-12-04T10:00:00+08:00"), fail = false;
+  const service = createStrongestService({ now: () => new Date(clock), fetchPoolImpl: async () => { if (fail) throw new Error("down"); return parseLimitUpPool(bigPool); } });
+  await service.snapshot();
+  clock += 60_000; fail = true;
+  const stale = await service.snapshot();
+  assert.deepEqual([stale.state, stale.truncated, stale.message], ["stale", true, "涨停的太多，这里只有前 200 只（共 350 只）。"]);
 });
 
 test("anything but a pool array, or data: null, is a format error", () => {
@@ -147,7 +194,7 @@ test("oversized, non-JSON or misshapen bodies are refused", async () => {
   await assert.rejects(fetchWith(new Response(`cb(${JSON.stringify(payload)})`)), { code: "PROVIDER_FORMAT" });
   await assert.rejects(fetchWith(new Response(new Uint8Array([0x7b, 0xff, 0x7d]))), { code: "PROVIDER_FORMAT" });
   await assert.rejects(fetchWith(okResponse({ data: { pool: "nope" } })), { code: "PROVIDER_FORMAT" });
-  assert.deepEqual(await fetchWith(okResponse({ rc: 102, data: null })), { total: 0, stocks: [] });
+  assert.deepEqual(await fetchWith(okResponse({ rc: 102, data: null })), { total: 0, received: 0, stocks: [], truncated: false });
 });
 
 test("a bad date or bad settings never reach the network", async () => {
@@ -191,8 +238,6 @@ test("group ties go to the leader's longer streak, then the industry name", () =
 
 // ---- service: one request per window, never throws ----
 
-const at = (iso) => () => new Date(iso);
-
 test("concurrent callers share one in-flight request", async () => {
   let calls = 0, release;
   const gate = new Promise((resolve) => { release = resolve; });
@@ -235,8 +280,8 @@ test("outside trading hours the window is five minutes", async () => {
 test("a fresh result carries its date, time received, count and groups", async () => {
   const service = createStrongestService({ now: at("2026-12-04T10:00:00+08:00"), fetchPoolImpl: async () => parseLimitUpPool(payload) });
   const snap = await service.snapshot();
-  assert.deepEqual(Object.keys(snap), ["date", "state", "receivedAt", "total", "groups", "message"]);
-  assert.deepEqual([snap.date, snap.state, snap.receivedAt, snap.total, snap.message], ["2026-12-04", "ok", "2026-12-04T02:00:00.000Z", 4, null]);
+  assert.deepEqual(Object.keys(snap), ["date", "state", "receivedAt", "total", "truncated", "groups", "message"]);
+  assert.deepEqual([snap.date, snap.state, snap.receivedAt, snap.total, snap.truncated, snap.message], ["2026-12-04", "ok", "2026-12-04T02:00:00.000Z", 4, false, null]);
   assert.deepEqual(snap.groups, rankIndustries(parseLimitUpPool(payload).stocks));
   snap.groups.length = 0;
   assert.equal((await service.snapshot()).groups.length, 2, "a caller cannot change the cached result");
@@ -245,7 +290,7 @@ test("a fresh result carries its date, time received, count and groups", async (
 test("an empty pool is a result, not a failure", async () => {
   const service = createStrongestService({ now: at("2026-12-04T09:16:00+08:00"), fetchPoolImpl: async () => parseLimitUpPool({ data: null }) });
   assert.deepEqual(await service.snapshot(), {
-    date: "2026-12-04", state: "empty", receivedAt: "2026-12-04T01:16:00.000Z", total: 0, groups: [], message: null,
+    date: "2026-12-04", state: "empty", receivedAt: "2026-12-04T01:16:00.000Z", total: 0, truncated: false, groups: [], message: null,
   });
 });
 
@@ -285,7 +330,11 @@ test("snapshot never throws, whatever the provider, clock or calendar does", asy
     async () => ({ total: -1, stocks: [] }),
     async () => ({ total: "1", stocks: [good] }),
     async () => ({ total: 1, stocks: [null] }),
-    async () => ({ total: 1, stocks: [{ ...good, symbol: "bj830001" }] }),
+    async () => ({ total: 1, stocks: [good] }),
+    async () => ({ total: 1, received: 1, stocks: [good], truncated: "no" }),
+    async () => ({ total: 1, received: 0, stocks: [good], truncated: false }),
+    async () => ({ total: 1, received: 1, stocks: [{ ...good, symbol: "bj830001" }], truncated: false }),
+    async () => ({ total: 1, received: 1, stocks: [{ ...good, symbol: "sz830001" }], truncated: false }),
     async () => ({ total: 1, stocks: [{ ...good, streak: 0 }] }),
     async () => ({ total: 1, stocks: [{ ...good, industry: "" }] }),
     async () => ({ total: 1, stocks: [{ ...good, brokenCount: null }] }),

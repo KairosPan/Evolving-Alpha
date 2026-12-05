@@ -1,9 +1,10 @@
 import { fetchLimitUpPool } from "./limit-up-provider.mjs";
 import { getMarketSession } from "./market-calendar.mjs";
+import { SYMBOL_RE } from "./trades-ledger.mjs";
 
 const NO_CALENDAR = "交易日历缺失，不知道该取哪一天。";
 const POOL_DOWN = "涨停池暂时拿不到。";
-const SYMBOL_RE = /^(?:sh|sz)\d{6}$/;
+const cutOff = (received, total) => `涨停的太多，这里只有前 ${received} 只（共 ${total} 只）。`;
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const orNull = (value, check) => value === null || check(value);
 // Code-unit order: the same on every machine, whatever its locale.
@@ -45,7 +46,8 @@ export function rankIndustries(stocks) {
 
 // What parseLimitUpPool produces; anything else from the provider is a failure.
 function checkedPool(pool) {
-  if (!isObject(pool) || !Number.isSafeInteger(pool.total) || pool.total < 0 || !Array.isArray(pool.stocks))
+  if (!isObject(pool) || !Number.isSafeInteger(pool.total) || pool.total < 0 || !Array.isArray(pool.stocks) ||
+      !Number.isSafeInteger(pool.received) || pool.received < pool.stocks.length || typeof pool.truncated !== "boolean")
     throw new TypeError("Malformed limit-up pool");
   const seen = new Set();
   const stocks = pool.stocks.map((stock) => {
@@ -61,7 +63,7 @@ function checkedPool(pool) {
     const { symbol, name, changePercent, streak, brokenCount, firstSealTime, industry } = stock;
     return { symbol, name, changePercent, streak, brokenCount, firstSealTime, industry };
   });
-  return { total: pool.total, stocks };
+  return { total: pool.total, received: pool.received, truncated: pool.truncated, stocks };
 }
 
 /**
@@ -73,9 +75,10 @@ function checkedPool(pool) {
  * result is shown as stale until the window passes.
  *
  * snapshot() never throws:
- * { date, state: "ok" | "empty" | "stale" | "unavailable", receivedAt, total, groups, message }
- * `date` and `receivedAt` belong to the result shown; `message` is set only
- * when unavailable.
+ * { date, state: "ok" | "empty" | "stale" | "unavailable", receivedAt, total, truncated, groups, message }
+ * `date` and `receivedAt` belong to the result shown. `message` is set when
+ * unavailable, and when the pool was cut off at one page (`truncated`, which
+ * does not change the state); otherwise it is null.
  */
 export function createStrongestService({
   fetchPoolImpl = fetchLimitUpPool,
@@ -86,7 +89,7 @@ export function createStrongestService({
 } = {}) {
   if (![openTtlMs, closedTtlMs].every((ms) => Number.isFinite(ms) && ms > 0))
     throw new RangeError("Invalid limit-up cache windows");
-  let last = null; // the last good result: { date, total, groups, receivedAt }
+  let last = null; // the last good result: { date, total, received, truncated, groups, receivedAt }
   let lastFailed = false; // whether the latest request failed
   let requestedAt = -Infinity;
   let inFlight = null;
@@ -100,14 +103,15 @@ export function createStrongestService({
   async function request(date) {
     try {
       const pool = checkedPool(await fetchPoolImpl(date.replaceAll("-", "")));
-      last = { date, total: pool.total, groups: rankIndustries(pool.stocks), receivedAt: clock() };
+      const { total, received, truncated, stocks } = pool;
+      last = { date, total, received, truncated, groups: rankIndustries(stocks), receivedAt: clock() };
       lastFailed = false;
     } catch {
       lastFailed = true;
     }
   }
   const unavailable = (date, message) =>
-    ({ date, state: "unavailable", receivedAt: null, total: 0, groups: [], message });
+    ({ date, state: "unavailable", receivedAt: null, total: 0, truncated: false, groups: [], message });
 
   async function snapshot() {
     try {
@@ -128,8 +132,9 @@ export function createStrongestService({
         state,
         receivedAt: new Date(last.receivedAt).toISOString(),
         total: last.total,
+        truncated: last.truncated,
         groups: structuredClone(last.groups),
-        message: null,
+        message: last.truncated ? cutOff(last.received, last.total) : null,
       };
     } catch {
       return unavailable(null, POOL_DOWN);
