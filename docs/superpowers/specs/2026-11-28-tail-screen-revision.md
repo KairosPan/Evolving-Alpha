@@ -107,6 +107,17 @@
 
 这个数应当按风险逻辑定，不能按"定多少能让演练通过"来定。
 
+### 4.1 判定口径（2026-12-04 预登记，所有者选定"校准场景口径"；在估计量级与运行判定之前提交）
+
+第 3 步未写明的参数按 r1 校准场景（`packages/evaluation/sim/scenarios-stat.ts`）的合成世界取值，判定前不看任何量级或结果：
+
+- **量级**：`estimateMagnitudes`（`packages/evaluation/sim/estimate.ts`）作用于已认证的 D1 库（`market-store-tushare`，数据集 `99898f31…dbfc5`），切分为 `RULER_R0_DRAFT.split`，只读开发段；得到 `signalSd`、`sameDayRho`、`tailDf`。与 `calibrate --store` 用的是同一个函数。
+- **合成世界**：与校准场景相同——一个打法、一个市场状态，每日信号数 Poisson(3)，K = 2 个槽位，10% 不可成交，缺失 0，格子均值 0（零期望），格子标准差 = `signalSd`；长度 550 天（校准场景的验证段长度 `VAL_DAYS`）。
+- **日分**：`dayScores(world, 打法, K)`，只取 `complete` 且非空的日分（与引擎 `usable` 相同）。
+- **统计量**：每次重复算 `cvar(日分 × 0.10, 0.05)`（即 `screenAbsolute` 的账户层尾部算式）；重复 2000 次，第 i 次的世界种子为 13000000 + i（不与校准场景 S1–S12 的种子段重叠）；取 2000 个值的**中位数**。
+- **判定**：中位数低于 −0.009（与 `screenAbsolute` 相同的比较，含 1e-12 容差）→ `w` = 7.5%，`shareCap` = 0.25；否则 `w` = 10%，`shareCap` 保持 0.33。只看尾部条件均值这一项，不看最大回撤（第 3 步只写了前者）。
+- **执行**：脚本 `packages/evaluation/scripts/decide-w.ts`，结果写入 `docs/calibration/w-decision.md`。结果一经产生即为终值，不因任何后续通过率改动（第 4 步）。
+
 ## 5. 为什么不选另外三个方案
 
 - **按打法波动率缩放限值：**等于"越野的打法限值越松"。账户的风险预算不会因为某个打法更野就变大，这个方向是反的。
