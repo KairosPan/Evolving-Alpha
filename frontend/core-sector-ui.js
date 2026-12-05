@@ -136,7 +136,7 @@ export function createCoreSectorUI({ onChange }) {
       <div class="core-breadth-heading">其余观察样本 <span>剔除核心股</span></div>
       <div class="core-breadth">${stats.map(([label, value, className]) => `<div><strong class="${className}">${number(value, 0)}</strong><span>${label}</span></div>`).join("")}</div>
       <div class="core-breadth-average"><span>样本均涨跌</span><b class="${tone(breadth?.averageChangePercent)}">${percent(breadth?.averageChangePercent)}</b></div>
-      <p class="core-coverage">有效 ${number(breadth?.valid, 0)} / ${number(breadth?.total, 0)} 只${sourceUrl ? ` · <a href="${sourceUrl}" target="_blank" rel="noopener noreferrer">指数来源 ↗</a>` : ""}</p></div>`;
+      <p class="core-coverage">有效 ${number(breadth?.valid, 0)} / ${number(breadth?.total, 0)} 只${sourceUrl ? ` · <a href="${sourceUrl}" target="_blank" rel="noopener noreferrer">指数来源</a>` : ""}</p></div>`;
   }
 
   function followers(group) {
@@ -158,7 +158,7 @@ export function createCoreSectorUI({ onChange }) {
       .map((stock) => stock.adjustment === "qfq" ? "前复权" : stock.adjustment === "none" ? "不复权" : "口径待核验"))];
     const sources = list(group.sources).map((source) => {
       const url = safeUrl(source?.url);
-      return url ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${esc(source.label)} ↗</a>` : "";
+      return url ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${esc(source.label)}</a>` : "";
     }).filter(Boolean);
     const indexNote = group.index ? ` · 指数：${esc(sourceLabel(group.index.source))} · 相对指数为当日涨跌幅之差` : "";
     return `${coreCards()}

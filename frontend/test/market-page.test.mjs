@@ -1,0 +1,519 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createMarketPage } from "../market-page.js";
+
+// Every pending promise chain finishes before the next macrotask.
+const settle = async () => { for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve)); };
+const HTTP = Symbol("http");
+const httpError = (status, body) => ({ [HTTP]: { ok: false, status, json: async () => body } });
+
+const row = (symbol, name, last, changePercent, extra = {}) =>
+  ({ symbol, name, last, changePercent, quality: "current", qualityLabel: "时点有效", ...extra });
+// The shape of the board in the task 10 test, with Chinese names and plausible prices.
+const BOARD = {
+  servedAt: "2026-12-04T02:42:05.000Z",
+  session: { isOpen: true },
+  quoteState: "fresh",
+  sectorState: "fresh",
+  sectorDate: "2026-12-04",
+  holdingsNote: null,
+  indices: [
+    row("sh000001", "上证指数", 3598.12, -1.82), row("sz399001", "深证成指", 10655.4, -2.31),
+    row("sz399006", "创业板指", 2341.77, -2.94), row("sh000300", "沪深300", 3989.03, -1.57),
+  ],
+  themes: [{
+    id: "robotics",
+    name: "机器人",
+    index: { name: "机器人概念", changePercent: -0.8, asOfDate: "2026-12-04" },
+    breadth: { up: 1, down: 2, flat: 0, total: 3 },
+    leaders: [{ ...row("sh603278", "大业股份", 23.45, 3.1), streakText: "4 连板后开板", relativePercent: 3.9, held: false }],
+    yours: [
+      { ...row("sz002896", "中大力德", 16.48, 1.1), kind: "holding", note: "持有 1200 股，浮盈 6.2%" },
+      { ...row("sz002050", "三花智控", 25.1, 0.6), kind: "watch", note: "自选" },
+    ],
+    followers: [
+      { symbol: "sz002896", name: "中大力德", changePercent: -1.9, status: "ok" },
+      { symbol: "sz002050", name: "三花智控", changePercent: 0.6, status: "ok" },
+      { symbol: "sh603667", name: "五洲新春", changePercent: -4.4, status: "ok" },
+    ],
+  }],
+  others: [
+    { ...row("sz000001", "平安银行", 11.4, -0.9), kind: "holding", note: "持有 500 股，浮亏 4.3%" },
+    { ...row("sh600000", "浦发银行", 7.14, 1.2), kind: "watch", note: "自选" },
+  ],
+};
+// The task 9 ranking of its sample pool.
+const leaderOf = (symbol, name, streak, brokenCount, firstSealTime, industry) =>
+  ({ symbol, name, changePercent: 10.02, streak, brokenCount, firstSealTime, industry });
+const STRONGEST = {
+  date: "2026-12-04", state: "ok", receivedAt: "2026-12-04T02:30:00.000Z", total: 4, truncated: false, message: null,
+  groups: [
+    { industry: "IT服务", limitUpCount: 2, leader: leaderOf("sz002268", "卫士通", 3, 1, 93000, "IT服务"),
+      members: [leaderOf("sz002268", "卫士通", 3, 1, 93000, "IT服务"), leaderOf("sz000555", "神州信息", 2, 0, 92500, "IT服务")] },
+    { industry: "装修建材", limitUpCount: 1, leader: leaderOf("sh603038", "华立股份", 1, 1, 100000, "装修建材"),
+      members: [leaderOf("sh603038", "华立股份", 1, 1, 100000, "装修建材")] },
+  ],
+};
+const HISTORY = { symbol: "sh603278", adjustment: "qfq", warnings: [], bars: [
+  { date: "2026-12-02", open: 20, high: 21.5, low: 19.8, close: 21.2, volumeShares: 1000 },
+  { date: "2026-12-03", open: 21.2, high: 23.3, low: 21, close: 23.32, volumeShares: 1200 },
+  { date: "2026-12-04", open: 24, high: 24.5, low: 22.9, close: 23.45, volumeShares: 900 },
+] };
+const THEMES = { themes: [{ id: "robotics", name: "机器人", description: "", index: { symbol: "BK1090", name: "机器人概念", source: "eastmoney" },
+  cores: [{ symbol: "sh603278", name: "大业股份", role: "龙头" }], followers: [{ symbol: "sz002896", name: "中大力德", role: "同题材观察" }], universeNote: "" }] };
+
+// Answers by address; a PUT echoes what a good server would keep.
+const routes = (map) => (url, o = {}) => {
+  const put = o.method === "PUT";
+  if (url === "/api/market/board") return map.board;
+  if (url === "/api/market/strongest") return map.strongest;
+  if (url.startsWith("/api/market/history?")) return map.history ?? HISTORY;
+  if (url === "/api/watchlist")
+    return put ? { symbols: JSON.parse(o.body).symbols, isDefault: false } : map.watchlist ?? { symbols: ["sz002050", "sh600000"], isDefault: false };
+  if (url === "/api/themes") return map.themes ?? THEMES;
+  if (url.startsWith("/api/themes/") && put) return map.saveTheme ?? { theme: { id: url.slice("/api/themes/".length), ...JSON.parse(o.body) } };
+  throw new Error(`unexpected ${o.method ?? "GET"} ${url}`);
+};
+const copy = (value) => structuredClone(value);
+
+function fixture(t, handler, storage = { getItem: () => null, removeItem() {} }, options = {}) {
+  const listeners = new Map(), calls = [], toasts = [], modals = [], edits = [], fields = {};
+  let closed = 0;
+  const on = (type) => listeners.get(type) ?? [];
+  const globals = {
+    document: {
+      hidden: false,
+      addEventListener: (type, fn) => listeners.set(type, [...on(type), fn]),
+      querySelector: (selector) => fields[selector] ?? null,
+      querySelectorAll: (selector) => fields[selector] ?? [],
+    },
+    fetch: async (url, o) => {
+      calls.push({ url, o });
+      const value = await handler(url, o);
+      return value?.[HTTP] ?? { ok: true, status: 200, json: async () => copy(value) };
+    },
+    navigator: { onLine: true },
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => original ? Object.defineProperty(globalThis, name, original) : delete globalThis[name]);
+  }
+  const page = createMarketPage({
+    onChange() {}, toast: (text) => toasts.push(text), openModal: (...args) => modals.push(args), closeModal: () => closed++,
+    getToken: () => "tok", storage, editTheme: (theme) => edits.push(theme), ...options,
+  });
+  t.after(() => page.setActive(false));
+  return {
+    page, calls, toasts, modals, edits, fields,
+    get closed() { return closed; },
+    click(action, data = {}) {
+      const el = { dataset: { marketPage: action, ...data } };
+      for (const fn of on("click")) fn({ target: { closest: (selector) => (selector === "[data-market-page]" ? el : null) } });
+    },
+    toggle(open) {
+      for (const fn of on("toggle")) fn({ target: { open, matches: (selector) => selector === "[data-market-page-review]" } });
+    },
+    enter(id) {
+      let prevented = false;
+      for (const fn of on("keydown")) fn({ key: "Enter", target: { id }, preventDefault: () => { prevented = true; } });
+      return prevented;
+    },
+  };
+}
+
+// ---- the brief's six ----
+
+test("the board renders themes, leaders first, then your stocks, then the rest", async (t) => {
+  const f = fixture(t, routes({ board: BOARD }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  assert.match(html, /上证指数[\s\S]*深证成指[\s\S]*创业板指[\s\S]*沪深300/);
+  assert.match(html, /机器人[\s\S]*样本 3 只：1 涨 2 跌[\s\S]*leader-pill[\s\S]*大业股份[\s\S]*4 连板后开板[\s\S]*比板块强 3\.9%/);
+  assert.match(html, /中大力德[\s\S]*持有 1200 股，浮盈 6\.2%/);
+  assert.match(html, /不在这些题材里的[\s\S]*平安银行[\s\S]*浦发银行/);
+  assert.doesNotMatch(html, /data-mode|模拟研究|合成/);
+});
+
+test("switching to the strongest view fetches the pool and explains whose grouping it is", async (t) => {
+  const f = fixture(t, routes({ board: BOARD, strongest: STRONGEST }));
+  f.page.setActive(true); await settle();
+  f.click("view", { view: "top" }); await settle();
+  assert.ok(f.calls.some((c) => c.url === "/api/market/strongest"));
+  assert.match(f.page.render(), /IT服务[\s\S]*涨停 2 家[\s\S]*3 连板，炸过 1 次[\s\S]*分组和领涨都是行情源给的/);
+});
+
+test("pool unavailable: plain message, and the first view is untouched", async (t) => {
+  const f = fixture(t, routes({ board: BOARD, strongest: { state: "unavailable", message: "涨停池暂时拿不到。", groups: [] } }));
+  f.page.setActive(true); await settle();
+  f.click("view", { view: "top" }); await settle();
+  assert.match(f.page.render(), /涨停池暂时拿不到。/);
+  f.click("view", { view: "mine" }); await settle();
+  assert.match(f.page.render(), /大业股份/);
+});
+
+test("board request fails after a good one: banner plus the previous data", async (t) => {
+  let fail = false;
+  const f = fixture(t, (url) => { if (url === "/api/market/board" && fail) throw new Error("503"); return routes({ board: BOARD })(url); });
+  f.page.setActive(true); await settle();
+  fail = true; f.click("refresh"); await settle();
+  assert.match(f.page.render(), /行情暂时拿不到，下面是上一次的数据。[\s\S]*大业股份/);
+});
+
+test("following an industry saves it as a theme with the write token", async (t) => {
+  const f = fixture(t, routes({ board: BOARD, strongest: STRONGEST }));
+  f.page.setActive(true); await settle();
+  f.click("view", { view: "top" }); await settle();
+  f.click("follow", { industry: "IT服务" }); await settle();
+  const put = f.calls.find((c) => c.o?.method === "PUT" && c.url.startsWith("/api/themes/t-"));
+  assert.equal(put.o.headers["X-Workbench-Token"], "tok");
+  assert.deepEqual(JSON.parse(put.o.body).cores.map((s) => s.symbol), ["sz002268"]);
+});
+
+test("an old browser watchlist moves to the server once", async (t) => {
+  const storage = new Map([["lunhui.watch.v1", JSON.stringify(["sz002242", "sh600261"])]]);
+  const f = fixture(t, routes({ board: BOARD, watchlist: { symbols: ["sz002685"], isDefault: true } }), { getItem: (k) => storage.get(k) ?? null, removeItem: (k) => storage.delete(k) });
+  f.page.setActive(true); await settle();
+  const put = f.calls.find((c) => c.o?.method === "PUT" && c.url === "/api/watchlist");
+  assert.deepEqual(JSON.parse(put.o.body), { symbols: ["sz002242", "sh600261"] });
+  assert.equal(storage.has("lunhui.watch.v1"), false);
+  assert.deepEqual(f.page.getWatch(), ["sz002242", "sh600261"]);
+});
+
+// ---- the addendum's rulings and the carried-over behaviours ----
+
+test("everything placed into the page is escaped", async (t) => {
+  const evil = '<img src=x onerror=1>"';
+  const board = copy(BOARD);
+  board.holdingsNote = evil;
+  board.themes[0].name = evil;
+  board.themes[0].index.name = evil;
+  board.themes[0].leaders[0] = { ...board.themes[0].leaders[0], name: evil, streakText: evil, quality: "stale", qualityLabel: evil };
+  board.themes[0].yours[0].note = evil;
+  board.themes[0].followers[0].name = evil;
+  board.others[1].name = evil;
+  const strongest = copy(STRONGEST);
+  strongest.message = evil;
+  strongest.groups[0].industry = evil;
+  strongest.groups[0].leader.name = evil;
+  const f = fixture(t, routes({ board, strongest }));
+  f.page.setActive(true); await settle();
+  let html = f.page.render();
+  assert.doesNotMatch(html, /<img|onerror=1>"/);
+  assert.match(html, /&lt;img src=x onerror=1&gt;&quot;/);
+  f.click("view", { view: "top" }); await settle();
+  html = f.page.render();
+  assert.doesNotMatch(html, /<img|onerror=1>"/);
+  assert.match(html, /data-industry="&lt;img src=x onerror=1&gt;&quot;"/);
+  // The page finds the group by the attribute's decoded value; a theme name keeps at most 12 characters.
+  f.click("follow", { industry: evil }); await settle();
+  const put = f.calls.find((c) => c.o?.method === "PUT");
+  assert.equal(JSON.parse(put.o.body).name, "<img src=x o");
+});
+
+test("the follow request: leader as the core, the rest of the group as followers, blank names left out", async (t) => {
+  const strongest = copy(STRONGEST);
+  const members = Array.from({ length: 15 }, (_, i) => leaderOf(`sz0020${String(10 + i)}`, i === 1 ? "  " : i === 2 ? null : `股${i}`, 1, 0, 93000 + i, "IT服务"));
+  strongest.groups[0] = { industry: "一个名字超过十二个字的行业分组示例", limitUpCount: 15, leader: members[0], members };
+  const f = fixture(t, routes({ board: BOARD, strongest }));
+  f.page.setActive(true); await settle();
+  f.click("view", { view: "top" }); await settle();
+  f.click("follow", { industry: "一个名字超过十二个字的行业分组示例" }); await settle();
+  const put = f.calls.find((c) => c.o?.method === "PUT");
+  assert.match(put.url, /^\/api\/themes\/t-[0-9a-z]+$/);
+  assert.equal(put.o.headers["Content-Type"], "application/json");
+  const body = JSON.parse(put.o.body);
+  assert.deepEqual(Object.keys(body), ["name", "index", "cores", "followers"]);
+  assert.equal(body.name, "一个名字超过十二个字的行");
+  assert.equal(body.index, null);
+  assert.deepEqual(body.cores, [{ symbol: "sz002010", name: "股0" }]);
+  assert.equal(body.followers.length, 12);
+  assert.deepEqual(body.followers.slice(0, 3), [{ symbol: "sz002011" }, { symbol: "sz002012" }, { symbol: "sz002013", name: "股3" }]);
+  // Saved: back to the first view, the board asked again.
+  const boards = f.calls.filter((c) => c.url === "/api/market/board").length;
+  assert.equal(boards, 2);
+  assert.match(f.page.render(), /data-view="mine" aria-pressed="true"/);
+});
+
+test("a refused follow shows the server's reason and stays on the strongest view", async (t) => {
+  const f = fixture(t, routes({ board: BOARD, strongest: STRONGEST, saveTheme: httpError(400, { error: { code: "INVALID_REQUEST", message: "题材最多 8 个，先删掉一个再加。" } }) }));
+  f.page.setActive(true); await settle();
+  f.click("view", { view: "top" }); await settle();
+  f.click("follow", { industry: "IT服务" }); await settle();
+  assert.deepEqual(f.toasts, ["题材最多 8 个，先删掉一个再加。"]);
+  assert.match(f.page.render(), /data-view="top" aria-pressed="true"/);
+  assert.equal(f.calls.filter((c) => c.url === "/api/market/board").length, 1);
+});
+
+test("an industry already in the list reads 已关注 instead of a follow button", async (t) => {
+  const strongest = copy(STRONGEST);
+  strongest.groups[1].industry = "机器人";
+  const f = fixture(t, routes({ board: BOARD, strongest }));
+  f.page.setActive(true); await settle();
+  f.click("view", { view: "top" }); await settle();
+  const html = f.page.render();
+  assert.match(html, /data-industry="IT服务"/);
+  assert.doesNotMatch(html, /data-industry="机器人"/);
+  assert.match(html, /华立股份<\/strong><small>首板，炸过 1 次<\/small>[\s\S]*已关注/);
+});
+
+test("pool notes: stale, empty and a cut-off pool each say so", async (t) => {
+  const pool = { strongest: { ...copy(STRONGEST), state: "stale" } };
+  const f = fixture(t, (url, o) => routes({ board: BOARD, ...pool })(url, o));
+  f.page.setActive(true); await settle();
+  f.click("view", { view: "top" }); await settle();
+  assert.match(f.page.render(), /涨停池这次没拿到，下面是 10:30 的。[\s\S]*IT服务/);
+  pool.strongest = { ...copy(STRONGEST), state: "empty", groups: [] };
+  f.click("refresh"); await settle();
+  assert.match(f.page.render(), /今天还没有涨停的。/);
+  pool.strongest = { ...copy(STRONGEST), truncated: true, message: "涨停的太多，这里只有前 200 只（共 350 只）。" };
+  f.click("refresh"); await settle();
+  assert.match(f.page.render(), /涨停的太多，这里只有前 200 只（共 350 只）。[\s\S]*IT服务/);
+  // A request that fails keeps the last pool, marked as such.
+  pool.strongest = undefined;
+  f.click("refresh"); await settle();
+  assert.match(f.page.render(), /涨停池这次没拿到，下面是 10:30 的。[\s\S]*IT服务/);
+});
+
+test("no board yet and the request fails: the short line, no stale rows", async (t) => {
+  const f = fixture(t, routes({ board: httpError(503, { error: { code: "SERVICE_UNAVAILABLE", message: "服务暂不可用" } }) }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  assert.match(html, /行情暂时拿不到。/);
+  assert.doesNotMatch(html, /下面是上一次的数据/);
+  // The index names are fixed, so the strip still reads.
+  assert.match(html, /上证指数[\s\S]*—/);
+});
+
+test("quotes and sectors down on a board that came back: their lines, blanks and no breadth", async (t) => {
+  const board = copy(BOARD);
+  Object.assign(board, { quoteState: "unavailable", sectorState: "unavailable", sectorDate: null });
+  board.themes[0].breadth = null;
+  board.themes[0].index = null;
+  board.themes[0].followers = [];
+  board.themes[0].leaders[0] = { ...board.themes[0].leaders[0], last: null, changePercent: null, quality: null, qualityLabel: null, streakText: "", relativePercent: null };
+  const f = fixture(t, routes({ board }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  assert.match(html, /行情暂时拿不到。/);
+  assert.match(html, /板块日线暂时拿不到，题材的涨跌分布先不显示。/);
+  assert.doesNotMatch(html, /样本 \d+ 只/);
+  assert.match(html, /大业股份<\/strong><\/div><div>—<\/div><div>—<\/div>/);
+  assert.doesNotMatch(html, /板块 null|板块 \S+ 日线/);
+  // A server-side stale quote cache is the previous data too.
+  board.quoteState = "stale";
+  f.click("refresh"); await settle();
+  assert.match(f.page.render(), /行情暂时拿不到，下面是上一次的数据。/);
+});
+
+test("breadth counts what has no data; a non-live quote shows its label beside the change", async (t) => {
+  const board = copy(BOARD);
+  board.themes[0].breadth = { up: 3, down: 4, flat: 0, total: 8 };
+  board.themes[0].yours[0] = { ...board.themes[0].yours[0], quality: "close", qualityLabel: "收盘/休市行情" };
+  board.others[0] = { ...board.others[0], quality: "stale", qualityLabel: "上次成功行情", changePercent: -2.04 };
+  const f = fixture(t, routes({ board }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  assert.match(html, /样本 8 只：3 涨 4 跌，1 只没数据/);
+  assert.match(html, /中大力德[\s\S]*?持有 1200 股，浮盈 6\.2%<span class="wb-flag">收盘\/休市行情<\/span>/);
+  assert.match(html, /平安银行[\s\S]*?<div class="down">−2\.0%<\/div><div>持有 500 股，浮亏 4\.3%<span class="wb-flag">上次成功行情<\/span>/);
+  assert.equal((html.match(/时点有效/g) || []).length, 0, "a live quote carries no label");
+});
+
+test("the holdings note shows once, above the list", async (t) => {
+  const board = { ...copy(BOARD), holdingsNote: "卖出数量超过了持有数量。" };
+  const f = fixture(t, routes({ board }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  assert.equal(html.split("卖出数量超过了持有数量。").length, 2);
+  assert.ok(html.indexOf("卖出数量超过了持有数量。") < html.indexOf("theme-head"));
+});
+
+test("no themes: the plain line, the others group and a way to add one", async (t) => {
+  const board = { ...copy(BOARD), themes: [] };
+  const f = fixture(t, routes({ board }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  assert.match(html, /还没有题材。加一个题材，或者去&quot;今天最强的&quot;里点关注。/);
+  assert.match(html, /不在这些题材里的[\s\S]*data-market-page="edit-watch"[\s\S]*平安银行[\s\S]*data-market-page="add-theme"/);
+  assert.ok(!f.calls.some((c) => c.url.startsWith("/api/market/history")));
+});
+
+test("the right column: leader's daily candles, follower split and list, news later", async (t) => {
+  const f = fixture(t, routes({ board: BOARD }));
+  f.page.setActive(true); await settle();
+  assert.ok(f.calls.some((c) => c.url === "/api/market/history?symbol=sh603278"));
+  const html = f.page.render();
+  assert.match(html, /<h2>大业股份 日 K<\/h2>[\s\S]*机器人的龙头，4 连板后开板/);
+  assert.match(html, /<svg class="wb-candles"[\s\S]*<g class="up">[\s\S]*<g class="down">[\s\S]*<\/svg>[\s\S]*近 3 个交易日，前复权/);
+  assert.match(html, /机器人里跟着走的[\s\S]*class="breadth-bar" role="img" aria-label="样本 3 只：1 涨 2 跌"><span class="up" style="width: 33\.3%"><\/span><span class="down" style="width: 66\.7%"><\/span>/);
+  // Followers by change, highest first.
+  assert.match(html, /三花智控<\/div><span class="n up">\+0\.6%[\s\S]*中大力德<\/div><span class="n down">−1\.9%[\s\S]*五洲新春/);
+  assert.match(html, /这个题材的消息在第三段接上。/);
+  // The daily bars are kept for 300 seconds.
+  f.click("refresh"); await settle();
+  assert.equal(f.calls.filter((c) => c.url.startsWith("/api/market/history")).length, 1);
+});
+
+test("a leader off the main board gets a sentence, not a chart; select picks theme and leader", async (t) => {
+  const board = copy(BOARD);
+  board.themes[0].leaders.push({ ...row("sh688836", "宇树科技", 80.1, -1.2), streakText: "", relativePercent: -0.4, held: true });
+  board.themes.push({ ...copy(BOARD.themes[0]), id: "media", name: "传媒", yours: [], leaders: [{ ...row("sh600825", "新华传媒", 8.76, 0.9), streakText: "首板", relativePercent: 2, held: false }] });
+  const f = fixture(t, routes({ board }));
+  f.page.setActive(true); await settle();
+  let html = f.page.render();
+  assert.match(html, /宇树科技<\/strong><small>持仓<\/small>[\s\S]*比板块弱 0\.4%/);
+  assert.match(html, /data-market-page="select" data-theme-id="robotics" aria-pressed="true">机器人/);
+  f.click("select", { themeId: "robotics", symbol: "sh688836" }); await settle();
+  html = f.page.render();
+  assert.match(html, /<h2>宇树科技 日 K<\/h2>[\s\S]*这只票暂时没有日 K（只支持沪深主板）。/);
+  assert.doesNotMatch(html, /wb-candles/);
+  assert.ok(!f.calls.some((c) => c.url.includes("sh688836")));
+  f.click("select", { themeId: "media" }); await settle();
+  html = f.page.render();
+  assert.match(html, /data-theme-id="media" aria-pressed="true">传媒/);
+  assert.match(html, /<h2>新华传媒 日 K<\/h2>[\s\S]*传媒的龙头，首板/);
+  assert.ok(f.calls.some((c) => c.url === "/api/market/history?symbol=sh600825"));
+});
+
+test("the freshness line, refresh and pause", async (t) => {
+  const f = fixture(t, routes({ board: BOARD }));
+  f.page.setActive(true); await settle();
+  let html = f.page.render();
+  assert.match(html, /class="freshness">行情 10:42:05，腾讯；板块 2026-12-04 日线<button type="button" data-market-page="refresh">刷新<\/button><button type="button" data-market-page="pause"[^>]*>暂停<\/button>/);
+  f.click("pause");
+  assert.match(f.page.render(), /data-market-page="pause"[^>]*>继续<\/button>/);
+});
+
+test("polls every 15 s while the session is open, 60 s otherwise, and not while paused", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const board = copy(BOARD);
+  const f = fixture(t, (url, o) => routes({ board })(url, o));
+  const boards = () => f.calls.filter((c) => c.url === "/api/market/board").length;
+  f.page.setActive(true); await settle();
+  assert.equal(boards(), 1);
+  t.mock.timers.tick(14999); await settle();
+  assert.equal(boards(), 1);
+  board.session = { isOpen: false };
+  t.mock.timers.tick(1); await settle();
+  assert.equal(boards(), 2);
+  t.mock.timers.tick(59999); await settle();
+  assert.equal(boards(), 2);
+  t.mock.timers.tick(1); await settle();
+  assert.equal(boards(), 3);
+  f.click("pause");
+  t.mock.timers.tick(600000); await settle();
+  assert.equal(boards(), 3);
+  f.click("pause"); await settle();
+  assert.equal(boards(), 4);
+  f.page.setActive(false);
+  t.mock.timers.tick(600000); await settle();
+  assert.equal(boards(), 4);
+});
+
+test("editing the watchlist: main board only, at most 16, saved with the token", async (t) => {
+  const f = fixture(t, routes({ board: BOARD }));
+  f.page.setActive(true); await settle();
+  f.click("edit-watch");
+  const [title, body, footer] = f.modals.at(-1);
+  assert.equal(title, "编辑自选");
+  assert.match(body, /value="sz002050" checked[^>]*>\s*三花智控 002050[\s\S]*value="sh600000" checked[^>]*>\s*浦发银行 600000/);
+  assert.match(body, /<label for="watch-add">[\s\S]*id="watch-add"/);
+  assert.match(footer, /data-market-page="save-watch"/);
+  const error = { textContent: "", hidden: true };
+  Object.assign(f.fields, {
+    "[data-watch-keep]": [{ value: "sz002050", checked: true }, { value: "sh600000", checked: false }],
+    "#watch-add": { value: "600519 300750" },
+    "#watch-error": error,
+  });
+  f.click("save-watch"); await settle();
+  assert.match(error.textContent, /300750 不是沪深主板代码/);
+  assert.equal(error.hidden, false);
+  f.fields["#watch-add"] = { value: Array.from({ length: 16 }, (_, i) => `6011${String(i).padStart(2, "0")}`).join(" ") };
+  f.click("save-watch"); await settle();
+  assert.match(error.textContent, /自选最多 16 只/);
+  assert.ok(!f.calls.some((c) => c.o?.method === "PUT"));
+  f.fields["#watch-add"] = { value: "600519，sz000002" };
+  assert.equal(f.enter("watch-add"), true);
+  await settle();
+  const put = f.calls.find((c) => c.o?.method === "PUT");
+  assert.equal(put.url, "/api/watchlist");
+  assert.equal(put.o.headers["X-Workbench-Token"], "tok");
+  assert.deepEqual(JSON.parse(put.o.body), { symbols: ["sz002050", "sh600519", "sz000002"] });
+  assert.equal(f.closed, 1);
+  assert.deepEqual(f.page.getWatch(), ["sz002050", "sh600519", "sz000002"]);
+  assert.equal(f.calls.filter((c) => c.url === "/api/market/board").length, 2);
+});
+
+test("a refused watchlist save shows the server's reason in the dialog and keeps it open", async (t) => {
+  const handler = routes({ board: BOARD });
+  const f = fixture(t, (url, o) => o?.method === "PUT" ? httpError(400, { error: { code: "INVALID_REQUEST", message: "自选最多 16 只。" } }) : handler(url, o));
+  f.page.setActive(true); await settle();
+  f.click("edit-watch");
+  const error = { textContent: "", hidden: true };
+  Object.assign(f.fields, { "[data-watch-keep]": [], "#watch-add": { value: "" }, "#watch-error": error });
+  f.click("save-watch"); await settle();
+  assert.equal(error.textContent, "自选最多 16 只。");
+  assert.equal(f.closed, 0);
+  assert.deepEqual(f.page.getWatch(), ["sz002050", "sh600000"]);
+});
+
+test("getWatch gives the watchlist codes only; nothing migrates when the server list is the owner's", async (t) => {
+  const storage = new Map([["lunhui.watch.v1", JSON.stringify(["sz002242"])]]);
+  const f = fixture(t, routes({ board: BOARD }), { getItem: (k) => storage.get(k) ?? null, removeItem: (k) => storage.delete(k) });
+  assert.deepEqual(f.page.getWatch(), []);
+  f.page.setActive(true); await settle();
+  assert.deepEqual(f.page.getWatch(), ["sz002050", "sh600000"]);
+  assert.ok(!f.calls.some((c) => c.o?.method === "PUT"));
+  assert.equal(storage.has("lunhui.watch.v1"), true);
+  // Read once: a second visit does not ask again.
+  f.page.setActive(false); f.page.setActive(true); await settle();
+  assert.equal(f.calls.filter((c) => c.url === "/api/watchlist").length, 1);
+});
+
+test("a browser list that is not main-board codes stays where it is", async (t) => {
+  const storage = new Map([["lunhui.watch.v1", JSON.stringify(["sz300750"])]]);
+  const f = fixture(t, routes({ board: BOARD, watchlist: { symbols: ["sz002685"], isDefault: true } }), { getItem: (k) => storage.get(k) ?? null, removeItem: (k) => storage.delete(k) });
+  f.page.setActive(true); await settle();
+  assert.ok(!f.calls.some((c) => c.o?.method === "PUT"));
+  assert.deepEqual(f.page.getWatch(), ["sz002685"]);
+});
+
+test("改 opens the editor with the saved theme; 加一个题材 opens it empty", async (t) => {
+  const f = fixture(t, routes({ board: BOARD }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  assert.match(html, /class="wb-pill" data-market-page="edit-theme" data-theme-id="robotics"[^>]*>改<\/button>/);
+  f.click("edit-theme", { themeId: "robotics" }); await settle();
+  assert.deepEqual(f.edits, [THEMES.themes[0]]);
+  f.click("add-theme");
+  assert.deepEqual(f.edits.at(-1), null);
+});
+
+test("the review by date sits in a closed disclosure and is active only while open on this page", async (t) => {
+  const log = [];
+  const coreSectorUI = { render: () => "<section>回看面板</section>", setActive: (active) => log.push(active) };
+  const f = fixture(t, routes({ board: BOARD }), undefined, { coreSectorUI });
+  f.page.setActive(true); await settle();
+  assert.match(f.page.render(), /<details data-market-page-review><summary>按日期回看题材<\/summary><section>回看面板<\/section><\/details>/);
+  assert.ok(!log.includes(true));
+  f.toggle(true);
+  assert.equal(log.at(-1), true);
+  assert.match(f.page.render(), /<details data-market-page-review open>/);
+  f.page.setActive(false);
+  assert.equal(log.at(-1), false);
+  f.page.setActive(true);
+  assert.equal(log.at(-1), true);
+  f.toggle(false);
+  assert.equal(log.at(-1), false);
+});
+
+test("reads only while active; reads carry no method and no token", async (t) => {
+  const f = fixture(t, routes({ board: BOARD, strongest: STRONGEST }));
+  f.click("refresh"); f.click("view", { view: "top" }); await settle();
+  assert.equal(f.calls.length, 0);
+  f.page.setActive(true); await settle();
+  f.click("view", { view: "top" }); await settle();
+  assert.ok(f.calls.length > 0);
+  assert.ok(f.calls.every((c) => !c.o?.method && !c.o?.headers));
+});
