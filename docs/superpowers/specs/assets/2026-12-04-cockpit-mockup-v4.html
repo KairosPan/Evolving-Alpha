@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>轮回（视觉稿四：行情、模式、消息、持仓、进化，合成示意）</title>
+<style>
+:root{
+  --bg:#ffffff; --band:#f1f3f8; --ink:#12151a; --ink2:#5b6472; --ink3:#98a0ad; --line:#e6e9ef;
+  --accent:#2748e0; --on-accent:#ffffff; --on-accent2:#cfd8ff;
+  --up:#d43c3c; --down:#1c9a5f; --warn:#a86a00; --warn-bg:#fdf3dc;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --din:"DIN Alternate","Bahnschrift","Roboto Condensed",-apple-system,sans-serif;
+}
+[data-theme="dark"]{
+  --bg:#0f1216; --band:#181c24; --ink:#eef1f5; --ink2:#a3acb9; --ink3:#6c7584; --line:#272d38;
+  --accent:#7d97ff; --on-accent:#0b1020; --on-accent2:#1d2a5c;
+  --up:#ff6b6b; --down:#3ecf8e; --warn:#f0bd5c; --warn-bg:#2b2413;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer;background:none;border:0;padding:0}
+button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+a{color:inherit}
+.n{font-family:var(--din);font-variant-numeric:tabular-nums}
+.up{color:var(--up)} .down{color:var(--down)}
+.page{max-width:1160px;margin:0 auto;padding:14px 32px 56px}
+
+.top{display:flex;align-items:center;gap:40px;height:60px}
+.logo{font-size:21px;font-weight:600;letter-spacing:.22em}
+.nav{display:flex;gap:30px;flex:1}
+.nav button{font-size:17px;padding:6px 0;color:var(--ink2);border-bottom:2px solid transparent}
+.nav button.on{color:var(--ink);font-weight:600;border-color:var(--ink)}
+.nav i{font:13px var(--din);font-style:normal;margin-left:7px;padding:1px 7px;border-radius:999px;background:var(--warn-bg);color:var(--warn)}
+.right{display:flex;align-items:center;gap:16px}
+.seg{display:inline-flex;padding:3px;background:var(--band);border-radius:999px}
+.seg button{padding:4px 14px;border-radius:999px;color:var(--ink2);font-size:13px}
+.seg button.on{background:var(--bg);color:var(--ink);font-weight:600}
+.clock{font-size:20px}
+.modebox{position:relative}
+.chip{display:flex;align-items:baseline;gap:8px;padding:8px 18px;border-radius:999px;background:var(--accent);color:var(--on-accent)}
+.chip b{font-size:17px;font-weight:600;letter-spacing:.06em}
+.chip small{font-size:13px;color:var(--on-accent2)}
+.chip.flat{background:var(--ink);color:var(--bg)} .chip.flat small{color:var(--ink3)}
+.pop{display:none;position:absolute;right:0;top:calc(100% + 10px);width:372px;padding:16px;border-radius:20px;background:var(--bg);border:1px solid var(--line);box-shadow:0 14px 44px rgba(18,21,26,.16);z-index:5}
+.pop.open{display:block}
+.pop p{margin:0 0 10px;font-size:13px;color:var(--ink2)}
+
+.rail{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
+.rail button{padding:12px 14px 11px;border-radius:16px;background:var(--bg);text-align:left;border:1.5px solid transparent}
+.pop .rail{grid-template-columns:repeat(4,minmax(0,1fr))}
+.pop .rail button{background:var(--band);padding:9px 12px}
+.rail button:hover{border-color:var(--ink3)}
+.rail b{display:block;font-size:18px;font-weight:600;letter-spacing:.04em}
+.pop .rail b{font-size:16px}
+.rail span{font-size:13px;color:var(--ink2)}
+.rail .base{border-color:var(--ink);border-style:dashed}
+.rail .cur,.pop .rail .cur{background:var(--accent);border-color:var(--accent);border-style:solid;color:var(--on-accent)}
+.rail .cur span{color:var(--on-accent2)}
+.acts{display:flex;align-items:center;gap:10px;margin-top:18px;min-height:42px;flex-wrap:wrap}
+.pop .acts{margin-top:12px;min-height:0}
+.btn{padding:9px 20px;border-radius:12px;border:1.5px solid var(--ink);font-weight:600}
+.btn:hover{background:var(--ink);color:var(--bg)}
+.btn.plain{border-color:transparent;font-weight:400;color:var(--ink2);padding:9px 8px}
+.btn.plain:hover{background:transparent;color:var(--ink)}
+.trail{margin:0 0 0 6px;color:var(--ink2);font-size:13px}
+
+main{display:none;margin-top:10px}
+body[data-page="market"] main[data-view="market"],body[data-page="mode"] main[data-view="mode"],body[data-page="news"] main[data-view="news"],body[data-page="hold"] main[data-view="hold"],body[data-page="evo"] main[data-view="evo"]{display:block}
+.warn{display:none;align-items:center;gap:14px;margin:0 0 14px;padding:10px 18px;border-radius:14px;background:var(--warn-bg);color:var(--warn)}
+.warn.show{display:flex}
+.warn button{font-weight:600;text-decoration:underline;text-underline-offset:3px}
+.idx{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.idx div{padding:18px 24px 16px;border-radius:22px;background:var(--band)}
+.idx span{display:block;color:var(--ink2);font-size:14px}
+.idx b{display:block;font-size:34px;line-height:1.25;font-weight:700}
+.idx em{font-style:normal;font-size:17px}
+
+.hero{padding:30px 40px 30px;background:var(--band);border-radius:28px}
+h1{margin:0 0 12px;font-size:108px;line-height:1;font-weight:600;letter-spacing:.06em}
+.say{margin:0 0 28px;max-width:32em;font-size:20px;line-height:1.65}
+
+.two{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:64px;margin-top:40px;padding:0 24px}
+h2{margin:0 0 4px;font-size:18px;font-weight:600}
+h2.gap{margin-top:38px}
+.row{display:grid;gap:18px;align-items:center;padding:14px 0;border-top:1px solid var(--line)}
+.list .row:first-child{border-top:0}
+.row strong{display:block;font-weight:600}
+.row small{display:block;font-size:13px;color:var(--ink2)}
+.pb{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 4.2em}
+.bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:4px;background:var(--accent)}
+.pb .n{font-size:24px;text-align:right;line-height:1}
+.pb.off strong,.pb.off .state{color:var(--ink3)}
+.pb .state{text-align:right;font-size:13px;color:var(--ink2)}
+.empty{padding:18px 0;color:var(--ink2);margin:0}
+.sg{grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr) 5.4em minmax(0,1.2fr)}
+.wt{grid-template-columns:minmax(0,1.2fr) 5.4em minmax(0,1.5fr);width:100%;text-align:left;border-radius:0}
+button.wt:hover strong{color:var(--accent)}
+.wt.sel strong{color:var(--accent)}
+.px{font-size:20px;line-height:1.1;text-align:right}
+.px small{font-family:var(--din);text-align:right}
+.st{font-size:14px}
+.st.mute{color:var(--ink3)}
+.flag{display:inline-block;margin-top:2px;padding:0 8px;border-radius:999px;background:var(--warn-bg);color:var(--warn);font-size:12px}
+#k{display:block;width:100%;height:auto;margin-top:10px}
+.kup line{stroke:var(--up)} .kup rect{fill:var(--up)} .kdn line{stroke:var(--down)} .kdn rect{fill:var(--down)}
+.cap{margin:6px 0 0;font-size:13px;color:var(--ink3)}
+.sec{grid-template-columns:minmax(0,1fr) 5em 5em}
+.sec .n{text-align:right;font-size:17px}
+.feed{list-style:none;margin:0;padding:0}
+.feed li{display:grid;grid-template-columns:3.4em 1fr;gap:12px;padding:13px 0;border-top:1px solid var(--line)}
+.feed li:first-child{border-top:0}
+.feed time{color:var(--ink3);font-family:var(--din);font-size:15px}
+.feed b{font-weight:600}
+.north{margin:26px 0 0;padding:18px 20px;border-radius:16px;background:var(--band)}
+.north .n{font-size:20px}
+.more{margin-top:18px}
+.more a,.kv{display:flex;justify-content:space-between;gap:16px;padding:12px 0;border-top:1px solid var(--line);text-decoration:none}
+.more a:hover{color:var(--accent)}
+.more span,.kv span{color:var(--ink2);text-align:right}
+.kv:first-of-type{border-top:0}
+.kv .bad{color:var(--warn)}
+
+.filters{display:flex;gap:8px;margin-bottom:8px}
+.filters button{padding:6px 18px;border-radius:999px;background:var(--band);color:var(--ink2)}
+.filters button.on{background:var(--ink);color:var(--bg);font-weight:600}
+.tl{list-style:none;margin:0;padding:0}
+.tl li{display:grid;grid-template-columns:3.6em 1fr;gap:16px;padding:16px 0;border-top:1px solid var(--line)}
+.tl li:first-child{border-top:0}
+.tl time{font-family:var(--din);font-size:17px;color:var(--ink2)}
+.tl .src{font-size:13px;color:var(--ink2)}
+.tl .src b{color:var(--ink);font-weight:600;margin-right:8px}
+.tl strong{display:block;font-size:16px;font-weight:600;margin:1px 0}
+.tl p{margin:0;color:var(--ink2);font-size:14px}
+[hidden]{display:none!important}
+.mute{color:var(--ink3)}
+.lnk{font-weight:600;text-decoration:underline;text-underline-offset:3px}
+h2 small{font-weight:400;font-size:13px;color:var(--ink2);margin-left:8px}
+.hero.small{padding:26px 40px}
+.hero.small .say{margin:0;max-width:36em}
+.lead{margin:6px 0 0;font-size:17px;line-height:1.7;max-width:34em}
+.two.wide{grid-template-columns:minmax(0,2.2fr) minmax(0,1fr);gap:52px}
+.hd{grid-template-columns:minmax(0,1.2fr) 6.4em 5.4em 5.4em minmax(0,1.6fr)}
+.hd.head{padding:0 0 8px;border-top:0;border-bottom:1px solid var(--line);font-size:13px;color:var(--ink3)}
+.hd.head .r{text-align:right}
+.hd .q{font-size:17px;line-height:1.3}
+.note{display:block;font-size:14px}
+.note.w{color:var(--warn)}
+.cmp{grid-template-columns:minmax(0,1.5fr) 5.4em minmax(0,1fr)}
+.cmp .n{font-size:20px;text-align:right}
+.form{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.form .seg{grid-column:1/-1;justify-self:start}
+.form .wide,.form .btn{grid-column:1/-1}
+.in{width:100%;padding:9px 12px;border-radius:12px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);font:inherit}
+.in:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.foot{display:flex;justify-content:space-between;align-items:center;margin-top:48px;padding-top:16px;border-top:1px solid var(--line);font-size:13px;color:var(--ink2)}
+.foot .demo{color:var(--warn);background:var(--warn-bg);padding:2px 12px;border-radius:999px}
+.foot button{text-decoration:underline;text-underline-offset:3px}
+@media (max-width:980px){.two,.two.wide{grid-template-columns:1fr;gap:36px;padding:0}.rail{grid-template-columns:repeat(4,minmax(0,1fr))}.idx{grid-template-columns:repeat(2,minmax(0,1fr))}h1{font-size:72px}.hero{padding:22px}.top{flex-wrap:wrap;height:auto;gap:14px 24px;padding:8px 0}#phase{display:none}.hd{grid-template-columns:minmax(0,1fr) 5.4em 5.4em}.hd>:nth-child(2),.hd.head{display:none}.hd>:nth-child(5){grid-column:1/-1}}
+</style>
+</head>
+<body data-theme="light" data-page="market">
+<div class="page">
+
+<header class="top">
+  <div class="logo">轮回</div>
+  <nav class="nav" aria-label="一级栏">
+    <button type="button" data-go="market">行情</button>
+    <button type="button" data-go="mode">模式</button>
+    <button type="button" data-go="news">消息<i>3</i></button>
+    <button type="button" data-go="hold">持仓</button>
+    <button type="button" data-go="evo">进化</button>
+  </nav>
+  <div class="right">
+    <div class="seg" id="phase" aria-label="时段"><button type="button" data-p="pre">盘前</button><button type="button" data-p="mid">盘中</button><button type="button" data-p="post">盘后</button></div>
+    <b class="n clock" id="clock"></b>
+    <div class="modebox">
+      <button type="button" class="chip" id="chip" aria-haspopup="true"></button>
+      <div class="pop" id="pop"></div>
+    </div>
+  </div>
+</header>
+
+<main data-view="market">
+  <p class="warn" id="mwarn"><span>沪指跌破了预案的失效线 <span class="n">−1.5%</span>。</span><button type="button" id="openpop">切换模式</button></p>
+  <div class="idx">
+    <div><span>上证指数</span><b class="n">3,598.12</b><em class="n down">−1.82%</em></div>
+    <div><span>深证成指</span><b class="n">10,655.40</b><em class="n down">−2.31%</em></div>
+    <div><span>创业板指</span><b class="n">2,341.77</b><em class="n down">−2.94%</em></div>
+    <div><span>沪深300</span><b class="n">3,989.03</b><em class="n down">−1.57%</em></div>
+  </div>
+  <div class="two">
+    <section>
+      <h2>今天要盯的票</h2>
+      <div class="list" id="watch"></div>
+    </section>
+    <aside>
+      <h2 id="kname"></h2>
+      <svg id="k" viewBox="0 0 520 200" role="img" aria-label="日 K 线"></svg>
+      <p class="cap">近 40 个交易日，前复权</p>
+      <h2 class="gap">板块与龙头</h2>
+      <div class="list">
+        <div class="row sec"><div><strong>机器人</strong><small>龙头 SIM.庚</small></div><div class="n up">+3.1%</div><div class="n down">−0.8%</div></div>
+        <div class="row sec"><div><strong>算力</strong><small>龙头 SIM.辛</small></div><div class="n down">−4.6%</div><div class="n down">−2.2%</div></div>
+        <div class="row sec"><div><strong>传媒</strong><small>龙头 SIM.壬</small></div><div class="n up">+0.9%</div><div class="n down">−1.1%</div></div>
+      </div>
+      <p class="cap">左是龙头，右是板块指数</p>
+    </aside>
+  </div>
+</main>
+
+<main data-view="mode">
+  <section class="hero" aria-live="polite">
+    <h1 id="mode"></h1>
+    <p class="say" id="say"></p>
+    <div class="rail" id="rail"></div>
+    <div class="acts" id="acts"></div>
+  </section>
+  <div class="two">
+    <section>
+      <h2 id="lt"></h2>
+      <div class="list" id="pbs"></div>
+      <h2 class="gap" id="sgt"></h2>
+      <div class="list" id="sigs"></div>
+    </section>
+    <aside>
+      <h2>系统最近的变化</h2>
+      <ol class="feed">
+        <li><time>12-02</time><div><b>撤回一个改动。</b>首阴反包去掉发酵后连续 4 天更差，已经恢复原样。</div></li>
+        <li><time>11-30</time><div><b>恢复一个打法。</b>上影线反包在发酵里又开始赚钱。</div></li>
+        <li><time>11-19</time><div><b>采纳一个改动。</b>核心分歧修复把分歧跌幅的门槛收紧了。</div></li>
+        <li><time>11-17</time><div><b>停用一个打法。</b>上影线反包在修复里近 9 次平均亏 3.1%。</div></li>
+      </ol>
+      <div class="more">
+        <a href="#" data-go="evo" data-e="changes">全部改动和检验<span>在进化页</span></a>
+      </div>
+    </aside>
+  </div>
+</main>
+
+<main data-view="news">
+  <div class="two" style="margin-top:14px">
+    <section>
+      <div class="filters" id="nf"><button type="button" data-f="all">全部</button><button type="button" data-f="ann">公告</button><button type="button" data-f="news">消息</button><button type="button" data-f="kol">KOL</button></div>
+      <ol class="tl" id="tl"></ol>
+    </section>
+    <aside>
+      <h2>追踪对象</h2>
+      <div class="kv"><div>今日信号股</div><span class="n">4</span></div>
+      <div class="kv"><div>持仓</div><span class="n">3</span></div>
+      <div class="kv"><div>自选</div><span class="n">1</span></div>
+      <div class="kv"><div>题材关键词</div><span>机器人、算力</span></div>
+      <div class="kv"><div>KOL 账号</div><span>雪球 3，淘股吧 2，公众号 2</span></div>
+      <h2 class="gap">来源状态</h2>
+      <div class="kv"><div>公告</div><span>正常，5 分钟前</span></div>
+      <div class="kv"><div>快讯</div><span>正常，1 分钟前</span></div>
+      <div class="kv"><div>雪球</div><span class="bad">登录过期，需要你重新登录</span></div>
+      <div class="kv"><div>淘股吧</div><span>正常，12 分钟前</span></div>
+      <div class="kv"><div>公众号</div><span>正常，经订阅源</span></div>
+    </aside>
+  </div>
+</main>
+
+<main data-view="hold">
+  <p class="warn" id="hwarn"></p>
+  <div class="idx">
+    <div><span>仓位</span><b class="n">39%</b><em class="n">现金 98,324</em></div>
+    <div><span>今天</span><b class="n down">−348</b><em class="n down">−0.22%</em></div>
+    <div><span>浮动盈亏</span><b class="n up">+492</b><em class="n up">+0.8%</em></div>
+    <div><span>持有</span><b class="n">3 只</b><em>2 只出了公告</em></div>
+  </div>
+  <div class="two wide">
+    <section>
+      <h2>手里的票</h2>
+      <div class="row hd head"><div></div><div>数量</div><div class="r">现价</div><div class="r">浮动盈亏</div><div>提醒</div></div>
+      <div class="list" id="holds"></div>
+      <p class="cap">提醒只来自三处：打法写明的卖出规则、交易所的规则、消息页标了“注意”的公告。</p>
+    </section>
+    <aside>
+      <h2>记一笔</h2>
+      <div class="form">
+        <div class="seg"><button type="button" class="on">买入</button><button type="button">卖出</button></div>
+        <input class="in wide" placeholder="证券代码或名称" aria-label="证券">
+        <input class="in" placeholder="数量" aria-label="数量">
+        <input class="in" placeholder="成交价" aria-label="成交价">
+        <button type="button" class="btn">记下</button>
+      </div>
+      <p class="cap">工作台不下单，只记你告诉它的成交。</p>
+      <h2 class="gap">最近的记录</h2>
+      <ol class="feed">
+        <li><time>今天</time><div><b>买入 SIM.甲。</b><span class="n">2,000</span> 股，<span class="n">11.98</span>。</div></li>
+        <li><time>11-30</time><div><b>买入 SIM.癸。</b><span class="n">1,200</span> 股，<span class="n">15.52</span>。</div></li>
+        <li><time>11-28</time><div><b>买入 SIM.戊。</b><span class="n">500</span> 股，<span class="n">37.20</span>。</div></li>
+        <li><time>11-27</time><div><b>卖出 SIM.子。</b><span class="n">800</span> 股，<span class="n">9.40</span>，这一笔 <span class="n up">+3.1%</span>。</div></li>
+      </ol>
+    </aside>
+  </div>
+</main>
+
+<main data-view="evo">
+  <div class="filters" id="ef" style="margin:14px 0"><button type="button" data-e="today">今天</button><button type="button" data-e="changes">改动</button><button type="button" data-e="cycle">周期研判</button><button type="button" data-e="ai">AI 分析</button></div>
+
+  <div data-evoview="today">
+    <section class="hero small"><p class="say" id="esay"></p></section>
+    <div class="two">
+      <section>
+        <h2 id="et1"></h2>
+        <div class="list" id="eres"></div>
+        <h2 class="gap">纠错对不对</h2>
+        <div class="list" id="ecmp"></div>
+        <p class="cap">近 30 天你纠错 6 次，其中 4 次比原预案好。这只是对照，不计入系统的评分。</p>
+      </section>
+      <aside>
+        <h2 id="eadjt"></h2>
+        <div class="list" id="eadj"></div>
+        <p class="north">近 30 天系统给了 <b class="n">41</b> 个信号，你买了其中 <b class="n">9</b> 个。<button type="button" class="lnk" data-go="hold">看持仓</button></p>
+      </aside>
+    </div>
+  </div>
+
+  <div class="two" data-evoview="changes" style="margin-top:20px">
+    <section>
+      <h2>进化到底有没有用</h2>
+      <div class="list">
+        <div class="row cmp"><div><strong>比照本宣科</strong><small>完全按《轮回》字面做，不调整</small></div><div class="n up">+0.11%</div><div class="st">每天。还不足以下结论</div></div>
+        <div class="row cmp"><div><strong>比固定预算</strong><small>打法一样，预算不随证据变</small></div><div class="n up">+0.04%</div><div class="st">每天。还不足以下结论</div></div>
+        <div class="row cmp"><div><strong>比拿着现金</strong><small>什么都不做</small></div><div class="n up">+0.19%</div><div class="st">每天。可以说比不做好</div></div>
+      </div>
+      <p class="cap">46 个交易日。误差范围跨过 0 的，一律写“还不足以下结论”。</p>
+      <h2 class="gap">正在检验的改动</h2>
+      <div class="list">
+        <div class="row pb"><div><strong>核心分歧修复：放宽量能条件</strong><small>回看历史通过，正在用每天的新数据观察</small></div><div class="bar"><i style="width:30%"></i></div><div class="state n">6/20 天</div></div>
+        <div class="row pb"><div><strong>老龙平台低吸：挂单价下移 1%</strong><small>回看历史通过，正在用每天的新数据观察</small></div><div class="bar"><i style="width:70%"></i></div><div class="state n">14/20 天</div></div>
+        <div class="row pb"><div><strong>首阴反包：允许在启动模式做</strong><small>回看历史通过，排队等观察名额</small></div><div></div><div class="state">排队</div></div>
+        <div class="row pb"><div><strong>新打法：竞价弱转强</strong><small>AI 提出，等另一个 AI 复核</small></div><div></div><div class="state">复核中</div></div>
+        <div class="row pb off"><div><strong>上影线反包：收紧上影线长度</strong><small>回看历史没通过：样本只有 7 次，太少</small></div><div></div><div class="state">已退回</div></div>
+      </div>
+    </section>
+    <aside>
+      <h2>版本</h2>
+      <ol class="feed">
+        <li><time>12-02</time><div><b>第 7 版。</b>撤回首阴反包的一个改动，恢复原样。</div></li>
+        <li><time>11-19</time><div><b>第 6 版。</b>核心分歧修复收紧分歧跌幅的门槛。</div></li>
+        <li><time>11-10</time><div><b>第 5 版。</b>启用老龙平台低吸。</div></li>
+      </ol>
+      <h2 class="gap">等你签字</h2>
+      <div class="kv"><div>尺子第 1 版<small style="display:block;color:var(--ink2);font-size:13px">怎么算一笔赚没赚</small></div><span class="bad">还没签</span></div>
+      <div class="kv"><div>尺子修订：成本口径</div><span class="bad">还没签</span></div>
+      <p class="cap">签字在命令行里做，这里只显示状态。</p>
+      <div class="more">
+        <a href="#">打法库<span>4 个打法，出自《轮回》哪一段</span></a>
+        <a href="#">账本<span>每天一段，可以逐条核对</span></a>
+      </div>
+    </aside>
+  </div>
+
+  <div class="two" data-evoview="cycle" style="margin-top:20px">
+    <section>
+      <h2>周期定位<small>12-03 收盘</small></h2>
+      <p class="lead">退潮之后的修复第二天。连板高度从 6 板降到 4 板，亏钱效应在收敛，还没有新的主线站出来。</p>
+      <h2 class="gap">核心角色</h2>
+      <div class="list">
+        <div class="row"><div><strong>SIM.庚</strong><small>机器人龙头。分歧后反包，是这一轮修复的锚。</small></div></div>
+        <div class="row"><div><strong>SIM.辛</strong><small>算力前排。用来对照连板高度，今天没有跟上。</small></div></div>
+      </div>
+    </section>
+    <aside>
+      <h2>往期</h2>
+      <div class="kv"><div>12-03 收盘</div><span>正在看</span></div>
+      <div class="kv"><div>11-18 收盘</div><span>核心角色、周期定位</span></div>
+      <div class="kv"><div>11-06 收盘</div><span>含一次晋级复盘</span></div>
+      <p class="cap">沿用现有的“周期与龙头研判”，内容和操作不变，只是搬到这里。</p>
+    </aside>
+  </div>
+
+  <div class="two" data-evoview="ai" style="margin-top:20px">
+    <section>
+      <h2>最近一次分析<small>12-03 收盘后</small></h2>
+      <p class="lead">市场在修复的第二天。机器人是唯一还有高度的方向，算力没有跟上。明天如果核心高开不及预期，更像退潮还没走完。</p>
+      <h2 class="gap">依据</h2>
+      <div class="list">
+        <div class="row"><div><strong>上证指数收在 5 日线上方</strong><small>来自指数日 K</small></div></div>
+        <div class="row"><div><strong>机器人板块 +3.1%，龙头 SIM.庚 涨停</strong><small>来自板块指数和龙头行情</small></div></div>
+        <div class="row"><div><strong>自选 4 只里 3 只收阳</strong><small>来自自选行情</small></div></div>
+      </div>
+      <h2 class="gap">不确定的地方</h2>
+      <p class="empty">没有全市场涨跌停家数，以上只基于指数、板块和自选。</p>
+    </section>
+    <aside>
+      <h2>运行一次</h2>
+      <div class="form">
+        <input class="in wide" placeholder="研究日期，留空用最新行情" aria-label="研究日期">
+        <button type="button" class="btn">运行分析</button>
+      </div>
+      <p class="cap">每次运行调用一次模型。只读行情，不改系统的任何设置。</p>
+      <h2 class="gap">历史</h2>
+      <ol class="feed">
+        <li><time>12-03</time><div><b>修复第二天。</b>机器人独强。</div></li>
+        <li><time>12-02</time><div><b>分歧日。</b>高位股补跌。</div></li>
+        <li><time>11-28</time><div><b>退潮末段。</b>等一个放量的分歧日。</div></li>
+      </ol>
+    </aside>
+  </div>
+</main>
+
+<footer class="foot"><span class="demo">合成演练，数字、证券、账号全是示意</span><button type="button" id="theme">深色</button></footer>
+</div>
+
+<script>
+const MODES=[['CHAOS','混沌'],['IGNITION','启动'],['EXPANSION','发酵'],['CLIMAX','高潮'],['RETREAT','退潮'],['REPAIR','修复'],['UNKNOWN','未知']];
+const ZH=Object.fromEntries(MODES),BASE='REPAIR',CN=['零','一','两','三','四'];
+const PB={S01:['核心分歧修复','11-19 自己收紧过一次参数，之后没有变差'],YIN:['首阴反包','12-02 刚撤回一个改动，还在观察'],SHADOW:['上影线反包','11-30 在发酵里重新启用'],R06:['老龙平台低吸','11-10 通过检验后启用']};
+const TABLE={REPAIR:{S01:22,YIN:12,SHADOW:'近 9 次平均亏 3.1%，暂时停用，证据回升会自动恢复',R06:15},EXPANSION:{S01:28,YIN:18,SHADOW:10,R06:'近 9 次胜算不到一半，暂时停用'},IGNITION:{SHADOW:14,R06:11}};
+const SIGS=[
+  {name:'SIM.甲',pb:'S01',held:true,cond:'不高于 12.60',px:'12.05',chg:0.4,st:'价格合适，低于上限 4.4%',flag:'异动公告',res:['+2.1%','up','开盘买入，次日卖出']},
+  {name:'SIM.乙',pb:'YIN',cond:'不高于 8.82',px:'9.05',chg:2.6,st:'高开超出上限，买不到',flag:'减持公告',res:['0','','高开超出上限，没有成交']},
+  {name:'SIM.丙',pb:'R06',cond:'挂 21.36',px:'21.52',chg:-1.3,st:'离挂单价还差 0.7%',res:['0','','全天没跌到挂单价']},
+  {name:'SIM.丁',pb:'SHADOW',cond:'不高于 5.47',px:'5.31',chg:-0.9,st:'价格合适，低于上限 2.9%',res:['−3.4%','down','只记账，这个模式没给预算']}];
+const OWN=[{name:'SIM.戊',px:'35.60',chg:-3.8,hold:'持有 500 股，浮亏 4.3%',flag:'澄清公告'},{name:'SIM.癸',px:'16.48',chg:1.1,hold:'持有 1,200 股，浮盈 6.2%'},{name:'SIM.己',px:'7.14',chg:1.2}];
+const HOLD=[
+  {name:'SIM.甲',from:'跟信号，核心分歧修复',qty:'2,000 股',cost:'11.98',px:'12.05',chg:0.4,pl:0.6,days:'今天买入',flag:'异动公告',notes:[[0,'今天买的，明天才能卖'],[0,'打法写明次日卖出']]},
+  {name:'SIM.戊',from:'自己买的',qty:'500 股',cost:'37.20',px:'35.60',chg:-3.8,pl:-4.3,days:'持有 6 天',flag:'澄清公告',notes:[[1,'出了澄清公告。《轮回》：减持就跑，辟谣就跑']]},
+  {name:'SIM.癸',from:'跟信号，老龙平台低吸',qty:'1,200 股',cost:'15.52',px:'16.48',chg:1.1,pl:6.2,days:'持有 4 天',notes:[]}];
+const YEST=[['SIM.子','核心分歧修复','+1.4%','up','开盘买入，次日卖出'],['SIM.丑','老龙平台低吸','0','','全天没跌到挂单价'],['SIM.寅','首阴反包','−2.2%','down','开盘买入，次日卖出']];
+const ADJ={post:[['核心分歧修复','预算 22% → 24%。今天又赚了，近 10 次平均 +1.6%。'],['上影线反包','继续停用。今天只记账的那一笔亏 3.4%。'],['另外两个打法','不变。']],
+  pre:[['首阴反包','预算 15% → 12%。昨天那一笔亏 2.2%。'],['核心分歧修复','预算 20% → 22%。昨天那一笔赚 1.4%。'],['另外两个打法','不变。']]};
+const NEWS=[
+  {t:'10:31',k:'ann',src:'公告',about:'SIM.乙',title:'股东减持计划公告',body:'持股 5% 以上股东拟在 3 个月内减持不超过 2%。',flag:'减持'},
+  {t:'10:18',k:'kol',src:'雪球',about:'示例账号甲',title:'退潮没走完，今天只看不动。',body:'高位股继续补跌，等一个放量的分歧日再说。'},
+  {t:'10:05',k:'ann',src:'公告',about:'SIM.戊',title:'关于媒体报道的澄清公告',body:'公司称相关合作还在洽谈，没有签署任何协议。',flag:'辟谣'},
+  {t:'09:52',k:'news',src:'快讯',about:'机器人',title:'机器人板块午前走弱，多只前排股跌停',body:''},
+  {t:'09:26',k:'kol',src:'淘股吧',about:'示例账号乙',title:'竞价弱于预期，核心没有溢价',body:'昨天的预案里这是偏弱的那条路径。'},
+  {t:'08:40',k:'kol',src:'公众号',about:'示例公众号',title:'盘前纪要：算力方向的三个观察',body:''},
+  {t:'08:15',k:'ann',src:'公告',about:'SIM.甲',title:'股票交易异常波动公告',body:'连续 3 个交易日收盘价涨幅偏离值累计超过 20%。',flag:'异动'},
+  {t:'昨天',k:'news',src:'快讯',about:'算力',title:'主管部门发布算力基础设施指导意见',body:''}];
+const S={page:'market',phase:'mid',cur:BASE,peek:BASE,abandoned:false,minute:42,trail:[],sel:0,filter:'all',evo:'today'};
+const $=(s)=>document.querySelector(s);
+const nums=(m)=>Object.values(TABLE[m]||{}).filter((v)=>typeof v==='number');
+const budget=(m)=>nums(m).reduce((a,b)=>a+b,0);
+const does=(m)=>nums(m).length?`做${CN[nums(m).length]}个打法，预算 ${budget(m)}%`:'系统空仓';
+const sign=(x)=>(x>0?'+':'−')+Math.abs(x).toFixed(1)+'%';
+const shown=()=>S.phase==='pre'?S.peek:S.cur;
+const gone=()=>S.abandoned&&S.phase!=='pre';
+const now=()=>'10:'+String(S.minute).padStart(2,'0');
+
+function say(){
+  const m=shown(),last=S.trail[S.trail.length-1];
+  if(S.phase==='pre')return m===BASE?'昨天收盘后系统判断市场在修复，这是今天的基准预案。每个模式都预演过，开盘后不对就切。':`如果开盘后其实是${ZH[m]}，${does(m)}。`;
+  if(S.phase==='post')return last?`照盘前预案今天是 +0.23%。你在 ${last.at} ${last.text}，之后是 0，这次纠错少赚了 0.23%。`:'今天一直按盘前预案在跑，结果 +0.23%。';
+  if(S.abandoned)return `${last.at} 你放弃了今天的计划。今天不再新增，信号照常记账，收盘后回头看这次放弃对不对。`;
+  if(!last)return `按盘前预案在跑。修复模式下${does(m)}。`;
+  return `${last.at} 你把模式切到了${ZH[m]}。这个模式下${does(m)}${nums(m).length?'':'，今天不再新增'}。`;
+}
+const railHTML=()=>{const m=shown();return MODES.map(([k,zh])=>`<button type="button" data-m="${k}" class="${k===m&&!gone()?'cur':k===BASE?'base':''}"><b>${zh}</b><span>${k===BASE&&(k!==m||gone())?'盘前 ':''}${budget(k)?budget(k)+'%':'空仓'}</span></button>`).join('')};
+const actsHTML=()=>S.phase==='mid'?'<button class="btn js-abandon" type="button">放弃计划</button><button class="btn plain js-back" type="button">回到盘前预案</button>':'';
+function candles(seed){let x=seed*7919+13;const r=()=>(x=(x*16807)%2147483647)/2147483647;let p=8+r()*20;const out=[];for(let i=0;i<40;i++){const o=p,c=o*(1+(r()-.47)*.075),h=Math.max(o,c)*(1+r()*.02),l=Math.min(o,c)*(1-r()*.02);out.push([o,h,l,c]);p=c}return out}
+function drawK(){const d=candles(S.sel+1),hi=Math.max(...d.map((v)=>v[1])),lo=Math.min(...d.map((v)=>v[2])),w=520/d.length,y=(v)=>(8+(hi-v)/(hi-lo)*184).toFixed(1);
+  $('#k').innerHTML=d.map(([o,h,l,c],i)=>{const cx=(i*w+w/2).toFixed(1),top=Math.min(+y(o),+y(c)),ht=Math.max(1.5,Math.abs(y(o)-y(c)));return `<g class="${c>=o?'kup':'kdn'}"><line x1="${cx}" x2="${cx}" y1="${y(h)}" y2="${y(l)}"/><rect x="${(i*w+2).toFixed(1)}" width="${(w-4).toFixed(1)}" y="${top}" height="${ht.toFixed(1)}"/></g>`}).join('')}
+function render(){
+  const m=shown(),mid=S.phase==='mid',row=TABLE[m]||{};
+  document.body.dataset.page=S.page;
+  document.querySelectorAll('.nav button').forEach((b)=>b.classList.toggle('on',b.dataset.go===S.page));
+  document.querySelectorAll('#phase button').forEach((b)=>b.classList.toggle('on',b.dataset.p===S.phase));
+  $('#clock').textContent={pre:'08:52',mid:now(),post:'15:36'}[S.phase];
+  const chip=$('#chip');chip.classList.toggle('flat',gone());
+  chip.innerHTML=`<b>${gone()?'空仓':ZH[m]}</b><small>${S.phase==='pre'?'盘前预案':S.trail.length?'已纠错':'按预案'}</small>`;
+  $('#pop').innerHTML=`<p>${S.phase==='pre'?'盘前只看预演，开盘后才能切换。':S.phase==='post'?'已收盘，只读。':'点一个模式立即切换。'}</p><div class="rail">${railHTML()}</div><div class="acts">${actsHTML()}</div>`;
+  $('#mwarn').classList.toggle('show',mid&&!S.abandoned&&S.cur===BASE);
+  $('#mode').textContent=gone()?'空仓':ZH[m];
+  $('#say').textContent=say();
+  $('#rail').innerHTML=railHTML();
+  $('#acts').innerHTML=actsHTML()+`<p class="trail">${mid?(S.trail.length?'今天的纠错：'+S.trail.map((t)=>t.at+' '+t.text).join('，'):'点上面任意模式立即切换'):S.phase==='pre'?'点上面任意模式看预演':'已收盘，只读'}</p>`;
+  $('#lt').textContent=S.phase==='pre'?'预演：这个模式下做什么':'这个模式下做什么';
+  $('#pbs').innerHTML=gone()?'<p class="empty">计划已放弃，今天不给任何打法预算。</p>':!nums(m).length?`<p class="empty">${ZH[m]}模式下四个打法都不做。打法的定义不允许，这是它们各自写明的。</p>`:Object.entries(PB).map(([k,[name,note]])=>{const v=row[k];
+    return typeof v==='number'?`<div class="row pb"><div><strong>${name}</strong><small>${note}</small></div><div class="bar"><i style="width:${Math.round(v/33*100)}%"></i></div><div class="n">${v}%</div></div>`
+      :`<div class="row pb off"><div><strong>${name}</strong><small>${v||'打法的定义不允许在这个模式做'}</small></div><div></div><div class="state">${v?'停用':'不做'}</div></div>`}).join('');
+  $('#sgt').textContent=S.phase==='post'?'今日结算':'今日信号';
+  const status=(g)=>{const on=typeof row[g.pb]==='number'&&!gone();return `<div class="st ${on?'':'mute'}">${gone()?'已放弃':on?g.st:'这个模式不做'}</div>`};
+  const price=(g)=>`<div class="px n">${g.px}<small class="${g.chg>0?'up':'down'}">${sign(g.chg)}</small></div>`;
+  $('#sigs').innerHTML=SIGS.map((g)=>`<div class="row sg"><div><strong>${g.name}</strong><small>${PB[g.pb][0]}</small></div><div>${g.cond}</div>${S.phase==='post'?`<div class="px n ${g.res[1]}">${g.res[0]}</div><div class="st">${g.res[2]}</div>`:price(g)+status(g)}</div>`).join('');
+  const all=[...SIGS,...OWN];
+  $('#watch').innerHTML=all.map((g,i)=>`<button type="button" class="row wt ${i===S.sel?'sel':''}" data-w="${i}"><div><strong>${g.name}</strong><small>${g.pb?'信号，'+PB[g.pb][0]+(g.held?'，已买':''):g.hold?'持仓':'自选'}</small>${g.flag?`<span class="flag">${g.flag}</span>`:''}</div>${price(g)}${g.pb?status(g):`<div class="st mute">${g.hold||'自选，今天没有信号'}</div>`}</button>`).join('');
+  $('#kname').textContent=all[S.sel].name+' 日 K';drawK();
+  document.querySelectorAll('#nf button').forEach((b)=>b.classList.toggle('on',b.dataset.f===S.filter));
+  $('#tl').innerHTML=NEWS.filter((x)=>S.filter==='all'||x.k===S.filter).map((x)=>`<li><time>${x.t}</time><div><div class="src"><b>${x.src}</b>${x.about}${x.flag?` <span class="flag">注意：${x.flag}</span>`:''}</div><strong>${x.title}</strong>${x.body?`<p>${x.body}</p>`:''}</div></li>`).join('');
+  const flat=S.abandoned||!nums(S.cur).length,hw=$('#hwarn');
+  hw.classList.toggle('show',S.phase!=='pre'&&flat);
+  hw.textContent=(S.abandoned?'你放弃了今天的计划，':ZH[S.cur]+'模式下')+'系统今天不新开仓。手里的 3 只照各自的卖出规则走。';
+  $('#holds').innerHTML=HOLD.map((h)=>`<div class="row hd"><div><strong>${h.name}</strong><small>${h.from}</small>${h.flag?`<span class="flag">${h.flag}</span>`:''}</div><div class="n q">${h.qty}<small>成本 ${h.cost}</small></div>${price(h)}<div class="px n ${h.pl>0?'up':'down'}">${sign(h.pl)}<small>${h.days}</small></div><div>${h.notes.length?h.notes.map(([w,t])=>`<span class="note ${w?'w':''}">${t}</span>`).join(''):'<span class="note mute">没有提醒</span>'}</div></div>`).join('');
+  const post=S.phase==='post',last=S.trail[S.trail.length-1];
+  document.querySelectorAll('#ef button').forEach((b)=>b.classList.toggle('on',b.dataset.e===S.evo));
+  document.querySelectorAll('[data-evoview]').forEach((el)=>{el.hidden=el.dataset.evoview!==S.evo});
+  $('#esay').textContent=post?'今天 4 个信号，照盘前预案结算 +0.23%。系统为明天把核心分歧修复的预算从 22% 提到 24%，其余不变。':'今天的要等收盘后结算。昨天 3 个信号结算 −0.09%，系统把首阴反包的预算从 15% 降到 12%，今天已经按新的在跑。';
+  $('#et1').textContent=post?'今天的信号结果':'昨天的信号结果';
+  $('#eres').innerHTML=(post?SIGS.map((g)=>[g.name,PB[g.pb][0],...g.res]):YEST).map(([n,p,v,c,note])=>`<div class="row wt"><div><strong>${n}</strong><small>${p}</small></div><div class="px n ${c}">${v}</div><div class="st">${note}</div></div>`).join('');
+  $('#ecmp').innerHTML=post&&last?`<div class="row wt"><div><strong>照盘前预案</strong></div><div class="px n up">+0.23%</div><div class="st">一直按修复模式跑</div></div><div class="row wt"><div><strong>照你的纠错</strong></div><div class="px n">0</div><div class="st">${last.at} ${last.text}，之后没有新增</div></div>`
+    :`<p class="empty">${post?'今天没有纠错，一直按盘前预案在跑。':S.trail.length?'今天的纠错（'+S.trail.map((t)=>t.at+' '+t.text).join('，')+'）收盘后对账。昨天没有纠错。':'昨天没有纠错。'}</p>`;
+  $('#eadjt').textContent=post?'系统为明天调了什么':'系统为今天调了什么';
+  $('#eadj').innerHTML=(post?ADJ.post:ADJ.pre).map(([a,b])=>`<div class="row"><div><strong>${a}</strong><small>${b}</small></div></div>`).join('');
+}
+function stamp(text){S.trail.push({at:now(),text});S.minute++}
+document.addEventListener('click',(e)=>{
+  const t=e.target.closest('button,a');const pop=$('#pop');
+  if(!t){if(!e.target.closest('.modebox'))pop.classList.remove('open');return}
+  if(t.id==='chip'||t.id==='openpop'){pop.classList.toggle('open');return}
+  if(t.tagName==='A')e.preventDefault();
+  if(t.dataset.go){S.page=t.dataset.go;if(t.dataset.e)S.evo=t.dataset.e;window.scrollTo(0,0)}
+  else if(t.dataset.e)S.evo=t.dataset.e;
+  else if(t.dataset.p){S.phase=t.dataset.p;S.peek=BASE}
+  else if(t.dataset.f)S.filter=t.dataset.f;
+  else if(t.dataset.w)S.sel=+t.dataset.w;
+  else if(t.dataset.m){const m=t.dataset.m;if(S.phase==='pre')S.peek=m;else if(S.phase==='mid'&&(m!==S.cur||S.abandoned)){stamp(`${S.abandoned?'放弃':ZH[S.cur]} → ${ZH[m]}`);S.cur=m;S.abandoned=false}}
+  else if(t.classList.contains('js-abandon')){if(!S.abandoned){stamp('放弃计划');S.abandoned=true}}
+  else if(t.classList.contains('js-back')){if(S.cur!==BASE||S.abandoned){stamp('回到盘前预案');S.cur=BASE;S.abandoned=false}}
+  else if(t.id==='theme'){const d=document.body.dataset.theme==='dark';document.body.dataset.theme=d?'light':'dark';t.textContent=d?'深色':'浅色';return}
+  else{if(t.tagName==='A')e.preventDefault();return}
+  if(!t.closest('.modebox'))pop.classList.remove('open');
+  render();
+});
+render();
+</script>
+</body>
+</html>
