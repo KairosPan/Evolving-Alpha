@@ -1,0 +1,122 @@
+{
+  "id": "r1",
+  "slotsPerPlaybook": 2,
+  "slippageBps": {
+    "base": 30,
+    "conservative": 60,
+    "extreme": 120
+  },
+  "orderNotionalCny": 12500,
+  "maxHoldDays": 10,
+  "referenceHoldDays": 1,
+  "incompleteDayMaxRatio": 0.1,
+  "split": {
+    "historyStart": "2024-01-02",
+    "historyEnd": "2026-11-27",
+    "devFraction": 0.6,
+    "valFraction": 0.25,
+    "embargoTradingDays": 10,
+    "sealedWeekSalt": "lunhui-r0",
+    "sealedWeekShare": 0.25
+  },
+  "bootstrap": {
+    "blockLength": 5,
+    "resamples": 10000,
+    "seed": 20261127
+  },
+  "costTableId": "cn-a-2015-08",
+  "parentId": "r0-draft",
+  "splitHash": "d8c6e40134c3700ffc926d0a8e2aea777fcf353dd300e197f3af74f0e838627e",
+  "stats": {
+    "nwLag": 4,
+    "g1": {
+      "alpha": 0.05,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1,
+      "stateHarmZ": 1.6448536269514722,
+      "predictionDays": 10,
+      "minValDays": 10,
+      "predictionZ": 1.96
+    },
+    "g2WithReplay": {
+      "mode": "WITH_REPLAY",
+      "alpha": 0.05,
+      "harmAlpha": 0.05,
+      "checkInterval": 5,
+      "minDays": 10,
+      "minDiffSignals": 15,
+      "maxDays": 60,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1
+    },
+    "g2NoReplay": {
+      "mode": "NO_REPLAY",
+      "alpha": 0.05,
+      "harmAlpha": 0.05,
+      "checkInterval": 5,
+      "minDays": 20,
+      "minDiffSignals": 0,
+      "maxDays": 120,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1
+    },
+    "observation": {
+      "days": 20,
+      "checkInterval": 5,
+      "alpha": 0.002,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1,
+      "minLookDays": 10
+    },
+    "monitor": {
+      "window": 60,
+      "minDays": 20,
+      "z": 2.326,
+      "nwLag": 4
+    },
+    "nonInferiority": {
+      "margin": 0.0005,
+      "alpha": 0.05,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1,
+      "minDays": 20
+    },
+    "screens": {
+      "tailQ": 0.05,
+      "relativeTailFactor": 1.1,
+      "accountTailMin": -0.009,
+      "accountMaxDrawdown": 0.045,
+      "playbookWeightCap": 0.075,
+      "relativeBlockedPp": 0.05,
+      "absExitBlockedMax": 0.05
+    },
+    "rollbackAlarm": {
+      "count": 3,
+      "windowDays": 60
+    },
+    "incompleteAlarm": {
+      "window": 20,
+      "maxRatio": 0.1
+    },
+    "divergence": null,
+    "trials": {
+      "quarterlyBudget": 8,
+      "cooldownDays": 20,
+      "multiplicity": "HOLM_FIRST_STEP"
+    },
+    "concurrency": {
+      "local": 12,
+      "global": 1
+    },
+    "targets": {
+      "falsePromotionsPerQuarterMax": 0.5,
+      "monitorFalseTriggerPerArmedDayMax": 0.002
+    },
+    "report": {
+      "blockLength": 5,
+      "resamples": 2000,
+      "seed": 20270101
+    }
+  },
+  "calibrationReportSha256": "76dbeb282cde01b9b6d93de76a23158d22bf02f43b90d7d3bb9641fe6787bdf2"
+}
