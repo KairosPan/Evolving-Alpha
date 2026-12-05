@@ -185,3 +185,66 @@ export function getMarketSession(now = new Date()) {
   }
   return result;
 }
+
+/**
+ * Whether a China calendar date (YYYY-MM-DD) is a trading day.
+ * @param {string} date
+ * @returns {boolean|null} null when the date is outside verified coverage.
+ */
+export function isKnownTradingDate(date) {
+  return isCovered(date) ? isTradingDate(date) : null;
+}
+
+/**
+ * Count trading days strictly after `from` and on or before `to`.
+ * @param {string} from
+ * @param {string} to
+ * @returns {number|null} null when either end is outside verified coverage.
+ */
+export function tradingDaysBetween(from, to) {
+  if (!isCovered(from) || !isCovered(to)) return null;
+  let count = 0;
+  for (
+    let day = adjacentTradingDate(from, 1);
+    day !== null && day <= to;
+    day = adjacentTradingDate(day, 1)
+  ) {
+    count += 1;
+  }
+  return count;
+}
+
+const PHASE_LABELS = {
+  pre: "盘前",
+  mid: "盘中",
+  post: "盘后",
+  unknown: "日历缺失",
+};
+
+/**
+ * Collapse the quote session into the workbench's three phases.
+ * `mid` runs from 09:15 to 15:00, including 09:25–09:30 and the lunch break;
+ * closed days and the time after 15:00 are `post`.
+ *
+ * @param {Date} [now]
+ * @returns {{phase: 'pre'|'mid'|'post'|'unknown',
+ * label: '盘前'|'盘中'|'盘后'|'日历缺失', date: string|null,
+ * session: ReturnType<typeof getMarketSession>}}
+ */
+export function getWorkbenchPhase(now = new Date()) {
+  const session = getMarketSession(now);
+  let phase;
+  if (session.status === "unknown") {
+    phase = "unknown";
+  } else if (["weekend", "holiday", "postmarket"].includes(session.status)) {
+    phase = "post";
+  } else if (
+    session.status === "preopen" &&
+    session.expectedQuoteDate !== session.date
+  ) {
+    phase = "pre";
+  } else {
+    phase = "mid";
+  }
+  return { phase, label: PHASE_LABELS[phase], date: session.date, session };
+}
