@@ -1,0 +1,27 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+const read = (name) => readFile(new URL(`../${name}`, import.meta.url), "utf8");
+
+test("tokens carry the approved values for light and dark", async () => {
+  const css = await read("workbench.css");
+  for (const pair of ["--bg:#ffffff", "--band:#f1f3f8", "--ink:#12151a", "--ink2:#5b6472", "--ink3:#677080", "--line:#e6e9ef", "--accent:#2748e0", "--up:#d43c3c", "--down:#12804c", "--warn:#8a5600", "--warn-bg:#fdf3dc"])
+    assert.ok(css.replace(/\s/g, "").includes(pair), pair);
+  const dark = css.slice(css.indexOf('[data-theme="dark"]')).replace(/\s/g, "");
+  for (const pair of ["--bg:#0f1216", "--ink:#eef1f5", "--accent:#7d97ff", "--up:#ff6b6b", "--down:#3ecf8e"]) assert.ok(dark.includes(pair), pair);
+});
+
+test("nothing from the old shell or the synthetic pages survives", async () => {
+  for (const name of ["workbench.css", "legacy-modules.css"]) {
+    const css = await read(name);
+    for (const gone of [".sidebar", "--sidebar", ".demo-mode-note", ".theme-list", ".plan-", ".risk-line", ".candidate-", ".main-chart", ".cycle-step"])
+      assert.ok(!css.includes(gone), `${name} still has ${gone}`);
+  }
+});
+
+test("the kept modules still have their rules", async () => {
+  const css = await read("legacy-modules.css");
+  for (const kept of [".analysis-panel", ".cycle-review-panel", ".core-sector-panel", ".panel", ".data-table", "--green:var(--accent)"])
+    assert.ok(css.replace(/\s/g, "").includes(kept.replace(/\s/g, "")), kept);
+});
