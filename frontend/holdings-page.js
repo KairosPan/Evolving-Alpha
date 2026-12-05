@@ -31,6 +31,10 @@ const NOT_RECORDED = "没记上，稍后再试。";
 const NOT_VOIDED = "没撤销上，稍后再试。";
 const NO_DATE = "成交日期要填。";
 const NO_CASH = "期初现金要填一个不小于 0 的数。";
+const RECORDED = "记下了。";
+const VOIDED = "撤销了。";
+const DUPLICATE = "这一笔之前已经记过了，没有重复记。";
+const NOT_REFRESHED = "（列表暂时没刷新，不用再记一次。）";
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const isText = (value) => typeof value === "string" && value.trim() !== "";
@@ -86,6 +90,7 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     busy: false, // a write is out: one at a time across the page
     armed: null, // the record whose 撤销 waits for its confirming click
     notes: { trade: null, opening: null, records: null }, // what the last write said, where it was made
+    done: null, // the write the server just took: { where, text, from, stale }
   };
   // The opId of each operation, kept until an HTTP answer comes for it.
   const ops = { trade: null, opening: null, voids: new Map() };
@@ -113,6 +118,11 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     } catch { /* counted as a failed read below */ }
     if (id !== readId) return;
     reading = null;
+    // Only a read started after a write's answer can retire its line.
+    if (state.done && id >= state.done.from) {
+      if (data) state.done = null;
+      else state.done.stale = true;
+    }
     if (data) state.view = data;
     state.failed = !data;
     state.loading = false;
@@ -147,6 +157,15 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     changed();
     reload();
   }
+  // A write the server took is said at once, in a toast and in a line under its
+  // control, so knowing it is in never rests on the read that follows.
+  function took(where, data, confirmation, line) {
+    const duplicate = data?.duplicate === true;
+    if (!duplicate) toast(confirmation);
+    const warnings = list(data?.warnings).filter(isText);
+    if (warnings.length) toast(sentence(warnings.join("；")));
+    state.done = { where, text: duplicate ? DUPLICATE : line, from: readId + 1, stale: false };
+  }
   // The form as the page shows it; the page's copy follows, so a re-render keeps it.
   function readForm(fields, values) {
     for (const [id, key] of Object.entries(fields)) {
@@ -161,15 +180,14 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     const tradeDate = form.date ?? state.view?.today ?? "";
     if (!isText(tradeDate)) return say("trade", NO_DATE);
     ops.trade ??= newOpId();
-    const result = await send("trade", `${HOLDINGS}/trades`, {
-      opId: ops.trade, side: state.side, symbol: form.symbol, qty: toNumber(form.qty), price: toNumber(form.price), tradeDate,
-    });
+    const body = { opId: ops.trade, side: state.side, symbol: form.symbol, qty: toNumber(form.qty), price: toNumber(form.price), tradeDate };
+    const result = await send("trade", `${HOLDINGS}/trades`, body);
     if (!result) return say("trade", NO_ANSWER); // the next click resends under the same opId
     ops.trade = null;
     if (result.ok) {
       Object.assign(state, { side: "buy", trade: { ...BLANK_TRADE } });
-      const warnings = list(result.data?.warnings).filter(isText);
-      if (warnings.length) toast(sentence(warnings.join("；")));
+      const side = SIDES.find(([id]) => id === body.side)[1];
+      took("trade", result.data, RECORDED, `刚记下：${side} ${body.symbol} ${body.qty} 股，${body.price}`);
     }
     answered("trade", result, NOT_RECORDED);
   }
@@ -189,7 +207,10 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     const result = await send("opening", `${HOLDINGS}/opening`, { opId: ops.opening, cash, positions });
     if (!result) return say("opening", NO_ANSWER);
     ops.opening = null;
-    if (result.ok) state.opening = { ...BLANK_OPENING };
+    if (result.ok) {
+      state.opening = { ...BLANK_OPENING };
+      took("opening", result.data, RECORDED, "刚记下：期初");
+    }
     answered("opening", result, NOT_RECORDED);
   }
 
@@ -208,12 +229,15 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     const result = await send("records", `${HOLDINGS}/records/${encodeURIComponent(id)}/void`, { opId });
     if (!result) return say("records", VOID_NO_ANSWER);
     ops.voids.delete(id);
+    if (result.ok) took("records", result.data, VOIDED, "刚撤销了一笔");
     answered("records", result, NOT_VOIDED);
   }
 
   // ---- markup ----
 
   const note = (where) => (state.notes[where] ? `<p class="wb-warn" role="alert"><span>${esc(state.notes[where])}</span></p>` : "");
+  const doneLine = (where) =>
+    (state.done?.where === where ? `<p class="wb-cap">${esc(state.done.text + (state.done.stale ? NOT_REFRESHED : ""))}</p>` : "");
   const disabled = () => (state.busy ? " disabled" : "");
 
   function notices() {
@@ -263,7 +287,7 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
       `<label for="opening-cash">现金（元）<input id="opening-cash" class="wb-in" inputmode="decimal" autocomplete="off" required value="${esc(state.opening.cash)}"></label>` +
       '<label for="opening-positions">已有持仓（可以不填）：一行一只，写代码、数量、成本，用空格隔开，例如 002242 500 37.20' +
       `<textarea id="opening-positions" class="wb-in" rows="4" autocomplete="off" spellcheck="false">${esc(state.opening.positions)}</textarea></label>` +
-      `<button type="button" class="wb-btn" data-holdings="opening-submit"${disabled()}>记下</button></div>${note("opening")}`;
+      `<button type="button" class="wb-btn" data-holdings="opening-submit"${disabled()}>记下</button></div>${doneLine("opening")}${note("opening")}`;
   }
 
   // 手里的票, or the reason there is no list.
@@ -290,7 +314,7 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
       input("trade-qty", "数量", form.qty, ' inputmode="numeric" placeholder="股"') +
       input("trade-price", "成交价", form.price, ' inputmode="decimal" placeholder="元"') +
       `<label for="trade-date">成交日期<input id="trade-date" class="wb-in" type="date" value="${esc(form.date ?? state.view?.today ?? "")}"></label>` +
-      `<button type="button" class="wb-btn" data-holdings="submit"${disabled()}>记下</button></div>${note("trade")}<p class="wb-cap">${esc(NO_ORDERS)}</p>`;
+      `<button type="button" class="wb-btn" data-holdings="submit"${disabled()}>记下</button></div>${doneLine("trade")}${note("trade")}<p class="wb-cap">${esc(NO_ORDERS)}</p>`;
   }
 
   function recordItem(record) {
@@ -310,7 +334,7 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     const view = state.view;
     const items = list(view?.records);
     const body = !view ? "" : items.length ? `<ol class="wb-feed">${items.map(recordItem).join("")}</ol>` : '<p class="wb-empty">还没有记录。</p>';
-    return `<h2>最近的记录</h2>${note("records")}${body}`;
+    return `<h2>最近的记录</h2>${doneLine("records")}${note("records")}${body}`;
   }
 
   function render() {
@@ -339,16 +363,16 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     if (action === "void" && isText(el.dataset.id)) voidRecord(el.dataset.id, event.detail ?? 1);
   });
   // Typing is kept so a re-render does not lose it; the first keystroke of a
-  // trade or an opening fixes its opId.
+  // trade or an opening fixes its opId, and retires the line about the last write.
   document.addEventListener("input", (event) => {
     const id = event.target?.id;
-    if (!state.active) return;
-    if (Object.hasOwn(TRADE_FIELDS, id)) {
-      state.trade[TRADE_FIELDS[id]] = String(event.target.value ?? "");
-      ops.trade ??= newOpId();
-    } else if (Object.hasOwn(OPENING_FIELDS, id)) {
-      state.opening[OPENING_FIELDS[id]] = String(event.target.value ?? "");
-      ops.opening ??= newOpId();
+    const kind = Object.hasOwn(TRADE_FIELDS, id) ? "trade" : Object.hasOwn(OPENING_FIELDS, id) ? "opening" : null;
+    if (!state.active || !kind) return;
+    state[kind][(kind === "trade" ? TRADE_FIELDS : OPENING_FIELDS)[id]] = String(event.target.value ?? "");
+    ops[kind] ??= newOpId();
+    if (state.done) {
+      state.done = null;
+      changed();
     }
   });
   document.addEventListener("visibilitychange", () => {

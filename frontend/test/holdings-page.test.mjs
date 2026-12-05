@@ -157,7 +157,7 @@ test("nothing recorded yet: the opening form, not an empty table", async (t) => 
 
 // ---- the brief's behaviours the six do not pin ----
 
-test("a recorded trade clears the form, reads the holdings again and toasts the warnings; the next one gets a new opId", async (t) => {
+test("a recorded trade clears the form, reads the holdings again and toasts 记下了 then the warnings; the next one gets a new opId", async (t) => {
   const f = fixture(t, (url, o) => (o?.method === "POST" ? { ...RECORDED, warnings: ["买入数量不是 100 的整数倍"] } : VIEW));
   f.page.setActive(true); await settle();
   assert.equal(f.opIds, 0);
@@ -172,9 +172,11 @@ test("a recorded trade clears the form, reads the holdings again and toasts the 
   assert.match(html, /id="trade-symbol"[^>]* value="002242"[\s\S]*id="trade-qty"[^>]* value="150"[\s\S]*id="trade-price"[^>]* value="37\.2"/);
   f.click("submit"); await settle();
   assert.deepEqual(JSON.parse(f.posts()[0].o.body), { opId: "op-1", side: "sell", symbol: "002242", qty: 150, price: 37.2, tradeDate: "2026-12-04" });
-  assert.deepEqual(f.toasts, ["买入数量不是 100 的整数倍。"]);
+  assert.deepEqual(f.toasts, ["记下了。", "买入数量不是 100 的整数倍。"]);
   assert.equal(f.reads().length, 2);
   html = f.page.render();
+  // The read after it came back, so the line about it is gone.
+  assert.doesNotMatch(html, /刚记下/);
   assert.match(html, /id="trade-symbol"[^>]* value=""[\s\S]*id="trade-qty"[^>]* value=""[\s\S]*id="trade-price"[^>]* value=""[\s\S]*id="trade-date"[^>]* value="2026-12-04"/);
   assert.match(html, /data-side="buy" aria-pressed="true"/);
   f.type("trade-symbol", "600261"); f.type("trade-qty", "100"); f.type("trade-price", "12"); f.type("trade-date", "2026-12-04");
@@ -226,6 +228,97 @@ test("a void that got no answer keeps its opId for the retry; another record get
     [`/api/holdings/records/${uuid(103)}/void`, "op-2"],
   ]);
   assert.doesNotMatch(f.page.render(), /没撤销上/);
+});
+
+// ---- controller ruling: what was just recorded is said without waiting for the read ----
+
+const READ_DOWN = httpError(503, { error: { code: "SERVICE_UNAVAILABLE", message: "服务暂不可用" } });
+const feed = (html) => /<ol class="wb-feed">[\s\S]*<\/ol>/.exec(html)[0];
+
+test("a recorded trade is said at once: 记下了, then the warnings, and a line under 记下 that outlives a failed read", async (t) => {
+  let down = false;
+  const f = fixture(t, (url, o) => (o?.method === "POST" ? { ...RECORDED, warnings: ["买入数量不是 100 的整数倍"] } : down ? READ_DOWN : VIEW));
+  f.page.setActive(true); await settle();
+  const before = feed(f.page.render());
+  f.type("trade-symbol", "002242"); f.type("trade-qty", "150"); f.type("trade-price", "37.2");
+  f.click("side", { side: "sell" });
+  down = true;
+  f.click("submit"); await settle();
+  assert.equal(f.reads().length, 2, "the read after the answer was made, and failed");
+  assert.deepEqual(f.toasts, ["记下了。", "买入数量不是 100 的整数倍。"]);
+  let html = f.page.render();
+  assert.match(html, /data-holdings="submit">记下<\/button><\/div><p class="wb-cap">刚记下：卖出 002242 150 股，37\.2（列表暂时没刷新，不用再记一次。）<\/p>/);
+  assert.match(html, /id="trade-symbol"[^>]* value=""[\s\S]*id="trade-qty"[^>]* value=""[\s\S]*id="trade-price"[^>]* value=""/);
+  assert.equal(feed(html), before, "the list is still the last one read");
+  assert.match(html, /持仓这次没读出来，下面是上一次的。/);
+  // Another failed read keeps the line; the next good one retires it.
+  f.click("refresh"); await settle();
+  assert.match(f.page.render(), /刚记下：卖出 002242 150 股，37\.2（列表暂时没刷新，不用再记一次。）/);
+  down = false;
+  f.click("refresh"); await settle();
+  html = f.page.render();
+  assert.doesNotMatch(html, /刚记下|不用再记一次|上一次的/);
+});
+
+test("the line shows as soon as the answer comes, before the read after it lands, and goes with that read or with typing", async (t) => {
+  const pending = [];
+  let hold = false;
+  const f = fixture(t, (url, o) => (o?.method === "POST" ? RECORDED : hold ? new Promise((resolve) => pending.push(resolve)) : VIEW), { fields: FIELDS });
+  f.page.setActive(true); await settle();
+  hold = true;
+  f.click("submit"); await settle();
+  assert.equal(pending.length, 1, "the read after the answer is still out");
+  assert.match(f.page.render(), /<p class="wb-cap">刚记下：买入 002242 100 股，37\.2<\/p>/);
+  pending[0](copy(VIEW)); await settle();
+  assert.doesNotMatch(f.page.render(), /刚记下/);
+  // Starting a new entry retires it too, before any read.
+  f.click("submit"); await settle();
+  assert.match(f.page.render(), /刚记下：买入 002242 100 股，37\.2<\/p>/);
+  f.type("trade-qty", "2");
+  assert.doesNotMatch(f.page.render(), /刚记下/);
+  pending[1](copy(VIEW)); await settle();
+});
+
+test("a write the server already had says so instead, with no 记下了 toast", async (t) => {
+  let down = false;
+  const f = fixture(t, (url, o) => (o?.method === "POST" ? { record: { id: uuid(104) }, duplicate: true, warnings: ["买入数量不是 100 的整数倍"] } : down ? READ_DOWN : VIEW), { fields: FIELDS });
+  f.page.setActive(true); await settle();
+  down = true;
+  f.click("submit"); await settle();
+  assert.deepEqual(f.toasts, ["买入数量不是 100 的整数倍。"]);
+  const html = f.page.render();
+  assert.match(html, /data-holdings="submit">记下<\/button><\/div><p class="wb-cap">这一笔之前已经记过了，没有重复记。（列表暂时没刷新，不用再记一次。）<\/p>/);
+  assert.doesNotMatch(html, /刚记下/);
+  // A void the server already had: the same line, no 撤销了 toast.
+  f.click("void", { id: uuid(104) }); f.click("void", { id: uuid(104) }); await settle();
+  assert.deepEqual(f.toasts, ["买入数量不是 100 的整数倍。", "买入数量不是 100 的整数倍。"]);
+  assert.match(f.page.render(), /<h2>最近的记录<\/h2><p class="wb-cap">这一笔之前已经记过了，没有重复记。/);
+});
+
+test("an opening and a void are confirmed the same way, each line beside its own control", async (t) => {
+  let down = false;
+  const f = fixture(t, (url, o) => (o?.method === "POST" ? RECORDED : down ? READ_DOWN : EMPTY), { fields: { "opening-cash": "160000" } });
+  f.page.setActive(true); await settle();
+  down = true;
+  f.click("opening-submit"); await settle();
+  assert.deepEqual(f.toasts, ["记下了。"]);
+  let html = f.page.render();
+  assert.match(html, /data-holdings="opening-submit">记下<\/button><\/div><p class="wb-cap">刚记下：期初（列表暂时没刷新，不用再记一次。）<\/p>/);
+  assert.match(html, /id="opening-cash"[^>]* value=""/);
+  // Typing in the opening form is a new entry as well.
+  f.type("opening-cash", "1");
+  assert.doesNotMatch(f.page.render(), /刚记下/);
+  const g = fixture(t, (url, o) => (o?.method === "POST" ? RECORDED : down ? READ_DOWN : VIEW));
+  down = false;
+  g.page.setActive(true); await settle();
+  down = true;
+  g.click("void", { id: uuid(104) }); g.click("void", { id: uuid(104) }); await settle();
+  assert.deepEqual(g.toasts, ["撤销了。"]);
+  html = g.page.render();
+  assert.match(html, /<h2>最近的记录<\/h2><p class="wb-cap">刚撤销了一笔（列表暂时没刷新，不用再记一次。）<\/p><ol class="wb-feed">/);
+  down = false;
+  g.click("refresh"); await settle();
+  assert.doesNotMatch(g.page.render(), /刚撤销/);
 });
 
 // ---- the addendum's rulings ----
@@ -547,7 +640,8 @@ test("ruling 10: holdings go nowhere but this page's markup; every request is th
   assert.ok(f.calls.length >= 4);
   assert.ok(f.calls.every((c) => c.url.startsWith("/api/holdings")));
   for (const read of f.reads()) assert.deepEqual(Object.keys(read.o).sort(), ["cache", "signal"]);
-  assert.deepEqual(f.toasts, []);
+  // Toasts confirm; they carry no holdings.
+  assert.deepEqual(f.toasts, ["记下了。", "撤销了。"]);
 });
 
 test("status lines: missing quotes, negative cash and unreadable lines each say so", async (t) => {
