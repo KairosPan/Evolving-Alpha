@@ -10,6 +10,7 @@ import { createHoldingsService } from "./holdings-service.mjs";
 import { createWatchlistService } from "./watchlist-service.mjs";
 import { createThemesService, THEME_ID_RE, THEME_KEYS } from "./themes-service.mjs";
 import { createStrongestService } from "./strongest-service.mjs";
+import { createMarketBoardService } from "./market-board-service.mjs";
 import { getWorkbenchPhase } from "./market-calendar.mjs";
 import { LedgerError } from "./trades-ledger.mjs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -74,6 +75,7 @@ export function createWorkbenchServer({
   watchlist,
   themes,
   strongest,
+  board,
   getPhase = getWorkbenchPhase,
   listenPort = port,
 } = {}) {
@@ -92,6 +94,14 @@ export function createWorkbenchServer({
   const strongestService = () => (strongest ??= createStrongestService());
   // The sector board follows the editable theme list, read at each snapshot.
   coreSectors ??= createCoreSectorService({ groups: () => themesService().list() });
+  const boardService = () =>
+    (board ??= createMarketBoardService({
+      themes: themesService(),
+      coreSectors,
+      market,
+      holdings: holdingsService(),
+      watchlist: watchlistService(),
+    }));
   // One token per server (the process runs one): the analysis routes take it
   // in X-Analysis-Token, the workbench writes in X-Workbench-Token.
   const requestToken = randomBytes(32).toString("hex");
@@ -238,6 +248,12 @@ export function createWorkbenchServer({
       path: /^\/api\/market\/strongest$/,
       methods: {
         GET: async (req, res) => json(res, 200, await strongestService().snapshot()),
+      },
+    },
+    {
+      path: /^\/api\/market\/board$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, await boardService().snapshot()),
       },
     },
     {

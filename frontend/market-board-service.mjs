@@ -1,0 +1,180 @@
+// Market board: the one document the market page shows. Each theme lists its
+// leader stocks, quoted, then the owner's own stocks in that theme; the
+// owner's stocks in no theme come last. It combines the themes, sector,
+// quote, holdings and watchlist services and builds no HTML: names are
+// passed through as data. Only security codes go to market.quotes.
+import { INDICES } from "./market-defaults.js";
+import { streakText } from "./streak.mjs";
+
+const QUOTE_GROUP_SIZE = 20;
+// Worst state wins when the codes are quoted in several groups.
+const STATE_RANK = { fresh: 0, cached: 1, stale: 2, unavailable: 3 };
+const HOLDINGS_UNREADABLE = "持仓暂时读不出来。";
+const WATCH_NOTE = "自选";
+
+const finite = (value) => typeof value === "number" && Number.isFinite(value);
+const isText = (value) => typeof value === "string" && value.trim() !== "";
+const knownState = (state) => typeof state === "string" && Object.hasOwn(STATE_RANK, state);
+
+// A name that is only the stock's own code is no name: the market and themes
+// services put the code where they found none.
+const realName = (name, symbol) => (isText(name) && name !== symbol ? name : undefined);
+
+// A price counts only when the market service vouches for it: from this
+// session, or its close, and a number.
+const usable = (quote) =>
+  Boolean(quote) && (quote.quality === "current" || quote.quality === "close") && finite(quote.last);
+
+// A ratio as a percent to one decimal, without sign: binary noise dropped
+// first, then half away from zero (0.1235 reads 12.4).
+const percentText = (ratio) =>
+  (Math.round(Number((Math.abs(ratio) * 1000).toPrecision(12))) / 10).toFixed(1);
+
+function holdingNote({ qty, floatingPct }) {
+  const held = `持有 ${qty} 股`;
+  if (!finite(floatingPct)) return held;
+  return `${held}，${floatingPct < 0 ? "浮亏" : "浮盈"} ${percentText(floatingPct)}%`;
+}
+
+export function createMarketBoardService({ themes, coreSectors, market, holdings, watchlist }) {
+  // Never rejects: a failed or unreadable snapshot is "unavailable".
+  async function readSectors() {
+    try {
+      const snapshot = await coreSectors.snapshot({});
+      if (!knownState(snapshot?.cache?.state) || !Array.isArray(snapshot.groups))
+        throw new Error("Unreadable sector snapshot");
+      return {
+        state: snapshot.cache.state,
+        date: snapshot.date ?? null,
+        groups: new Map(snapshot.groups.map((group) => [group?.id, group])),
+      };
+    } catch {
+      return { state: "unavailable", date: null, groups: new Map() };
+    }
+  }
+
+  // Never rejects: holdings that cannot be read are no holdings, with a note.
+  async function readHoldings() {
+    let view;
+    try {
+      view = await holdings.view();
+    } catch {
+      return { positions: [], note: HOLDINGS_UNREADABLE };
+    }
+    if (view?.ledgerError)
+      return { positions: [], note: isText(view.ledgerError.message) ? view.ledgerError.message : HOLDINGS_UNREADABLE };
+    if (!Array.isArray(view?.positions)) return { positions: [], note: HOLDINGS_UNREADABLE };
+    return { positions: view.positions, note: null };
+  }
+
+  // Codes only, at most 20 per request. Any failed or unreadable response
+  // makes the state "unavailable" and blanks every quote; the session is the
+  // first good response's.
+  async function readQuotes(symbols) {
+    const groups = [];
+    for (let i = 0; i < symbols.length; i += QUOTE_GROUP_SIZE) groups.push(symbols.slice(i, i + QUOTE_GROUP_SIZE));
+    const settled = await Promise.allSettled(groups.map(async (group) => market.quotes(group)));
+    const responses = settled.map(({ status, value }) =>
+      status === "fulfilled" && knownState(value?.cache?.state) && Array.isArray(value.quotes) ? value : null,
+    );
+    const session = responses.find(Boolean)?.session ?? null;
+    let state = responses.includes(null) ? "unavailable" : "fresh";
+    for (const response of responses)
+      if (response && STATE_RANK[response.cache.state] > STATE_RANK[state]) state = response.cache.state;
+    const bySymbol = new Map();
+    if (state !== "unavailable")
+      for (const response of responses)
+        for (const quote of response.quotes) if (typeof quote?.symbol === "string") bySymbol.set(quote.symbol, quote);
+    return { state, session, bySymbol };
+  }
+
+  async function snapshot() {
+    // A damaged themes or watchlist file is reported, not read around.
+    const themeList = await themes.list();
+    const watched = (await watchlist.list()).symbols;
+    const sectorsRead = readSectors(); // runs alongside the holdings and the quotes
+    const owned = await readHoldings();
+
+    // The owner's codes: holdings in the holdings view's order, then the
+    // watchlist in its order. Held and watched counts as held, once.
+    const own = new Map();
+    for (const position of owned.positions)
+      if (!own.has(position.symbol)) own.set(position.symbol, { kind: "holding", position });
+    for (const symbol of watched) if (!own.has(symbol)) own.set(symbol, { kind: "watch" });
+
+    // Every code some theme lists, leader or follower, and the name a theme gives it.
+    const inSomeTheme = new Set();
+    const memberNames = new Map();
+    for (const theme of themeList)
+      for (const { symbol, name } of [...theme.cores, ...theme.followers]) {
+        inSomeTheme.add(symbol);
+        if (!memberNames.has(symbol) && realName(name, symbol)) memberNames.set(symbol, name);
+      }
+
+    const leaderSymbols = themeList.flatMap((theme) => theme.cores.map((core) => core.symbol));
+    const [sectors, quotes] = await Promise.all([
+      sectorsRead,
+      readQuotes([...new Set([...INDICES, ...leaderSymbols, ...own.keys()])]),
+    ]);
+
+    const nameOf = (symbol, ...candidates) =>
+      [...candidates, quotes.bySymbol.get(symbol)?.name].find((name) => realName(name, symbol)) ?? symbol;
+    const priceOf = (symbol) => {
+      const quote = quotes.bySymbol.get(symbol);
+      return usable(quote)
+        ? { last: quote.last, changePercent: finite(quote.changePercent) ? quote.changePercent : null }
+        : { last: null, changePercent: null };
+    };
+    const labelOf = (symbol) => quotes.bySymbol.get(symbol)?.qualityLabel ?? null;
+    const ownRow = ([symbol, entry]) =>
+      entry.kind === "holding"
+        ? { symbol, name: nameOf(symbol, entry.position.name, memberNames.get(symbol)), kind: "holding", ...priceOf(symbol), note: holdingNote(entry.position) }
+        : { symbol, name: nameOf(symbol, memberNames.get(symbol)), kind: "watch", ...priceOf(symbol), note: WATCH_NOTE };
+
+    const boardThemes = themeList.map((theme) => {
+      const group = sectors.groups.get(theme.id);
+      const observed = new Map((group?.cores ?? []).map((item) => [item.symbol, item]));
+      const leaders = new Set(theme.cores.map((core) => core.symbol));
+      const members = new Set([...theme.cores, ...theme.followers].map((member) => member.symbol));
+      return {
+        id: theme.id,
+        name: theme.name,
+        index: group?.index
+          ? { name: group.index.name, changePercent: group.index.changePercent, asOfDate: group.index.asOfDate }
+          : null,
+        breadth: group?.breadth
+          ? { up: group.breadth.up, down: group.breadth.down, flat: group.breadth.flat, total: group.breadth.total }
+          : null,
+        leaders: theme.cores.map(({ symbol, name }) => {
+          const item = observed.get(symbol);
+          return {
+            symbol,
+            name: nameOf(symbol, name),
+            ...priceOf(symbol),
+            qualityLabel: labelOf(symbol),
+            // Bars that stop before the sector's day would word an older day.
+            streakText: item && item.status !== "missing" ? streakText(item.bars, { symbol }) : "",
+            relativePercent: finite(item?.relativePercent) ? item.relativePercent : null,
+            held: own.get(symbol)?.kind === "holding",
+          };
+        }),
+        yours: [...own].filter(([symbol]) => members.has(symbol) && !leaders.has(symbol)).map(ownRow),
+        followers: (group?.followers ?? []).map(({ symbol, name, changePercent, status }) => ({ symbol, name, changePercent, status })),
+      };
+    });
+
+    return {
+      servedAt: new Date().toISOString(),
+      session: quotes.session,
+      quoteState: quotes.state,
+      sectorState: sectors.state,
+      sectorDate: sectors.date,
+      holdingsNote: owned.note,
+      indices: INDICES.map((symbol) => ({ symbol, name: nameOf(symbol), ...priceOf(symbol), qualityLabel: labelOf(symbol) })),
+      themes: boardThemes,
+      others: [...own].filter(([symbol]) => !inSomeTheme.has(symbol)).map(ownRow),
+    };
+  }
+
+  return { snapshot };
+}
