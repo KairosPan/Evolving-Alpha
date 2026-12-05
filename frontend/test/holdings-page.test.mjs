@@ -881,3 +881,36 @@ test("status lines: missing quotes, negative cash and unreadable lines each say 
   assert.match(html, /<div>500 股<small>成本 37\.20<\/small><\/div><div>—<small>—<\/small><\/div><div>—<small>持有 6 天<\/small><\/div>/);
   assert.match(html, /提醒只来自三处：打法写明的卖出规则、交易所的规则、消息页标了&quot;注意&quot;的公告。/);
 });
+
+// ---- browser walk-through after the final fix wave ----
+
+test("walk-through: the opening's 刚记下 line survives the opening form going away", async (t) => {
+  let opened = false;
+  const f = fixture(t, (url, o) => { if (o?.method === "POST") { opened = true; return RECORDED; } return opened ? VIEW : EMPTY; }, { fields: { "opening-cash": "160000" } });
+  f.page.setActive(true); await settle();
+  f.click("opening-submit"); await settle();
+  const html = f.page.render();
+  assert.doesNotMatch(html, /opening-submit/);
+  assert.match(html, /<h1>手里的票<\/h1><p class="wb-cap">刚记下：期初<\/p>/);
+});
+
+test("walk-through: the date box takes the server's default trade date first", async (t) => {
+  // Nothing recorded on a Sunday: no quote day is known, the server names Friday.
+  const sunday = { ...copy(EMPTY), today: "2026-12-06", resultDate: "2026-12-06", defaultTradeDate: "2026-12-04" };
+  const f = fixture(t, () => sunday);
+  f.page.setActive(true); await settle();
+  assert.match(f.page.render(), /<input id="trade-date" class="wb-in" type="date" value="2026-12-04">/);
+});
+
+test("walk-through: an opening with holdings is dated by the day they stand as of", async (t) => {
+  const view = { ...copy(VIEW), today: "2026-12-06" };
+  view.records.at(-1).asOf = "2026-12-05";
+  const f = fixture(t, () => view);
+  f.page.setActive(true); await settle();
+  assert.match(f.page.render(), /<time class="n" datetime="2026-12-05">12-05<\/time><div><b>期初。<\/b>截至这天收盘的现金和持仓。<\/div>/);
+  // Cash only: dated by the day it was recorded.
+  const cashOnly = { ...copy(VIEW), today: "2026-12-06" };
+  const g = fixture(t, () => cashOnly);
+  g.page.setActive(true); await settle();
+  assert.match(g.page.render(), /<time class="n" datetime="2026-12-04">12-04<\/time><div><b>期初。<\/b>现金。<\/div>/);
+});

@@ -87,6 +87,28 @@ function voidedIds(records) {
   );
 }
 
+// The day an opening's holdings stand as of (the latest, when they differ);
+// null for a trade or an opening with cash only.
+function openingAsOf(record) {
+  if (record.kind !== "opening" || !Array.isArray(record.positions)) return null;
+  const days = record.positions.map((held) => held?.asOf).filter(isRealDate).sort();
+  return days.at(-1) ?? null;
+}
+
+// The date an untouched trade-date box should hold: `day` when it is (or may
+// be) a trading day, else the last trading day before it. Never past 10 days.
+function lastTradingDay(day, isKnownTradingDate) {
+  const at = new Date(`${day}T00:00:00Z`);
+  for (let i = 0; i < 10; i += 1) {
+    const date = at.toISOString().slice(0, 10);
+    const known = isKnownTradingDate(date);
+    if (known === true) return date;
+    if (known !== false) return day;
+    at.setUTCDate(at.getUTCDate() - 1);
+  }
+  return day;
+}
+
 // Openings and trades, newest first. Voids are not rows of their own: they
 // show as `voided` on the record they cancel. Best effort on a broken ledger.
 function recentRecords(records) {
@@ -105,6 +127,7 @@ function recentRecords(records) {
       price: record.price ?? null,
       tradeDate: record.tradeDate ?? null,
       recordedAt: record.recordedAt ?? null,
+      asOf: openingAsOf(record),
       voided: voided.has(record.id),
     }));
 }
@@ -360,6 +383,7 @@ export function createHoldingsService({
       hasOpening: ledger.active[0]?.kind === "opening",
       damagedLines: damaged,
       ledgerError: null,
+      defaultTradeDate: lastTradingDay(resultDate ?? today, calendar.isKnownTradingDate),
       cash: ledger.cash,
       cashNegative: ledger.cashNegative,
       quoteState: quotes.state,

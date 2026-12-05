@@ -381,3 +381,26 @@ test("a cash-only opening never blanks the day result", async () => {
   // Friday: (35.6 − 37) × 500 = −700
   assert.deepEqual([v.resultDate, r2(v.todayPnl)], ["2026-12-04", -700]);
 });
+
+// ---- browser walk-through after the final fix wave ----
+
+test("walk-through: the default trade date is the last trading day, never a weekend", async () => {
+  const dir = join(await mkdtemp(join(tmpdir(), "wb-")), "data");
+  let time = new Date("2026-12-06T06:25:00+08:00"); // Sunday
+  let n = 0;
+  const service = createHoldingsService({ store: createStore({ dir }), market: quotedOn("2026-12-04"), now: () => time, newId: () => `id-${++n}` });
+  const empty = await service.view();
+  assert.deepEqual([empty.empty, empty.today, empty.defaultTradeDate], [true, "2026-12-06", "2026-12-04"]);
+  // A trading day stays itself; past the calendar the day is left alone.
+  time = new Date("2026-12-07T08:00:00+08:00");
+  assert.equal((await service.view()).defaultTradeDate, "2026-12-07");
+  time = new Date("2027-01-03T08:00:00+08:00");
+  assert.equal((await service.view()).defaultTradeDate, "2027-01-03");
+});
+
+test("walk-through: an opening's record carries the day its holdings stand as of", async () => {
+  const { service } = await openedOn(SATURDAY, quotedOn("2026-12-04"), { cash: 1000, positions: [{ symbol: "sz002242", qty: 500, cost: 30 }] });
+  assert.deepEqual((await service.view()).records.map((r) => [r.kind, r.asOf]), [["opening", "2026-12-04"]]);
+  const cashOnly = await openedOn(SATURDAY, quotedOn("2026-12-04"), { cash: 1000 });
+  assert.deepEqual((await cashOnly.service.view()).records.map((r) => [r.kind, r.asOf]), [["opening", null]]);
+});

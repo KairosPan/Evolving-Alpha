@@ -115,7 +115,12 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
   }
   const say = (where, text) => { state.notes[where] = text; changed(); };
   // An untouched date box holds the quote day (Friday on a weekend), else today.
-  const defaultDate = () => (isDate(state.view?.resultDate) ? state.view.resultDate : state.view?.today) ?? "";
+  // The server moves a non-trading day (an empty ledger on a weekend) back to the last session.
+  const defaultDate = () => {
+    const view = state.view;
+    if (isDate(view?.defaultTradeDate)) return view.defaultTradeDate;
+    return (isDate(view?.resultDate) ? view.resultDate : view?.today) ?? "";
+  };
 
   // ---- reading ----
 
@@ -325,9 +330,11 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
     if (!view) return state.failed ? head : `${head}<p class="wb-empty">正在读取持仓。</p>`;
     if (view.ledgerError) return `${head}<p class="wb-empty">成交记录对上之前，这里先不列持仓。</p>`;
     if (view.empty === true) return `${head}<p class="wb-empty">${esc(EMPTY)}</p>${openingForm()}`;
+    // The opening form is gone once the opening is in: its "刚记下" line moves up here.
+    const opened = doneLine("opening");
     const positions = list(view.positions);
-    if (!positions.length) return `${head}<p class="wb-empty">现在手里没有票。</p>`;
-    return `${head}<div class="hd-head"><div></div><div>数量</div><div>现价</div><div>浮动盈亏</div><div>提醒</div></div>` +
+    if (!positions.length) return `${head}${opened}<p class="wb-empty">现在手里没有票。</p>`;
+    return `${head}${opened}<div class="hd-head"><div></div><div>数量</div><div>现价</div><div>浮动盈亏</div><div>提醒</div></div>` +
       `${positions.map(holdingRow).join("")}<p class="wb-cap">${esc(REMINDER_SOURCES)}</p>`;
   }
 
@@ -347,10 +354,12 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
   }
 
   function recordItem(record) {
-    const date = record.kind === "opening" ? chinaDate(record.recordedAt) : isDate(record.tradeDate) ? record.tradeDate : null;
+    // An opening is dated by the day its holdings stand as of; with cash only, by the day it was recorded.
+    const standsAsOf = record.kind === "opening" && isDate(record.asOf);
+    const date = standsAsOf ? record.asOf : record.kind === "opening" ? chinaDate(record.recordedAt) : isDate(record.tradeDate) ? record.tradeDate : null;
     const when = date ? `<time class="n" datetime="${date}">${date === state.view?.today ? "今天" : date.slice(5)}</time>` : '<time class="n">—</time>';
     const side = SIDES.find(([id]) => id === record.side)?.[1];
-    const text = record.kind === "opening" ? "<b>期初。</b>现金和已有持仓。"
+    const text = record.kind === "opening" ? (standsAsOf ? "<b>期初。</b>截至这天收盘的现金和持仓。" : "<b>期初。</b>现金。")
       : record.kind === "trade" && side
         ? `<b>${side} ${esc(isText(record.name) ? record.name : record.symbol)}。</b><span class="n">${finite(record.qty) ? record.qty : "—"}</span> 股，<span class="n">${price(record.price)}</span>。`
         : "<b>一条看不懂的记录。</b>";
