@@ -2,6 +2,7 @@ import { fetchQuotes, fetchDailyBars } from "./market-provider.mjs";
 import { getMarketSession } from "./market-calendar.mjs";
 import { INDICES, DEFAULT_WATCH } from "./market-defaults.js";
 import { CORE_GROUPS } from "./core-sector-config.mjs";
+import { SYMBOL_RE } from "./trades-ledger.mjs";
 
 const INDEX_SYMBOLS = new Set(INDICES);
 const QUOTE_FIELDS = [
@@ -22,7 +23,11 @@ const BUSY_ERROR = "行情服务繁忙，请稍后重试。";
 
 export const DEFAULT_SYMBOLS = Object.freeze([...INDICES, ...DEFAULT_WATCH]);
 
-export function validateSymbols(input = DEFAULT_SYMBOLS) {
+const MAIN_BOARD_RE = /^(?:sh60\d{4}|sz00\d{4})$/;
+
+// Shared by both validators: the four indices plus `pattern`, trimmed,
+// lower-cased, de-duplicated, sorted, at most 20.
+function checkSymbols(input, pattern, message) {
   const values =
     typeof input === "string" ? input.trim().split(/[\s,]+/) : input;
   if (!Array.isArray(values) || !values.length)
@@ -32,16 +37,27 @@ export function validateSymbols(input = DEFAULT_SYMBOLS) {
     if (typeof value !== "string")
       throw new RangeError("证券代码必须是字符串。");
     const symbol = value.trim().toLowerCase();
-    if (
-      !INDEX_SYMBOLS.has(symbol) &&
-      !/^(?:sh60\d{4}|sz00\d{4})$/.test(symbol)
-    ) {
-      throw new RangeError("仅支持指定指数及沪深主板证券代码。");
+    if (!INDEX_SYMBOLS.has(symbol) && !pattern.test(symbol)) {
+      throw new RangeError(message);
     }
     if (!result.includes(symbol)) result.push(symbol);
     if (result.length > 20) throw new RangeError("一次最多查询 20 个证券。");
   }
   return result.sort();
+}
+
+/** Indices plus main board only (snapshot, history, AI analysis). */
+export function validateSymbols(input = DEFAULT_SYMBOLS) {
+  return checkSymbols(input, MAIN_BOARD_RE, "仅支持指定指数及沪深主板证券代码。");
+}
+
+/** Indices plus main board, ChiNext and STAR (quotes()). No default list. */
+export function validateQuoteSymbols(input) {
+  return checkSymbols(
+    input,
+    SYMBOL_RE,
+    "仅支持指定指数及沪深主板、创业板、科创板证券代码。",
+  );
 }
 
 function finite(value) {
@@ -393,6 +409,11 @@ export function createMarketService({
     return readQuotes(validateSymbols(input));
   }
 
+  // Same reader and cache as snapshot(); only the admitted codes differ.
+  async function quotes(input) {
+    return readQuotes(validateQuoteSymbols(input));
+  }
+
   async function readQuotes(symbols) {
     const entry = entryFor(`quotes:${symbols.join(",")}`, clock());
     const state = entry
@@ -503,5 +524,5 @@ export function createMarketService({
       warnings,
     };
   }
-  return { snapshot, history, yangQuotes };
+  return { snapshot, quotes, history, yangQuotes };
 }

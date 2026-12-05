@@ -1,0 +1,214 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { appendFile, mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createStore } from "../workbench-store.mjs";
+import { createHoldingsService } from "../holdings-service.mjs";
+
+const quote = (symbol, last, previousClose) => ({ symbol, name: symbol, last, previousClose, changePercent: (last / previousClose - 1) * 100, quality: "current" });
+const QUOTES = [quote("sz002242", 35.6, 37), quote("sz002696", 16.48, 16.3), quote("sh600261", 12.05, 12)];
+const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+async function setup(market) {
+  const dir = join(await mkdtemp(join(tmpdir(), "wb-")), "data");
+  const calls = [];
+  const fake = market ?? { quotes: async (symbols) => { calls.push(symbols); return { cache: { state: "fresh" }, quotes: QUOTES.filter((q) => symbols.includes(q.symbol)) }; } };
+  let n = 0;
+  const service = createHoldingsService({ store: createStore({ dir }), market: fake, now: () => new Date("2026-12-04T10:42:00+08:00"), newId: () => `id-${++n}` });
+  service.recordOpening({ opId: uuid(1), cash: 160000, positions: [] });
+  service.recordTrade({ opId: uuid(2), side: "buy", symbol: "sz002242", qty: 500, price: 37.2, tradeDate: "2026-11-26" });
+  service.recordTrade({ opId: uuid(3), side: "buy", symbol: "sz002696", qty: 1200, price: 15.52, tradeDate: "2026-11-30" });
+  service.recordTrade({ opId: uuid(4), side: "buy", symbol: "sh600261", qty: 2000, price: 11.98 });
+  return { service, dir, calls };
+}
+const r2 = (x) => Math.round(x * 100) / 100;
+
+test("view adds up value, today's result and floating result", async () => {
+  const { service } = await setup();
+  const v = await service.view();
+  assert.deepEqual([v.cash, v.marketValue, r2(v.todayPnl), r2(v.floatingPnl), v.incomplete, v.quoteState], [98816, 61676, -344, 492, 0, "fresh"]);
+  assert.equal(Math.round(v.positionRatio * 1000), 384);
+  assert.deepEqual(v.positions.map((p) => [p.symbol, p.holdDays, p.boughtToday, p.reminders.map((r) => r.text)]), [
+    ["sz002242", 6, false, []], ["sz002696", 4, false, []], ["sh600261", 0, true, ["今天买的，明天才能卖"]],
+  ]);
+  assert.equal(v.records[0].symbol, "sh600261");
+});
+
+test("only symbols ever reach the quote provider", async () => {
+  const { service, calls } = await setup();
+  await service.view();
+  assert.ok(calls.length >= 1);
+  for (const symbols of calls) assert.ok(symbols.every((s) => /^(sh|sz)\d{6}$/.test(s)));
+  assert.doesNotMatch(JSON.stringify(calls), /2000|1200|11\.98|37\.2|160000|98816/);
+});
+
+test("quotes down: holdings still listed, results left blank", async () => {
+  const { service } = await setup({ quotes: async () => { throw new Error("upstream down"); } });
+  const v = await service.view();
+  assert.deepEqual([v.quoteState, v.marketValue, v.todayPnl, v.floatingPnl, v.incomplete], ["unavailable", null, null, null, 3]);
+  assert.deepEqual(v.positions.map((p) => [p.qty, p.avgCost, p.last]), [[500, 37.2, null], [1200, 15.52, null], [2000, 11.98, null]]);
+});
+
+test("the same opId records once; a different payload under it is refused", async () => {
+  const { service, dir } = await setup();
+  const again = service.recordTrade({ opId: uuid(4), side: "buy", symbol: "sh600261", qty: 2000, price: 11.98 });
+  assert.equal(again.duplicate, true);
+  assert.equal((await readFile(join(dir, "trades.jsonl"), "utf8")).trim().split("\n").length, 4);
+  assert.throws(() => service.recordTrade({ opId: uuid(4), side: "buy", symbol: "sh600261", qty: 100, price: 11.98 }), { code: "OPERATION_CONFLICT" });
+  assert.throws(() => service.recordTrade({ opId: "not-a-uuid", side: "buy", symbol: "sh600261", qty: 100, price: 1 }), { code: "INVALID_TRADE" });
+});
+
+test("void removes a record from the fold but keeps it in history", async () => {
+  const { service } = await setup();
+  const target = (await service.view()).records[0].id;
+  service.voidRecord(target, { opId: uuid(9) });
+  const v = await service.view();
+  assert.deepEqual(v.positions.map((p) => p.symbol), ["sz002242", "sz002696"]);
+  assert.equal(v.records.find((r) => r.id === target).voided, true);
+});
+
+// ---- beyond the brief's five: controller rulings and the formula's other terms ----
+
+test("a stored trade is the cleaned input plus id, opId and time; a retry is compared after cleaning", async () => {
+  const { service, dir } = await setup();
+  const first = service.recordTrade({ opId: uuid(5), side: "buy", symbol: "002242", qty: 50, price: 35.5, fee: "", tradeDate: "2026-12-03" });
+  assert.deepEqual(first, {
+    record: { kind: "trade", id: "id-5", opId: uuid(5), recordedAt: "2026-12-04T02:42:00.000Z", side: "buy", symbol: "sz002242", name: "sz002242", qty: 50, price: 35.5, fee: 0, tradeDate: "2026-12-03" },
+    duplicate: false,
+    warnings: ["买入数量不是 100 的整数倍"],
+  });
+  const lines = (await readFile(join(dir, "trades.jsonl"), "utf8")).trim().split("\n");
+  assert.deepEqual(JSON.parse(lines.at(-1)), first.record);
+  const again = service.recordTrade({ opId: uuid(5), side: "buy", symbol: "sz002242", qty: 50, price: 35.5, tradeDate: "2026-12-03" });
+  assert.deepEqual(again, { ...first, duplicate: true });
+  assert.equal((await readFile(join(dir, "trades.jsonl"), "utf8")).trim().split("\n").length, 5);
+});
+
+test("a refused record leaves the file as it was", async () => {
+  const { service, dir } = await setup();
+  const before = await readFile(join(dir, "trades.jsonl"), "utf8");
+  assert.throws(() => service.recordTrade({ opId: uuid(6), side: "sell", symbol: "sh600261", qty: 100, price: 12 }), { code: "INSUFFICIENT_SELLABLE" });
+  assert.throws(() => service.recordOpening({ opId: uuid(7), cash: 1 }), { code: "OPENING_NOT_FIRST" });
+  assert.throws(() => service.recordTrade({ opId: uuid(8), side: "buy", symbol: "sz002242", qty: 100, price: 35, tradeDate: "2026-11-28" }), { code: "NOT_TRADING_DAY" });
+  assert.equal(await readFile(join(dir, "trades.jsonl"), "utf8"), before);
+});
+
+test("voiding twice under one opId is one void; another target under it is refused", async () => {
+  const { service, dir } = await setup();
+  const first = service.voidRecord("id-4", { opId: uuid(9) });
+  assert.deepEqual(first, { record: { kind: "void", id: "id-5", opId: uuid(9), recordedAt: "2026-12-04T02:42:00.000Z", targetId: "id-4" }, duplicate: false, warnings: [] });
+  const again = service.voidRecord("id-4", { opId: uuid(9) });
+  assert.deepEqual(again, { ...first, duplicate: true });
+  assert.equal((await readFile(join(dir, "trades.jsonl"), "utf8")).trim().split("\n").length, 5);
+  assert.throws(() => service.voidRecord("id-3", { opId: uuid(9) }), { code: "OPERATION_CONFLICT" });
+  assert.throws(() => service.voidRecord("id-3", { opId: "nope" }), { code: "INVALID_TRADE" });
+  assert.throws(() => service.voidRecord("id-3"), { code: "INVALID_TRADE" });
+});
+
+test("percentages are ratios; changePercent is passed through as the quote gives it", async () => {
+  const { service } = await setup();
+  const v = await service.view();
+  assert.equal(v.ledgerError, null);
+  assert.equal(Math.round(v.todayPnlPct * 1e6), Math.round((-344 / (98816 + 61676 + 344)) * 1e6));
+  assert.equal(Math.round(v.floatingPct * 1e6), Math.round((492 / (18600 + 18624 + 23960)) * 1e6));
+  assert.equal(Math.round(v.positions[0].floatingPct * 1e6), Math.round(((35.6 - 37.2) / 37.2) * 1e6));
+  assert.equal(v.positions[0].changePercent, QUOTES[0].changePercent);
+  assert.deepEqual(v.positions[0], {
+    symbol: "sz002242", name: "sz002242", qty: 500, sellableQty: 500, avgCost: 37.2, last: 35.6,
+    changePercent: QUOTES[0].changePercent, floatingPct: v.positions[0].floatingPct, holdDays: 6, boughtToday: false,
+    source: "自己买的", reminders: [],
+  });
+});
+
+test("a stock sold out today is still quoted and counts toward today's result, fees included", async () => {
+  const { service, calls } = await setup();
+  service.recordTrade({ opId: uuid(5), side: "sell", symbol: "sz002242", qty: 500, price: 36, fee: 5 });
+  const v = await service.view();
+  assert.deepEqual(v.positions.map((p) => p.symbol), ["sz002696", "sh600261"]);
+  assert.ok(calls.flat().includes("sz002242"));
+  // sold (36 − 37) × 500 = −500; sz002696 +216; sh600261 +140; fee −5
+  assert.deepEqual([v.cash, v.marketValue, r2(v.todayPnl), r2(v.floatingPnl), v.incomplete], [116811, 43876, -149, 1292, 0]);
+});
+
+test("a holding without a usable quote is left out of the totals and counted", async () => {
+  const partial = {
+    quotes: async (symbols) => ({
+      cache: { state: "fresh" },
+      quotes: [{ ...QUOTES[0], quality: "stale" }, { ...QUOTES[1], name: "钢琴样本" }, QUOTES[2]].filter((q) => symbols.includes(q.symbol)),
+    }),
+  };
+  const { service } = await setup(partial);
+  const v = await service.view();
+  assert.deepEqual([v.quoteState, v.incomplete, v.marketValue, r2(v.todayPnl), r2(v.floatingPnl)], ["fresh", 1, 43876, 356, 1292]);
+  assert.deepEqual(v.positions.map((p) => [p.symbol, p.name, p.last, p.changePercent, p.floatingPct]).slice(0, 1), [["sz002242", "sz002242", null, null, null]]);
+  assert.equal(v.positions[1].name, "钢琴样本");
+
+  const allStale = { quotes: async (symbols) => ({ cache: { state: "stale" }, quotes: QUOTES.map((q) => ({ ...q, quality: "stale" })).filter((q) => symbols.includes(q.symbol)) }) };
+  const s = await (await setup(allStale)).service.view();
+  assert.deepEqual([s.quoteState, s.incomplete, s.marketValue, s.positionRatio, s.todayPnl, s.todayPnlPct, s.floatingPnl, s.floatingPct], ["stale", 3, null, null, null, null, null, null]);
+});
+
+test("more than 20 holdings are quoted in groups of at most 20; one failing group blanks every result", async () => {
+  const symbols = Array.from({ length: 21 }, (_, i) => `sh6000${String(i).padStart(2, "0")}`);
+  const calls = [];
+  const market = { quotes: async (group) => { calls.push(group); return { cache: { state: "cached" }, quotes: group.map((s) => quote(s, 10.5, 10)) }; } };
+  const dir = join(await mkdtemp(join(tmpdir(), "wb-")), "data");
+  const big = createHoldingsService({ store: createStore({ dir }), market, now: () => new Date("2026-12-04T10:42:00+08:00") });
+  big.recordOpening({ opId: uuid(1), cash: 10000, positions: symbols.map((symbol) => ({ symbol, qty: 100, cost: 10 })) });
+  const v = await big.view();
+  assert.ok(calls.length >= 2 && calls.every((group) => group.length <= 20));
+  assert.deepEqual(calls.flat().sort(), symbols);
+  assert.deepEqual([v.quoteState, v.incomplete, v.marketValue, v.positions.length], ["cached", 0, 22050, 21]);
+
+  let seen = 0;
+  const flaky = createHoldingsService({ store: createStore({ dir }), market: { quotes: async (group) => { if (++seen === 2) throw new Error("x"); return market.quotes(group); } }, now: () => new Date("2026-12-04T10:42:00+08:00") });
+  const f = await flaky.view();
+  assert.deepEqual([f.quoteState, f.incomplete, f.marketValue, f.todayPnl, f.positions.every((p) => p.last === null)], ["unavailable", 21, null, null, true]);
+});
+
+test("a ledger that does not add up still gives a view that says so", async () => {
+  const { service, dir, calls } = await setup();
+  await appendFile(join(dir, "trades.jsonl"), `${JSON.stringify({ kind: "trade", id: "hand-1", opId: uuid(20), recordedAt: "2026-12-04T01:00:00.000Z", side: "sell", symbol: "sz000001", name: "sz000001", qty: 100, price: 10, fee: 0, tradeDate: "2026-12-03" })}\n`);
+  const v = await service.view();
+  assert.equal(v.ledgerError.code, "INSUFFICIENT_SELLABLE");
+  assert.match(v.ledgerError.message, /sz000001/);
+  assert.deepEqual(
+    [v.positions, v.cash, v.marketValue, v.positionRatio, v.todayPnl, v.todayPnlPct, v.floatingPnl, v.floatingPct, v.quoteState],
+    [[], null, null, null, null, null, null, null, "unavailable"],
+  );
+  assert.deepEqual(v.records.map((r) => r.id), ["hand-1", "id-4", "id-3", "id-2", "id-1"]);
+  assert.equal(calls.length, 0);
+});
+
+test("a line that cannot be read is counted and skipped", async () => {
+  const { service, dir } = await setup();
+  await appendFile(join(dir, "trades.jsonl"), "{half a line\n");
+  const v = await service.view();
+  assert.deepEqual([v.damagedLines, v.ledgerError, v.positions.length, v.cash], [1, null, 3, 98816]);
+});
+
+test("nothing in effect: an empty view, no quote request, nothing written", async () => {
+  const dir = join(await mkdtemp(join(tmpdir(), "wb-")), "data");
+  const calls = [];
+  let n = 0;
+  const service = createHoldingsService({ store: createStore({ dir }), market: { quotes: async (s) => { calls.push(s); throw new Error("not expected"); } }, now: () => new Date("2026-12-04T10:42:00+08:00"), newId: () => `id-${++n}` });
+  const v = await service.view();
+  assert.deepEqual(
+    [v.empty, v.hasOpening, v.cash, v.cashNegative, v.positions, v.records, v.quoteState, v.ledgerError, v.damagedLines, v.today, v.asOf],
+    [true, false, 0, false, [], [], "fresh", null, 0, "2026-12-04", "2026-12-04T02:42:00.000Z"],
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(existsSync(dir), false);
+
+  service.recordOpening({ opId: uuid(1), cash: 5000 });
+  const opened = await service.view();
+  assert.deepEqual([opened.empty, opened.hasOpening, opened.cash], [false, true, 5000]);
+
+  // Everything voided: nothing is in effect, so a new opening can be recorded again.
+  service.voidRecord("id-1", { opId: uuid(2) });
+  const voided = await service.view();
+  assert.deepEqual([voided.empty, voided.hasOpening, voided.cash], [true, false, 0]);
+  assert.deepEqual(voided.records.map((r) => [r.id, r.kind, r.voided]), [["id-1", "opening", true]]);
+});
