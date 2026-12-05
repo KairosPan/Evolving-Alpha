@@ -63,9 +63,17 @@ test("normalizeTrade cleans input and warns about odd lots", () => {
   for (const bad of [{ qty: 0 }, { qty: 1.5 }, { qty: "abc" }, { price: 0 }, { symbol: "bj830001" }, { side: "hold" }, { fee: -1 }])
     assert.equal(code(() => normalizeTrade({ side: "buy", symbol: "sz002242", qty: 100, price: 10, ...bad }, { today })), "INVALID_TRADE");
   // Controller ruling: a trade date must be a real YYYY-MM-DD day; the format is checked before "not after today".
-  for (const tradeDate of ["2026-02-30", "2026-13-01", "12/04", "2026-12-4", "", null, 20261204])
+  for (const tradeDate of ["2026-02-30", "2026-13-01", "12/04", "2026-12-4", " ", 20261204])
     assert.equal(code(() => normalizeTrade({ side: "buy", symbol: "sz002242", qty: 100, price: 10, tradeDate }, { today })), "INVALID_TRADE", String(tradeDate));
   assert.equal(code(() => normalizeTrade({ side: "sell", symbol: "sz002242", qty: 100, price: 10, tradeDate: "2026-12-07" }, { today })), "FUTURE_DATE");
+  // Controller ruling: undefined, null and "" (an empty form box) all mean "not given" for the optional fields.
+  for (const blank of [undefined, null, ""])
+    assert.deepEqual(normalizeTrade({ side: "sell", symbol: "sz002242", qty: 100, price: 10, name: blank, fee: blank, tradeDate: blank }, { today }), {
+      side: "sell", symbol: "sz002242", name: "sz002242", qty: 100, price: 10, fee: 0, tradeDate: today, warnings: [],
+    }, String(blank));
+  // Required fields stay strict; a name of only spaces is refused rather than guessed at.
+  for (const bad of [{ side: "" }, { symbol: "" }, { symbol: null }, { qty: "" }, { qty: null }, { price: "" }, { price: null }, { name: "  " }])
+    assert.equal(code(() => normalizeTrade({ side: "buy", symbol: "sz002242", qty: 100, price: 10, ...bad }, { today })), "INVALID_TRADE", JSON.stringify(bad));
 });
 
 test("normalizeOpening fills the defaults and refuses bad rows", () => {
@@ -73,10 +81,17 @@ test("normalizeOpening fills the defaults and refuses bad rows", () => {
     cash: 50000, positions: [{ symbol: "sh600261", name: "sh600261", qty: 300, cost: 12.5, asOf: "2026-12-03" }],
   });
   assert.equal(normalizeOpening({ cash: 0, positions: [{ symbol: "sz300750", qty: 100, cost: 1 }] }, { today: "2026-01-01" }).positions[0].asOf, "2025-12-31");
+  // Controller ruling: blank optional fields take the defaults; missing or null positions mean none.
+  for (const positions of [undefined, null])
+    assert.deepEqual(normalizeOpening({ cash: 1000, positions }, { today }), { cash: 1000, positions: [] });
+  for (const blank of [null, ""])
+    assert.deepEqual(normalizeOpening({ cash: 1, positions: [{ symbol: "sz002242", qty: 100, cost: 10, name: blank, asOf: blank }] }, { today }).positions,
+      [{ symbol: "sz002242", name: "sz002242", qty: 100, cost: 10, asOf: "2026-12-03" }]);
   const opening = (body) => code(() => normalizeOpening({ cash: 1000, positions: [], ...body }, { today }));
   const row = (extra) => ({ positions: [{ symbol: "sz002242", qty: 100, cost: 10, ...extra }] });
-  for (const bad of [{ cash: -1 }, { cash: "1000" }, { cash: undefined }, { positions: undefined }, row({ cost: 0 }), row({ qty: 50.5 }),
-    row({ asOf: "2026-02-30" }), { positions: [{ symbol: "sz002242", qty: 100, cost: 10 }, { symbol: "002242", qty: 200, cost: 11 }] }])
+  for (const bad of [{ cash: -1 }, { cash: "1000" }, { cash: undefined }, { cash: null }, { cash: "" }, { positions: "" }, row({ cost: 0 }),
+    row({ cost: "" }), row({ qty: 50.5 }), row({ qty: null }), row({ symbol: "" }), row({ asOf: "2026-02-30" }),
+    { positions: [{ symbol: "sz002242", qty: 100, cost: 10 }, { symbol: "002242", qty: 200, cost: 11 }] }])
     assert.equal(opening(bad), "INVALID_TRADE", JSON.stringify(bad));
   assert.equal(opening(row({ asOf: "2026-12-05" })), "FUTURE_DATE");
 });
@@ -128,10 +143,13 @@ test("the replay refuses what would break the ledger, and a void can repair it",
   assert.equal(code(() => assertAppendable([first, rec("void", { targetId: first.id })], rec("opening", { cash: 2, positions: [] }), opts)), null);
   const ledger = base();
   assert.equal(code(() => assertAppendable([...ledger, rec("void", { targetId: ledger[0].id })], rec("opening", { cash: 2, positions: [] }), opts)), "OPENING_NOT_FIRST");
-  // A recorded trade that the calendar now calls a closed day blocks appends until it is voided.
+  // Controller ruling: date checks apply to the new record only. A recorded trade on a day the calendar
+  // now calls closed does not block a new valid trade; a new trade on that day is still refused.
   const closed = { today, isKnownTradingDate: (d) => d !== "2026-11-26" };
-  assert.equal(code(() => assertAppendable(ledger, buy("sz002242", 100, 37, today), closed)), "NOT_TRADING_DAY");
-  assert.equal(code(() => assertAppendable(ledger, rec("void", { targetId: ledger[1].id }), closed)), null);
+  assert.equal(code(() => assertAppendable(ledger, buy("sz002242", 100, 37, today), closed)), null);
+  assert.equal(code(() => assertAppendable(ledger, buy("sz002242", 100, 37, "2026-11-26"), closed)), "NOT_TRADING_DAY");
+  // Nor does a recorded date after today (the clock went back) block a new record or the fold.
+  assert.equal(code(() => assertAppendable(ledger, buy("sz002242", 100, 37, "2026-12-03"), { today: "2026-12-03", isKnownTradingDate: known })), null);
   // Record ids must be unique, or a void could not say which record it means.
   assert.equal(code(() => assertAppendable(ledger, { ...buy("sz002242", 100, 37, today), id: ledger[1].id }, opts)), "INVALID_TRADE");
   // foldLedger refuses records that do not add up or were not stored in normalised form.
@@ -139,4 +157,6 @@ test("the replay refuses what would break the ledger, and a void can repair it",
   assert.equal(code(() => foldLedger([{ ...buy("sz002242", 100, 10, "2026-12-01"), symbol: "002242" }], { today })), "INVALID_TRADE");
   const { fee, ...noFee } = buy("sz002242", 100, 10, "2026-12-01");
   assert.equal(code(() => foldLedger([noFee], { today })), "INVALID_TRADE");
+  assert.equal(code(() => foldLedger([{ ...buy("sz002242", 100, 10, "2026-12-01"), fee: null }], { today })), "INVALID_TRADE");
+  assert.equal(code(() => foldLedger([rec("opening", { cash: 1, positions: null })], { today })), "INVALID_TRADE");
 });

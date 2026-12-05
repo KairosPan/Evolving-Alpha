@@ -79,11 +79,15 @@ function within(prefix, check) {
   }
 }
 
-// Order of checks for a date: real YYYY-MM-DD day, then not after today.
-// The trading-day check needs the calendar and happens in assertAppendable.
-function checkDate(value, today, label) {
+// An optional field that was not given: an empty form box arrives as "".
+const isBlank = (value) => value === undefined || value === null || value === "";
+
+// Order of checks for a date: real YYYY-MM-DD day, then not after today. The
+// "not after today" and trading-day checks apply only to a new record (see
+// replay); the trading-day check needs the calendar and is done in replay.
+function checkDate(value, today, label, isNew) {
   if (!isRealDate(value)) throw invalid(`${label}要写成 ${today} 这样真实存在的日期。`);
-  if (value > today) {
+  if (isNew && value > today) {
     throw new LedgerError("FUTURE_DATE", `${label} ${value} 晚于今天 ${today}，还没到的日子不能记。`);
   }
   return value;
@@ -101,7 +105,7 @@ function normalizeSymbol(value) {
 }
 
 function normalizeName(value, symbol) {
-  if (value === undefined) return symbol;
+  if (isBlank(value)) return symbol;
   if (typeof value !== "string" || value.trim() === "") throw invalid("名称要是一段文字；不填就用证券代码。");
   return value.trim();
 }
@@ -119,22 +123,14 @@ function checkPrice(value, label) {
 }
 
 function checkFee(value) {
-  if (value === undefined) return 0;
+  if (isBlank(value)) return 0;
   if (!isNumber(value) || value < 0) throw invalid("费用要是不小于 0 的数；没有费用就不填。");
   return value;
 }
 
-/**
- * Check and clean one trade as a person entered it. Only `undefined` takes a
- * default: fee 0, name = the code, tradeDate = today.
- * @param {object} input
- * @param {{today: string}} options today is the China calendar date, YYYY-MM-DD.
- * @returns {{side: "buy"|"sell", symbol: string, name: string, qty: number,
- * price: number, fee: number, tradeDate: string, warnings: string[]}}
- * @throws {LedgerError} INVALID_TRADE or FUTURE_DATE.
- */
-export function normalizeTrade(input, { today }) {
-  requireToday(today);
+// `isNew` is false when re-checking a stored record: its dates are then only
+// checked for format, never against today.
+function cleanTrade(input, today, isNew) {
   if (!isObject(input)) throw invalid("这一笔成交没有内容。");
   const { side } = input;
   if (side !== "buy" && side !== "sell") throw invalid("买卖方向只能是买入或卖出。");
@@ -143,30 +139,20 @@ export function normalizeTrade(input, { today }) {
   const qty = checkQty(input.qty);
   const price = checkPrice(input.price, "成交价");
   const fee = checkFee(input.fee);
-  const tradeDate = input.tradeDate === undefined ? today : checkDate(input.tradeDate, today, "成交日期");
+  const tradeDate = isBlank(input.tradeDate) ? today : checkDate(input.tradeDate, today, "成交日期", isNew);
   const warnings = side === "buy" && qty % 100 !== 0 ? [ODD_LOT_WARNING] : [];
   return { side, symbol, name, qty, price, fee, tradeDate, warnings };
 }
 
-/**
- * Check and clean the opening: cash plus the holdings already owned. A holding's
- * `asOf` defaults to the calendar day before `today`; the fold treats the
- * holding as bought on that day at `cost`, without spending cash.
- * @param {object} input
- * @param {{today: string}} options
- * @returns {{cash: number, positions: {symbol: string, name: string, qty: number,
- * cost: number, asOf: string}[]}}
- * @throws {LedgerError} INVALID_TRADE or FUTURE_DATE.
- */
-export function normalizeOpening(input, { today }) {
-  requireToday(today);
+function cleanOpening(input, today, isNew) {
   if (!isObject(input)) throw invalid("期初没有内容。");
   const { cash } = input;
   if (!isNumber(cash) || cash < 0) throw invalid("期初现金要填一个不小于 0 的数。");
-  if (!Array.isArray(input.positions)) throw invalid("期初持仓要是一个列表；没有持仓就给空列表。");
+  const given = input.positions ?? [];
+  if (!Array.isArray(given)) throw invalid("期初持仓要是一个列表；没有持仓就不填。");
   const asOfDefault = previousDay(today);
   const seen = new Set();
-  const positions = input.positions.map((position, index) =>
+  const positions = given.map((position, index) =>
     within(`期初持仓第 ${index + 1} 行：`, () => {
       if (!isObject(position)) throw invalid("这一行没有内容。");
       const symbol = normalizeSymbol(position.symbol);
@@ -177,11 +163,42 @@ export function normalizeOpening(input, { today }) {
         name: normalizeName(position.name, symbol),
         qty: checkQty(position.qty),
         cost: checkPrice(position.cost, "成本价"),
-        asOf: position.asOf === undefined ? asOfDefault : checkDate(position.asOf, today, "持仓日期"),
+        asOf: isBlank(position.asOf) ? asOfDefault : checkDate(position.asOf, today, "持仓日期", isNew),
       };
     }),
   );
   return { cash, positions };
+}
+
+/**
+ * Check and clean one trade as a person entered it. An optional field that is
+ * undefined, null or "" takes its default: fee 0, name = the code,
+ * tradeDate = today. Required fields have no default.
+ * @param {object} input
+ * @param {{today: string}} options today is the China calendar date, YYYY-MM-DD.
+ * @returns {{side: "buy"|"sell", symbol: string, name: string, qty: number,
+ * price: number, fee: number, tradeDate: string, warnings: string[]}}
+ * @throws {LedgerError} INVALID_TRADE or FUTURE_DATE.
+ */
+export function normalizeTrade(input, { today }) {
+  requireToday(today);
+  return cleanTrade(input, today, true);
+}
+
+/**
+ * Check and clean the opening: cash plus the holdings already owned. Missing or
+ * null `positions` means none. A holding's `name` defaults to the code and its
+ * `asOf` (undefined, null or "") to the calendar day before `today`; the fold
+ * treats the holding as bought on that day at `cost`, without spending cash.
+ * @param {object} input
+ * @param {{today: string}} options
+ * @returns {{cash: number, positions: {symbol: string, name: string, qty: number,
+ * cost: number, asOf: string}[]}}
+ * @throws {LedgerError} INVALID_TRADE or FUTURE_DATE.
+ */
+export function normalizeOpening(input, { today }) {
+  requireToday(today);
+  return cleanOpening(input, today, true);
 }
 
 // Fields every stored record needs, whatever its kind.
@@ -195,20 +212,23 @@ function checkEnvelope(record, seenIds) {
   }
 }
 
-// A stored trade or opening must already be in the form normalizeTrade /
+// A trade or opening must already be in the form normalizeTrade /
 // normalizeOpening would produce: nothing left to default, prefix or trim.
-function checkBody(record, today, isKnownTradingDate) {
+// Only the new record (`isNew`) is held to "not after today" and the calendar:
+// the calendar grows over time, and an old record must never block a new one.
+function checkBody(record, today, isNew, isKnownTradingDate) {
   if (record.kind === "trade") {
-    const normal = normalizeTrade(record, { today });
+    const normal = cleanTrade(record, today, isNew);
     for (const [field, label] of Object.entries(TRADE_FIELDS)) {
       if (normal[field] !== record[field]) throw invalid(`${label}没有按规范保存。`);
     }
-    if (isKnownTradingDate && isKnownTradingDate(record.tradeDate) === false) {
+    if (isNew && isKnownTradingDate(record.tradeDate) === false) {
       throw new LedgerError("NOT_TRADING_DAY", `${record.tradeDate} 不是交易日，这天不会有成交，检查一下成交日期。`);
     }
     return;
   }
-  const normal = normalizeOpening(record, { today });
+  if (!Array.isArray(record.positions)) throw invalid("期初持仓没有按规范保存。");
+  const normal = cleanOpening(record, today, isNew);
   normal.positions.forEach((position, index) => {
     if (OPENING_FIELDS.some((field) => position[field] !== record.positions[index][field])) {
       throw invalid(`期初持仓第 ${index + 1} 行没有按规范保存。`);
@@ -277,9 +297,11 @@ const newPosition = (symbol, name, date) => ({
 });
 
 /**
- * Replay every record in order and apply every rule; throws on the first
- * violation. `nextIndex` marks the record being appended (-1 for none), so the
- * messages can say whether the new record or an earlier one is at fault.
+ * Replay every record in order; throws on the first violation. Every record is
+ * held to its stored form and to the quantity and ordering rules. Only the
+ * record at `nextIndex` (the one being appended; -1 for none) is held to the
+ * date rules: not after today, and not a known closed day. `nextIndex` also
+ * lets the messages say whether the new record or an earlier one is at fault.
  */
 function replay(records, { today, isKnownTradingDate, nextIndex }) {
   const nextKind = records[nextIndex]?.kind;
@@ -307,7 +329,7 @@ function replay(records, { today, isKnownTradingDate, nextIndex }) {
     .map((record, index) => ({ record, index }))
     .filter(({ record }) => record.kind !== "void" && !voided.has(record.id));
   for (const { record, index } of active) {
-    within(() => lead(index), () => checkBody(record, today, isKnownTradingDate));
+    within(() => lead(index), () => checkBody(record, today, index === nextIndex, isKnownTradingDate));
   }
   const lateOpening = active.find(({ record }, position) => record.kind === "opening" && position > 0);
   if (lateOpening) {
@@ -419,7 +441,8 @@ function replay(records, { today, isKnownTradingDate, nextIndex }) {
  * Fold the ledger into holdings and cash. Voided records (and the voids) drop
  * out; the opening comes first, trades follow by (tradeDate, recordedAt).
  * Throws a LedgerError when the records break a rule (for example a sell with
- * nothing sellable), rather than return holdings that cannot be true.
+ * nothing sellable), rather than return holdings that cannot be true. Stored
+ * dates are not checked against today or the calendar.
  * `active` lists the openings and trades still in effect, in folding order.
  * @param {object[]} records
  * @param {{today: string}} options
@@ -432,8 +455,9 @@ export function foldLedger(records, { today }) {
 
 /**
  * Throw unless `next` can be appended: the whole ledger with `next` on the end
- * is replayed with every rule, including the trading-day check on each trade
- * still in effect (`isKnownTradingDate` returning null lets a date through).
+ * is replayed with the quantity and ordering rules. The date rules (not after
+ * today; `isKnownTradingDate` false → NOT_TRADING_DAY, null lets it through)
+ * apply to `next` only, so a later calendar update never blocks new records.
  * @param {object[]} records
  * @param {object} next a complete record, as it would be stored.
  * @param {{today: string, isKnownTradingDate: (date: string) => boolean|null}} options
