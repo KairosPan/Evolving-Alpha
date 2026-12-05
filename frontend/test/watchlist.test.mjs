@@ -233,12 +233,15 @@ test("every write route is guarded by the dispatcher: refused requests never rea
     voidRecord: record("void", { record: { id: "v1" }, duplicate: false, warnings: [] }),
   };
   const watchlist = { list: () => ({ symbols: [], isDefault: true }), replace: record("watchlist", { symbols: ["sz002242"], isDefault: false }) };
-  const { port, send } = await start(t, { holdings, watchlist });
+  const themes = { list: () => [{ id: "nuclear" }], upsert: record("theme", { id: "nuclear" }), remove: record("remove-theme") };
+  const { port, send } = await start(t, { holdings, watchlist, themes });
   const routes = [
     ["POST", "/api/holdings/opening", { opId: randomUUID(), cash: 50000, positions: [] }, 201],
     ["POST", "/api/holdings/trades", { opId: randomUUID(), side: "buy", symbol: "sz002242", qty: 100, price: 37.2 }, 201],
     ["POST", `/api/holdings/records/${randomUUID()}/void`, { opId: randomUUID() }, 201],
     ["PUT", "/api/watchlist", { symbols: ["sz002242"] }, 200],
+    ["PUT", "/api/themes/nuclear", { name: "核电", index: null, cores: [{ symbol: "sh601985" }], followers: [] }, 200],
+    ["DELETE", "/api/themes/nuclear", undefined, 204],
   ];
   const refusals = [
     ["no token", { "X-Workbench-Token": null }],

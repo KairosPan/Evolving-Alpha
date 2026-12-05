@@ -43,20 +43,8 @@ function normalize(raw, symbol, today, index) {
   };
 }
 
-/** Fixed, read-only observation universe; no user-provided upstream URLs/symbols. */
-export function createCoreSectorService({
-  fetchDailyBarsImpl = fetchDailyBars,
-  fetchSectorDailyBarsImpl = fetchSectorDailyBars,
-  getMarketSessionImpl = getMarketSession,
-  now = () => new Date(),
-  groups = CORE_GROUPS,
-  ttlMs = 300_000,
-  retryDelayMs = 10_000,
-  concurrency = 8,
-} = {}) {
-  if (![ttlMs, retryDelayMs].every((n) => finite(n) && n >= 0) ||
-      !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16)
-    throw new RangeError("Invalid core-sector cache options");
+// Checks a group list and copies it, with the daily-bar resources it needs.
+function universeOf(groups) {
   if (!Array.isArray(groups) || !groups.length || groups.length > 8)
     throw new RangeError("Invalid core-sector groups");
   const universe = structuredClone(groups);
@@ -73,6 +61,29 @@ export function createCoreSectorService({
     }
   }
   if (resources.size > 64) throw new RangeError("Observation universe too large");
+  return { universe, resources };
+}
+
+/**
+ * Read-only observation universe; no user-provided upstream URLs. `groups` is
+ * a fixed list, checked here, or a function returning the current list, read
+ * and checked on every snapshot. Daily bars are cached per symbol, so an
+ * edited list fetches only the stocks it adds.
+ */
+export function createCoreSectorService({
+  fetchDailyBarsImpl = fetchDailyBars,
+  fetchSectorDailyBarsImpl = fetchSectorDailyBars,
+  getMarketSessionImpl = getMarketSession,
+  now = () => new Date(),
+  groups = CORE_GROUPS,
+  ttlMs = 300_000,
+  retryDelayMs = 10_000,
+  concurrency = 8,
+} = {}) {
+  if (![ttlMs, retryDelayMs].every((n) => finite(n) && n >= 0) ||
+      !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16)
+    throw new RangeError("Invalid core-sector cache options");
+  const fixed = typeof groups === "function" ? null : universeOf(groups);
   const entries = new Map();
   const queue = [];
   let running = 0;
@@ -205,6 +216,7 @@ export function createCoreSectorService({
   async function snapshot({ date: input } = {}) {
     const time = clock();
     const { date, defaultDate } = validatedDate(input, time);
+    const { universe, resources } = fixed ?? universeOf(groups());
     const loaded = new Map(await Promise.all([...resources].map(async ([key, resource]) => [key, await load(key, resource)])));
     const warnings = [];
     const resultGroups = universe.map((group) => {

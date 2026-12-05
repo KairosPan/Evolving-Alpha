@@ -8,6 +8,7 @@ import { createCoreSectorService } from "./core-sector-service.mjs";
 import { createStore, resolveDataDir } from "./workbench-store.mjs";
 import { createHoldingsService } from "./holdings-service.mjs";
 import { createWatchlistService } from "./watchlist-service.mjs";
+import { createThemesService, THEME_ID_RE, THEME_KEYS } from "./themes-service.mjs";
 import { getWorkbenchPhase } from "./market-calendar.mjs";
 import { LedgerError } from "./trades-ledger.mjs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -42,13 +43,33 @@ const allowed = new Set([
   "styles.css",
   "favicon.svg",
 ]);
+/**
+ * Stock names from market.quotes, asked at most 20 codes at a time. A failed
+ * ask ends the lookup with the names found so far; the themes service puts
+ * the code in place of any name not found.
+ */
+export function createNameResolver(market) {
+  return async (symbols) => {
+    const names = new Map();
+    try {
+      for (let start = 0; start < symbols.length; start += 20) {
+        const { quotes } = await market.quotes(symbols.slice(start, start + 20));
+        for (const { symbol, name } of quotes) names.set(symbol, name);
+      }
+    } catch {
+      // Names are a convenience: what was found is kept, the codes stand in for the rest.
+    }
+    return names;
+  };
+}
 export function createWorkbenchServer({
   market = createMarketService(),
-  coreSectors = createCoreSectorService(),
+  coreSectors,
   analysis,
   store,
   holdings,
   watchlist,
+  themes,
   getPhase = getWorkbenchPhase,
   listenPort = port,
 } = {}) {
@@ -59,6 +80,13 @@ export function createWorkbenchServer({
     (holdings ??= createHoldingsService({ store: workbenchStore(), market }));
   const watchlistService = () =>
     (watchlist ??= createWatchlistService({ store: workbenchStore() }));
+  const themesService = () =>
+    (themes ??= createThemesService({
+      store: workbenchStore(),
+      resolveNames: createNameResolver(market),
+    }));
+  // The sector board follows the editable theme list, read at each snapshot.
+  coreSectors ??= createCoreSectorService({ groups: () => themesService().list() });
   // One token per server (the process runs one): the analysis routes take it
   // in X-Analysis-Token, the workbench writes in X-Workbench-Token.
   const requestToken = randomBytes(32).toString("hex");
@@ -185,6 +213,52 @@ export function createWorkbenchServer({
             throw error;
           }
           json(res, 200, saved);
+        },
+      },
+    },
+    {
+      path: /^\/api\/themes$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, { themes: themesService().list() }),
+      },
+    },
+    {
+      // PUT and DELETE write one whole theme, so repeating them changes
+      // nothing and they take no opId. The path names the theme.
+      path: /^\/api\/themes\/(.+)$/,
+      methods: {
+        PUT: async (req, res, [id]) => {
+          if (!THEME_ID_RE.test(id)) throw badRequest("题材编号不对，刷新页面后再试。");
+          const input = await body(req);
+          if (!isPlainObject(input) || Object.keys(input).some((key) => !THEME_KEYS.includes(key)))
+            throw badRequest(`保存题材只能带这些内容：${THEME_KEYS.join("、")}。`);
+          if (input.id !== undefined && input.id !== id)
+            throw badRequest("请求里的题材编号和地址里的不一样，刷新页面后再试。");
+          let theme;
+          try {
+            theme = await themesService().upsert({ ...input, id });
+          } catch (error) {
+            // The service's reason is written for the page; pass it through.
+            if (error instanceof RangeError) throw badRequest(error.message);
+            throw error;
+          }
+          json(res, 200, { theme });
+        },
+        DELETE: async (req, res, [id]) => {
+          if (!THEME_ID_RE.test(id)) throw badRequest("题材编号不对，刷新页面后再试。");
+          const input = await body(req);
+          if (!isPlainObject(input) || Object.keys(input).length)
+            throw badRequest("删除题材不用带内容。");
+          const service = themesService();
+          if (!service.list().some((theme) => theme.id === id)) {
+            json(res, 404, {
+              error: { code: "NOT_FOUND", message: "没有这个题材，刷新页面后再试。" },
+            });
+            return;
+          }
+          service.remove(id);
+          res.writeHead(204, { "Cache-Control": "no-store" });
+          res.end();
         },
       },
     },

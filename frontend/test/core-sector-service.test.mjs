@@ -208,3 +208,32 @@ test("complete outage returns null values and no synthetic bars", async () => {
     assert.deepEqual(item.bars, []);
   }
 });
+
+test("groups given as a function are read on every snapshot, so an edited list is served at once", async () => {
+  const current = structuredClone(groups);
+  let asked = 0;
+  const requested = [];
+  const f = fixture({
+    groups: () => (asked += 1, current),
+    fetchDailyBarsImpl: async (symbol) => (requested.push(symbol), history(symbol)),
+  });
+  assert.equal(asked, 0, "building the service does not read the list");
+  const first = await f.service.snapshot();
+  assert.equal(asked, 1);
+  assert.equal(first.groups[0].followers.some((stock) => stock.symbol === "sz002050"), false);
+  assert.equal(requested.includes("sz002050"), false);
+
+  current[0].followers.push({ symbol: "sz002050", name: "三花智控" });
+  requested.length = 0;
+  const second = await f.service.snapshot();
+  assert.equal(asked, 2);
+  const added = second.groups[0].followers.find((stock) => stock.symbol === "sz002050");
+  assert.equal(added?.name, "三花智控");
+  assert.equal(added.close, 11);
+  assert.equal(second.groups[0].breadth.total, 3);
+  // Only the new stock is fetched; the others are still inside their cache window.
+  assert.deepEqual(requested, ["sz002050"]);
+
+  current.length = 0;
+  await assert.rejects(() => f.service.snapshot(), RangeError, "a list that breaks the rules is refused at snapshot time");
+});
