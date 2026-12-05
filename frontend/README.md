@@ -124,6 +124,25 @@ GET /api/market/core-sectors
 GET /api/market/core-sectors?date=2026-11-06
 ```
 
+工作台接口：
+
+| 接口 | 做什么 |
+|---|---|
+| `GET /api/session` | 现在的时段（盘前、盘中、盘后或日历缺失）、北京日期、交易时段和下一个交易日，以及这次服务的写入令牌。 |
+| `GET /api/holdings` | 从成交记录算出来的持仓、现金、仓位、盈亏和最近的记录。 |
+| `POST /api/holdings/opening` | 记期初：现金和已有的持仓。 |
+| `POST /api/holdings/trades` | 记一笔买入或卖出。 |
+| `POST /api/holdings/records/:id/void` | 撤销一条记录：追加一条作废记录，原来那条不改。 |
+| `GET /api/watchlist` | 读自选代码。 |
+| `PUT /api/watchlist` | 把自选整份换成新的清单。 |
+| `GET /api/themes` | 读题材名单。 |
+| `PUT /api/themes/:id` | 加一个题材，或者改这个题材。 |
+| `DELETE /api/themes/:id` | 删掉这个题材。 |
+| `GET /api/market/board` | 行情栏"我关注的"：指数，每个题材的龙头和你在里面的持仓、自选，以及板块的涨跌分布。 |
+| `GET /api/market/strongest` | 行情栏"今天最强的"：涨停池按行业分组、按涨停家数排的榜。 |
+
+这些接口都不带查询参数。写接口（POST、PUT、DELETE）只接受同源请求：带 `Origin` 时必须是工作台自己的地址，`Sec-Fetch-Site` 不能是 `cross-site`，请求头 `X-Workbench-Token` 要等于 `GET /api/session` 给的令牌。带内容的写请求只收 `Content-Type: application/json`、不超过 4096 字节；删除题材不带内容。记期初、记成交和撤销还要带 `opId`（UUID）：同一个 `opId` 再提交一次只记一次，内容不同的会被拒绝。
+
 分析接口：`GET /api/analysis/status`、`POST /api/analysis/runs`（接受 `symbols` 及可选 `researchDate: "YYYY-MM-DD"`，研究日期必须早于北京时间当天）、`GET /api/analysis/runs/:id`、`POST /api/analysis/runs/:id/cancel`。POST 需要状态接口返回的 `X-Analysis-Token`，同时检查 Host、Origin 与跨站请求标记；密钥不在 API 响应中。报告目录和后端源码不在静态文件白名单中。
 
 证券参数经过固定代码范围校验，单次最多20个（4个指数+16只自选）；不接收上游URL。报价15秒缓存、日线5分钟缓存，同参数请求合并，失败至少10秒冷却，最多30组缓存。上游请求7秒超时，响应上限512KiB，不执行JSONP或返回的JavaScript。
@@ -170,5 +189,23 @@ Node 测试覆盖行情适配/交易时间/缓存，以及分析证据与时间�
 | `harness/` | 官方 launcher、最小 profile、三个工具及专用测试 |
 | `app.js` | 五栏外壳的启动代码：建页面、切栏、顶栏的时段和时钟、对话框和提示 |
 | `shell-ui.js` | 五个一级栏、顶栏和页脚的标记，哈希路由，重绘后放回焦点、光标和滚动位置 |
+| `page-io.js` | 各页共用的 HTML 转义，以及带超时、写入时带令牌的本机接口读写 |
+| `market-page.js` | 行情栏：指数、题材和龙头、今天最强的、龙头日 K、按日期回看题材 |
+| `watch-editor.js` | 编辑自选的对话框，以及把旧的浏览器本地自选搬到服务端 |
+| `theme-editor.js` | 加、改、删题材的对话框 |
+| `holdings-page.js` | 持仓栏：仓位和盈亏、手里的票、记期初、记成交、撤销 |
+| `evolution-page.js` | 进化栏的四个子页，周期研判和 AI 分析两个模块放在里面 |
+| `workbench.css` | 颜色令牌、五栏外壳、各页共用的样式、行情栏和持仓栏 |
+| `legacy-modules.css` | 留下来的三个模块（板块、周期研判、AI 分析）和对话框、提示的样式 |
+| `workbench-store.mjs` | 数据目录：找目录、读写 JSON、追加 JSONL，权限 0700 和 0600 |
+| `trades-ledger.mjs` | 成交记录的校验，以及把记录折算成持仓和现金（纯函数） |
+| `holdings-service.mjs` | 记期初、记成交、撤销（按 opId 防重复），配上报价算出持仓视图 |
+| `watchlist-service.mjs` | 自选清单的读和整份替换，存在 `watchlist.json` |
+| `themes-service.mjs` | 题材名单的读、加、改、删，存在 `themes.json`，板块服务按它取数 |
+| `market-board-service.mjs` | 把题材、板块、报价、持仓和自选拼成行情栏要的一份数据 |
+| `limit-up-provider.mjs` | 东方财富涨停池接口的请求和解析（不是官方承诺的接口） |
+| `strongest-service.mjs` | 涨停池按行业分组、按涨停家数排，挑出连板最高的领涨 |
+| `streak.mjs` | 从日线收盘推算连板说法（纯函数） |
+| `bounded-fetch.mjs` | 带总时限和大小上限的一次 JSON 请求，不重试 |
 | `server.mjs` | 本机同源API、静态文件白名单、CSP |
 | `test/*.test.mjs` | 离线单元及服务回归测试 |

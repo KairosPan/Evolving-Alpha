@@ -51,9 +51,10 @@ test("unbuilt tabs say when they arrive", () => {
 // ---- renderInto ----
 
 // A document just big enough for renderInto. The root's markup makes its
-// controls (input, textarea, select, button, a), found by id as in a browser;
-// new markup drops the old ones, and focus on a dropped control falls back to
-// <body>. `jump` models a page that is short for a moment and pulls the window up.
+// controls (input, textarea, select, button, a), found by id or by tag as in a
+// browser, with their attributes and data-* set; new markup drops the old ones,
+// and focus on a dropped control falls back to <body>. `jump` models a page
+// that is short for a moment and pulls the window up.
 function fakeDocument({ scrollX = 0, scrollY = 0, jump = true } = {}) {
   const body = { id: "" };
   const scrolls = [];
@@ -71,12 +72,15 @@ function fakeDocument({ scrollX = 0, scrollY = 0, jump = true } = {}) {
       },
     },
   };
-  function control(tag, attributes) {
-    const id = /\bid="([^"]*)"/.exec(attributes)?.[1] ?? "";
-    const type = /\btype="([^"]*)"/.exec(attributes)?.[1] ?? "text";
+  function control(tag, markup) {
+    const attributes = new Map([...markup.matchAll(/([\w-]+)="([^"]*)"/g)].map(([, name, value]) => [name, value]));
+    const dataset = Object.fromEntries([...attributes].filter(([name]) => name.startsWith("data-"))
+      .map(([name, value]) => [name.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase()), value]));
+    const type = attributes.get("type") ?? "text";
     const text = tag === "textarea" || (tag === "input" && ["text", "search"].includes(type));
     return {
-      tag, id, focusCalls: [], selections: [],
+      tagName: tag.toUpperCase(), id: attributes.get("id") ?? "", dataset, focusCalls: [], selections: [],
+      getAttribute: (name) => attributes.get(name) ?? null,
       selectionStart: text ? 0 : null, selectionEnd: text ? 0 : null, selectionDirection: text ? "none" : null,
       focus(options) {
         this.focusCalls.push(options);
@@ -91,6 +95,7 @@ function fakeDocument({ scrollX = 0, scrollY = 0, jump = true } = {}) {
   }
   const root = {
     html: "",
+    querySelectorAll: (tag) => controls.filter((el) => el.tagName === tag.toUpperCase()),
     get innerHTML() { return this.html; },
     set innerHTML(html) {
       this.html = html;
@@ -141,10 +146,10 @@ test("a field without a caret (a date) gets focus back and no selection", () => 
   assert.deepEqual(after.selections, []);
 });
 
-test("a focused element with no id, or one the new markup lacks, is left alone without throwing", () => {
+test("a focused element with nothing to know it by, or one the new markup lacks, is left alone without throwing", () => {
   const { doc, root, focus } = fakeDocument();
   renderInto(root, FORM, doc);
-  focus(2); // 记下 has no id
+  focus(2); // this 记下 has no id, no href and no data-*
   assert.doesNotThrow(() => renderInto(root, FORM, doc));
   assert.equal(doc.activeElement, doc.body);
   focus("trade-symbol", [1, 1, "none"]);
@@ -152,6 +157,54 @@ test("a focused element with no id, or one the new markup lacks, is left alone w
   assert.equal(doc.activeElement, doc.body);
   doc.activeElement = null; // nothing focused at all
   assert.doesNotThrow(() => renderInto(root, FORM, doc));
+});
+
+test("a nav link without an id keeps focus across a re-render, found by its href", () => {
+  const { doc, root, focus } = fakeDocument();
+  const page = (tab) => renderShell({ tab, phaseLabel: "盘中", clock: "10:42", pageHtml: "<p>页</p>", theme: "light" });
+  renderInto(root, page("market"), doc);
+  focus(3); // the fourth link: 持仓
+  assert.equal(doc.activeElement.getAttribute("href"), "#holdings");
+  renderInto(root, page("holdings"), doc);
+  const after = doc.activeElement;
+  assert.notEqual(after, doc.body);
+  assert.equal(after.getAttribute("href"), "#holdings");
+  assert.equal(after.getAttribute("aria-current"), "page", "the link in the new markup");
+  assert.deepEqual(after.focusCalls, [{ preventScroll: true }]);
+});
+
+test("a button without an id keeps focus, found by its data-* attributes and their values", () => {
+  const { doc, root, focus } = fakeDocument();
+  const line = (paused) => `<p class="freshness">行情 10:42:05<button type="button" data-market-page="refresh">刷新</button>` +
+    `<button type="button" data-market-page="pause">${paused ? "继续" : "暂停"}</button></p>`;
+  renderInto(root, line(false), doc);
+  focus(0);
+  renderInto(root, line(true), doc);
+  assert.equal(doc.activeElement.dataset.marketPage, "refresh");
+  assert.deepEqual(doc.activeElement.focusCalls, [{ preventScroll: true }]);
+
+  // Every data-* value counts, whatever order the attributes come in.
+  const heads = (order) => ['data-theme-id="a"', 'data-theme-id="b"'].map((id) =>
+    `<button type="button" ${order ? `${id} data-market-page="select"` : `data-market-page="select" ${id}`}>题材</button>`).join("");
+  renderInto(root, heads(false), doc);
+  focus(1);
+  renderInto(root, heads(true), doc);
+  assert.deepEqual(doc.activeElement.dataset, { themeId: "b", marketPage: "select" });
+});
+
+test("two buttons alike: focus is not moved, and nothing throws; a link that is gone leaves focus alone", () => {
+  const { doc, root, focus } = fakeDocument();
+  const twice = '<button type="button" data-holdings="void" data-id="r1">撤销</button><button type="button" data-holdings="void" data-id="r1">撤销</button>';
+  renderInto(root, '<button type="button" data-holdings="void" data-id="r1">撤销</button>', doc);
+  focus(0);
+  assert.doesNotThrow(() => renderInto(root, twice, doc));
+  assert.equal(doc.activeElement, doc.body);
+  assert.deepEqual(root.querySelectorAll("button").map((el) => el.focusCalls), [[], []]);
+
+  renderInto(root, '<a href="#news">消息</a>', doc);
+  focus(0);
+  assert.doesNotThrow(() => renderInto(root, '<a href="#market">行情</a>', doc));
+  assert.equal(doc.activeElement, doc.body);
 });
 
 test("focus outside the root (a field in the open dialog) is not touched", () => {

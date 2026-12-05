@@ -404,6 +404,10 @@ export function createMarketPage({
   return {
     render,
     getWatch: () => watchEditor.symbols(),
+    // Reads the watchlist (and moves an old browser list up, once) without
+    // turning the page on: nothing when it is read already, a read in flight
+    // is shared, and it never rejects.
+    loadWatch: () => watchEditor.load(),
     // Reads the board again now (and the pool if that view shows); nothing while inactive.
     refresh: reload,
     setActive(active) {

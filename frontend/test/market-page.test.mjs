@@ -555,6 +555,42 @@ test("getWatch gives the watchlist codes only, read once across visits", async (
   assert.equal(f.calls.filter((c) => c.url === "/api/watchlist").length, 1);
 });
 
+test("loadWatch reads the watchlist once on an inactive page, with no board read; a second call reads nothing", async (t) => {
+  const f = fixture(t, routes({ board: BOARD }));
+  await f.page.loadWatch();
+  await settle();
+  assert.deepEqual(f.calls.map((c) => c.url), ["/api/watchlist"]);
+  assert.deepEqual(f.page.getWatch(), ["sz002050", "sh600000"]);
+  assert.equal(await f.page.loadWatch(), undefined);
+  await settle();
+  assert.deepEqual(f.calls.map((c) => c.url), ["/api/watchlist"], "already loaded: nothing fetched");
+  // Opening 行情 afterwards reads the board, not the watchlist again.
+  f.page.setActive(true); await settle();
+  assert.equal(f.calls.filter((c) => c.url === "/api/watchlist").length, 1);
+  assert.ok(f.calls.some((c) => c.url === "/api/market/board"));
+});
+
+test("loadWatch shares a read in flight, never rejects, and moves an old browser list without reading the board", async (t) => {
+  const storage = new Map([["lunhui.watch.v1", JSON.stringify(["sz002242", "sh600261"])]]);
+  const f = fixture(t, routes({ board: BOARD, watchlist: { symbols: ["sz002685"], isDefault: true } }), { getItem: (k) => storage.get(k) ?? null, removeItem: (k) => storage.delete(k) });
+  await Promise.all([f.page.loadWatch(), f.page.loadWatch()]);
+  await settle();
+  assert.equal(f.calls.filter((c) => c.url === "/api/watchlist" && !c.o?.method).length, 1, "one read for two calls");
+  const put = f.calls.find((c) => c.o?.method === "PUT" && c.url === "/api/watchlist");
+  assert.deepEqual(JSON.parse(put.o.body), { symbols: ["sz002242", "sh600261"] });
+  assert.equal(put.o.headers["X-Workbench-Token"], "tok");
+  assert.deepEqual(f.page.getWatch(), ["sz002242", "sh600261"]);
+  assert.ok(!f.calls.some((c) => c.url.startsWith("/api/market/")), "the page stays inactive: no board, no pool");
+});
+
+test("loadWatch resolves when the read fails, and the next call tries again", async (t) => {
+  const f = fixture(t, () => httpError(503, { error: { message: "down" } }));
+  await assert.doesNotReject(f.page.loadWatch());
+  assert.deepEqual(f.page.getWatch(), []);
+  await assert.doesNotReject(f.page.loadWatch());
+  assert.equal(f.calls.filter((c) => c.url === "/api/watchlist").length, 2);
+});
+
 test("改 opens the editor with the saved theme; 加一个题材 opens it empty", async (t) => {
   const f = fixture(t, routes({ board: BOARD }));
   f.page.setActive(true); await settle();

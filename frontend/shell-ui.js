@@ -44,22 +44,46 @@ function caretOf(el) {
   }
 }
 
+// How an element without an id is known again in new markup: a link by its
+// href, a button by its data-* attributes and their values. Null for any other
+// element, and for a link or button with nothing to go by.
+function keyOf(el) {
+  const tag = String(el?.tagName ?? "").toLowerCase();
+  if (tag === "a") {
+    const href = el.getAttribute?.("href");
+    return href ? `a ${href}` : null;
+  }
+  if (tag !== "button") return null;
+  const data = Object.entries(el.dataset ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return data.length ? `button ${JSON.stringify(data)}` : null;
+}
+// The one element under `root` with this key; null when none or several match.
+function onlyMatch(root, key) {
+  const matches = [...root.querySelectorAll(key.slice(0, key.indexOf(" ")))].filter((el) => keyOf(el) === key);
+  return matches.length === 1 ? matches[0] : null;
+}
+
 /**
  * Puts `html` into `root` now, before returning: a page that empties a form by
  * re-rendering relies on the old form being gone before the next click. Then
- * puts back what replacing the markup took away: keyboard focus, on the element
- * with the same id when the focused one had an id and was inside `root`; the
- * caret or selection in a text field; and the window's scroll position.
+ * puts back what replacing the markup took away. When the focused element was
+ * inside `root`: keyboard focus, on the element with the same id, or for a
+ * link or button without one, on the single element with the same key (see
+ * keyOf), and the caret or selection in a text field. Always: the window's
+ * scroll position.
  */
 export function renderInto(root, html, doc = globalThis.document) {
   const view = doc.defaultView;
   const x = view?.scrollX ?? 0, y = view?.scrollY ?? 0;
   const focused = doc.activeElement;
-  const id = focused && focused !== doc.body ? focused.id : "";
+  const known = Boolean(focused) && focused !== doc.body;
+  const id = known ? focused.id || "" : "";
+  const key = known && !id ? keyOf(focused) : null;
   const caret = id ? caretOf(focused) : null;
   root.innerHTML = html;
   // Focus still on the same element means it was outside `root` (in the dialog).
-  const again = id && doc.activeElement !== focused ? doc.getElementById(id) : null;
+  const lost = (id || key) && doc.activeElement !== focused;
+  const again = !lost ? null : id ? doc.getElementById(id) : onlyMatch(root, key);
   if (again) {
     again.focus({ preventScroll: true });
     if (caret) {

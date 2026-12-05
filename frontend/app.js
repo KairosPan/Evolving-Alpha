@@ -127,6 +127,9 @@ window.addEventListener("hashchange", () => {
 document.body.dataset.theme = state.theme;
 render();
 await readSession(); // the token is in hand before any page reads or writes
+// The watchlist is known before an analysis can start, whichever tab opens first.
+// It needs the token: moving an old browser list up is a write.
+marketPage.loadWatch();
 state.started = true;
 activate(state.route);
 render();
