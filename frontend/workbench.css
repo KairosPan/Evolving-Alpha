@@ -96,6 +96,11 @@ button:disabled {
 summary {
   cursor: pointer;
 }
+/* A class that sets display (.wb-warn is flex) would otherwise win over the
+   browser's own [hidden] rule. */
+[hidden] {
+  display: none !important;
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

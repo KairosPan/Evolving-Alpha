@@ -94,16 +94,19 @@ function fixture(t, handler, storage = { getItem: () => null, removeItem() {} },
     },
     navigator: { onLine: true },
   };
+  // After-hooks run first in, first out: the page is left before the globals go,
+  // so a read still out lands on an inactive page.
+  let page;
+  t.after(() => page?.setActive(false));
   for (const [name, value] of Object.entries(globals)) {
     const original = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
     t.after(() => original ? Object.defineProperty(globalThis, name, original) : delete globalThis[name]);
   }
-  const page = createMarketPage({
+  page = createMarketPage({
     onChange() {}, toast: (text) => toasts.push(text), openModal: (...args) => modals.push(args), closeModal: () => closed++,
     getToken: () => "tok", storage, editTheme: (theme) => edits.push(theme), ...options,
   });
-  t.after(() => page.setActive(false));
   return {
     page, calls, toasts, modals, edits, fields,
     get closed() { return closed; },
@@ -275,6 +278,13 @@ test("pool notes: stale, empty and a cut-off pool each say so", async (t) => {
   assert.match(f.page.render(), /涨停池这次没拿到，下面是 10:30 的。[\s\S]*IT服务/);
 });
 
+test("a pool that is unavailable without a message still says so", async (t) => {
+  const f = fixture(t, routes({ board: BOARD, strongest: { date: null, state: "unavailable", receivedAt: null, total: 0, truncated: false, groups: [], message: null } }));
+  f.page.setActive(true); await settle();
+  f.click("view", { view: "top" }); await settle();
+  assert.match(f.page.render(), /<p class="wb-warn"><span>涨停池暂时拿不到。<\/span><\/p>/);
+});
+
 test("no board yet and the request fails: the short line, no stale rows", async (t) => {
   const f = fixture(t, routes({ board: httpError(503, { error: { code: "SERVICE_UNAVAILABLE", message: "服务暂不可用" } }) }));
   f.page.setActive(true); await settle();
@@ -439,29 +449,81 @@ test("a board read already out is not doubled when the page becomes visible agai
   pending[1](copy(BOARD)); await settle();
 });
 
+test("leaving the page aborts the reads still out", async (t) => {
+  const f = fixture(t, (url, o) => (url === "/api/market/board" ? new Promise(() => {}) : routes({})(url, o)));
+  f.page.setActive(true); await settle();
+  const [board] = f.calls.filter((c) => c.url === "/api/market/board");
+  assert.equal(board.o.signal.aborted, false);
+  f.page.setActive(false);
+  assert.equal(board.o.signal.aborted, true);
+});
+
+test("刷新 does not stack reads; a read that replaces another aborts it", async (t) => {
+  const pending = [];
+  const f = fixture(t, (url, o) => (url === "/api/market/board" ? new Promise((resolve) => pending.push(resolve)) : routes({})(url, o)));
+  const boards = () => f.calls.filter((c) => c.url === "/api/market/board");
+  f.page.setActive(true); await settle();
+  pending[0](copy(BOARD)); await settle();
+  f.click("refresh"); f.click("refresh"); f.click("refresh"); await settle();
+  assert.equal(boards().length, 2, "three quick clicks, one board request in flight");
+  // refresh() (the shell's, and the page's own after a save) replaces the read that is out.
+  const replaced = f.page.refresh(); await settle();
+  assert.equal(boards().length, 3);
+  assert.deepEqual(boards().map((c) => c.o.signal.aborted), [false, true, false]);
+  const board = copy(BOARD);
+  board.indices[0].last = 3612.5;
+  pending[2](board); await replaced;
+  // A late answer to the aborted read changes nothing.
+  pending[1](copy(BOARD)); await settle();
+  assert.match(f.page.render(), /上证指数<\/span> <b>3,612\.50<\/b>/);
+});
+
+// A hand clock for setTimeout / clearTimeout (setImmediate stays real, so settle() works).
+// Installed after the fixture, so its after-hook runs once the page has been left.
+function fakeClock(t) {
+  let now = 0, nextId = 1;
+  const timers = new Map();
+  const fakes = {
+    setTimeout: (fn, ms = 0) => { timers.set(nextId, { at: now + ms, fn }); return nextId++; },
+    clearTimeout: (id) => { timers.delete(id); },
+  };
+  for (const [name, value] of Object.entries(fakes)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => Object.defineProperty(globalThis, name, original));
+  }
+  return {
+    tick(ms) {
+      now += ms;
+      const due = [...timers].filter(([, timer]) => timer.at <= now).sort((a, b) => a[1].at - b[1].at);
+      for (const [id, timer] of due) if (timers.delete(id)) timer.fn();
+    },
+  };
+}
+
 test("polls every 15 s while the session is open, 60 s otherwise, and not while paused", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
   const board = copy(BOARD);
   const f = fixture(t, (url, o) => routes({ board })(url, o));
+  const clock = fakeClock(t);
   const boards = () => f.calls.filter((c) => c.url === "/api/market/board").length;
   f.page.setActive(true); await settle();
   assert.equal(boards(), 1);
-  t.mock.timers.tick(14999); await settle();
+  clock.tick(14999); await settle();
   assert.equal(boards(), 1);
   board.session = { isOpen: false };
-  t.mock.timers.tick(1); await settle();
+  clock.tick(1); await settle();
   assert.equal(boards(), 2);
-  t.mock.timers.tick(59999); await settle();
+  clock.tick(59999); await settle();
   assert.equal(boards(), 2);
-  t.mock.timers.tick(1); await settle();
+  clock.tick(1); await settle();
   assert.equal(boards(), 3);
   f.click("pause");
-  t.mock.timers.tick(600000); await settle();
+  clock.tick(600000); await settle();
   assert.equal(boards(), 3);
   f.click("pause"); await settle();
   assert.equal(boards(), 4);
   f.page.setActive(false);
-  t.mock.timers.tick(600000); await settle();
+  clock.tick(600000); await settle();
   assert.equal(boards(), 4);
 });
 

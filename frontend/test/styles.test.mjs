@@ -12,6 +12,13 @@ test("tokens carry the approved values for light and dark", async () => {
   for (const pair of ["--bg:#0f1216", "--ink:#eef1f5", "--accent:#7d97ff", "--up:#ff6b6b", "--down:#3ecf8e"]) assert.ok(dark.includes(pair), pair);
 });
 
+test("hidden means hidden, whatever display a class gives the element", async () => {
+  const css = (await read("workbench.css")).replace(/\s/g, "");
+  assert.ok(css.includes("[hidden]{display:none!important;}"));
+  // It sits in the base section, before any component rule.
+  assert.ok(css.indexOf("[hidden]{") < css.indexOf(".wb-page{"));
+});
+
 test("nothing from the old shell or the synthetic pages survives", async () => {
   for (const name of ["workbench.css", "legacy-modules.css"]) {
     const css = await read(name);

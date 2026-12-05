@@ -5,9 +5,9 @@
 // other modules get the watchlist codes only (the watchlist editor gets names).
 import { createCoreSectorUI } from "./core-sector-ui.js";
 import { INDICES, INDEX_NAMES } from "./market-defaults.js";
+import { esc, readJson, writeJson } from "./page-io.js";
 import { createWatchEditor } from "./watch-editor.js";
 
-const TIMEOUT_MS = 12000;
 const HISTORY_TTL_MS = 300000;
 const MAX_THEME_NAME = 12;
 const MAX_FOLLOWERS = 12;
@@ -21,8 +21,7 @@ const NO_THEMES = '还没有题材。加一个题材，或者去"今天最强的
 const POOL_DOWN = "涨停池暂时拿不到。";
 const NOT_SAVED = "没保存上，稍后再试。";
 
-const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const finite = (value) => typeof value === "number" && Number.isFinite(value);
+const finite =(value) => typeof value === "number" && Number.isFinite(value);
 const isText = (value) => typeof value === "string" && value.trim() !== "";
 const list = (value) => (Array.isArray(value) ? value : []);
 const cls = (name) => (name ? ` class="${name}"` : "");
@@ -104,7 +103,7 @@ export function createMarketPage({
     reviewOpen: false, following: false,
   };
   const history = new Map(); // code -> { bars, adjustment, at }
-  const reads = new Set(); // reads still out, cancelled when the page is left
+  const reads = {}; // kind -> the AbortController of the read of that kind still out
   let timer, boardId = 0, poolId = 0, historyId = 0;
   let historyFor = null, historyLoading = false, historyFailed = null;
   const changed = () => { if (state.active) onChange(); };
@@ -120,40 +119,15 @@ export function createMarketPage({
   }
   const watchEditor = createWatchEditor({ openModal, closeModal, toast, getToken, storage, nameOf, onChanged: () => reload() });
 
-  async function failure(response) {
-    let message = null;
+  // One read of each kind at a time: a new read aborts the one it replaces,
+  // and leaving the page aborts them all. Writes are never aborted.
+  async function read(kind, url) {
+    reads[kind]?.abort();
+    const controller = (reads[kind] = new AbortController());
     try {
-      const body = await response.json();
-      if (isText(body?.error?.message)) message = body.error.message.slice(0, 200);
-    } catch { /* a plain line is shown instead */ }
-    return Object.assign(new Error(`服务响应 ${response.status}`), { userMessage: message });
-  }
-  async function read(path) {
-    const controller = new AbortController();
-    const entry = { controller, timeout: setTimeout(() => controller.abort(), TIMEOUT_MS) };
-    reads.add(entry);
-    try {
-      const response = await fetch(path, { signal: controller.signal, cache: "no-store" });
-      if (!response.ok) throw await failure(response);
-      return await response.json();
+      return await readJson(url, { signal: controller.signal });
     } finally {
-      clearTimeout(entry.timeout);
-      reads.delete(entry);
-    }
-  }
-  // A write carries the session's token and is not cancelled when the page is left.
-  async function write(path, body) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    try {
-      const response = await fetch(path, {
-        method: "PUT", signal: controller.signal, body: JSON.stringify(body),
-        headers: { "Content-Type": "application/json", "X-Workbench-Token": String(getToken?.() ?? "") },
-      });
-      if (!response.ok) throw await failure(response);
-      return await response.json();
-    } finally {
-      clearTimeout(timeout);
+      if (reads[kind] === controller) delete reads[kind];
     }
   }
 
@@ -172,7 +146,7 @@ export function createMarketPage({
     changed();
     let data = null;
     try {
-      data = await read("/api/market/board");
+      data = await read("board", "/api/market/board");
       if (!isBoard(data)) data = null;
     } catch { /* counted as a failed read below */ }
     if (id === boardId) {
@@ -185,20 +159,15 @@ export function createMarketPage({
     }
     await pool;
   }
-  // The timer's read: skipped while a read is already out.
+  // The timer's and 刷新's read: skipped while a board read is already out.
   const poll = () => (state.active && !state.loading ? readBoard() : Promise.resolve());
-  // Starts over now; a board read already out is ignored when it lands.
-  function reload() {
-    if (!state.active) return Promise.resolve();
-    boardId++;
-    state.loading = false;
-    return readBoard();
-  }
+  // After a save the read already out may predate it: it is aborted and read again.
+  const reload = () => (state.active ? readBoard() : Promise.resolve());
   async function loadPool() {
     const id = ++poolId;
     changed();
     try {
-      const data = await read("/api/market/strongest");
+      const data = await read("pool", "/api/market/strongest");
       if (id !== poolId) return;
       if (!isPool(data)) throw new Error("涨停池响应格式异常");
       state.pool = data;
@@ -218,7 +187,7 @@ export function createMarketPage({
     historyFor = symbol; historyLoading = true; historyFailed = null;
     changed();
     try {
-      const data = await read(`/api/market/history?symbol=${encodeURIComponent(symbol)}`);
+      const data = await read("history", `/api/market/history?symbol=${encodeURIComponent(symbol)}`);
       const bars = list(data?.bars).filter(validBar);
       if (!bars.length) throw new Error("没有日 K");
       history.set(symbol, { bars, adjustment: data.adjustment, at: Date.now() });
@@ -236,27 +205,24 @@ export function createMarketPage({
     const id = `t-${Date.now().toString(36)}`;
     state.following = true;
     changed();
-    try {
-      await write(`/api/themes/${id}`, {
-        name,
-        index: null,
-        cores: [member(group.leader)],
-        followers: group.members.filter((item) => item.symbol !== group.leader.symbol).slice(0, MAX_FOLLOWERS).map(member),
-      });
+    const result = await writeJson("PUT", `/api/themes/${id}`, {
+      name,
+      index: null,
+      cores: [member(group.leader)],
+      followers: group.members.filter((item) => item.symbol !== group.leader.symbol).slice(0, MAX_FOLLOWERS).map(member),
+    }, { getToken }).catch(() => null);
+    state.following = false;
+    if (result?.ok) {
       Object.assign(state, { view: "mine", theme: id, symbol: null });
       toast(`已关注${name}。`);
       reload();
-    } catch (error) {
-      toast(error.userMessage ?? NOT_SAVED);
-    } finally {
-      state.following = false;
-      changed();
-    }
+    } else toast(result?.message ?? NOT_SAVED);
+    changed();
   }
   // The editor gets the theme as saved, not the board's view of it.
   async function openThemeEditor(id) {
     let data;
-    try { data = await read("/api/themes"); } catch {
+    try { data = await read("themes", "/api/themes"); } catch {
       if (state.active) toast("题材名单暂时读不出来，稍后再试。");
       return;
     }
@@ -330,7 +296,8 @@ export function createMarketPage({
     const notes = [];
     if (state.poolFailed) notes.push(warnLine(groups.length ? stalePool(pool.receivedAt) : POOL_DOWN));
     else {
-      if (isText(pool.message)) notes.push(pool.state === "unavailable" ? warnLine(pool.message) : `<p class="wb-cap">${esc(pool.message)}</p>`);
+      if (pool.state === "unavailable") notes.push(warnLine(isText(pool.message) ? pool.message : POOL_DOWN));
+      else if (isText(pool.message)) notes.push(`<p class="wb-cap">${esc(pool.message)}</p>`);
       if (pool.state === "stale") notes.push(warnLine(stalePool(pool.receivedAt)));
       if (pool.state === "empty") notes.push('<p class="wb-empty">今天还没有涨停的。</p>');
     }
@@ -398,7 +365,7 @@ export function createMarketPage({
       changed();
       loadHistory(selectedLeader()?.symbol);
     }
-    if (action === "refresh") reload();
+    if (action === "refresh") poll();
     if (action === "pause") {
       state.paused = !state.paused;
       if (state.paused) clearTimeout(timer);
@@ -448,8 +415,7 @@ export function createMarketPage({
       }
       // Leaving: whatever is still out is cancelled, and ignored if it lands.
       boardId++; poolId++; historyId++;
-      for (const { controller, timeout } of reads) { clearTimeout(timeout); controller.abort(); }
-      reads.clear();
+      for (const kind of Object.keys(reads)) { reads[kind].abort(); delete reads[kind]; }
       state.loading = false;
       historyLoading = false;
     },
