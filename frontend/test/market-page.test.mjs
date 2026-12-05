@@ -566,6 +566,23 @@ test("改 opens the editor with the saved theme; 加一个题材 opens it empty"
   assert.deepEqual(f.edits.at(-1), null);
 });
 
+test("two quick 改 clicks: the replaced themes read is dropped silently and the editor opens once", async (t) => {
+  // The themes read answers on the next turn unless it is aborted first, as a real fetch is.
+  const themesRead = (url, o) => new Promise((resolve, reject) => {
+    o.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+    setImmediate(() => resolve(copy(THEMES)));
+  });
+  const f = fixture(t, (url, o) => (url === "/api/themes" ? themesRead(url, o) : routes({ board: BOARD })(url, o)));
+  f.page.setActive(true); await settle();
+  f.click("edit-theme", { themeId: "robotics" });
+  f.click("edit-theme", { themeId: "robotics" });
+  await settle();
+  const reads = f.calls.filter((c) => c.url === "/api/themes");
+  assert.deepEqual(reads.map((c) => c.o.signal.aborted), [true, false]);
+  assert.deepEqual(f.toasts, []);
+  assert.deepEqual(f.edits, [THEMES.themes[0]]);
+});
+
 test("the review by date sits in a closed disclosure and is active only while open on this page", async (t) => {
   const log = [];
   const coreSectorUI = { render: () => "<section>回看面板</section>", setActive: (active) => log.push(active) };

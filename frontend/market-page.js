@@ -21,7 +21,7 @@ const NO_THEMES = '还没有题材。加一个题材，或者去"今天最强的
 const POOL_DOWN = "涨停池暂时拿不到。";
 const NOT_SAVED = "没保存上，稍后再试。";
 
-const finite =(value) => typeof value === "number" && Number.isFinite(value);
+const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const isText = (value) => typeof value === "string" && value.trim() !== "";
 const list = (value) => (Array.isArray(value) ? value : []);
 const cls = (name) => (name ? ` class="${name}"` : "");
@@ -104,7 +104,7 @@ export function createMarketPage({
   };
   const history = new Map(); // code -> { bars, adjustment, at }
   const reads = {}; // kind -> the AbortController of the read of that kind still out
-  let timer, boardId = 0, poolId = 0, historyId = 0;
+  let timer, boardId = 0, poolId = 0, historyId = 0, themesId = 0;
   let historyFor = null, historyLoading = false, historyFailed = null;
   const changed = () => { if (state.active) onChange(); };
 
@@ -219,13 +219,16 @@ export function createMarketPage({
     } else toast(result?.message ?? NOT_SAVED);
     changed();
   }
-  // The editor gets the theme as saved, not the board's view of it.
+  // The editor gets the theme as saved, not the board's view of it. A read
+  // replaced by a later click, or cut off by leaving the page, is dropped silently.
   async function openThemeEditor(id) {
+    const readId = ++themesId;
     let data;
     try { data = await read("themes", "/api/themes"); } catch {
-      if (state.active) toast("题材名单暂时读不出来，稍后再试。");
+      if (readId === themesId) toast("题材名单暂时读不出来，稍后再试。");
       return;
     }
+    if (readId !== themesId) return;
     const theme = list(data?.themes).find((item) => item?.id === id);
     if (theme) editTheme(theme);
     else { toast("没有这个题材了。"); reload(); }
@@ -414,7 +417,7 @@ export function createMarketPage({
         return;
       }
       // Leaving: whatever is still out is cancelled, and ignored if it lands.
-      boardId++; poolId++; historyId++;
+      boardId++; poolId++; historyId++; themesId++;
       for (const kind of Object.keys(reads)) { reads[kind].abort(); delete reads[kind]; }
       state.loading = false;
       historyLoading = false;

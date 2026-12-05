@@ -81,6 +81,14 @@ test("writeJson: no body means no Content-Type and no body; an empty answer has 
   assert.deepEqual(calls[1].options.headers, { "X-Workbench-Token": "" });
 });
 
+test("writeJson: a token function that throws gives a rejected promise, and nothing is sent", async (t) => {
+  const calls = fakeFetch(t, () => json(200, {}));
+  let pending;
+  assert.doesNotThrow(() => { pending = writeJson("PUT", "/x", {}, { getToken: () => { throw new Error("no token yet"); } }); });
+  await assert.rejects(pending, /no token yet/);
+  assert.equal(calls.length, 0);
+});
+
 test("writeJson: a request that never got an answer rejects", async (t) => {
   let mode = "down";
   fakeFetch(t, (url, options) => (mode === "down" ? Promise.reject(new TypeError("Failed to fetch")) : hanging(url, options)));

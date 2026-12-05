@@ -48,9 +48,10 @@ export function readJson(url, { timeoutMs = TIMEOUT_MS, signal } = {}) {
  * when `body` is not undefined, so a bodiless DELETE works. Resolves to
  * { ok, status, data, message } for any answer (`data` is null when the answer
  * has no JSON; `message` is the server's reason or null). Rejects only when no
- * answer came (offline, timed out).
+ * answer came (offline, timed out), or when `getToken` throws: never throws
+ * where it is called.
  */
-export function writeJson(method, url, body, { getToken, timeoutMs = TIMEOUT_MS } = {}) {
+export async function writeJson(method, url, body, { getToken, timeoutMs = TIMEOUT_MS } = {}) {
   const headers = { "X-Workbench-Token": String(getToken?.() ?? "") };
   const options = { method, headers };
   if (body !== undefined) {
