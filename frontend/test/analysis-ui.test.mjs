@@ -132,17 +132,29 @@ test("missing credentials and demo mode never submit model requests", async (t) 
   assert.equal(f.polls(), 0);
 });
 
-test("the side panel and the runtime notes keep nothing of the old demo mode", async (t) => {
-  const f = fixture(t, () => status());
-  const leftovers = /data-mode|模拟模式|合成研究示例/;
-  assert.doesNotMatch(f.ui.sourcePanel(), leftovers);
-  assert.doesNotMatch(f.ui.runtimeMarkup(), leftovers);
+test("the panels keep nothing of the old shell: no demo mode, no decorative glyphs, no arrow after a link", async (t) => {
+  const done = {
+    ...queued,
+    status: "completed",
+    context: { asOf: "2026-10-12T02:00:00Z", evidence: [{ id: "Q1", kind: "QUOTE" }] },
+    result: { summary: "完成", conclusion: "WATCH", marketView: { basis: "CURRENT", text: "样本", evidenceIds: ["Q1"] } },
+  };
+  const f = fixture(t, () => status(done));
+  const demo = /data-mode|模拟模式|合成研究示例/;
+  const everything = () => [f.ui.render(), f.ui.actions(), f.ui.sourcePanel(), f.ui.runtimeMarkup()].join("");
+  assert.doesNotMatch(f.ui.sourcePanel(), demo);
+  assert.doesNotMatch(f.ui.runtimeMarkup(), demo);
+  const before = everything();
   f.ui.setActive(true);
   await settle();
-  assert.doesNotMatch(f.ui.sourcePanel(), leftovers);
-  assert.doesNotMatch(f.ui.runtimeMarkup(), leftovers);
+  assert.doesNotMatch(f.ui.sourcePanel(), demo);
+  assert.doesNotMatch(f.ui.runtimeMarkup(), demo);
   assert.match(f.ui.sourcePanel(), /分析流程/);
-  assert.doesNotMatch(f.ui.sourcePanel(), /RESEARCH PIPELINE/);
+  assert.doesNotMatch(f.ui.sourcePanel(), /RESEARCH PIPELINE|eyebrow/);
+  // The evidence chip and the run button are on the page, so the check below covers them.
+  assert.match(f.ui.render(), /class="analysis-evidence-chip" data-analysis="evidence"/);
+  assert.match(f.ui.actions(), /data-analysis="start"/);
+  assert.doesNotMatch(before + everything(), /↗|✧|真实模式|→\s*<\/(a|button)>/);
 });
 
 test("start is single-flight, sends CSRF and eight symbols, and stops polling on completion", async (t) => {

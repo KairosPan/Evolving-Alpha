@@ -44,4 +44,12 @@ test("opens the current close and switches all archived views and citations by r
   assert.match(ui.render(), /新华传媒/);
   date("2026-11-18");
   assert.match(ui.render(), /34.67 元/);
+
+  // Every view of every date, source list included, without the old shell's glyphs.
+  const shown = [];
+  for (const day of ["2026-11-18", "2026-11-06"]) {
+    date(day);
+    for (const view of ["relationship", "cycle", "leaders"]) { click(view); shown.push(ui.render()); }
+  }
+  assert.doesNotMatch(shown.join(""), /↗|✧|真实模式|→\s*<\/(a|button)>/);
 });

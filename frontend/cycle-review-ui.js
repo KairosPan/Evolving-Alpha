@@ -33,7 +33,7 @@ export function createCycleReviewUI({ onChange }) {
     let url;
     try { url = new URL(source.url); } catch { return ""; }
     if (url.protocol !== "https:") return "";
-    return `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer" title="${esc(source.title)}"${numbered ? ` aria-label="来源 ${source.index}：${esc(source.title)}"` : ""}>${numbered ? `[${source.index}]` : esc(source.title) + " ↗"}</a>`;
+    return `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer" title="${esc(source.title)}"${numbered ? ` aria-label="来源 ${source.index}：${esc(source.title)}"` : ""}>${numbered ? `[${source.index}]` : esc(source.title)}</a>`;
   };
   const refs = (ids = []) => `<span class="cycle-review-refs">${ids.map((id) => sourceLink(id)).join(" ")}</span>`;
   const bullets = (items) => `<ul>${items.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>`;
