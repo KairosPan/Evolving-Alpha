@@ -1,0 +1,58 @@
+# Complete tree: deliberately no dsh-base, shell, file system, web, MCP, plugin manager, session-log upload or
+# package-inventory upload plugins. The reviewer's only tools come from the lunhui-reviewer plugin. The slots
+# __LUNHUI_PERSONA__ (fixed preamble + the agent config's prompt) and __LUNHUI_REASONING_EFFORT__ are filled by cli.mjs
+# from the agent config (tools.mjs renderReviewerPatch); the model comes from the config through LUNHUI_MODEL.
+- insert:
+    - id: timer
+      name: '@deepseek-ai/cordis-plugin-timer'
+    - id: llm
+      name: '@deepseek-ai/dsh-llm'
+    - id: session
+      name: '@deepseek-ai/dsh-session'
+    - id: session-projection
+      name: '@deepseek-ai/dsh-session-projection'
+    - id: system-prompt
+      name: '@deepseek-ai/dsh-system-prompt'
+      config:
+        includeHarnessIdentity: true
+        includeRuntimeContext: false
+        personaPrefix: __LUNHUI_PERSONA__
+    - id: tools
+      name: '@deepseek-ai/dsh-tools'
+      config:
+        mode: native
+    - id: agent
+      name: '@deepseek-ai/dsh-agent'
+    - id: agent-loop
+      name: '@deepseek-ai/dsh-agent-loop'
+      config:
+        agents: []
+        maxParallelToolCalls: 1
+    - id: default-model
+      name: '@deepseek-ai/dsh-agent-default-model'
+      config:
+        provider: deepseek-official
+        model: !!js process.env.LUNHUI_MODEL
+        reasoningEffort: __LUNHUI_REASONING_EFFORT__
+    - id: llm-deepseek
+      name: '@deepseek-ai/dsh-llm-deepseek-api-key'
+      config:
+        baseURL: https://api.deepseek.com/anthropic
+        apiKeyEnv: DEEPSEEK_API_KEY
+        reasoningEffort: __LUNHUI_REASONING_EFFORT__
+        maxTokens: 8192
+        streamIdleTimeoutMs: 60000
+        retryPolicy:
+          mode: normal
+          maxRetries: 0
+    - id: lunhui-reviewer
+      name: __LUNHUI_PLUGIN_PATH__
+    - id: headless-startup
+      name: '@deepseek-ai/dsh-headless/startup'
+    - id: headless-runner
+      name: '@deepseek-ai/dsh-headless'
+      inject: [headlessStartup]
+      config:
+        task: !!js ctx.headlessStartup.task
+        sessionId: !!js ctx.headlessStartup.sessionId
+        json: !!js ctx.headlessStartup.json

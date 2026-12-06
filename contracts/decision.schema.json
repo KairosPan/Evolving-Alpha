@@ -20,6 +20,18 @@
       "type": "string",
       "minLength": 1
     },
+    "signal_id": {
+      "description": "The SignalEmitted this decision reviews (self-evolution design §9/§19); null for a decision that answers no signal.",
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "as_of": {
       "type": "string",
       "format": "date-time"
@@ -35,11 +47,9 @@
       ]
     },
     "strategy_id": {
-      "enum": [
-        "S01",
-        "S02",
-        "NONE"
-      ]
+      "description": "Playbook or strategy identifier (self-evolution design §9/§19: the S01/S02/NONE enum is opened to playbook ids; NONE when no strategy applies).",
+      "type": "string",
+      "minLength": 1
     },
     "strategy_version": {
       "type": "string",
@@ -222,6 +232,7 @@
     "decision_id",
     "run_id",
     "snapshot_id",
+    "signal_id",
     "as_of",
     "valid_until",
     "mode",
@@ -285,10 +296,11 @@
             "minLength": 1
           },
           "strategy_id": {
-            "enum": [
-              "S01",
-              "S02"
-            ]
+            "type": "string",
+            "minLength": 1,
+            "not": {
+              "const": "NONE"
+            }
           }
         }
       }

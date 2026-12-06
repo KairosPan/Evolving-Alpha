@@ -1,0 +1,114 @@
+{
+  "profile": "full",
+  "stats": {
+    "nwLag": 4,
+    "g1": {
+      "alpha": 0.05,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1,
+      "stateHarmZ": 1.6448536269514722,
+      "predictionDays": 10,
+      "minValDays": 10,
+      "predictionZ": 1.96
+    },
+    "g2WithReplay": {
+      "mode": "WITH_REPLAY",
+      "alpha": 0.05,
+      "harmAlpha": 0.05,
+      "checkInterval": 5,
+      "minDays": 10,
+      "minDiffSignals": 15,
+      "maxDays": 60,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1
+    },
+    "g2NoReplay": {
+      "mode": "NO_REPLAY",
+      "alpha": 0.05,
+      "harmAlpha": 0.05,
+      "checkInterval": 5,
+      "minDays": 20,
+      "minDiffSignals": 0,
+      "maxDays": 120,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1
+    },
+    "observation": {
+      "days": 20,
+      "checkInterval": 5,
+      "alpha": 0.002,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1,
+      "minLookDays": 10
+    },
+    "monitor": {
+      "window": 60,
+      "minDays": 20,
+      "z": 2.326,
+      "nwLag": 4
+    },
+    "nonInferiority": {
+      "margin": 0.0005,
+      "alpha": 0.05,
+      "nwLag": 4,
+      "maxExcludedRatio": 0.1,
+      "minDays": 20
+    },
+    "screens": {
+      "tailQ": 0.05,
+      "relativeTailFactor": 1.1,
+      "accountTailMin": -0.009,
+      "accountMaxDrawdown": 0.045,
+      "playbookWeightCap": 0.075,
+      "relativeBlockedPp": 0.05,
+      "absExitBlockedMax": 0.05
+    },
+    "rollbackAlarm": {
+      "count": 3,
+      "windowDays": 60
+    },
+    "incompleteAlarm": {
+      "window": 20,
+      "maxRatio": 0.1
+    },
+    "divergence": null,
+    "trials": {
+      "quarterlyBudget": 8,
+      "cooldownDays": 20,
+      "multiplicity": "HOLM_FIRST_STEP"
+    },
+    "concurrency": {
+      "local": 12,
+      "global": 1
+    },
+    "targets": {
+      "falsePromotionsPerQuarterMax": 0.5,
+      "monitorFalseTriggerPerArmedDayMax": 0.002
+    },
+    "report": {
+      "blockLength": 5,
+      "resamples": 2000,
+      "seed": 20270101
+    }
+  },
+  "allocation": {
+    "priorWeightCapSignals": 20,
+    "halfLifeSignals": 20,
+    "onThreshold": 0.6,
+    "offThreshold": 0.4,
+    "shareCap": 0.25,
+    "maxDailyShareChange": 0.1,
+    "shrinkStrength": 10,
+    "sdDefault": 0.06,
+    "sdFloor": 0.02,
+    "minSdSamples": 5,
+    "conservativeQuantile": 0.2
+  },
+  "reportSha256": "76dbeb282cde01b9b6d93de76a23158d22bf02f43b90d7d3bb9641fe6787bdf2",
+  "magnitudes": {
+    "signalSd": 0.07109053081556753,
+    "sameDayRho": 0.15804555821503577,
+    "tailDf": 7,
+    "source": "dev-reference-pool"
+  }
+}

@@ -111,6 +111,7 @@
     "decision_id": "decision-fixture-01",
     "run_id": "run-fixture-01",
     "snapshot_id": "snapshot-fixture-01",
+    "signal_id": null,
     "as_of": "2026-09-30T10:02:00.200+08:00",
     "valid_until": "2026-09-30T10:02:05.200+08:00",
     "mode": "replay",

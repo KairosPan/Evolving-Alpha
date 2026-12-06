@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lunhui.invalid/contracts/outcome.schema.json",
+  "title": "Outcome",
+  "type": "object",
+  "properties": {
+    "signalId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rulerHash": {
+      "type": "string",
+      "minLength": 1
+    },
+    "profile": {
+      "enum": [
+        "base",
+        "conservative",
+        "extreme"
+      ]
+    },
+    "status": {
+      "enum": [
+        "FILLED",
+        "UNFILLABLE",
+        "EXIT_BLOCKED",
+        "OPEN",
+        "MISSING"
+      ]
+    },
+    "fillModel": {
+      "enum": [
+        "D_OPEN_APPROX",
+        "D_PASSIVE",
+        null
+      ]
+    },
+    "entry": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/FillLeg"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "exit": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ExitLeg"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "blockedDays": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "corporateActionFactor": {
+      "type": "number"
+    },
+    "r": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "b": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "a": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "touchedDates": {
+      "oneOf": [
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          ],
+          "items": false,
+          "minItems": 2,
+          "maxItems": 2
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "signalId",
+    "rulerHash",
+    "profile",
+    "status",
+    "fillModel",
+    "entry",
+    "exit",
+    "blockedDays",
+    "corporateActionFactor",
+    "r",
+    "b",
+    "a",
+    "tags",
+    "touchedDates"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "FillLeg": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "priceCents": {
+          "type": "integer"
+        },
+        "basis": {
+          "enum": [
+            "OPEN_SLIPPED",
+            "PASSIVE_LIMIT"
+          ]
+        }
+      },
+      "required": [
+        "date",
+        "priceCents",
+        "basis"
+      ],
+      "additionalProperties": false
+    },
+    "ExitLeg": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "priceCents": {
+          "type": "integer"
+        },
+        "basis": {
+          "enum": [
+            "OPEN_SLIPPED",
+            "PASSIVE_LIMIT"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "TIME",
+            "STOP",
+            "TAKE_PROFIT"
+          ]
+        }
+      },
+      "required": [
+        "date",
+        "priceCents",
+        "basis",
+        "reason"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

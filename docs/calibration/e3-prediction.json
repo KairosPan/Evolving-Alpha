@@ -1,0 +1,25 @@
+{
+  "reps": 2000,
+  "P1": 0.9845,
+  "P2": 0.9885,
+  "P3": 0.9944360141628731,
+  "P4": 0.974059003051882,
+  "F1": 0.01,
+  "F2": 0.14213709677419356,
+  "denominators": {
+    "P3": 1977,
+    "P4": 1966,
+    "F2": 1984
+  },
+  "simplifications": [
+    "INCOMPLETE_RATE monitor not modelled: the drill world has missingShare 0, so no day score is ever INCOMPLETE and the GATES freeze can never be set.",
+    "DIVERGENCE, PAPER_RISK_GATE and AGENT_VS_RULE monitors not modelled: r1 stats.divergence is null, SHADOW_EXECUTION has no risk gate and the drill has no agent layer, so all three are NOT_APPLICABLE every day.",
+    "G0 is evaluated only for the checks that can bind a drill proposal (DUPLICATE, COOLDOWN, TRIAL_BUDGET, UNTESTABLE); CONTRACT, CHANNEL, OPERATOR, TOUCHES_L0, DATA_TIER, COMPLEXITY_BUDGET (3 playbooks < 8), PREREG_LOOSER and IN_FLIGHT (the scans skip busy scopes) cannot veto a scan-built activation or retirement here.",
+    "G1 BASE_MOVED and G2 BASE_MOVED never fire: no drill proposal changes a playbook hash, and both compare scope definitions by hash.",
+    "The G2 local concurrency cap (12) and the global-observation hold never bind: at most three local proposals exist and there are no global scopes.",
+    "Revival scan: only the retired-scope branch is modelled; the replaced-hash branch needs a scope whose hash changed, which no drill operator does.",
+    "stepDay steps 1b/1c (relabelling, evidence recompute after a global change, ruler revision), the LLM proposer (5b) and the agent phase (7) are not modelled: no drill proposal touches a global scope, the ruler never changes, and the drill passes no proposer or agent ports.",
+    "Arms other than arm:incumbent, arm:adaptive and arm:static (cash, literal, reference, rule, challenger arms) are not scored: no monitor or gate reads them in this world (ADAPTIVE_VS_STATIC and INCUMBENT_VS_CASH read only the three; activation G2 is against 0).",
+    "Versions are tracked as per-scope statuses with the engine's `previous` semantics (promoteScope / rollbackScope / monitorVersion), not as hashed VersionRegistered records."
+  ]
+}

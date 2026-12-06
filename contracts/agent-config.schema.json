@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lunhui.invalid/contracts/agent-config.schema.json",
+  "title": "AgentConfig",
+  "$comment": "Custom keyword: \"uniqueBy\" (sections must have distinct values of the named property). A plain Ajv does not know it; compile with registerAgentConfigKeywords or validateAgentConfig from #ledger/ledger.ts.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "agent-config/1"
+    },
+    "systemPrompt": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sections": {
+      "type": "array",
+      "uniqueBy": "id",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{1,32}$"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true,
+      "contains": {
+        "const": "submit_reviews"
+      }
+    },
+    "requestedModel": {
+      "type": "string",
+      "minLength": 1
+    },
+    "modelCutoff": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reasoningEffort": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "maxSteps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8
+    },
+    "maxToolCalls": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16
+    }
+  },
+  "required": [
+    "schema",
+    "systemPrompt",
+    "sections",
+    "tools",
+    "requestedModel",
+    "modelCutoff",
+    "reasoningEffort",
+    "maxSteps",
+    "maxToolCalls"
+  ],
+  "additionalProperties": false
+}

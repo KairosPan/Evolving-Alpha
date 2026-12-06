@@ -7,6 +7,17 @@
 !/examples/
 !/references/
 !/frontend/
+!/package.json
+!/package-lock.json
+!/tsconfig.json
+!/packages/
+!/tools/
+!/apps/
+!/configs/
 **/.DS_Store
 **/__pycache__/
 **/node_modules/
+# Worker run directories hold dsh-home session logs with model prose: never track them.
+/apps/**/runs/
+/apps/**/run-*/
+/apps/**/dsh-home/

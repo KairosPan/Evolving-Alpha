@@ -29,7 +29,7 @@ Evidence schema 显式保留可为空的 `published_at`、`received_at`、`histo
 | `DecisionSnapshot` | `snapshot_id, as_of, universe_version, market_rules_version, data_quality, evidence` | 同一决策内的共同数据截面；所有快照内容纳入哈希 |
 | `MarketState` | 环境、情绪、题材、个股四层状态、冲突、证据 | 记录在线版本；事后标签另表存储 |
 | `ExpectationPlan` | `plan_id, frozen_at, revision, valid_window, scenarios, invalidate_if` | 冻结后只追加修订；每次触发需指定计划版本 |
-| `Decision` | `decision_id, snapshot_id, task_revision, plan_revision, plan_hash, exit_policy_version, exit_policy_hash, action, claims, counterevidence, intent` | 绑定不可变计划和退出规则；工具写入后成为结构化记录，不靠聊天文本解析 |
+| `Decision` | `decision_id, snapshot_id, signal_id, task_revision, plan_revision, plan_hash, exit_policy_version, exit_policy_hash, action, claims, counterevidence, intent` | 绑定不可变计划和退出规则；工具写入后成为结构化记录，不靠聊天文本解析。`signal_id` 可空（所评审的 `SignalEmitted`），`strategy_id` 不再限于 S01/S02/NONE，可为打法标识（[自进化设计](superpowers/specs/2026-11-26-self-evolution-design.md)第 9、19 节） |
 | `RiskDecision` | `decision_id, intent_id, policy_version, account_version, verdict, reasons, permit` | ALLOW 也有失效时间；不代表已下单 |
 | `Order` / `Fill` | 业务幂等键、券商 ID、累计数量、成交 ID、事件时间和接收时间 | 成交按唯一 ID 去重；订单状态通过回报和查询确认 |
 | `Experiment` | 数据/模型/提示词/策略/成本/撮合版本、训练测试区间、完整运行集合 | 失败实验也保留，禁止只留下最好一次 |

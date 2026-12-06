@@ -1,0 +1,2246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lunhui.invalid/contracts/ledger-event.schema.json",
+  "title": "LedgerEvent",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "RunStarted"
+        },
+        "payload": {
+          "$ref": "#/$defs/RunStarted"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "SignalEmitted"
+        },
+        "payload": {
+          "$ref": "https://lunhui.invalid/contracts/signal.schema.json"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "SignalRejected"
+        },
+        "payload": {
+          "$ref": "#/$defs/SignalRejected"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "OutcomeSettled"
+        },
+        "payload": {
+          "$ref": "https://lunhui.invalid/contracts/outcome.schema.json"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "PlaybookDayScored"
+        },
+        "payload": {
+          "$ref": "#/$defs/PlaybookDayScore"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ArmDayScored"
+        },
+        "payload": {
+          "$ref": "#/$defs/ArmDayScore"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "RunCompleted"
+        },
+        "payload": {
+          "$ref": "#/$defs/RunCompleted"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "MarketStateLabeled"
+        },
+        "payload": {
+          "$ref": "#/$defs/MarketStateLabeled"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "PlaybookRegistered"
+        },
+        "payload": {
+          "$ref": "#/$defs/PlaybookRegistered"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ArmRegistered"
+        },
+        "payload": {
+          "$ref": "#/$defs/ArmRegistered"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "VersionRegistered"
+        },
+        "payload": {
+          "$ref": "#/$defs/VersionRegistered"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "DefinitionStored"
+        },
+        "payload": {
+          "$ref": "#/$defs/DefinitionStored"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ProposalSubmitted"
+        },
+        "payload": {
+          "$ref": "#/$defs/ProposalSubmitted"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "GateVerdict"
+        },
+        "payload": {
+          "$ref": "#/$defs/GateVerdict"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "Promotion"
+        },
+        "payload": {
+          "$ref": "#/$defs/Promotion"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "Rollback"
+        },
+        "payload": {
+          "$ref": "#/$defs/Rollback"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "MonitorChecked"
+        },
+        "payload": {
+          "$ref": "#/$defs/MonitorChecked"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "EvolutionFrozen"
+        },
+        "payload": {
+          "$ref": "#/$defs/EvolutionFrozen"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "AllocationFrozen"
+        },
+        "payload": {
+          "$ref": "#/$defs/AllocationFrozen"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "SealedAccessed"
+        },
+        "payload": {
+          "$ref": "#/$defs/SealedAccessed"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "SegmentStarted"
+        },
+        "payload": {
+          "$ref": "#/$defs/SegmentStarted"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ExecutionRef"
+        },
+        "payload": {
+          "$ref": "#/$defs/ExecutionRef"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "Notice"
+        },
+        "payload": {
+          "$ref": "#/$defs/Notice"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "LlmRunRecorded"
+        },
+        "payload": {
+          "$ref": "#/$defs/LlmRunRecorded"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "HiddenReplayGranted"
+        },
+        "payload": {
+          "$ref": "#/$defs/HiddenReplayGranted"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ChallengerTableFrozen"
+        },
+        "payload": {
+          "$ref": "#/$defs/ChallengerTableFrozen"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "EvidenceRecomputed"
+        },
+        "payload": {
+          "$ref": "#/$defs/EvidenceRecomputed"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "WeeklyReportWritten"
+        },
+        "payload": {
+          "$ref": "#/$defs/WeeklyReportWritten"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "AgentReviewed"
+        },
+        "payload": {
+          "$ref": "#/$defs/AgentReviewed"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "AgentSnapshotArchived"
+        },
+        "payload": {
+          "$ref": "#/$defs/AgentSnapshotArchived"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "AgentUnavailable"
+        },
+        "payload": {
+          "$ref": "#/$defs/AgentUnavailable"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ModelIdentityObserved"
+        },
+        "payload": {
+          "$ref": "#/$defs/ModelIdentityObserved"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "RulerRevised"
+        },
+        "payload": {
+          "$ref": "#/$defs/RulerRevised"
+        }
+      },
+      "required": [
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "RunStarted": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rulerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rulerHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "datasetHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dataCertified": {
+          "type": "boolean"
+        },
+        "env": {
+          "enum": [
+            "replay",
+            "shadow",
+            "paper"
+          ]
+        },
+        "profile": {
+          "enum": [
+            "base",
+            "conservative",
+            "extreme"
+          ]
+        },
+        "start": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "end": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "playbookId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "playbookHash": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "playbookId",
+              "playbookHash"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "runId",
+        "rulerId",
+        "rulerHash",
+        "datasetHash",
+        "dataCertified",
+        "env",
+        "profile",
+        "start",
+        "end",
+        "sources"
+      ],
+      "additionalProperties": false
+    },
+    "SignalRejected": {
+      "type": "object",
+      "properties": {
+        "playbookId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "playbookHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signalDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "playbookId",
+        "playbookHash",
+        "code",
+        "signalDate",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "PlaybookDayScore": {
+      "type": "object",
+      "properties": {
+        "playbookId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "playbookHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "decisionDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "profile": {
+          "enum": [
+            "base",
+            "conservative",
+            "extreme"
+          ]
+        },
+        "status": {
+          "enum": [
+            "SCORED",
+            "INCOMPLETE"
+          ]
+        },
+        "score": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "selected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "playbookId",
+        "playbookHash",
+        "decisionDate",
+        "profile",
+        "status",
+        "score",
+        "selected"
+      ],
+      "additionalProperties": false
+    },
+    "ArmDayScore": {
+      "type": "object",
+      "properties": {
+        "armId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "decisionDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "profile": {
+          "enum": [
+            "base",
+            "conservative",
+            "extreme"
+          ]
+        },
+        "state": {
+          "enum": [
+            "UNKNOWN",
+            "CHAOS",
+            "IGNITION",
+            "EXPANSION",
+            "CLIMAX",
+            "RETREAT",
+            "REPAIR"
+          ]
+        },
+        "status": {
+          "enum": [
+            "SCORED",
+            "INCOMPLETE"
+          ]
+        },
+        "score": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "components": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "playbookId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "share": {
+                "type": "number"
+              },
+              "score": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "playbookId",
+              "share",
+              "score"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "armId",
+        "decisionDate",
+        "profile",
+        "state",
+        "status",
+        "score",
+        "components"
+      ],
+      "additionalProperties": false
+    },
+    "RunCompleted": {
+      "type": "object",
+      "properties": {
+        "signals": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rejected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "settled": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dayScores": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "signals",
+        "rejected",
+        "settled",
+        "pending",
+        "dayScores"
+      ],
+      "additionalProperties": false
+    },
+    "MarketStateLabeled": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "state": {
+          "enum": [
+            "UNKNOWN",
+            "CHAOS",
+            "IGNITION",
+            "EXPANSION",
+            "CLIMAX",
+            "RETREAT",
+            "REPAIR"
+          ]
+        },
+        "candidate": {
+          "enum": [
+            "UNKNOWN",
+            "CHAOS",
+            "IGNITION",
+            "EXPANSION",
+            "CLIMAX",
+            "RETREAT",
+            "REPAIR",
+            "HOLD"
+          ]
+        },
+        "ruleVersion": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "date",
+        "state",
+        "candidate",
+        "ruleVersion"
+      ],
+      "additionalProperties": false
+    },
+    "PlaybookRegistered": {
+      "type": "object",
+      "properties": {
+        "playbookId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "playbookHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "family": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^P\\d{4}$"
+          }
+        },
+        "dataTier": {
+          "enum": [
+            "D",
+            "M",
+            "E",
+            "T"
+          ]
+        },
+        "allowedStates": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "UNKNOWN",
+              "CHAOS",
+              "IGNITION",
+              "EXPANSION",
+              "CLIMAX",
+              "RETREAT",
+              "REPAIR"
+            ]
+          }
+        },
+        "lifecycle": {
+          "enum": [
+            "research",
+            "shadow",
+            "active",
+            "dormant",
+            "retired"
+          ]
+        },
+        "batchId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "batchHash": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "playbookId",
+        "playbookHash",
+        "family",
+        "title",
+        "sources",
+        "dataTier",
+        "allowedStates",
+        "lifecycle",
+        "batchId",
+        "batchHash"
+      ],
+      "additionalProperties": false
+    },
+    "ArmRegistered": {
+      "type": "object",
+      "properties": {
+        "armId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "CASH",
+            "REFERENCE_POOL",
+            "LITERAL",
+            "INCUMBENT",
+            "ADAPTIVE",
+            "STATIC",
+            "CHALLENGER",
+            "RULE"
+          ]
+        },
+        "shares": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "enum": [
+                  "UNKNOWN",
+                  "CHAOS",
+                  "IGNITION",
+                  "EXPANSION",
+                  "CLIMAX",
+                  "RETREAT",
+                  "REPAIR"
+                ]
+              },
+              "playbookId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "share": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "required": [
+              "state",
+              "playbookId",
+              "share"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "holdDays": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      },
+      "required": [
+        "armId",
+        "kind",
+        "shares",
+        "holdDays"
+      ],
+      "additionalProperties": false
+    },
+    "VersionRegistered": {
+      "type": "object",
+      "properties": {
+        "versionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scopes": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+          },
+          "additionalProperties": {
+            "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeDef"
+          }
+        },
+        "previous": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeDef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+          }
+        },
+        "reason": {
+          "enum": [
+            "GENESIS",
+            "PROMOTION",
+            "ROLLBACK",
+            "MONITOR"
+          ]
+        },
+        "proposalId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rulerHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "riskPolicyVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effectiveDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "required": [
+        "versionId",
+        "ordinal",
+        "parentId",
+        "scopes",
+        "previous",
+        "changed",
+        "reason",
+        "proposalId",
+        "rulerHash",
+        "riskPolicyVersion",
+        "effectiveDate"
+      ],
+      "additionalProperties": false
+    },
+    "DefinitionStored": {
+      "type": "object",
+      "properties": {
+        "defHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "playbook",
+            "state_rules",
+            "allocation_config",
+            "agent"
+          ]
+        },
+        "body": {}
+      },
+      "required": [
+        "defHash",
+        "kind",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "ProposalSubmitted": {
+      "type": "object",
+      "properties": {
+        "proposal": {
+          "$ref": "https://lunhui.invalid/contracts/proposal.schema.json"
+        }
+      },
+      "required": [
+        "proposal"
+      ],
+      "additionalProperties": false
+    },
+    "GateVerdict": {
+      "type": "object",
+      "properties": {
+        "proposalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gate": {
+          "enum": [
+            "G0",
+            "G1",
+            "G2",
+            "OBSERVATION"
+          ]
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "outcome": {
+          "enum": [
+            "PASS",
+            "VETO",
+            "BACKLOG",
+            "PROMOTE",
+            "REJECT",
+            "CONTINUE",
+            "INSUFFICIENT",
+            "PAUSED",
+            "DEFERRED",
+            "ROLLBACK",
+            "PASSED"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "stats": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "alphaUsed": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trialIndex": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prediction": {
+          "anyOf": [
+            {
+              "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/Prediction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "proposalId",
+        "gate",
+        "date",
+        "outcome",
+        "reasons",
+        "stats",
+        "alphaUsed",
+        "trialIndex",
+        "prediction"
+      ],
+      "additionalProperties": false
+    },
+    "Promotion": {
+      "type": "object",
+      "properties": {
+        "proposalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+        },
+        "fromVersionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "toVersionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effectiveDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "required": [
+        "proposalId",
+        "scope",
+        "fromVersionId",
+        "toVersionId",
+        "effectiveDate"
+      ],
+      "additionalProperties": false
+    },
+    "Rollback": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+        },
+        "fromVersionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "toVersionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effectiveDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "cause": {
+          "enum": [
+            "OBSERVATION",
+            "MONITOR"
+          ]
+        },
+        "proposalId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "scope",
+        "fromVersionId",
+        "toVersionId",
+        "effectiveDate",
+        "cause",
+        "proposalId"
+      ],
+      "additionalProperties": false
+    },
+    "MonitorChecked": {
+      "type": "object",
+      "properties": {
+        "monitor": {
+          "enum": [
+            "OBSERVATION",
+            "AGENT_VS_RULE",
+            "ADAPTIVE_VS_STATIC",
+            "INCUMBENT_VS_CASH",
+            "ROLLBACK_COUNT",
+            "DIVERGENCE",
+            "PAPER_RISK_GATE",
+            "INCOMPLETE_RATE"
+          ]
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "status": {
+          "enum": [
+            "UNARMED",
+            "ARMED",
+            "TRIGGERED",
+            "NOT_APPLICABLE",
+            "RECOVERED"
+          ]
+        },
+        "armedDays": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stat": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "n": {
+                  "type": "number"
+                },
+                "mean": {
+                  "type": "number"
+                },
+                "z": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "n",
+                "mean",
+                "z"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "action": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "monitor",
+        "date",
+        "status",
+        "armedDays",
+        "stat",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "EvolutionFrozen": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "SLOW_LOOP",
+            "ALLOCATION",
+            "PROMOTIONS",
+            "GATES"
+          ]
+        },
+        "on": {
+          "type": "boolean"
+        },
+        "cause": {
+          "enum": [
+            "OBSERVATION",
+            "AGENT_VS_RULE",
+            "ADAPTIVE_VS_STATIC",
+            "INCUMBENT_VS_CASH",
+            "ROLLBACK_COUNT",
+            "DIVERGENCE",
+            "PAPER_RISK_GATE",
+            "INCOMPLETE_RATE",
+            "MANUAL"
+          ]
+        },
+        "by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "required": [
+        "kind",
+        "on",
+        "cause",
+        "by",
+        "date"
+      ],
+      "additionalProperties": false
+    },
+    "AllocationState": {
+      "type": "object",
+      "properties": {
+        "on": {
+          "type": "object",
+          "patternProperties": {
+            "^.+$": {
+              "type": "object",
+              "patternProperties": {
+                "^(UNKNOWN|CHAOS|IGNITION|EXPANSION|CLIMAX|RETREAT|REPAIR)$": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "shares": {
+          "type": "object",
+          "patternProperties": {
+            "^.+$": {
+              "type": "object",
+              "patternProperties": {
+                "^(UNKNOWN|CHAOS|IGNITION|EXPANSION|CLIMAX|RETREAT|REPAIR)$": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "on",
+        "shares"
+      ],
+      "additionalProperties": false
+    },
+    "AllocationFrozen": {
+      "type": "object",
+      "properties": {
+        "effectiveDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "versionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "enum": [
+            "ADAPTIVE",
+            "STATIC",
+            "FROZEN"
+          ]
+        },
+        "adaptive": {
+          "$ref": "#/$defs/AllocationState"
+        },
+        "static": {
+          "$ref": "#/$defs/AllocationState"
+        },
+        "applied": {
+          "$ref": "#/$defs/AllocationState"
+        },
+        "configHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "basis": {
+          "type": "object",
+          "properties": {
+            "segment": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "head": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "segment",
+            "head"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "effectiveDate",
+        "versionId",
+        "mode",
+        "adaptive",
+        "static",
+        "applied",
+        "configHash",
+        "basis"
+      ],
+      "additionalProperties": false
+    },
+    "SealedAccessed": {
+      "type": "object",
+      "properties": {
+        "proposalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "$ref": "https://lunhui.invalid/contracts/proposal.schema.json#/$defs/ScopeId"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "SEALED",
+              "FORWARD_SEALED"
+            ]
+          }
+        },
+        "ranges": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              }
+            ],
+            "items": false,
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "required": [
+        "proposalId",
+        "scope",
+        "roles",
+        "ranges",
+        "date"
+      ],
+      "additionalProperties": false
+    },
+    "SegmentStarted": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "rulerHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "addendumHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "addendum4Hash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "addendum5Hash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "datasetHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stateRuleVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "env": {
+          "enum": [
+            "replay",
+            "shadow",
+            "paper"
+          ]
+        }
+      },
+      "required": [
+        "date",
+        "rulerHash",
+        "addendumHash",
+        "datasetHash",
+        "stateRuleVersion",
+        "env"
+      ],
+      "additionalProperties": false
+    },
+    "ExecutionRef": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "port": {
+          "enum": [
+            "SHADOW",
+            "PAPER"
+          ]
+        },
+        "receipt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "instructionHash": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "date",
+        "port",
+        "receipt",
+        "instructionHash"
+      ],
+      "additionalProperties": false
+    },
+    "Notice": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "level": {
+          "enum": [
+            "INFO",
+            "WARN"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "level",
+        "code",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "LlmRunRecorded": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "enum": [
+            "PROPOSER",
+            "AGENT",
+            "ATTRIBUTOR"
+          ]
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "inputHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "presetHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "harnessVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestedModel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "responseModels": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "usage": {
+          "type": "object",
+          "properties": {
+            "inputTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "outputTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cacheReadTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reasoningTokens": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "inputTokens",
+            "outputTokens",
+            "cacheReadTokens",
+            "reasoningTokens"
+          ],
+          "additionalProperties": false
+        },
+        "costCny": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "SUBMITTED",
+            "NO_SUBMISSION",
+            "ERROR"
+          ]
+        },
+        "outputHash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recording": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "runId",
+        "role",
+        "date",
+        "inputHash",
+        "presetHash",
+        "harnessVersion",
+        "requestedModel",
+        "responseModels",
+        "usage",
+        "costCny",
+        "outcome",
+        "outputHash",
+        "recording"
+      ],
+      "additionalProperties": false
+    },
+    "HiddenReplayGranted": {
+      "type": "object",
+      "properties": {
+        "grantId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "proposalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "playbookHashes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "DEV",
+              "VAL",
+              "SEALED",
+              "EMBARGO",
+              "FORWARD_PUBLIC",
+              "FORWARD_SEALED",
+              "OUT_OF_RANGE"
+            ]
+          }
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "required": [
+        "grantId",
+        "proposalId",
+        "playbookHashes",
+        "roles",
+        "date"
+      ],
+      "additionalProperties": false
+    },
+    "ChallengerTableFrozen": {
+      "type": "object",
+      "properties": {
+        "proposalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effectiveDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "table": {
+          "$ref": "#/$defs/AllocationState"
+        }
+      },
+      "required": [
+        "proposalId",
+        "effectiveDate",
+        "table"
+      ],
+      "additionalProperties": false
+    },
+    "EvidenceRecomputed": {
+      "type": "object",
+      "properties": {
+        "proposalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "reason": {
+          "enum": [
+            "GLOBAL_PROMOTION",
+            "GLOBAL_ROLLBACK",
+            "RULER_REVISION"
+          ]
+        },
+        "baseVersionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ruleVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "days": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "proposalId",
+        "date",
+        "reason",
+        "baseVersionId",
+        "ruleVersion",
+        "days"
+      ],
+      "additionalProperties": false
+    },
+    "WeeklyReportWritten": {
+      "type": "object",
+      "properties": {
+        "isoWeek": {
+          "type": "string",
+          "pattern": "^\\d{4}-W\\d{2}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "isoWeek",
+        "sha256",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "AgentReviewed": {
+      "type": "object",
+      "properties": {
+        "signalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "decisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "enum": [
+            "CONFIRM",
+            "VETO"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "agentConfigHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "enum": [
+            "INCUMBENT",
+            "CHALLENGER"
+          ]
+        },
+        "proposalId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "snapshotHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestedModel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "responseModel": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      },
+      "required": [
+        "signalId",
+        "decisionId",
+        "action",
+        "reason",
+        "agentConfigHash",
+        "role",
+        "proposalId",
+        "snapshotHash",
+        "runId",
+        "requestedModel",
+        "responseModel"
+      ],
+      "additionalProperties": false
+    },
+    "AgentSnapshotArchived": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "decisionDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "snapshotHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signalIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "date",
+        "decisionDate",
+        "snapshotHash",
+        "path",
+        "signalIds"
+      ],
+      "additionalProperties": false
+    },
+    "AgentUnavailable": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "agentConfigHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "enum": [
+            "INCUMBENT",
+            "CHALLENGER"
+          ]
+        },
+        "proposalId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "reason": {
+          "enum": [
+            "NO_CREDENTIAL",
+            "NO_RECORDING",
+            "BUDGET",
+            "NO_SUBMISSION",
+            "ERROR"
+          ]
+        }
+      },
+      "required": [
+        "date",
+        "agentConfigHash",
+        "role",
+        "proposalId",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "ModelIdentityObserved": {
+      "type": "object",
+      "properties": {
+        "agentConfigHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestedModel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "responseModel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "previous": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      },
+      "required": [
+        "agentConfigHash",
+        "requestedModel",
+        "responseModel",
+        "date",
+        "previous"
+      ],
+      "additionalProperties": false
+    },
+    "RulerChain": {
+      "type": "object",
+      "properties": {
+        "rulerHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "addendumHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "addendum4Hash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "addendum5Hash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "rulerHash",
+        "addendumHash",
+        "addendum4Hash",
+        "addendum5Hash"
+      ],
+      "additionalProperties": false
+    },
+    "RulerRevised": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "from": {
+          "$ref": "#/$defs/RulerChain"
+        },
+        "to": {
+          "$ref": "#/$defs/RulerChain"
+        },
+        "signatureRef": {
+          "type": "string",
+          "pattern": "^rulers/[0-9a-f]{64}\\.json$"
+        },
+        "effectiveFrom": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "by": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "devLedgerHead": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{64}|none)$"
+        }
+      },
+      "required": [
+        "date",
+        "from",
+        "to",
+        "signatureRef",
+        "effectiveFrom",
+        "by",
+        "devLedgerHead"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

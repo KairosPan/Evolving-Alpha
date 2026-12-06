@@ -1,0 +1,72 @@
+{
+  "schema": "playbook-batch/1",
+  "batchId": "batch-1",
+  "playbooks": [
+    {
+      "id": "S01-D-core-repair", "family": "S01", "title": "核心分歧后的日线修复",
+      "sources": ["P0243", "P0249", "P0258", "P0259", "P0264", "P0268", "P0273", "P0305", "P0307", "P0308"],
+      "dataTier": "D", "allowedStates": ["REPAIR", "EXPANSION"],
+      "params": { "minCoreBoards": 3, "divergeDrop": -0.05, "repairRise": 0.02, "maxMarketLimitDown": 15 },
+      "when": { "all": [
+        { "cmp": "gte", "left": { "feature": "max_boards_within", "n": 10, "lag": 1 }, "right": { "param": "minCoreBoards" } },
+        { "any": [
+          { "cmp": "lte", "left": { "feature": "pct_change", "lag": 1 }, "right": { "param": "divergeDrop" } },
+          { "cmp": "eq", "left": { "feature": "is_broken_board", "lag": 1 }, "right": { "const": 1 } } ] },
+        { "cmp": "gte", "left": { "feature": "pct_change" }, "right": { "param": "repairRise" } },
+        { "cmp": "gte", "left": { "feature": "close_to_ma", "n": 5 }, "right": { "const": 0 } },
+        { "cmp": "eq", "left": { "feature": "is_one_word_limit_up" }, "right": { "const": 0 } },
+        { "cmp": "lte", "left": { "feature": "mkt_limit_down" }, "right": { "param": "maxMarketLimitDown" } } ] },
+      "entry": { "mode": "OPEN_MARKETABLE", "upperBound": { "base": "SIGNAL_CLOSE", "bps": 500 } },
+      "exit": { "maxHoldDays": 2, "stopLossPct": -0.05, "takeProfitPct": null },
+      "priority": { "feature": "max_boards_within", "n": 10, "lag": 1 },
+      "notes": "无题材成员数据，以全市场跌停数代替'亏钱效应未扩散'；核心以近 10 日最高连板近似，不等于原文的题材核心。"
+    },
+    {
+      "id": "R05-D-first-yin", "family": "R05", "title": "连板股首阴次日反包",
+      "sources": ["P0286", "P0544", "P0979", "P0980", "P0983", "P0985", "P0987", "P0988"],
+      "dataTier": "D", "allowedStates": ["REPAIR", "EXPANSION"],
+      "params": { "minPriorBoards": 2, "yinDrop": -0.05 },
+      "when": { "all": [
+        { "cmp": "gte", "left": { "feature": "consecutive_boards", "lag": 1 }, "right": { "param": "minPriorBoards" } },
+        { "cmp": "eq", "left": { "feature": "is_one_word_limit_up", "lag": 1 }, "right": { "const": 0 } },
+        { "cmp": "lte", "left": { "feature": "pct_change" }, "right": { "param": "yinDrop" } } ] },
+      "entry": { "mode": "OPEN_MARKETABLE", "upperBound": { "base": "SIGNAL_CLOSE", "bps": 500 } },
+      "exit": { "maxHoldDays": 1, "stopLossPct": null, "takeProfitPct": null },
+      "priority": { "feature": "consecutive_boards", "lag": 1 },
+      "notes": "原文买点在巨阴尾盘或次日竞价（P0992–P0993），产品范围不允许，改为次日 9:30 开盘可成交；'换手足、筹码集中低位'（P0986）无日线代理，未纳入。"
+    },
+    {
+      "id": "R05-D-upper-shadow", "family": "R05", "title": "人气股上影线次日反包",
+      "sources": ["P0551", "P1030", "P1031", "P1033", "P1034"],
+      "dataTier": "D", "allowedStates": ["IGNITION", "REPAIR", "EXPANSION"],
+      "params": { "minRecentBoards": 2, "minShadow": 0.05, "maxClose": 0.03 },
+      "when": { "all": [
+        { "cmp": "gte", "left": { "feature": "max_boards_within", "n": 10 }, "right": { "param": "minRecentBoards" } },
+        { "cmp": "gte", "left": { "feature": "upper_shadow_pct" }, "right": { "param": "minShadow" } },
+        { "cmp": "lte", "left": { "feature": "pct_change" }, "right": { "param": "maxClose" } },
+        { "cmp": "eq", "left": { "feature": "is_limit_up_close" }, "right": { "const": 0 } } ] },
+      "entry": { "mode": "OPEN_MARKETABLE", "upperBound": { "base": "SIGNAL_HIGH", "bps": 0 } },
+      "exit": { "maxHoldDays": 1, "stopLossPct": null, "takeProfitPct": null },
+      "priority": { "feature": "max_boards_within", "n": 10 },
+      "notes": "上沿取信号日最高价，对应原文'市场不好时只做不过昨日高点的'（P1033），不区分市场好坏。"
+    },
+    {
+      "id": "R06-D-old-dragon-platform", "family": "R06", "title": "老龙回撤到 20 日线的平台低吸",
+      "sources": ["P0195", "P0325", "P0331", "P0449", "P1106", "P1108", "P1110", "P1113", "P1166", "P1167", "P1168", "P1169"],
+      "dataTier": "D", "allowedStates": ["IGNITION", "REPAIR", "EXPANSION"],
+      "params": { "minPeakBoards": 5, "minDrawdown": -0.5, "maxDrawdown": -0.25, "maBand": 0.03 },
+      "when": { "all": [
+        { "cmp": "gte", "left": { "feature": "max_boards_within", "n": 60 }, "right": { "param": "minPeakBoards" } },
+        { "cmp": "gte", "left": { "feature": "drawdown_from_peak", "n": 60 }, "right": { "param": "minDrawdown" } },
+        { "cmp": "lte", "left": { "feature": "drawdown_from_peak", "n": 60 }, "right": { "param": "maxDrawdown" } },
+        { "cmp": "lte", "left": { "feature": "close_to_ma", "n": 20 }, "right": { "param": "maBand" } },
+        { "not": { "cmp": "lt", "left": { "feature": "close_to_ma", "n": 20 }, "right": { "const": -0.03 } } },
+        { "cmp": "eq", "left": { "feature": "is_limit_up_close" }, "right": { "const": 0 } },
+        { "cmp": "eq", "left": { "feature": "is_limit_down_close" }, "right": { "const": 0 } } ] },
+      "entry": { "mode": "PASSIVE_LIMIT", "limit": { "base": "SIGNAL_CLOSE", "bps": -200 } },
+      "exit": { "maxHoldDays": 5, "stopLossPct": -0.07, "takeProfitPct": 0.10 },
+      "priority": { "feature": "max_boards_within", "n": 60 },
+      "notes": "'跌到黄金分割 0.38–0.5'（P1169）以 60 日回撤 25%–50% 近似；'不能横太久'（P1168）未纳入；'节后必反抽'（P1157）不采纳。"
+    }
+  ]
+}

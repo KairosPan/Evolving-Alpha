@@ -1,0 +1,47 @@
+{
+  "name": "lunhui-engine",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "imports": {
+    "#data/*": "./packages/data/src/*",
+    "#ledger/*": "./packages/ledger/src/*",
+    "#evaluation/*": "./packages/evaluation/src/*",
+    "#replay/*": "./packages/replay/src/*",
+    "#features/*": "./packages/features/src/*",
+    "#playbooks/*": "./packages/playbooks/src/*",
+    "#evolution/*": "./packages/evolution/src/*"
+  },
+  "scripts": {
+    "test": "node --test \"packages/**/test/*.test.ts\"",
+    "test:py": "python3 -m unittest discover -s tools/ingest -p \"test_*.py\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "replay": "node packages/replay/src/cli.ts replay",
+    "report": "node packages/replay/src/cli.ts report",
+    "validate-store": "node packages/data/scripts/validate-store.ts",
+    "cross-check": "node packages/data/scripts/cross-check.ts",
+    "capture-m": "node packages/data/scripts/capture-m.ts",
+    "capture-e": "node packages/data/scripts/capture-e.ts",
+    "verify-m": "node packages/data/scripts/verify-m.ts",
+    "shadow": "node packages/replay/src/cli.ts shadow",
+    "freeze-playbooks": "node packages/replay/src/cli.ts freeze-playbooks",
+    "evolution": "node packages/evolution/src/cli.ts",
+    "calibrate": "node packages/evaluation/scripts/calibrate.ts",
+    "decide-w": "node packages/evaluation/scripts/decide-w.ts",
+    "freeze-ruler": "node packages/evaluation/scripts/freeze-ruler.ts",
+    "freeze-addendum": "node packages/evolution/scripts/freeze-addendum.ts",
+    "freeze-addendum-e4": "node packages/evolution/scripts/freeze-addendum-e4.ts",
+    "freeze-addendum-e5": "node packages/evolution/scripts/freeze-addendum-e5.ts",
+    "drill:e4:sweep": "node packages/evolution/sim/sweep-e4.ts",
+    "drill:e5:sweep": "node packages/evolution/sim/sweep-e5.ts"
+  },
+  "dependencies": {
+    "ajv": "8.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3"
+  }
+}

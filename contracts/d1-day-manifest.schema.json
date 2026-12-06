@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lunhui.local/contracts/d1-day-manifest.schema.json",
+  "title": "D1 day manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "date", "rows", "sha256", "source", "source_version", "fetched_at", "availability_basis"],
+  "properties": {
+    "schema": { "const": "d1-day/1" },
+    "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "rows": { "type": "integer", "minimum": 0 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "source": { "type": "string", "minLength": 1 },
+    "source_version": { "type": "string", "minLength": 1 },
+    "fetched_at": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$" },
+    "availability_basis": { "enum": ["BACKFILL", "LIVE_RECEIPT", "SYNTHETIC"] }
+  }
+}

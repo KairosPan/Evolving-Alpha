@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lunhui.local/contracts/e-event.schema.json",
+  "title": "E (event) archived record",
+  "description": "One line of <store>/e/events/YYYY/YYYY-MM-DD.jsonl (canonical JSON). availableAt is the instant the vendor says the event became public; firstSeenAt is when the archive first received it; the record is usable from max(availableAt, firstSeenAt). Carries the original text, a reference to it, or both.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "id", "source", "kind", "codes", "availableAt", "firstSeenAt", "themeSnapshotVersion"],
+  "anyOf": [{ "required": ["text"] }, { "required": ["ref"] }],
+  "properties": {
+    "schema": { "const": "e-event/1" },
+    "id": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "source": { "type": "string", "minLength": 1 },
+    "kind": { "type": "string", "minLength": 1 },
+    "title": { "type": "string" },
+    "text": { "type": "string", "minLength": 1 },
+    "ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uri"],
+      "properties": {
+        "uri": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "codes": { "type": "array", "items": { "type": "string", "pattern": "^(sh|sz|bj)\\d{6}$" }, "uniqueItems": true },
+    "availableAt": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$" },
+    "firstSeenAt": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$", "description": "receipt time: when this archive first saw the record. The as-of view uses max(availableAt, firstSeenAt)." },
+    "themeSnapshotVersion": { "type": ["string", "null"], "minLength": 1 }
+  }
+}

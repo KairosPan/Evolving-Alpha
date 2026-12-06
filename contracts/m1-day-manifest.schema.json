@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lunhui.local/contracts/m1-day-manifest.schema.json",
+  "title": "M1 (one-minute bar) forward-archive day manifest",
+  "description": "Sidecar of <store>/m1/bars/YYYY/YYYY-MM-DD.csv. Written last; its presence commits the day. A bar labelled HH:MM on `date` becomes usable at date THH:MM+08:00 plus one minute (available_at_rule); the archive itself received it after the close (availability_basis).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "date", "rows", "sha256", "codes_requested", "codes_captured", "coverage", "min_coverage", "min_bars_per_code", "missing", "source", "source_version", "fetched_at", "availability_basis", "available_at_rule"],
+  "properties": {
+    "schema": { "const": "m1-day/1" },
+    "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "rows": { "type": "integer", "minimum": 1 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "codes_requested": { "type": "integer", "minimum": 1 },
+    "codes_captured": { "type": "integer", "minimum": 1 },
+    "coverage": { "type": "number", "minimum": 0, "maximum": 1, "description": "codes_captured / (codes_requested - UNSUPPORTED codes - NO_BARS codes)" },
+    "min_coverage": { "type": "number", "minimum": 0, "maximum": 1, "description": "floor the capture enforced before committing" },
+    "min_bars_per_code": { "type": "integer", "minimum": 1, "description": "a code with fewer bars was recorded as TRUNCATED" },
+    "missing": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "kind", "reason"],
+        "properties": {
+          "code": { "type": "string", "pattern": "^(sh|sz|bj)\\d{6}$" },
+          "kind": { "enum": ["NETWORK", "PARSE_ERROR", "NO_BARS", "TRUNCATED", "UNSUPPORTED", "OTHER"] },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "source": { "type": "string", "minLength": 1 },
+    "source_version": { "type": "string", "minLength": 1 },
+    "fetched_at": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$" },
+    "availability_basis": { "const": "SOURCE_LABEL_RECEIVED_AFTER_CLOSE", "description": "bars are dated by the source label (available_at_rule) but were received by the archive only after the close, at fetched_at" },
+    "available_at_rule": { "const": "label_plus_1min" }
+  }
+}
