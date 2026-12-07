@@ -12,6 +12,7 @@ import { createHoldingsService } from "./holdings-service.mjs";
 import { createWatchlistService } from "./watchlist-service.mjs";
 import { createThemesService, THEME_ID_RE, THEME_KEYS } from "./themes-service.mjs";
 import { createStrongestService } from "./strongest-service.mjs";
+import { createCycleService } from "./cycle-service.mjs";
 import { createDailyReviewService, parseReviewTime } from "./daily-review-service.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createModeService } from "./mode-service.mjs";
@@ -50,6 +51,7 @@ const allowed = new Set([
   "evolution-page.js",
   "mode-page.js",
   "mode-words.js",
+  "cycle-view.js",
   "evolution-views.js",
   "market-defaults.js",
   "core-sector-ui.js",
@@ -95,6 +97,8 @@ export function createWorkbenchServer({
   watchlist,
   themes,
   strongest,
+  // The mode tab's 观察到的市场 and 周期理解 (cycle-service.mjs).
+  cycle,
   board,
   review,
   mode,
@@ -141,6 +145,8 @@ export function createWorkbenchServer({
       resolveNames: createNameResolver(market),
     }));
   const strongestService = () => (strongest ??= createStrongestService({ now }));
+  // Reads the day's pools and the indices; it keeps nothing on disk.
+  const cycleService = () => (cycle ??= createCycleService({ strongest: strongestService(), market, now, getPhase }));
   // The daily review reads the limit-up pool itself, for the day it reviews,
   // and adds themes through the themes service: it never removes or changes one.
   const reviewService = () =>
@@ -354,6 +360,12 @@ export function createWorkbenchServer({
       path: /^\/api\/market\/strongest$/,
       methods: {
         GET: async (req, res) => json(res, 200, await strongestService().snapshot()),
+      },
+    },
+    {
+      path: /^\/api\/cycle$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, await cycleService().snapshot()),
       },
     },
     {

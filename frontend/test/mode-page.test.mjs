@@ -250,7 +250,7 @@ test("a redraw that throws is reported and does not stop the mode from being fol
   assert.deepEqual([...f.pending.values()].map((timer) => timer.ms), [20000], "the next read is still set");
   f.ui.setActive(true);
   await settle();
-  assert.deepEqual([...f.pending.values()].map((timer) => timer.ms).sort((a, b) => a - b), [15000, 20000]);
+  assert.deepEqual([...f.pending.values()].map((timer) => timer.ms).sort((a, b) => a - b), [15000, 20000, 300000]);
   assert.ok(reported.length >= 2 && reported.every(([error]) => error === failure));
 });
 
@@ -470,15 +470,58 @@ test("a drill that cannot be made is said aloud", async (t) => {
 
 test("on screen the page also reads the signals' prices, and stops when it leaves", async (t) => {
   const { made, view } = await drill();
-  const f = fixture(t, async (url) => (url === "/api/mode" ? view : made.signals()));
+  const f = fixture(t, async (url) => (url === "/api/mode" ? view : url === "/api/cycle" ? CYCLE : made.signals()));
   f.ui.start();
   await settle();
   assert.doesNotMatch(text(f.ui.render()), /演练甲/);
   f.ui.setActive(true);
   await settle();
-  assert.deepEqual(f.calls.map((call) => call.url), ["/api/mode", "/api/mode/signals"]);
+  assert.deepEqual(f.calls.map((call) => call.url).sort(), ["/api/cycle", "/api/mode", "/api/mode/signals"]);
   assert.match(text(f.ui.render()), /演练甲 核心分歧后的日线修复 不高于 12\.60 12\.05/);
-  assert.deepEqual([...f.pending.values()].map((timer) => timer.ms).sort((a, b) => a - b), [15000, 20000]);
+  // The cycle is read again in 30 s in the session, in 5 minutes otherwise.
+  assert.deepEqual([...f.pending.values()].map((timer) => timer.ms).sort((a, b) => a - b), [15000, 20000, 30000]);
   f.ui.setActive(false);
   assert.deepEqual([...f.pending.values()].map((timer) => timer.ms), [20000], "the mode itself is still followed for the chip");
+});
+
+// ---- 观察到的市场 and 周期理解 ----
+
+const CYCLE = {
+  date: "2026-12-07", phase: "mid", servedAt: "2026-12-07T02:32:00.000Z",
+  limitUp: { count: 51, maxHeight: 5, ladder: [], top: [] }, limitDown: { count: 42 }, broken: { count: 23, rate: 0.31 }, yesterday: null,
+  indices: [], turnover: null, history: [], notes: [],
+  reading: { stage: "退潮", effect: "亏钱", because: "亏钱效应，高标回落。", signals: [], notes: [], missing: [] },
+};
+
+test("the two blocks sit under the big mode name, or on top when there is no plan", async () => {
+  const { view } = await drill();
+  const html = modePageHtml(view, { cycle: CYCLE });
+  const at = (pattern) => html.search(pattern);
+  assert.ok(at(/class="mode-hero"/) < at(/观察到的市场/));
+  assert.ok(at(/观察到的市场/) < at(/周期理解/));
+  assert.ok(at(/周期理解/) < at(/这个模式下做什么/));
+  assert.match(text(html), /上面的模式是合成演练造的，不拿来比/);
+  const none = modePageHtml(await service().view(), { cycle: CYCLE });
+  assert.ok(none.search(/观察到的市场/) < none.search(/class="mode-none"/));
+  assert.match(text(none), /没有进化账本，没有引擎的判断可比/);
+  assert.match(text(modePageHtml(view, {})), /正在读取市场情况/);
+  assert.match(text(modePageHtml(view, { cycleFailed: true })), /市场情况暂时读不到/);
+});
+
+test("a failed cycle read keeps the last answer; off screen the cycle is not read", async (t) => {
+  const { view } = await drill();
+  let down = false;
+  const f = fixture(t, async (url) => (url === "/api/mode" ? view : url === "/api/cycle" ? (down ? { status: 503, body: {} } : CYCLE) : { signals: [] }));
+  f.ui.start();
+  await settle();
+  assert.ok(!f.calls.some((call) => call.url === "/api/cycle"));
+  f.ui.setActive(true);
+  await settle();
+  assert.match(text(f.ui.render()), /像「 ?退潮 ?」/);
+  down = true;
+  await f.runTimers();
+  assert.match(text(f.ui.render()), /像「 ?退潮 ?」/);
+  assert.match(text(f.ui.render()), /市场情况这次没读到，下面是上一次读到的/);
+  f.ui.setActive(false);
+  assert.ok(![...f.pending.values()].some((timer) => timer.ms === 30000));
 });

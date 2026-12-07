@@ -5,11 +5,15 @@
 // The markup is built by the four pure functions below from the server's view
 // (GET /api/mode); createModeUI holds the state, reads and writes.
 import { esc, readJson, writeJson } from "./page-io.js";
+import { cycleHtml, observedHtml } from "./cycle-view.js";
 import { conditionText, entryRuleText, exitRuleText, modeName, reasonText, shareText, signalNote } from "./mode-words.js";
 
 const MODE_MS = 20000;
 const SIGNALS_MS = 15000;
 const SIGNALS_IDLE_MS = 60000;
+// 观察到的市场 is read every 30 s in the session (its pools change once a minute), every 5 minutes otherwise.
+const CYCLE_MS = 30000;
+const CYCLE_IDLE_MS = 300000;
 // A bar is full at the largest share a playbook can get (the engine's cap).
 const FULL_SHARE = 0.25;
 const COUNT = ["零", "一", "两", "三", "四", "五", "六", "七", "八", "九"];
@@ -145,11 +149,14 @@ function emptyPage(view, sending) {
  * prices from GET /api/mode/signals; `sending` fixes everything while a write
  * is on its way.
  */
-export function modePageHtml(view, { preview = null, quotes = [], sending = false, failed = false } = {}) {
+export function modePageHtml(view, { preview = null, quotes = [], sending = false, failed = false, cycle = null, cycleFailed = false } = {}) {
   if (!view) return failed ? '<p class="wb-warn"><span>模式暂时读不到，工作台的服务可能没在运行。</span></p>' : '<p class="wb-empty">正在读取模式。</p>';
   const stale = failed ? '<p class="wb-warn"><span>模式这次没读到，下面是上一次读到的。</span></p>' : "";
+  // What the market looks like today, then where it sits in the cycle: real
+  // figures whatever the ledger, drawn above the plan's own parts.
+  const market = `<div class="wb-two cyc-two">${observedHtml(cycle, { failed: cycleFailed })}${cycleHtml(cycle, view)}</div>`;
   const { plan } = view;
-  if (!plan) return stale + emptyPage(view, sending);
+  if (!plan) return stale + market + emptyPage(view, sending);
 
   const rehearsing = plan.canPreview && preview !== null && preview !== plan.base && Boolean(modeOf(plan, preview));
   const shown = rehearsing ? preview : plan.current;
@@ -180,7 +187,7 @@ export function modePageHtml(view, { preview = null, quotes = [], sending = fals
   const changes = plan.changes.length
     ? `<ol class="mode-changes">${plan.changes.map((item) => `<li><time class="n">${esc(monthDay(item.date))}</time><div><b>${esc(item.head)}</b>${esc(item.text)}</div></li>`).join("")}</ol>`
     : '<p class="wb-empty">账本里还没有改动。</p>';
-  return `${stale}${hero}<div class="wb-two"><section><h2>这个模式下做什么</h2>${playbooks}` +
+  return `${stale}${hero}${market}<div class="wb-two"><section><h2>这个模式下做什么</h2>${playbooks}` +
     `<h2>${plan.isToday ? "今日信号" : `${esc(monthDay(plan.date))} 的信号`}</h2>${signals}</section>` +
     `<aside><h2>系统最近的变化</h2>${changes}<a class="mode-more" href="#evolution/changes">全部改动和检验<span>在进化页</span></a></aside></div>`;
 }
@@ -193,8 +200,8 @@ export function modePageHtml(view, { preview = null, quotes = [], sending = fals
  * so the other tabs can read again. `timers` is { setTimeout, clearTimeout }.
  */
 export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}, newOpId = () => crypto.randomUUID(), timers = globalThis }) {
-  const state = { view: null, failed: false, open: false, sending: false, preview: null, active: false, quotes: [] };
-  let modeTimer, signalsTimer;
+  const state = { view: null, failed: false, open: false, sending: false, preview: null, active: false, quotes: [], cycle: null, cycleFailed: false };
+  let modeTimer, signalsTimer, cycleTimer;
   // A correction that got no answer keeps its opId, so sending it again cannot record it twice.
   let unanswered = null;
 
@@ -236,6 +243,23 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     if (!state.active) return;
     redraw();
     signalsTimer = timers.setTimeout(readSignals, state.view?.phase === "mid" ? SIGNALS_MS : SIGNALS_IDLE_MS);
+  }
+
+  async function readCycle() {
+    timers.clearTimeout(cycleTimer);
+    if (!state.active) return;
+    try {
+      const data = await readJson("/api/cycle");
+      if (data && typeof data === "object" && data.reading) {
+        state.cycle = data;
+        state.cycleFailed = false;
+      }
+    } catch {
+      state.cycleFailed = true; // the last answer stays
+    }
+    if (!state.active) return;
+    redraw();
+    cycleTimer = timers.setTimeout(readCycle, state.cycle?.phase === "mid" ? CYCLE_MS : CYCLE_IDLE_MS);
   }
 
   async function correct(action, to) {
@@ -342,9 +366,11 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
       state.active = active;
       if (active) {
         readSignals();
+        readCycle();
         return;
       }
       timers.clearTimeout(signalsTimer);
+      timers.clearTimeout(cycleTimer);
       state.preview = null;
     },
   };

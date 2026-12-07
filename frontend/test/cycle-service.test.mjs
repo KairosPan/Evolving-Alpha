@@ -1,0 +1,160 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createCycleService } from "../cycle-service.mjs";
+import { previousTradingDates } from "../market-calendar.mjs";
+
+const MID = Date.parse("2026-12-07T10:30:00+08:00");
+const member = (symbol, streak, name = symbol) => ({ symbol, name, streak });
+// Today's pool as the strongest service gives it.
+const todaySnap = (over = {}) => ({
+  date: "2026-12-07", state: "ok", receivedAt: "2026-12-07T02:30:00.000Z", sourceDate: "2026-12-07", total: 51, truncated: false, message: null,
+  groups: [
+    { industry: "IT服务", limitUpCount: 6, leader: member("sz000001", 3, "格尔软件"), members: [member("sz000001", 3, "格尔软件"), member("sz000002", 2), member("sz000003", 1)] },
+    { industry: "电网设备", limitUpCount: 4, leader: member("sh600001", 5, "甲"), members: [member("sh600001", 5, "甲"), member("sh600002", 2)] },
+    { industry: "通信", limitUpCount: 2, leader: member("sz300001", 1), members: [member("sz300001", 1)] },
+    { industry: "其他", limitUpCount: 1, leader: member("sz000009", 1), members: [member("sz000009", 1)] },
+  ],
+  ...over,
+});
+// A past day's pool as fetchLimitUpPool gives it.
+const pastPool = (total, heights, quoteDate = "2026-12-07") => ({
+  total, received: heights.length, truncated: false, quoteDate,
+  stocks: heights.map((streak, i) => ({ symbol: `sz00${String(100 + i)}${streak}`.slice(0, 8), name: null, changePercent: 10, streak, brokenCount: 0, firstSealTime: null, industry: "x" })),
+});
+const quote = (symbol, changePercent, amountCny, quality = "current") => ({ symbol, changePercent, amountCny, quality });
+
+function setup({ pools = {}, past = {}, snap = todaySnap(), quotes } = {}) {
+  let clock = MID;
+  const calls = { down: 0, broken: 0, yesterday: 0, up: [] };
+  const state = { pools: { down: { total: 42, quoteDate: "2026-12-07" }, broken: { total: 23, quoteDate: "2026-12-07" },
+    yesterday: { total: 4, quoteDate: "2026-12-07", stocks: [{ symbol: "sz000001", changePercent: 3, streak: 1 }, { symbol: "sz000002", changePercent: -1, streak: 2 }, { symbol: "sz000003", changePercent: 2, streak: 3 }, { symbol: "sz000004", changePercent: null, streak: 1 }] },
+    ...pools }, snap, past: { "20261204": pastPool(37, [7, 2, 1]), "20261203": pastPool(40, [6, 1]), "20261202": pastPool(45, [5]), "20261201": pastPool(30, [4]), ...past } };
+  const service = createCycleService({
+    now: () => new Date(clock),
+    strongest: { snapshot: async () => structuredClone(state.snap) },
+    market: { quotes: async () => quotes ?? ({ cache: { state: "fresh" }, quotes: [quote("sh000001", -0.5, 7.3e11), quote("sz399001", -0.95, 8.4e11), quote("sz399006", -2.25, 3.8e11)] }) },
+    fetchPoolImpl: async (kind, ymd) => {
+      calls[kind]++;
+      assert.equal(ymd, "20261207");
+      const answer = state.pools[kind];
+      if (answer instanceof Error) throw answer;
+      return structuredClone(answer);
+    },
+    fetchUpPoolImpl: async (ymd) => {
+      calls.up.push(ymd);
+      const answer = state.past[ymd];
+      if (!answer || answer instanceof Error) throw answer ?? new Error("none");
+      return structuredClone(answer);
+    },
+  });
+  return { service, calls, state, tick: (ms) => { clock += ms; } };
+}
+
+test("the calendar gives the trading days before a day, nearest first", () => {
+  assert.deepEqual(previousTradingDates("2026-12-07", 4), ["2026-12-04", "2026-12-03", "2026-12-02", "2026-12-01"]);
+  assert.deepEqual(previousTradingDates("2026-01-05", 3), []);
+  assert.deepEqual(previousTradingDates("bad", 2), []);
+});
+
+test("one snapshot puts the day's figures together and reads them", async () => {
+  const { service } = setup();
+  const snap = await service.snapshot();
+  assert.equal(snap.date, "2026-12-07");
+  assert.equal(snap.phase, "mid");
+  assert.deepEqual(snap.limitUp.count, 51);
+  assert.equal(snap.limitUp.maxHeight, 5);
+  assert.deepEqual(snap.limitUp.ladder, [{ height: 5, count: 1 }, { height: 3, count: 1 }, { height: 2, count: 2 }]);
+  assert.deepEqual(snap.limitUp.top.map((t) => [t.industry, t.count, t.leader, t.leaderStreak]), [["IT服务", 6, "格尔软件", 3], ["电网设备", 4, "甲", 5], ["通信", 2, "sz300001", 1]]);
+  assert.deepEqual(snap.limitDown, { count: 42 });
+  assert.equal(snap.broken.count, 23);
+  assert.equal(snap.broken.rate, 23 / 74);
+  assert.equal(snap.yesterday.count, 3);
+  assert.equal(snap.yesterday.avg, 4 / 3);
+  assert.equal(snap.yesterday.red, 2);
+  assert.deepEqual(snap.yesterday.ladder, { count: 2, avg: 0.5, red: 1 });
+  assert.deepEqual(snap.indices.map((i) => [i.name, i.changePercent]), [["上证指数", -0.5], ["深证成指", -0.95], ["创业板指", -2.25]]);
+  assert.equal(snap.turnover, 7.3e11 + 8.4e11);
+  assert.deepEqual(snap.history.map((d) => [d.date, d.limitUp, d.maxHeight]), [["2026-12-04", 37, 7], ["2026-12-03", 40, 6], ["2026-12-02", 45, 5], ["2026-12-01", 30, 4]]);
+  assert.equal(snap.reading.stage, "退潮");
+  assert.deepEqual(snap.notes, []);
+});
+
+test("inside a window the pools are asked once; past days once ever", async () => {
+  const { service, calls, tick } = setup();
+  await Promise.all([service.snapshot(), service.snapshot()]);
+  await service.snapshot();
+  assert.equal(calls.down, 1);
+  tick(61_000);
+  await service.snapshot();
+  assert.equal(calls.down, 2);
+  assert.equal(calls.up.length, 4);
+});
+
+test("a pool that fails keeps the same day's last figure and says so; never obtained is null", async () => {
+  const { service, state, tick } = setup();
+  await service.snapshot();
+  state.pools.down = new Error("timeout");
+  state.pools.broken = new Error("timeout");
+  tick(61_000);
+  const snap = await service.snapshot();
+  assert.deepEqual(snap.limitDown, { count: 42 });
+  assert.ok(snap.notes.some((note) => /跌停池这次没取到，用的是 10:30 的/.test(note)));
+
+  const fresh = setup({ pools: { down: new Error("timeout") } });
+  const first = await fresh.service.snapshot();
+  assert.equal(first.limitDown, null);
+  assert.ok(first.notes.some((note) => /跌停池没取到/.test(note)));
+});
+
+test("a source still on an earlier day gives no figure for today", async () => {
+  const { service } = setup({ pools: { down: { total: 30, quoteDate: "2026-12-04" } }, snap: todaySnap({ sourceDate: "2026-12-04" }) });
+  const snap = await service.snapshot();
+  assert.equal(snap.limitDown, null);
+  assert.equal(snap.limitUp, null);
+  assert.ok(snap.notes.some((note) => /跌停池.*今天还没有数/.test(note)));
+  assert.ok(snap.notes.some((note) => /涨停池.*今天还没有数/.test(note)));
+});
+
+test("a past day that came back empty or as today's pool is not kept, and is asked again", async () => {
+  const sameAsToday = pastPool(51, [3, 2, 1]);
+  sameAsToday.stocks = [{ symbol: "sz000001", streak: 3 }, { symbol: "sz000002", streak: 2 }, { symbol: "sz000003", streak: 1 }];
+  const { service, calls, tick } = setup({ past: { "20261204": pastPool(0, []), "20261203": sameAsToday } });
+  const snap = await service.snapshot();
+  assert.deepEqual(snap.history.map((d) => d.missing === true), [true, true, false, false]);
+  // 4 and 3 missing, the 2nd at 5 and today at 5: not known to be falling, not known not to be.
+  assert.equal(snap.reading.stage, null);
+  tick(61_000);
+  await service.snapshot();
+  assert.deepEqual(calls.up.slice(4), ["20261204", "20261203"]);
+});
+
+test("stale quotes give no index change and no turnover", async () => {
+  const { service } = setup({ quotes: { cache: { state: "stale" }, quotes: [quote("sh000001", -0.5, 7e11, "stale"), quote("sz399001", -1, 8e11), quote("sz399006", -2, 3e11)] } });
+  const snap = await service.snapshot();
+  assert.equal(snap.indices[0].changePercent, null);
+  assert.equal(snap.indices[1].changePercent, -1);
+  assert.equal(snap.turnover, null);
+});
+
+test("the snapshot never throws", async () => {
+  const service = createCycleService({
+    now: () => new Date(MID),
+    strongest: { snapshot: async () => { throw new Error("x"); } },
+    market: { quotes: async () => { throw new Error("x"); } },
+    fetchPoolImpl: async () => { throw new Error("x"); },
+    fetchUpPoolImpl: async () => { throw new Error("x"); },
+  });
+  const snap = await service.snapshot();
+  assert.equal(snap.limitUp, null);
+  assert.equal(snap.turnover, null);
+  assert.equal(snap.reading.stage, null);
+});
+
+test("a past day that shares a few first boards with today is still its own day", async () => {
+  const earlier = pastPool(85, [6, 1, 1, 1, 1, 1]);
+  // Three first boards on 12-02 that are first boards again today: normal for days apart.
+  earlier.stocks.splice(1, 3, { symbol: "sz000003", streak: 1 }, { symbol: "sz000009", streak: 1 }, { symbol: "sz300001", streak: 1 });
+  const { service } = setup({ past: { "20261202": earlier } });
+  const snap = await service.snapshot();
+  assert.deepEqual(snap.history[2], { date: "2026-12-02", limitUp: 85, maxHeight: 6 });
+});

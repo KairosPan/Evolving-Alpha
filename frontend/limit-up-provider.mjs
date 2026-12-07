@@ -107,3 +107,61 @@ export async function fetchLimitUpPool(dateYmd, { fetchImpl = fetch, timeoutMs =
     headers: { Accept: "application/json", Referer: "https://quote.eastmoney.com/ztb/detail", "User-Agent": "Lunhui-Market-Dashboard/1.0" },
   }));
 }
+
+// The day's other pools on the same Eastmoney page: limit-downs, the stocks
+// that touched the limit and fell back (炸板), and yesterday's limit-ups with
+// today's change. Same host, same headers, same one-page query as the pool above.
+const MARKET_POOLS = {
+  down: { path: "getTopicDTPool", sort: "fund:asc" },
+  broken: { path: "getTopicZBPool", sort: "fbt:asc" },
+  yesterday: { path: "getYesterdayZTPool", sort: "zs:desc" },
+};
+
+// The data object of a pool answer; null for a day with nothing in it.
+function poolData(payload) {
+  if (!isObject(payload)) throw formatError();
+  if (payload.data === null) return null;
+  if (!isObject(payload.data) || !Array.isArray(payload.data.pool)) throw formatError();
+  return payload.data;
+}
+const totalOf = (data) => (Number.isSafeInteger(data.tc) && data.tc >= 0 ? data.tc : data.pool.length);
+
+/** A pool whose count is all that is read: { total, quoteDate } (quoteDate as in parseLimitUpPool). */
+export function parseCountPool(payload) {
+  const data = poolData(payload);
+  return data ? { total: totalOf(data), quoteDate: quoteDateOf(data.qdate) } : { total: 0, quoteDate: null };
+}
+
+/**
+ * Yesterday's limit-ups: `zdp` today's change %, `ylbc` yesterday's streak.
+ * Only quotable codes are kept; `total` is the pool's own count.
+ */
+export function parseYesterdayPool(payload) {
+  const data = poolData(payload);
+  if (!data) return { total: 0, quoteDate: null, stocks: [] };
+  const seen = new Set();
+  const stocks = [];
+  for (const item of data.pool) {
+    if (!isObject(item) || typeof item.c !== "string") continue;
+    const market = item.m === 1 ? "sh" : item.m === 0 ? "sz" : null;
+    const symbol = `${market}${item.c}`;
+    if (!market || !SYMBOL_RE.test(symbol) || seen.has(symbol)) continue;
+    seen.add(symbol);
+    stocks.push({ symbol, changePercent: finiteOr(item.zdp, null), streak: Number.isSafeInteger(item.ylbc) && item.ylbc > 0 ? item.ylbc : 1 });
+  }
+  return { total: totalOf(data), quoteDate: quoteDateOf(data.qdate), stocks };
+}
+
+/** One request for pool `kind` ("down", "broken" or "yesterday") of `dateYmd`; never retried. */
+export async function fetchMarketPool(kind, dateYmd, { fetchImpl = fetch, timeoutMs = 7000 } = {}) {
+  const pool = Object.hasOwn(MARKET_POOLS, kind) ? MARKET_POOLS[kind] : null;
+  if (!pool) throw new RangeError("没有这种池子。");
+  if (!validYmd(dateYmd)) throw new RangeError("池子的日期不对。");
+  const url = new URL(`https://push2ex.eastmoney.com/${pool.path}`);
+  url.search = new URLSearchParams({ ...POOL_QUERY, sort: pool.sort, date: dateYmd }).toString();
+  const payload = await fetchBoundedJson(url.href, {
+    fetchImpl, timeoutMs, maxBytes: MAX_BYTES, label: { down: "跌停池", broken: "炸板池", yesterday: "昨日涨停池" }[kind],
+    headers: { Accept: "application/json", Referer: "https://quote.eastmoney.com/ztb/detail", "User-Agent": "Lunhui-Market-Dashboard/1.0" },
+  });
+  return kind === "yesterday" ? parseYesterdayPool(payload) : parseCountPool(payload);
+}

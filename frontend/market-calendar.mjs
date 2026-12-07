@@ -211,6 +211,20 @@ export function isKnownTradingDate(date) {
 }
 
 /**
+ * The `n` trading days before `date`, nearest first. Fewer when the verified
+ * calendar runs out; none when `date` is malformed or outside it.
+ * @param {string} date
+ * @param {number} n
+ * @returns {string[]}
+ */
+export function previousTradingDates(date, n) {
+  const days = [];
+  if (!isKnownDate(date)) return days;
+  for (let day = adjacentTradingDate(date, -1); day !== null && days.length < n; day = adjacentTradingDate(day, -1)) days.push(day);
+  return days;
+}
+
+/**
  * Count trading days strictly after `from` and on or before `to`.
  * @param {string} from
  * @param {string} to

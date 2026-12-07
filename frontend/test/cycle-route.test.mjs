@@ -1,0 +1,36 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createCycleService } from "../cycle-service.mjs";
+import { createWorkbenchServer } from "../server.mjs";
+import { createStore } from "../workbench-store.mjs";
+
+async function serve(t, options) {
+  const server = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, ...options });
+  await new Promise((res, rej) => server.once("error", rej).listen(0, "127.0.0.1", res));
+  t.after(() => new Promise((res) => server.close(res)));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+test("GET /api/cycle answers the cycle snapshot, creates no data directory, and takes no other method", async (t) => {
+  const dir = join(mkdtempSync(join(tmpdir(), "cycle-route-")), "data");
+  const cycle = createCycleService({
+    now: () => new Date("2026-12-07T02:30:00Z"),
+    strongest: { snapshot: async () => ({ state: "unavailable", date: null, groups: [] }) },
+    market: { quotes: async () => ({ quotes: [] }) },
+    fetchPoolImpl: async () => ({ total: 3, quoteDate: "2026-12-07", stocks: [] }),
+    fetchUpPoolImpl: async () => { throw new Error("none"); },
+  });
+  const base = await serve(t, { cycle, store: createStore({ dir }), cache: createStore({ dir: join(dir, "..", "cache") }) });
+  const res = await fetch(`${base}/api/cycle`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.date, "2026-12-07");
+  assert.deepEqual(body.limitDown, { count: 3 });
+  assert.equal(body.reading.stage, null);
+  assert.equal(existsSync(dir), false);
+  assert.equal((await fetch(`${base}/api/cycle`, { method: "POST" })).status, 405);
+  assert.equal((await fetch(`${base}/api/cycle?x=1`)).status, 400);
+});

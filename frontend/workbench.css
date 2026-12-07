@@ -1431,3 +1431,100 @@ details:not(.panel details) > summary {
     grid-column: 1 / -1;
   }
 }
+
+/* Mode tab: 观察到的市场 and 周期理解, between the big mode name and the plan's parts. */
+.cyc-two {
+  margin-top: 8px;
+}
+.cyc > header .wb-cap {
+  margin: 0;
+}
+.cyc-tiles > * {
+  flex-basis: 76px;
+  padding: 14px 16px 12px;
+}
+.cyc-tiles b {
+  font-size: 26px;
+  white-space: nowrap;
+}
+.cyc-tiles > * > span + b + span {
+  color: var(--ink2);
+  font-size: 14px;
+}
+.cyc-rows {
+  margin: 14px 0 10px;
+}
+.cyc-row {
+  display: grid;
+  grid-template-columns: 7.5em minmax(0, 1fr);
+  gap: 14px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 16px;
+  line-height: 1.6;
+}
+.cyc-row > span {
+  color: var(--ink2);
+  font-size: 14px;
+  line-height: 1.75;
+}
+.cyc-verdict {
+  margin: 8px 0 4px;
+  font-size: 22px;
+  line-height: 1.5;
+}
+.cyc-verdict b {
+  font-size: 30px;
+  font-weight: 700;
+}
+.cyc-because {
+  margin: 0 0 14px;
+  color: var(--ink2);
+  font-size: 16px;
+}
+.cyc-sig {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4em 6.8em;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 15px;
+  line-height: 1.6;
+}
+.cyc-mark {
+  color: var(--ink2);
+  font-size: 14px;
+}
+.cyc-sig.is-met .cyc-mark {
+  color: var(--ink);
+  font-weight: 600;
+}
+.cyc-ref {
+  color: var(--ink3);
+  font-size: 13px;
+}
+.cyc-ref small {
+  display: block;
+  font-size: 12px;
+}
+.cyc-engine {
+  margin: 16px 0 6px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--band);
+  font-size: 15px;
+  line-height: 1.6;
+}
+@media (max-width: 640px) {
+  .cyc-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .cyc-sig {
+    grid-template-columns: minmax(0, 1fr) 4em;
+  }
+  .cyc-ref {
+    grid-column: 1 / -1;
+  }
+}
