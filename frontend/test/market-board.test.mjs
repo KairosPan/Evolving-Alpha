@@ -21,23 +21,64 @@ const watchlist = { list: () => ({ symbols: ["sz002050", "sh600000", "sz002896"]
 test("themes list the leader first, then your own stocks in that theme; the rest go to others", async () => {
   const board = await createMarketBoardService({ themes, coreSectors, market, holdings, watchlist }).snapshot();
   const t = board.themes[0];
-  assert.deepEqual([t.index.changePercent, t.breadth.up, t.breadth.down], [-0.8, 1, 2]);
+  // The index is the sector service's; the count is of the followers' quotes (both +1 here).
+  assert.deepEqual([t.index.changePercent, t.breadth.up, t.breadth.down], [-0.8, 2, 0]);
   assert.deepEqual(t.leaders.map((l) => [l.symbol, l.streakText, l.relativePercent, l.held]), [["sh603278", "4 连板后开板", 3.9, false]]);
   assert.deepEqual(t.yours.map((y) => [y.symbol, y.kind, y.note]), [["sz002896", "holding", "持有 1200 股，浮盈 6.2%"], ["sz002050", "watch", "自选"]]);
   assert.deepEqual(board.others.map((o) => [o.symbol, o.kind, o.note]), [["sz000001", "holding", "持有 500 股，浮亏 4.3%"], ["sh600000", "watch", "自选"]]);
   assert.equal(board.indices.length, 4);
-  assert.ok(quoteCalls.every((c) => c.length <= 20));
+  assert.ok(quoteCalls.every((c) => c.length <= 100));
 });
 
-test("sector data down: leaders keep their quotes, sector parts go blank", async () => {
+test("sector data down: leaders and followers keep their quotes; the index and the streak wording go blank", async () => {
   const board = await createMarketBoardService({ themes, coreSectors: { snapshot: async () => { throw new Error("x"); } }, market, holdings, watchlist }).snapshot();
-  assert.deepEqual([board.sectorState, board.themes[0].index, board.themes[0].breadth, board.themes[0].leaders[0].last, board.themes[0].leaders[0].streakText], ["unavailable", null, null, 10, ""]);
+  assert.deepEqual([board.sectorState, board.themes[0].index, board.themes[0].leaders[0].last, board.themes[0].leaders[0].streakText], ["unavailable", null, 10, ""]);
+  assert.deepEqual(board.themes[0].followers, [
+    { symbol: "sz002896", name: "中大力德", changePercent: 1, status: "ok" },
+    { symbol: "sz002050", name: "三花智控", changePercent: 1, status: "ok" },
+  ]);
+  assert.deepEqual(board.themes[0].breadth, { up: 2, down: 0, flat: 0, total: 2 });
 });
 
 test("quotes down: the board still comes back", async () => {
   const blank = { view: async () => ({ positions: [{ symbol: "sz002896", name: "中大力德", qty: 1200, floatingPct: null }] }) };
   const board = await createMarketBoardService({ themes, coreSectors, market: { quotes: async () => { throw new Error("x"); } }, holdings: blank, watchlist }).snapshot();
   assert.deepEqual([board.quoteState, board.themes[0].leaders[0].last, board.themes[0].yours[0].note], ["unavailable", null, "持有 1200 股"]);
+  // Without quotes the followers show their daily bars' changes, and the count is of those.
+  assert.deepEqual(board.themes[0].followers.map((f) => [f.symbol, f.changePercent, f.status]), [["sz002896", -1.9, "ok"], ["sz002050", 0.6, "ok"]]);
+  assert.deepEqual(board.themes[0].breadth, { up: 1, down: 1, flat: 0, total: 2 });
+});
+
+test("followers and the up/down count follow the quotes; a follower without a usable quote keeps its daily bar's change", async () => {
+  const live = { sz002896: 2.5, sz002050: -0.4, sz300718: 0 };
+  const wide = { list: () => [{ ...themes.list()[0], followers: [...themes.list()[0].followers, { symbol: "sz300718", name: "长盛轴承" }] }] };
+  const calls = [];
+  const quoted = { quotes: async (symbols) => { calls.push(symbols); return { cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.map((s) => q(s, 10, live[s] ?? 1)) }; } };
+  const board = await build({ themes: wide, market: quoted });
+  assert.ok(calls.flat().includes("sz300718"), "a follower no one owns is quoted too");
+  assert.deepEqual(board.themes[0].followers, [
+    { symbol: "sz002896", name: "sz002896", changePercent: 2.5, status: "ok" },
+    { symbol: "sz002050", name: "sz002050", changePercent: -0.4, status: "ok" },
+    // The sector service has no bar for this one: its quote is all there is.
+    { symbol: "sz300718", name: "长盛轴承", changePercent: 0, status: "ok" },
+  ]);
+  assert.deepEqual(board.themes[0].breadth, { up: 1, down: 1, flat: 1, total: 3 });
+
+  // One quote is unusable, one is a held-over price: the first falls back to
+  // Friday's bar (0.6), the second is shown and marked stale.
+  const patchy = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.map((s) =>
+    s === "sz002050" ? { ...q(s, null, null), quality: "missing", qualityLabel: "未返回行情" }
+    : s === "sz002896" ? { ...q(s, 9.9, -3), quality: "stale", qualityLabel: "上次成功行情" }
+    : q(s, 10, live[s] ?? 1)) }) };
+  const mixed = await build({ themes: wide, market: patchy });
+  assert.deepEqual(mixed.themes[0].followers.map((f) => [f.symbol, f.changePercent, f.status]), [["sz002896", -3, "stale"], ["sz002050", 0.6, "ok"], ["sz300718", 0, "ok"]]);
+  assert.deepEqual(mixed.themes[0].breadth, { up: 1, down: 1, flat: 1, total: 3 });
+
+  // Neither a quote nor a bar: the follower stays, with no number, and is not counted as up or down.
+  const none = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.filter((s) => s !== "sz300718").map((s) => q(s, 10, live[s] ?? 1)) }) };
+  const partly = await build({ themes: wide, market: none });
+  assert.deepEqual(partly.themes[0].followers[2], { symbol: "sz300718", name: "长盛轴承", changePercent: null, status: "missing" });
+  assert.deepEqual(partly.themes[0].breadth, { up: 1, down: 1, flat: 0, total: 3 });
 });
 
 // ---- beyond the brief's three: the controller's rulings and the edges ----
@@ -46,26 +87,27 @@ const build = (overrides = {}) =>
   createMarketBoardService({ themes, coreSectors, market, holdings, watchlist, ...overrides }).snapshot();
 const rowsOf = (board) => [...board.indices, ...board.themes.flatMap((t) => [...t.leaders, ...t.yours]), ...board.others];
 
-test("the whole board: every field the page reads, sector parts taken as the sector service gives them", async () => {
+test("the whole board: every field the page reads; the index as the sector service gives it, followers by their quotes", async () => {
   const before = Date.now();
   const board = await build();
   assert.ok(Date.parse(board.servedAt) >= before && Date.parse(board.servedAt) <= Date.now());
-  assert.deepEqual(Object.keys(board), ["servedAt", "session", "calendarMissing", "quoteState", "sectorState", "sectorDate", "holdingsNote", "indices", "themes", "others"]);
+  assert.deepEqual(Object.keys(board), ["servedAt", "session", "calendarMissing", "quoteState", "sectorState", "sectorDate", "holdingsNote", "signalsNote", "driftAlert", "indices", "themes", "others"]);
   assert.deepEqual([board.session, board.calendarMissing, board.quoteState, board.sectorState, board.sectorDate, board.holdingsNote], [{ isOpen: true }, false, "fresh", "fresh", "2026-12-04", null]);
+  assert.deepEqual([board.signalsNote, board.driftAlert], [null, null], "no mode service, nothing of the plan");
   assert.deepEqual(board.indices, INDICES.map((symbol) => ({ symbol, name: INDEX_NAMES[symbol], last: 10, changePercent: 1, quality: "current", qualityLabel: "实时" })));
   assert.deepEqual(board.themes, [{
     id: "robotics",
     name: "机器人",
     index: { name: "机器人概念", changePercent: -0.8, asOfDate: "2026-12-04" },
-    breadth: { up: 1, down: 2, flat: 0, total: 3 },
+    breadth: { up: 2, down: 0, flat: 0, total: 2 },
     leaders: [{ symbol: "sh603278", name: "大业股份", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", streakText: "4 连板后开板", relativePercent: 3.9, held: false }],
     yours: [
       { symbol: "sz002896", name: "中大力德", kind: "holding", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", note: "持有 1200 股，浮盈 6.2%" },
       { symbol: "sz002050", name: "三花智控", kind: "watch", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", note: "自选" },
     ],
     followers: [
-      { symbol: "sz002896", name: "sz002896", changePercent: -1.9, status: "ok" },
-      { symbol: "sz002050", name: "sz002050", changePercent: 0.6, status: "ok" },
+      { symbol: "sz002896", name: "sz002896", changePercent: 1, status: "ok" },
+      { symbol: "sz002050", name: "sz002050", changePercent: 1, status: "ok" },
     ],
   }]);
   assert.deepEqual(board.others, [
@@ -95,23 +137,28 @@ test("only codes reach market.quotes: nothing about quantities or costs", async 
   const sent = JSON.stringify(calls);
   for (const value of [1300, 1100, 400, 23.17, 24.6, 0.0617, 11.93, 11.4, -0.0444, 81234.56])
     assert.ok(!sent.includes(String(value)), `${value} must not be sent`);
-  // Each code once: indices, leaders, holdings, watchlist. Followers no one owns are not quoted.
+  // Each code once: indices, leaders, followers, holdings, watchlist.
   assert.deepEqual(calls.flat().sort(), [...INDICES, "sh603278", "sz002896", "sz000001", "sz002050", "sh600000"].sort());
 });
 
-// 16 watched codes outside every theme: 4 indices + 1 leader + 16 = 21 codes known
-// at once, asked in two calls; then the 2 held codes no one else lists, in a third.
+// 16 watched codes outside every theme: 4 indices + 1 leader + 16 watched + 2
+// followers = 23 codes known at once. In groups of 20 that is two calls; then
+// the held code no one else lists, in a third.
 const many = { list: () => ({ symbols: Array.from({ length: 16 }, (_, i) => `sh6011${String(i).padStart(2, "0")}`), isDefault: false }) };
 
-test("more than 20 codes are asked in groups of at most 20, each code once", async () => {
+test("codes are asked in groups of at most the group size, each code once; by default one request holds a hundred", async () => {
   const calls = [];
   const spy = { quotes: async (symbols) => { calls.push(symbols); return { cache: { state: "fresh" }, session: null, quotes: symbols.map((s) => q(s, 10, 1)) }; } };
-  const board = await build({ market: spy, watchlist: many });
-  assert.deepEqual(calls.map((c) => c.length), [20, 1, 2]);
-  assert.deepEqual(calls[2], ["sz002896", "sz000001"]);
-  assert.equal(new Set(calls.flat()).size, 23);
+  const board = await build({ market: spy, watchlist: many, quoteGroupSize: 20 });
+  assert.deepEqual(calls.map((c) => c.length), [20, 3, 1]);
+  assert.deepEqual(calls[1], ["sh601115", "sz002896", "sz002050"]);
+  assert.deepEqual(calls[2], ["sz000001"]);
+  assert.equal(new Set(calls.flat()).size, 24);
   assert.equal(board.others.length, 17);
   assert.ok(board.others.every((row) => row.last === 10));
+  calls.length = 0;
+  await build({ market: spy, watchlist: many });
+  assert.deepEqual(calls.map((c) => c.length), [23, 1], "everything known up front goes out in one request");
 });
 
 // One quote response per step, in the order the groups are asked: a cache
@@ -137,7 +184,7 @@ test("quote state is the worst group's; the session is the first readable respon
     [["throw", "throw", "fresh"], "unavailable", { call: 2 }],
     [["throw", "throw", "throw"], "unavailable", null],
   ]) {
-    const board = await build({ market: scripted(steps), watchlist: many });
+    const board = await build({ market: scripted(steps), watchlist: many, quoteGroupSize: 20 });
     assert.deepEqual([board.quoteState, board.session], [state, session], steps.join());
   }
 });
@@ -157,18 +204,19 @@ test("final fix M3: calendarMissing says the quotes' session knows no quote day"
 });
 
 test("a quote group that fails or answers unavailable blanks only its own codes", async () => {
-  // The 21 codes known up front go out as indices, leader, then the watchlist,
-  // so the second group holds the last watched code; the held codes no one
-  // else lists make the third.
-  const secondGroup = ["sh601115"];
-  const heldGroup = ["sz002896", "sz000001"];
+  // In groups of 20, the 23 codes known up front go out as indices, leader, the
+  // watchlist, then the followers: the second group holds the last watched
+  // code and the two followers (one of them held, so it has a row); the held
+  // code no one else lists makes the third.
+  const secondGroup = ["sh601115", "sz002896"];
+  const heldGroup = ["sz000001"];
   for (const [steps, blank] of [
     [["fresh", "throw", "fresh"], secondGroup],
     [["fresh", "unavailable", "fresh"], secondGroup],
     [["fresh", "fresh", "throw"], heldGroup],
     [["fresh", "fresh", "unavailable"], heldGroup],
   ]) {
-    const board = await build({ market: scripted(steps), watchlist: many });
+    const board = await build({ market: scripted(steps), watchlist: many, quoteGroupSize: 20 });
     assert.equal(board.quoteState, "unavailable", steps.join());
     const rows = rowsOf(board);
     assert.equal(rows.length, 4 + 1 + 1 + 17);
@@ -177,7 +225,7 @@ test("a quote group that fails or answers unavailable blanks only its own codes"
         blank.includes(row.symbol) ? [null, null, null, null] : [10, 1, "current", "实时"], `${steps} ${row.symbol}`);
   }
   // The first group failing blanks its rows (indices and leaders among them); the others keep their prices.
-  const board = await build({ market: scripted(["throw", "fresh", "fresh"]), watchlist: many });
+  const board = await build({ market: scripted(["throw", "fresh", "fresh"]), watchlist: many, quoteGroupSize: 20 });
   assert.ok([...board.indices, ...board.themes[0].leaders].every((row) => row.last === null && row.quality === null));
   assert.deepEqual(rowsOf(board).filter((row) => row.last !== null).map((row) => row.symbol).sort(), [...secondGroup, ...heldGroup].sort());
 });
@@ -306,20 +354,24 @@ test("the sector service's own state and date pass through; a theme it does not 
   // A snapshot the board cannot read is the same as one that failed.
   for (const odd of [null, { date: "2026-12-04", groups: [] }, { date: "2026-12-04", cache: { state: "fresh" }, groups: "none" }]) {
     const blank = await build({ coreSectors: { snapshot: async () => odd } });
-    assert.deepEqual([blank.sectorState, blank.sectorDate, blank.themes[0].index, blank.themes[0].followers], ["unavailable", null, null, []], JSON.stringify(odd));
+    assert.deepEqual([blank.sectorState, blank.sectorDate, blank.themes[0].index, blank.themes[0].followers.map((f) => f.changePercent)], ["unavailable", null, null, [1, 1]], JSON.stringify(odd));
   }
 });
 
 // An observation with no bar for the sector's day, as the sector service gives it.
 const missingObs = (symbol, name = symbol) => ({ symbol, name, changePercent: null, status: "missing", asOfDate: null, bars: [] });
 
+// With the sector data down the index and the streak wording are blank. The
+// followers of the one theme these boards have are still listed, by their
+// quotes (every quote here is +1).
 const assertSectorDown = (board) => {
   assert.deepEqual([board.sectorState, board.sectorDate], ["unavailable", null]);
-  assert.ok(board.themes.length > 0);
-  for (const theme of board.themes) {
-    assert.deepEqual([theme.index, theme.breadth, theme.followers], [null, null, []], theme.id);
-    for (const leader of theme.leaders) assert.deepEqual([leader.streakText, leader.relativePercent], ["", null], leader.symbol);
-  }
+  assert.equal(board.themes.length, 1);
+  const [theme] = board.themes;
+  assert.equal(theme.index, null);
+  assert.deepEqual(theme.followers.map((f) => [f.symbol, f.changePercent, f.status]), [["sz002896", 1, "ok"], ["sz002050", 1, "ok"]]);
+  assert.deepEqual(theme.breadth, { up: 2, down: 0, flat: 0, total: 2 });
+  for (const leader of theme.leaders) assert.deepEqual([leader.streakText, leader.relativePercent], ["", null], leader.symbol);
 };
 
 test("a sector snapshot that answers unavailable gives the sector-down shape, just like a throw", async () => {
@@ -343,7 +395,7 @@ test("a sector snapshot that answers unavailable gives the sector-down shape, ju
   assertSectorDown(await build({ coreSectors: real }));
 });
 
-test("a usable snapshot with one theme partly missing: that theme's index and breadth are null, the other theme keeps its numbers", async () => {
+test("followers without a usable quote fall back to their daily bars: a theme whose bars are missing has no numbers, the other keeps its own", async () => {
   const two = { list: () => [...themes.list(), { id: "yang", name: "羊字辈", index: { symbol: "BK1001", name: "某板块", source: "eastmoney" },
     cores: [{ symbol: "sz002242", name: "九阳股份", role: "龙头" }], followers: [{ symbol: "sz002696", name: "百洋股份", role: "跟" }] }] };
   const partial = (yangBreadth) => ({ snapshot: async () => ({ date: "2026-12-04", cache: { state: "stale" }, groups: [
@@ -354,7 +406,10 @@ test("a usable snapshot with one theme partly missing: that theme's index and br
     { id: "yang", index: { ...obs("BK1001", 1.2), name: "某板块" }, breadth: yangBreadth,
       cores: [{ ...obs("sz002242", 2.5), relativePercent: 1.3 }], followers: [{ ...obs("sz002696", 0.7), name: "百洋股份", relativePercent: -0.5 }] },
   ] }) });
-  const board = await build({ themes: two, coreSectors: partial({ up: 1, down: 0, flat: 0, valid: 1, total: 1 }) });
+  // No follower has a usable quote here, so the daily bars are what is left.
+  const noFollowerQuotes = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.map((s) =>
+    ["sz002896", "sz002050", "sz002696"].includes(s) ? { ...q(s, null, null), quality: "missing", qualityLabel: "未返回行情" } : q(s, 10, 1)) }) };
+  const board = await build({ themes: two, coreSectors: partial({ up: 1, down: 0, flat: 0, valid: 1, total: 1 }), market: noFollowerQuotes });
   assert.deepEqual([board.sectorState, board.sectorDate], ["stale", "2026-12-04"]);
   const [robotics, yang] = board.themes;
   assert.deepEqual([robotics.index, robotics.breadth], [null, null]);
@@ -366,10 +421,10 @@ test("a usable snapshot with one theme partly missing: that theme's index and br
   assert.deepEqual([yang.index, yang.breadth], [{ name: "某板块", changePercent: 1.2, asOfDate: "2026-12-04" }, { up: 1, down: 0, flat: 0, total: 1 }]);
   assert.deepEqual(yang.followers, [{ symbol: "sz002696", name: "百洋股份", changePercent: 0.7, status: "ok" }]);
   assert.deepEqual(yang.leaders.map((l) => [l.symbol, l.relativePercent]), [["sz002242", 1.3]]);
-  // A breadth whose valid count is not a positive number is null too.
+  // The count is of what the followers show; the sector service's own tally is not read.
   for (const valid of [undefined, "1", -1, NaN, Infinity]) {
-    const odd = await build({ themes: two, coreSectors: partial({ up: 1, down: 0, flat: 0, valid, total: 1 }) });
-    assert.equal(odd.themes[1].breadth, null, String(valid));
+    const odd = await build({ themes: two, coreSectors: partial({ up: 9, down: 9, flat: 9, valid, total: 9 }), market: noFollowerQuotes });
+    assert.deepEqual(odd.themes[1].breadth, { up: 1, down: 0, flat: 0, total: 1 }, String(valid));
   }
 });
 
@@ -396,7 +451,7 @@ test("final fix S1: the holdings, the sector read and the quotes of every code k
   const pending = build({ holdings: slowHoldings, coreSectors: sectors, market: spy });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual([...started].sort(), ["holdings", "quotes", "sectors"], "all three are out while the holdings are not in yet");
-  // Indices, leaders and the watchlist go out at once; held codes no one else lists wait for the holdings.
+  // Indices, leaders, the watchlist and the followers (both watched here) go out at once; held codes no one else lists wait for the holdings.
   assert.deepEqual(calls, [[...INDICES, "sh603278", "sz002050", "sh600000", "sz002896"]]);
   releaseHoldings();
   const board = await pending;
@@ -482,6 +537,100 @@ test("GET /api/market/board answers with the board; a query or another method is
     assert.equal(other.headers.get("allow"), "GET", method);
   }
   assert.equal(calls, 1);
+});
+
+// ---- the plan's signals and the drift alert, from the mode service ----
+
+// The mode service as the board sees it: codes to quote, and rows built from the board's own quotes.
+function planned({ symbols = ["sz002050", "sh600010"], alert = null } = {}) {
+  const asked = [];
+  return {
+    asked,
+    boardSignals: async () => ({
+      symbols,
+      rows: (quoteOf) => symbols.map((symbol, i) => {
+        const quote = quoteOf(symbol);
+        return { symbol, name: quote?.name ?? symbol, kind: "signal", last: quote?.last ?? null, changePercent: quote?.changePercent ?? null, quality: quote?.quality ?? null, qualityLabel: quote?.qualityLabel ?? null,
+          playbook: "核心分歧后的日线修复", condition: "不高于 12.60", note: i ? "这个模式不做" : "价格合适，低于上限 4.4%" };
+      }),
+    }),
+    driftAlert: async (changePercent) => { asked.push(changePercent); return alert; },
+  };
+}
+
+test("the plan's signals are quoted in the board's one request, and listed first: under their theme, or with the rest", async () => {
+  const calls = [];
+  const quoted = { quotes: async (symbols) => { calls.push(symbols); return { cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.map((s) => q(s, 10, 1)) }; } };
+  const board = await build({ market: quoted, mode: planned() });
+  assert.equal(calls.length, 2, "the board's request, and the one for held codes nothing else lists");
+  assert.ok(calls[0].includes("sh600010") && calls[0].includes("sz002050"));
+  assert.deepEqual(board.themes[0].yours.map((y) => [y.symbol, y.kind]), [["sz002050", "signal"], ["sz002896", "holding"], ["sz002050", "watch"]]);
+  assert.deepEqual(board.themes[0].yours[0], {
+    symbol: "sz002050", name: "三花智控", kind: "signal", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时",
+    playbook: "核心分歧后的日线修复", condition: "不高于 12.60", note: "价格合适，低于上限 4.4%",
+  });
+  assert.deepEqual(board.others.map((o) => [o.symbol, o.kind, o.note]), [["sh600010", "signal", "这个模式不做"], ["sz000001", "holding", "持有 500 股，浮亏 4.3%"], ["sh600000", "watch", "自选"]]);
+  assert.equal(board.signalsNote, null);
+});
+
+test("a signal on a theme's leader is listed under that theme too", async () => {
+  const board = await build({ mode: planned({ symbols: ["sh603278"] }) });
+  assert.deepEqual(board.themes[0].yours.map((y) => [y.symbol, y.kind]), [["sh603278", "signal"], ["sz002896", "holding"], ["sz002050", "watch"]]);
+  assert.equal(board.themes[0].yours[0].name, "大业股份");
+  assert.deepEqual(board.others.map((o) => o.kind), ["holding", "watch"]);
+});
+
+test("the drift alert is asked with the Shanghai index's change, and passed on as answered", async () => {
+  const alert = { changePercent: -1.8, threshold: -1.5, mode: "REPAIR", modeName: "修复" };
+  const falling = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.map((s) => q(s, 10, s === "sh000001" ? -1.8 : 1)) }) };
+  const mode = planned({ alert });
+  const board = await build({ market: falling, mode });
+  assert.deepEqual(mode.asked, [-1.8]);
+  assert.deepEqual(board.driftAlert, alert);
+  // Without the index's change there is nothing to ask about.
+  const blind = planned({ alert });
+  const down = await build({ market: { quotes: async () => { throw new Error("x"); } }, mode: blind });
+  assert.deepEqual([blind.asked, down.driftAlert], [[null], alert], "the mode service decides; it answers null for no number");
+});
+
+test("only a timely quote of the index is asked about: a stale or missing one is no number", async () => {
+  for (const quality of ["stale", "missing", "invalid"]) {
+    const old = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.map((s) => ({ ...q(s, 10, -2.4), quality, qualityLabel: "x" })) }) };
+    const mode = planned();
+    await build({ market: old, mode });
+    assert.deepEqual(mode.asked, [null], quality);
+  }
+  // The lunch break's and the close's own quote is today's: it counts.
+  const closed = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: false }, quotes: symbols.map((s) => ({ ...q(s, 10, -2.4), quality: "close", qualityLabel: "收盘/休市行情" })) }) };
+  const mode = planned();
+  await build({ market: closed, mode });
+  assert.deepEqual(mode.asked, [-2.4]);
+});
+
+test("the board does not wait for the plan's signals before it starts its own reads", async () => {
+  let release;
+  const waiting = new Promise((resolve) => { release = resolve; });
+  const started = [];
+  const slow = { boardSignals: async () => { await waiting; return { symbols: [], rows: () => [] }; }, driftAlert: async () => null };
+  const sectors = { snapshot: async (...args) => { started.push("sectors"); return coreSectors.snapshot(...args); } };
+  const held = { view: async () => { started.push("holdings"); return holdings.view(); } };
+  const board = build({ coreSectors: sectors, holdings: held, mode: slow });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(started.sort(), ["holdings", "sectors"]);
+  release();
+  assert.equal((await board).themes.length, 1);
+});
+
+test("a mode service that fails leaves the board whole and says the signals could not be read", async () => {
+  const broken = { boardSignals: async () => { throw new Error("corrections.jsonl unreadable"); }, driftAlert: async () => { throw new Error("x"); } };
+  const board = await build({ mode: broken });
+  assert.equal(board.signalsNote, "今天的信号暂时读不出来。");
+  assert.equal(board.driftAlert, null);
+  assert.deepEqual(board.themes[0].yours.map((y) => y.kind), ["holding", "watch"]);
+  assert.deepEqual(board.others.map((o) => o.kind), ["holding", "watch"]);
+  // Rows that cannot be built are the same failure.
+  const halfway = { boardSignals: async () => ({ symbols: [], rows: () => { throw new Error("x"); } }), driftAlert: async () => null };
+  assert.equal((await build({ mode: halfway })).signalsNote, "今天的信号暂时读不出来。");
 });
 
 test("a board that cannot be built answers with the server's 5xx shape", async (t) => {

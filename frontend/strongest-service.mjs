@@ -63,7 +63,8 @@ function checkedPool(pool) {
     const { symbol, name, changePercent, streak, brokenCount, firstSealTime, industry } = stock;
     return { symbol, name, changePercent, streak, brokenCount, firstSealTime, industry };
   });
-  return { total: pool.total, received: pool.received, truncated: pool.truncated, stocks };
+  // The source's own trading day at the time, when it says it: not the day the pool is for.
+  return { total: pool.total, received: pool.received, truncated: pool.truncated, stocks, sourceDate: validDate(pool.quoteDate) ? pool.quoteDate : null };
 }
 
 /**
@@ -75,10 +76,12 @@ function checkedPool(pool) {
  * result is shown as stale until the window passes.
  *
  * snapshot() never throws:
- * { date, state: "ok" | "empty" | "stale" | "unavailable", receivedAt, total, truncated, groups, message }
- * `date` and `receivedAt` belong to the result shown. `message` is set when
- * unavailable, and when the pool was cut off at one page (`truncated`, which
- * does not change the state); otherwise it is null.
+ * { date, state: "ok" | "empty" | "stale" | "unavailable", receivedAt, sourceDate, total, truncated, groups, message }
+ * `date` and `receivedAt` belong to the result shown. `sourceDate` is the
+ * source's own trading day when it answered (null when it did not say): a
+ * source still on an earlier day than `date` has not begun the new day.
+ * `message` is set when unavailable, and when the pool was cut off at one
+ * page (`truncated`, which does not change the state); otherwise it is null.
  */
 export function createStrongestService({
   fetchPoolImpl = fetchLimitUpPool,
@@ -103,15 +106,15 @@ export function createStrongestService({
   async function request(date) {
     try {
       const pool = checkedPool(await fetchPoolImpl(date.replaceAll("-", "")));
-      const { total, received, truncated, stocks } = pool;
-      last = { date, total, received, truncated, groups: rankIndustries(stocks), receivedAt: clock() };
+      const { total, received, truncated, stocks, sourceDate } = pool;
+      last = { date, sourceDate, total, received, truncated, groups: rankIndustries(stocks), receivedAt: clock() };
       lastFailed = false;
     } catch {
       lastFailed = true;
     }
   }
   const unavailable = (date, message) =>
-    ({ date, state: "unavailable", receivedAt: null, total: 0, truncated: false, groups: [], message });
+    ({ date, state: "unavailable", receivedAt: null, sourceDate: null, total: 0, truncated: false, groups: [], message });
 
   async function snapshot() {
     try {
@@ -131,6 +134,7 @@ export function createStrongestService({
         date: last.date,
         state,
         receivedAt: new Date(last.receivedAt).toISOString(),
+        sourceDate: last.sourceDate,
         total: last.total,
         truncated: last.truncated,
         groups: structuredClone(last.groups),

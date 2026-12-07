@@ -1,11 +1,14 @@
 // Startup code for the workbench. It builds each page once, shows the shell
 // and the page the hash names, keeps the top bar's phase and clock current,
 // and holds what the pages share: the dialog, the toast, and the session token
-// that every write carries. The markup and its logic live in shell-ui.js.
+// that every write carries. The markup and its logic live in shell-ui.js. The
+// mode module is on every tab: its chip in the top bar, its drill banner, and
+// its line above the holdings.
 import { INDICES } from "./market-defaults.js";
 import { createEvolutionPage } from "./evolution-page.js";
 import { createHoldingsPage } from "./holdings-page.js";
 import { createMarketPage } from "./market-page.js";
+import { createModeUI } from "./mode-page.js";
 import { esc, readJson } from "./page-io.js";
 import { placeholderPage, renderInto, renderShell, routeFromHash } from "./shell-ui.js";
 import { createThemeEditor } from "./theme-editor.js";
@@ -62,15 +65,21 @@ const marketPage = createMarketPage({ onChange: render, toast, openModal, closeM
 const holdingsPage = createHoldingsPage({ onChange: render, toast, getToken });
 // The analysis gets the indices and the first four watched codes, never the holdings.
 const evolutionPage = createEvolutionPage({ onChange: render, toast, getSymbols: () => [...INDICES, ...marketPage.getWatch().slice(0, 4)] });
-const pages = { market: marketPage, holdings: holdingsPage, evolution: evolutionPage };
+// A correction changes what the market board says of each signal: it is read again at once.
+const modeUI = createModeUI({ onChange: render, toast, getToken, onCorrected: () => marketPage.refresh() });
+const pages = { market: marketPage, mode: modeUI, holdings: holdingsPage, evolution: evolutionPage };
 
 function pageHtml({ tab, sub }) {
   if (tab === "evolution") return evolutionPage.render(sub);
+  if (tab === "holdings") return modeUI.holdingsNote() + holdingsPage.render();
   return pages[tab]?.render() ?? placeholderPage(tab);
 }
 // Every page's onChange: the whole of #app again, synchronously.
 function render() {
-  renderInto(app, renderShell({ tab: state.route.tab, phaseLabel: state.phase, clock: CLOCK.format(new Date()), pageHtml: pageHtml(state.route), theme: state.theme }));
+  renderInto(app, renderShell({
+    tab: state.route.tab, phaseLabel: state.phase, clock: CLOCK.format(new Date()), pageHtml: pageHtml(state.route), theme: state.theme,
+    chipHtml: modeUI.chip(), noticeHtml: modeUI.banner(),
+  }));
 }
 function activate({ tab, sub }) {
   if (tab === "evolution") evolutionPage.setActive(true, sub);
@@ -130,6 +139,7 @@ await readSession(); // the token is in hand before any page reads or writes
 // The watchlist is known before an analysis can start, whichever tab opens first.
 // It needs the token: moving an old browser list up is a write.
 marketPage.loadWatch();
+modeUI.start(); // the chip follows the mode on every tab
 state.started = true;
 activate(state.route);
 render();

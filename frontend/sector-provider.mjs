@@ -1,10 +1,12 @@
 // Public Eastmoney board indices, separate from stock/trading symbol validation.
 // Schema and host checked against AKShare's official adapter and live responses:
 // https://github.com/akfamily/akshare/blob/main/akshare/stock/board/stock_board_concept_em.py
-// Index identities: https://quote.eastmoney.com/bk/90.BK1090.html (机器人概念),
-// 90.BK0486.html (传媒), 90.BK1460.html (照明设备Ⅲ), verified 2026-11-09.
+// Any board code of the shape a theme can carry (BK plus four digits) is
+// fetched; the answer must name the same code on market 90 or it is refused.
+// The seed themes' index identities: https://quote.eastmoney.com/bk/90.BK1090.html
+// (机器人概念), 90.BK0486.html (传媒), 90.BK1460.html (照明设备Ⅲ), verified 2026-11-09.
 
-const BOARDS = new Set(["BK1090", "BK0486", "BK1460"]);
+const BOARD_RE = /^BK\d{4}$/;
 const MAX_BYTES = 256 * 1024;
 const KLINE_URL = "https://91.push2his.eastmoney.com/api/qt/stock/kline/get";
 // AKShare's industry adapter uses this host; verified to return the same board data.
@@ -15,8 +17,8 @@ function error(code, message) {
 }
 
 function validateBoard(symbol) {
-  if (!BOARDS.has(symbol))
-    throw new RangeError("该板块尚未加入核心观察范围。");
+  if (typeof symbol !== "string" || !BOARD_RE.test(symbol))
+    throw new RangeError("板块代码要是 BK 加 4 位数字。");
   return symbol;
 }
 

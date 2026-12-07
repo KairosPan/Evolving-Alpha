@@ -1,4 +1,4 @@
-import { fetchQuotes, fetchDailyBars } from "./market-provider.mjs";
+import { fetchQuotes, fetchDailyBars, MAX_SYMBOLS } from "./market-provider.mjs";
 import { getMarketSession } from "./market-calendar.mjs";
 import { INDICES, DEFAULT_WATCH } from "./market-defaults.js";
 import { CORE_GROUPS } from "./core-sector-config.mjs";
@@ -26,8 +26,8 @@ export const DEFAULT_SYMBOLS = Object.freeze([...INDICES, ...DEFAULT_WATCH]);
 const MAIN_BOARD_RE = /^(?:sh60\d{4}|sz00\d{4})$/;
 
 // Shared by both validators: the four indices plus `pattern`, trimmed,
-// lower-cased, de-duplicated, sorted, at most 20.
-function checkSymbols(input, pattern, message) {
+// lower-cased, de-duplicated, sorted, at most `max`.
+function checkSymbols(input, pattern, message, max) {
   const values =
     typeof input === "string" ? input.trim().split(/[\s,]+/) : input;
   if (!Array.isArray(values) || !values.length)
@@ -41,22 +41,26 @@ function checkSymbols(input, pattern, message) {
       throw new RangeError(message);
     }
     if (!result.includes(symbol)) result.push(symbol);
-    if (result.length > 20) throw new RangeError("一次最多查询 20 个证券。");
+    if (result.length > max) throw new RangeError(`一次最多查询 ${max} 个证券。`);
   }
   return result.sort();
 }
 
 /** Indices plus main board only (snapshot, history, AI analysis). */
 export function validateSymbols(input = DEFAULT_SYMBOLS) {
-  return checkSymbols(input, MAIN_BOARD_RE, "仅支持指定指数及沪深主板证券代码。");
+  return checkSymbols(input, MAIN_BOARD_RE, "仅支持指定指数及沪深主板证券代码。", 20);
 }
 
-/** Indices plus main board, ChiNext and STAR (quotes()). No default list. */
+/**
+ * Indices plus main board, ChiNext and STAR (quotes()). No default list. Up to
+ * what one request to the source carries, so a whole board is one request.
+ */
 export function validateQuoteSymbols(input) {
   return checkSymbols(
     input,
     SYMBOL_RE,
     "仅支持指定指数及沪深主板、创业板、科创板证券代码。",
+    MAX_SYMBOLS,
   );
 }
 

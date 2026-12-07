@@ -36,10 +36,21 @@ function validYmd(value) {
   return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === iso;
 }
 
+// The source's own trading day when it served the pool (`qdate`, YYYYMMDD as
+// a number), as YYYY-MM-DD; null when the pool does not say. It is NOT the day
+// the pool is for: asked on 2026-12-07 for 20261204, the source served the
+// limit-ups of the 4th with qdate 20261207.
+function quoteDateOf(value) {
+  const ymd = Number.isSafeInteger(value) ? String(value) : value;
+  return validYmd(ymd) ? `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6)}` : null;
+}
+
 /**
  * Field map: c code, m market (1 Shanghai, 0 Shenzhen, anything else dropped),
  * n name, zdp change %, lbc streak, zbc times the seal broke, fbt first seal
  * time (HHMMSS as a number), hybk industry. Extra fields are ignored.
+ * `quoteDate` is the source's trading day at the time (`qdate`), not the day
+ * asked for; a pool cannot be for a day later than it.
  *
  * Only codes the workbench can quote are kept (SYMBOL_RE: sh60, sh68, sz00,
  * sz30); any other row is skipped like a Beijing one, and a repeated code
@@ -49,6 +60,7 @@ function validYmd(value) {
  * is true when the pool holds more than that.
  *
  * @returns {{ total: number, received: number, truncated: boolean,
+ * quoteDate: string|null,
  * stocks: Array<{ symbol: string, name: string|null, changePercent: number|null,
  * streak: number, brokenCount: number, firstSealTime: number|null,
  * industry: string }> }}
@@ -57,7 +69,7 @@ export function parseLimitUpPool(payload) {
   if (!isObject(payload)) throw formatError();
   const { data } = payload;
   // The pool answers data: null for a day with nothing in it.
-  if (data === null) return { total: 0, received: 0, stocks: [], truncated: false };
+  if (data === null) return { total: 0, received: 0, stocks: [], truncated: false, quoteDate: null };
   if (!isObject(data) || !Array.isArray(data.pool)) throw formatError();
   const seen = new Set();
   const stocks = [];
@@ -79,7 +91,7 @@ export function parseLimitUpPool(payload) {
   }
   const received = data.pool.length;
   const total = Number.isSafeInteger(data.tc) && data.tc >= 0 ? data.tc : received;
-  return { total, received, stocks, truncated: total > received };
+  return { total, received, stocks, truncated: total > received, quoteDate: quoteDateOf(data.qdate) };
 }
 
 /**

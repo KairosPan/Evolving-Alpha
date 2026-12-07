@@ -8,15 +8,20 @@ test("five tabs in the agreed order, the current one marked", () => {
   const html = shell();
   assert.match(html, /href="#market"[^>]*>行情[\s\S]*href="#mode"[^>]*>模式[\s\S]*href="#news"[^>]*>消息[\s\S]*href="#holdings"[^>]*aria-current="page"[^>]*>持仓[\s\S]*href="#evolution"[^>]*>进化/);
   assert.equal((html.match(/aria-current="page"/g) || []).length, 1);
-  assert.match(html, /wb-phase[^>]*>盘中[\s\S]*wb-clock[^>]*>10:42[\s\S]*模式未接入[\s\S]*<p>页<\/p>[\s\S]*data-action="theme"[^>]*>深色/);
-  assert.doesNotMatch(html, /模拟研究|sidebar|data-mode/);
+  assert.match(html, /wb-phase[^>]*>盘中[\s\S]*wb-clock[^>]*>10:42[\s\S]*<p>页<\/p>[\s\S]*data-action="theme"[^>]*>深色/);
+  assert.doesNotMatch(html, /模拟研究|sidebar|data-mode|模式未接入/);
   assert.deepEqual(TABS, [["market", "行情"], ["mode", "模式"], ["news", "消息"], ["holdings", "持仓"], ["evolution", "进化"]]);
 });
 
 test("the shell has the markup the stylesheet expects: logo, labelled nav, page in <main>, footer", () => {
   const html = shell();
   assert.match(html, /^<div class="wb-page"><header class="wb-top"><div class="wb-logo">轮回<\/div><nav class="wb-nav" aria-label="一级栏">/);
-  assert.match(html, /<span class="wb-chip is-off">模式未接入<\/span><\/header><main><p>页<\/p><\/main><footer class="wb-foot"><button type="button" data-action="theme">深色<\/button><\/footer><\/div>$/);
+  assert.match(html, /<b class="wb-clock">10:42<\/b> <\/header><main><p>页<\/p><\/main><footer class="wb-foot"><button type="button" data-action="theme">深色<\/button><\/footer><\/div>$/);
+});
+
+test("the mode chip goes at the end of the top bar and a notice between the bar and the page, both as given", () => {
+  const html = shell({ chipHtml: '<button type="button" class="wb-chip"><b>修复</b></button>', noticeHtml: '<p class="wb-drill">合成演练</p>' });
+  assert.match(html, /<b class="wb-clock">10:42<\/b> <button type="button" class="wb-chip"><b>修复<\/b><\/button><\/header><p class="wb-drill">合成演练<\/p><main><p>页<\/p><\/main>/);
 });
 
 test("in dark the footer button offers light", () => {
@@ -41,11 +46,10 @@ test("routes", () => {
   assert.deepEqual(routeFromHash(undefined), { tab: "market", sub: null });
 });
 
-test("unbuilt tabs say when they arrive", () => {
-  assert.match(placeholderPage("mode"), /模式和纠错还没接上。它们要读进化账本，在第二段接入。/);
+test("the tab not built yet says when it arrives", () => {
   assert.match(placeholderPage("news"), /消息栏还没接上，在第三段接入。/);
-  assert.match(placeholderPage("mode"), /^<p class="wb-empty">/);
-  for (const tab of ["market", "holdings", "evolution", "constructor"]) assert.equal(placeholderPage(tab), "");
+  assert.match(placeholderPage("news"), /^<p class="wb-empty">/);
+  for (const tab of ["market", "mode", "holdings", "evolution", "constructor"]) assert.equal(placeholderPage(tab), "");
 });
 
 // ---- renderInto ----

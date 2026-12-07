@@ -6,7 +6,7 @@
 // https://github.com/akfamily/akshare/blob/main/akshare/index/index_stock_zh.py
 
 const SYMBOL = /^(sh|sz)\d{6}$/;
-const MAX_SYMBOLS = 100;
+export const MAX_SYMBOLS = 100;
 const MAX_RESPONSE_BYTES = 512 * 1024;
 const QUOTE_URL = "https://qt.gtimg.cn/q=";
 const DAILY_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get";
@@ -323,14 +323,39 @@ export async function fetchQuotes(
   return parseTencentQuotes(text, requested);
 }
 
+const GATE_CLOCK = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+/**
+ * One symbol's daily bars. With a `gate` (daily-bar-gate.mjs) the read is
+ * counted there: when the gate holds it, nothing is sent and the error is
+ * PROVIDER_PAUSED with `until`, the time a read may be admitted again; an HTTP
+ * error from the source tells the gate to stop every read for its cool-down.
+ * Without a gate the read is simply sent.
+ */
 export async function fetchDailyBars(
   symbol,
-  { fetchImpl = fetch, timeoutMs = 7000 } = {},
+  { fetchImpl = fetch, timeoutMs = 7000, gate = null } = {},
 ) {
   validateSymbol(symbol);
+  if (gate) {
+    const admitted = gate.admit();
+    if (!admitted.ok) {
+      const at = GATE_CLOCK.format(new Date(admitted.until));
+      const message = admitted.reason === "refused"
+        ? `腾讯日线刚拒绝过请求，停读到 ${at}。`
+        : `腾讯日线这一小时读得够多了，${at} 之后再读。`;
+      throw Object.assign(providerError("PROVIDER_PAUSED", message), { until: admitted.until });
+    }
+  }
   const url = new URL(DAILY_URL);
   url.searchParams.set("param", `${symbol},day,,,60,qfq`);
-  const bytes = await fetchBytes(url.href, fetchImpl, timeoutMs);
+  let bytes;
+  try {
+    bytes = await fetchBytes(url.href, fetchImpl, timeoutMs);
+  } catch (error) {
+    if (gate && error?.code === "PROVIDER_HTTP_ERROR") gate.refuse();
+    throw error;
+  }
   let text;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);

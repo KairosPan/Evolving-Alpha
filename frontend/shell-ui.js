@@ -1,13 +1,12 @@
-// The workbench shell: the five tabs, the top bar and footer around the page on
-// screen, the route a hash names, the note on a tab not built yet, and putting
-// new markup on screen without disturbing what the owner is doing. app.js
-// builds the pages and wires them to these.
+// The workbench shell: the five tabs, the top bar (with the mode chip) and
+// footer around the page on screen, the route a hash names, the note on the tab
+// not built yet, and putting new markup on screen without disturbing what the
+// owner is doing. app.js builds the pages and wires them to these.
 import { esc } from "./page-io.js";
 
 export const TABS = [["market", "行情"], ["mode", "模式"], ["news", "消息"], ["holdings", "持仓"], ["evolution", "进化"]];
 
 const PLACEHOLDERS = {
-  mode: "模式和纠错还没接上。它们要读进化账本，在第二段接入。",
   news: "消息栏还没接上，在第三段接入。",
 };
 
@@ -19,12 +18,14 @@ export function routeFromHash(hash) {
   return { tab, sub: rest.join("/") || null };
 }
 
-// The phase label and the clock are text; pageHtml is the page's own markup.
-export function renderShell({ tab, phaseLabel, clock, pageHtml, theme }) {
+// The phase label and the clock are text. The rest is markup its owner built:
+// chipHtml the mode chip (mode-page.js), noticeHtml a line across every tab
+// (the drill's banner), pageHtml the page.
+export function renderShell({ tab, phaseLabel, clock, pageHtml, theme, chipHtml = "", noticeHtml = "" }) {
   const nav = TABS.map(([id, label]) => `<a href="#${id}"${id === tab ? ' aria-current="page"' : ""}>${label}</a>`).join("");
   return `<div class="wb-page"><header class="wb-top"><div class="wb-logo">轮回</div><nav class="wb-nav" aria-label="一级栏">${nav}</nav>` +
-    `<span class="wb-phase">${esc(phaseLabel)}</span> <b class="wb-clock">${esc(clock)}</b> <span class="wb-chip is-off">模式未接入</span></header>` +
-    `<main>${pageHtml}</main>` +
+    `<span class="wb-phase">${esc(phaseLabel)}</span> <b class="wb-clock">${esc(clock)}</b> ${chipHtml}</header>` +
+    `${noticeHtml}<main>${pageHtml}</main>` +
     `<footer class="wb-foot"><button type="button" data-action="theme">${theme === "dark" ? "浅色" : "深色"}</button></footer></div>`;
 }
 

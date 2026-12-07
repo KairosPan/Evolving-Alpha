@@ -1,12 +1,21 @@
 // Market board: the one document the market page shows. Each theme lists its
-// leader stocks, quoted, then the owner's own stocks in that theme; the
-// owner's stocks in no theme come last. It combines the themes, sector,
-// quote, holdings and watchlist services and builds no HTML: names are
-// passed through as data. Only security codes go to market.quotes.
+// leader stocks, quoted, then the plan's signals and the owner's own stocks in
+// that theme, and its followers with the day's change; the signals and the
+// owner's stocks in no theme come last.
+// It combines the themes, sector, quote, holdings, watchlist and mode services
+// and builds no HTML: names are passed through as data. Only security codes go
+// to market.quotes. What moves during the session (leaders, followers, the
+// up/down count) comes from the quotes; the sector index and the streak
+// wording come from the daily bars of the sector's day. The mode service says
+// which signals the plan has and how each stands under the row in force, and
+// whether the index has fallen far enough to ask if the plan still holds.
 import { INDICES, INDEX_NAMES } from "./market-defaults.js";
 import { streakText } from "./streak.mjs";
 
-const QUOTE_GROUP_SIZE = 20;
+// The most codes market.quotes takes at once. A board's codes fit in one
+// group, so one board is one request to the quote source however many
+// followers the themes list.
+const QUOTE_GROUP_SIZE = 100;
 // The sector read is cut off after this long, so the board answers well inside
 // the browser's 20-second read limit.
 const SECTOR_TIMEOUT_MS = 8000;
@@ -15,8 +24,14 @@ const STATE_RANK = { fresh: 0, cached: 1, stale: 2, unavailable: 3 };
 // Qualities whose numbers are not a price at all. Any other quality (stale
 // included) shows its numbers, with the quality and its label beside them.
 const UNPRICED = new Set(["missing", "invalid"]);
+// Qualities of a quote that is of the expected day and not late: what the
+// drift alert may be asked about.
+const TIMELY = new Set(["current", "close"]);
 const HOLDINGS_UNREADABLE = "持仓暂时读不出来。";
+const SIGNALS_UNREADABLE = "今天的信号暂时读不出来。";
 const WATCH_NOTE = "自选";
+// The index the drift alert watches.
+const DRIFT_INDEX = "sh000001";
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const isText = (value) => typeof value === "string" && value.trim() !== "";
@@ -43,7 +58,7 @@ function worstState(a, b) {
   return STATE_RANK[b] > STATE_RANK[a] ? b : a;
 }
 
-export function createMarketBoardService({ themes, coreSectors, market, holdings, watchlist, sectorTimeoutMs = SECTOR_TIMEOUT_MS }) {
+export function createMarketBoardService({ themes, coreSectors, market, holdings, watchlist, mode, sectorTimeoutMs = SECTOR_TIMEOUT_MS, quoteGroupSize = QUOTE_GROUP_SIZE }) {
   // Never rejects. A failed or unreadable snapshot, or one that answers
   // "unavailable" (the sector service does not throw on an outage: it marks
   // every observation missing), is "unavailable" with no date and no groups.
@@ -88,13 +103,36 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
     return { positions: view.positions, note: null };
   }
 
-  // Codes only, at most 20 per request. A group that fails, cannot be read or
+  // Never rejects: signals that cannot be read are no signals, with a note.
+  // Without a mode service there are none to read.
+  async function readSignals() {
+    const none = { symbols: [], rows: () => [] };
+    if (!mode) return { ...none, note: null };
+    try {
+      const { symbols, rows } = await mode.boardSignals();
+      if (!Array.isArray(symbols) || typeof rows !== "function") throw new Error("Unreadable signals");
+      return { symbols, rows, note: null };
+    } catch {
+      return { ...none, note: SIGNALS_UNREADABLE };
+    }
+  }
+  // Never rejects: an alert that cannot be worked out is no alert.
+  async function readDriftAlert(changePercent) {
+    if (!mode) return null;
+    try {
+      return (await mode.driftAlert(changePercent)) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Codes only, at most quoteGroupSize per request. A group that fails, cannot be read or
   // answers "unavailable" leaves its own codes without a quote; the other
   // groups keep theirs. The state is the worst group's (a failed one counts
   // as "unavailable"); the session is the first readable response's.
   async function readQuotes(symbols) {
     const groups = [];
-    for (let i = 0; i < symbols.length; i += QUOTE_GROUP_SIZE) groups.push(symbols.slice(i, i + QUOTE_GROUP_SIZE));
+    for (let i = 0; i < symbols.length; i += quoteGroupSize) groups.push(symbols.slice(i, i + quoteGroupSize));
     const settled = await Promise.allSettled(groups.map(async (group) => market.quotes(group)));
     const responses = settled.map(({ status, value }) =>
       status === "fulfilled" && knownState(value?.cache?.state) && Array.isArray(value.quotes) ? value : null,
@@ -116,13 +154,16 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
     const themeList = await themes.list();
     const watched = (await watchlist.list()).symbols;
     const leaderSymbols = themeList.flatMap((theme) => theme.cores.map((core) => core.symbol));
+    const followerSymbols = themeList.flatMap((theme) => theme.followers.map((follower) => follower.symbol));
 
-    // Started together: the sector read, the holdings, and the quotes of every
-    // code known now. Held codes that nothing else lists can only be quoted
-    // once the holdings are in.
+    // Started together: the sector read, the holdings and the plan's signals.
+    // The quotes of every code known now wait only for the signals, whose
+    // codes are quoted with the rest. Held codes that nothing else lists can
+    // only be quoted once the holdings are in.
     const sectorsRead = readSectors();
     const holdingsRead = readHoldings();
-    const known = new Set([...INDICES, ...leaderSymbols, ...watched]);
+    const planned = await readSignals();
+    const known = new Set([...INDICES, ...leaderSymbols, ...watched, ...followerSymbols, ...planned.symbols]);
     const knownQuotesRead = readQuotes([...known]);
     const owned = await holdingsRead;
 
@@ -169,6 +210,22 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
         qualityLabel: quote?.qualityLabel ?? null,
       };
     };
+    // The signals as rows, named like the board's other rows. Rows that cannot
+    // be built are signals that cannot be read.
+    let signals = [];
+    let signalsNote = planned.note;
+    try {
+      signals = planned.rows((symbol) => quotes.bySymbol.get(symbol)).map((row) => ({
+        ...row,
+        name: realName(row.name, row.symbol) ?? nameOf(row.symbol, memberNames.get(row.symbol)),
+      }));
+    } catch {
+      signalsNote = SIGNALS_UNREADABLE;
+    }
+    // Yesterday's change, still quoted before the first tick of the day, and
+    // a late or broken quote are no number to raise an alert on.
+    const drifting = quotes.bySymbol.get(DRIFT_INDEX);
+    const driftAlert = await readDriftAlert(drifting && TIMELY.has(drifting.quality) && finite(drifting.changePercent) ? drifting.changePercent : null);
     const ownRow = ([symbol, entry]) =>
       entry.kind === "holding"
         ? { symbol, name: nameOf(symbol, entry.position.name, memberNames.get(symbol)), kind: "holding", ...quoteOf(symbol), note: holdingNote(entry.position) }
@@ -177,17 +234,45 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
     const boardThemes = themeList.map((theme) => {
       const group = sectors.groups.get(theme.id);
       const observed = new Map((group?.cores ?? []).map((item) => [item.symbol, item]));
+      const bars = new Map((group?.followers ?? []).map((item) => [item.symbol, item]));
       const leaders = new Set(theme.cores.map((core) => core.symbol));
       const members = new Set([...theme.cores, ...theme.followers].map((member) => member.symbol));
-      // An index with no bar for the sector's day, or a breadth with no
-      // follower to count, says nothing: it is null, not zeros.
+      // An index with no bar for the sector's day says nothing: it is null.
       const index = group?.index && group.index.status !== "missing" ? group.index : null;
-      const breadth = finite(group?.breadth?.valid) && group.breadth.valid > 0 ? group.breadth : null;
+      // The followers as the theme lists them, a leader or a repeat left out
+      // (as the sector service leaves them out). Each shows its quote's
+      // change, so it moves with the session; one with no usable quote shows
+      // the change of its daily bar for the sector's day, and one with
+      // neither stays, with no number.
+      const listed = new Set();
+      const followers = theme.followers
+        .filter(({ symbol }) => !leaders.has(symbol) && !listed.has(symbol) && listed.add(symbol))
+        .map(({ symbol, name }) => {
+          const item = bars.get(symbol);
+          const quote = quoteOf(symbol);
+          const quoted = quote.changePercent !== null;
+          return {
+            symbol,
+            name: item ? item.name : nameOf(symbol, name),
+            changePercent: quoted ? quote.changePercent
+              : item && item.status !== "missing" && finite(item.changePercent) ? item.changePercent : null,
+            status: quoted ? (quote.quality === "stale" ? "stale" : "ok") : item?.status ?? "missing",
+          };
+        });
+      // The count is of what the followers show. With no number to count it
+      // says nothing: it is null, not zeros.
+      const shown = followers.map((follower) => follower.changePercent).filter(finite);
+      const breadth = shown.length ? {
+        up: shown.filter((change) => change > 0).length,
+        down: shown.filter((change) => change < 0).length,
+        flat: shown.filter((change) => change === 0).length,
+        total: followers.length,
+      } : null;
       return {
         id: theme.id,
         name: theme.name,
         index: index && { name: index.name, changePercent: index.changePercent, asOfDate: index.asOfDate },
-        breadth: breadth && { up: breadth.up, down: breadth.down, flat: breadth.flat, total: breadth.total },
+        breadth,
         leaders: theme.cores.map(({ symbol, name }) => {
           const item = observed.get(symbol);
           return {
@@ -200,14 +285,13 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
             held: own.get(symbol)?.kind === "holding",
           };
         }),
-        yours: [...own].filter(([symbol]) => members.has(symbol) && !leaders.has(symbol)).map(ownRow),
-        // A follower with no bar for the sector's day stays, with no change and its status.
-        followers: (group?.followers ?? []).map(({ symbol, name, changePercent, status }) => ({
-          symbol,
-          name,
-          changePercent: status !== "missing" && finite(changePercent) ? changePercent : null,
-          status,
-        })),
+        // A signal is listed under every theme that names its stock, leader or
+        // not; the owner's own stocks as before, a leader left to its own row.
+        yours: [
+          ...signals.filter((row) => members.has(row.symbol)),
+          ...[...own].filter(([symbol]) => members.has(symbol) && !leaders.has(symbol)).map(ownRow),
+        ],
+        followers,
       };
     });
 
@@ -220,10 +304,15 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
       sectorState: sectors.state,
       sectorDate: sectors.date,
       holdingsNote: owned.note,
+      signalsNote,
+      driftAlert,
       // Fixed names, right even when quotes are down.
       indices: INDICES.map((symbol) => ({ symbol, name: INDEX_NAMES[symbol] ?? nameOf(symbol), ...quoteOf(symbol) })),
       themes: boardThemes,
-      others: [...own].filter(([symbol]) => !inSomeTheme.has(symbol)).map(ownRow),
+      others: [
+        ...signals.filter((row) => !inSomeTheme.has(row.symbol)),
+        ...[...own].filter(([symbol]) => !inSomeTheme.has(symbol)).map(ownRow),
+      ],
     };
   }
 

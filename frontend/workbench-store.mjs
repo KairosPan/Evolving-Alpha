@@ -16,6 +16,13 @@ export function resolveDataDir(env = process.env, home = homedir()) {
   return env.LUNHUI_WORKBENCH_DATA || join(home, ".lunhui", "workbench");
 }
 
+// Where copies of what the market sources gave are kept (daily bars). They are
+// written while pages are only being read, and can be deleted at any time, so
+// they stay out of the data directory: a GET never creates that one.
+export function resolveCacheDir(env = process.env, home = homedir()) {
+  return env.LUNHUI_WORKBENCH_CACHE || join(home, ".lunhui", "workbench-cache");
+}
+
 /**
  * @param {{ dir: string, fs?: typeof import("node:fs") }} options `fs` is the
  * file system to use (node:fs unless a test passes a wrapper).

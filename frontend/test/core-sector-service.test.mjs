@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createCoreSectorService } from "../core-sector-service.mjs";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { barCacheIn, createCoreSectorService } from "../core-sector-service.mjs";
 import { CORE_GROUPS } from "../core-sector-config.mjs";
+import { createStore } from "../workbench-store.mjs";
 
 const groups = [{
   id: "robotics", name: "机器人", description: "测试观察组",
@@ -27,9 +32,9 @@ function fixture(options = {}) {
 test("default date follows completed Shanghai sessions and rejects non-trading/future/out-of-range dates", () => {
   const f = fixture();
   assert.equal(f.service.validateDate(), "2026-11-06", "Monday morning must retain Friday");
-  f.setTime("2026-11-09T14:59:59+08:00");
-  assert.equal(f.service.validateDate(), "2026-11-06");
-  f.setTime("2026-11-09T15:00:00+08:00");
+  f.setTime("2026-11-09T15:04:59+08:00");
+  assert.equal(f.service.validateDate(), "2026-11-06", "Monday's close has not had its five minutes to settle");
+  f.setTime("2026-11-09T15:05:00+08:00");
   assert.equal(f.service.validateDate(), "2026-11-09");
   for (const invalid of ["2026-11-07", "2026-11-10", "2026-02-30", "2026-07-01", "2026-10-01", "2026-11-06T00:00Z", null, 20261106])
     assert.throws(() => f.service.validateDate(invalid), RangeError);
@@ -154,7 +159,7 @@ test("partial provider failure does not suppress usable stocks or invent index-r
 test("stale cache survives failed updates, failures cool down, and returned values cannot mutate cache", async () => {
   let failing = false, calls = 0;
   const load = async (symbol) => { calls += 1; if (failing) throw new Error("unavailable"); return history(symbol); };
-  const f = fixture({ fetchDailyBarsImpl: load, fetchSectorDailyBarsImpl: load, ttlMs: 1000 });
+  const f = fixture({ fetchDailyBarsImpl: load, fetchSectorDailyBarsImpl: load });
   const original = await f.service.snapshot();
   assert.equal(calls, 5);
   original.groups[0].cores[0].bars[0].close = 999;
@@ -163,21 +168,284 @@ test("stale cache survives failed updates, failures cool down, and returned valu
   assert.equal(cached.groups[0].cores[0].bars[0].close, 10);
   assert.equal(calls, 5);
   failing = true;
-  f.advance(1001);
-  const stale = await f.service.snapshot();
+  f.setTime("2026-11-09T15:05:00+08:00"); // Monday's close has settled: every series is due again
+  const friday = { date: "2026-11-06" };
+  const stale = await f.service.snapshot(friday);
   assert.equal(calls, 10);
   assert.equal(stale.cache.state, "stale");
   assert.equal(stale.groups[0].cores[0].status, "stale");
   assert.equal(stale.groups[0].cores[0].close, 11);
   assert.equal(stale.groups[0].cores[0].receivedAt, cached.groups[0].cores[0].receivedAt);
-  await f.service.snapshot();
+  await f.service.snapshot(friday);
   assert.equal(calls, 10, "failure cooldown prevents repeated calls");
   f.advance(10_001);
   failing = false;
-  const recovered = await f.service.snapshot();
+  await f.service.snapshot(friday);
+  assert.equal(calls, 11, "the index failed once and is retried; the stocks failed in a row, so their source rests");
+  f.advance(600_000);
+  const recovered = await f.service.snapshot(friday);
   assert.equal(calls, 15);
   assert.equal(recovered.cache.state, "fresh");
   assert.equal(recovered.groups[0].cores[0].status, "ok");
+});
+
+// What a provider throws when the source answers with an HTTP error, as Tencent's firewall page does.
+const refusal = () => Object.assign(new Error("腾讯行情 HTTP 501。"), { code: "PROVIDER_HTTP_ERROR" });
+
+test("a source that refuses a request outright is left alone until its cool-down ends", async () => {
+  const stockCalls = [];
+  let refusing = true;
+  const f = fixture({
+    concurrency: 1,
+    refusalCooldownMs: 600_000,
+    fetchDailyBarsImpl: async (symbol) => { stockCalls.push(symbol); if (refusing) throw refusal(); return history(symbol); },
+  });
+  const first = await f.service.snapshot();
+  assert.equal(stockCalls.length, 1, "after one refusal the other three stocks are not asked for");
+  assert.equal(first.groups[0].index.status, "ok", "the index comes from another source and is still read");
+  assert.equal(first.groups[0].cores[0].status, "missing");
+  f.advance(60_000); // past each stock's own retry delay, inside the source's cool-down
+  await f.service.snapshot();
+  assert.equal(stockCalls.length, 1);
+  f.advance(600_000);
+  refusing = false;
+  const recovered = await f.service.snapshot();
+  assert.equal(stockCalls.length, 5, "once the cool-down ends every stock is read again");
+  assert.equal(recovered.groups[0].cores[0].status, "ok");
+  assert.equal(recovered.groups[0].cores[0].close, 11);
+});
+
+test("three failed reads in a row rest a source like a refusal; an answer in between clears the count", async () => {
+  const down = new Set(["sh603278", "sz002896"]);
+  const calls = [];
+  const flaky = fixture({
+    concurrency: 1,
+    refusalCooldownMs: 600_000,
+    fetchDailyBarsImpl: async (symbol) => { calls.push(symbol); if (down.has(symbol)) throw new TypeError("fetch failed"); return history(symbol); },
+  });
+  await flaky.service.snapshot();
+  assert.equal(calls.length, 4, "failed, answered, failed, answered: never three in a row");
+  flaky.advance(10_001);
+  await flaky.service.snapshot();
+  assert.equal(calls.length, 6, "each failed stock is retried after its own delay");
+
+  const dead = [];
+  const silent = fixture({
+    concurrency: 1,
+    refusalCooldownMs: 600_000,
+    fetchDailyBarsImpl: async (symbol) => { dead.push(symbol); throw new TypeError("fetch failed"); },
+  });
+  const first = await silent.service.snapshot();
+  assert.equal(dead.length, 3, "after three failures in a row the fourth stock is not asked for");
+  assert.equal(first.groups[0].index.status, "ok", "the index source answered and is not rested");
+  silent.advance(60_000);
+  await silent.service.snapshot();
+  assert.equal(dead.length, 3, "and nothing is asked again before the cool-down ends");
+  silent.advance(600_000);
+  await silent.service.snapshot();
+  assert.equal(dead.length, 6, "after it, three more reads are tried");
+});
+
+test("one source is asked at most so many times in a window; the rest are read when the window has passed", async () => {
+  const stockCalls = [];
+  let indexCalls = 0;
+  const f = fixture({
+    maxReads: 2,
+    readWindowMs: 60_000,
+    fetchDailyBarsImpl: async (symbol) => { stockCalls.push(symbol); return history(symbol); },
+    fetchSectorDailyBarsImpl: async (symbol) => { indexCalls += 1; return history(symbol, [bar("2026-11-05", 100), bar("2026-11-06", 105)]); },
+  });
+  const first = await f.service.snapshot();
+  assert.deepEqual(stockCalls, ["sh603278", "sh688836"], "two of the four stocks, in the themes' order");
+  assert.equal(indexCalls, 1, "the index source has a count of its own");
+  assert.deepEqual(first.groups[0].cores.map((stock) => stock.status), ["ok", "ok"]);
+  assert.deepEqual(first.groups[0].followers.map((stock) => stock.status), ["missing", "missing"], "the stocks left for later have no bars yet");
+  f.advance(59_000);
+  await f.service.snapshot();
+  assert.equal(stockCalls.length, 2, "nothing more inside the window");
+  f.advance(1_001);
+  const second = await f.service.snapshot();
+  assert.deepEqual(stockCalls.slice(2), ["sz002896", "sz300718"]);
+  assert.deepEqual(second.groups[0].followers.map((stock) => stock.status), ["ok", "ok"]);
+});
+
+test("when a window cannot take every series, each theme's leaders are read before any follower", async () => {
+  const calls = [];
+  const two = [
+    { id: "a", name: "甲", index: null, cores: [{ symbol: "sh603278", name: "大业股份" }], followers: [{ symbol: "sz002896", name: "中大力德" }, { symbol: "sz300718", name: "长盛轴承" }] },
+    { id: "b", name: "乙", index: null, cores: [{ symbol: "sh688836", name: "宇树科技" }], followers: [{ symbol: "sz002050", name: "三花智控" }] },
+  ];
+  const f = fixture({ groups: two, maxReads: 2, readWindowMs: 60_000, fetchDailyBarsImpl: async (symbol) => { calls.push(symbol); return history(symbol); } });
+  await f.service.snapshot();
+  assert.deepEqual(calls, ["sh603278", "sh688836"]);
+});
+
+test("a read that fails counts against the window too", async () => {
+  const calls = [];
+  const f = fixture({
+    maxReads: 2,
+    readWindowMs: 60_000,
+    fetchDailyBarsImpl: async (symbol) => { calls.push(symbol); throw new Error("unavailable"); },
+  });
+  await f.service.snapshot();
+  f.advance(10_001); // past each stock's own retry delay, inside the window
+  await f.service.snapshot();
+  assert.equal(calls.length, 2);
+  f.advance(60_000);
+  await f.service.snapshot();
+  assert.equal(calls.length, 4);
+});
+
+test("bars read before a source started refusing are still served, as stale, during its cool-down", async () => {
+  const stockCalls = [];
+  let refusing = false, indexCalls = 0, indexDown = false;
+  const f = fixture({
+    concurrency: 1,
+    refusalCooldownMs: 600_000,
+    fetchDailyBarsImpl: async (symbol) => { stockCalls.push(symbol); if (refusing) throw refusal(); return history(symbol); },
+    fetchSectorDailyBarsImpl: async (symbol) => {
+      indexCalls += 1;
+      if (indexDown) throw new Error("socket closed");
+      return history(symbol, [bar("2026-11-05", 100), bar("2026-11-06", 105)]);
+    },
+  });
+  const friday = { date: "2026-11-06" };
+  await f.service.snapshot(friday);
+  assert.equal(stockCalls.length, 4);
+  refusing = true;
+  indexDown = true;
+  f.setTime("2026-11-09T15:05:00+08:00"); // Monday's close has settled: every series is due again
+  const during = await f.service.snapshot(friday);
+  assert.equal(stockCalls.length, 5, "one refusal, then the other three are not asked for");
+  for (const stock of [...during.groups[0].cores, ...during.groups[0].followers]) {
+    assert.equal(stock.status, "stale", stock.symbol);
+    assert.equal(stock.close, 11, stock.symbol);
+    assert.ok(stock.error, `${stock.symbol} says its update failed`);
+  }
+  assert.equal(during.cache.hasStale, true);
+  indexDown = false;
+  f.advance(10_001); // past the index's own retry delay, inside the stock source's cool-down
+  const later = await f.service.snapshot(friday);
+  assert.equal(stockCalls.length, 5, "the stock source is still cooling down");
+  assert.equal(indexCalls, 3, "the index source never refused, so its series is retried as usual");
+  assert.equal(later.groups[0].index.status, "ok");
+});
+
+test("series already read are not asked for again until the next session's close has settled", async () => {
+  let calls = 0;
+  const load = async (symbol) => { calls += 1; return history(symbol); };
+  const f = fixture({ fetchDailyBarsImpl: load, fetchSectorDailyBarsImpl: load });
+  await f.service.snapshot();
+  assert.equal(calls, 5);
+  f.setTime("2026-11-09T15:04:59+08:00"); // five hours on, Monday's close not settled yet
+  const sameDay = await f.service.snapshot();
+  assert.equal(calls, 5, "Friday's bars cannot have changed");
+  assert.equal(sameDay.cache.state, "cached");
+  f.setTime("2026-11-09T15:05:00+08:00");
+  await f.service.snapshot();
+  assert.equal(calls, 10, "every series is read once Monday's close has settled");
+  f.setTime("2026-11-10T14:00:00+08:00");
+  await f.service.snapshot();
+  assert.equal(calls, 10, "and not again before Tuesday's close");
+});
+
+test("a bar read while its day was still trading is not kept as that day's bar", async () => {
+  let failing = false;
+  const withMonday = (symbol) => history(symbol, [bar("2026-11-05", 10), bar("2026-11-06", 11), bar("2026-11-09", 12)]);
+  const f = fixture({ fetchDailyBarsImpl: async (symbol) => { if (failing) throw new Error("unavailable"); return withMonday(symbol); } });
+  await f.service.snapshot(); // Monday 10:00: the source already shows a bar for Monday
+  failing = true;
+  f.setTime("2026-11-09T15:05:00+08:00");
+  const monday = await f.service.snapshot();
+  assert.equal(monday.date, "2026-11-09");
+  const [core] = monday.groups[0].cores;
+  assert.equal(core.status, "missing", "the morning's price is not Monday's close");
+  assert.equal(core.close, null);
+  assert.equal(core.changePercent, null);
+  assert.deepEqual(core.bars.map((item) => item.date), ["2026-11-05", "2026-11-06"]);
+});
+
+// A stand-in for the file the server keeps daily bars in.
+const memoryCache = (saved = null) => ({
+  saved,
+  writes: 0,
+  read() { return this.saved; },
+  write(value) { this.saved = JSON.parse(JSON.stringify(value)); this.writes += 1; },
+});
+
+test("bars read in one run are served in the next without asking the source again", async () => {
+  const barCache = memoryCache();
+  const before = await fixture({ barCache }).service.snapshot();
+  assert.equal(barCache.writes, 1, "one save for the whole snapshot");
+  let calls = 0;
+  const load = async (symbol) => { calls += 1; return history(symbol); };
+  const next = fixture({ barCache, fetchDailyBarsImpl: load, fetchSectorDailyBarsImpl: load });
+  const after = await next.service.snapshot();
+  assert.equal(calls, 0);
+  assert.equal(after.cache.state, "cached");
+  assert.equal(after.groups[0].cores[0].close, 11);
+  assert.equal(after.groups[0].index.close, 105);
+  assert.equal(after.groups[0].cores[0].receivedAt, before.groups[0].cores[0].receivedAt);
+  assert.equal(barCache.writes, 1, "nothing new to save");
+});
+
+test("bars saved before the latest settled close are read from the source again", async () => {
+  const barCache = memoryCache();
+  await fixture({ barCache }).service.snapshot(); // saved on Monday morning
+  let calls = 0;
+  const load = async (symbol) => { calls += 1; return history(symbol); };
+  const evening = fixture({ barCache, fetchDailyBarsImpl: load, fetchSectorDailyBarsImpl: load });
+  evening.setTime("2026-11-09T15:05:00+08:00");
+  await evening.service.snapshot();
+  assert.equal(calls, 5);
+});
+
+test("a saved file that cannot be used is ignored; a save that fails is reported, not thrown", async () => {
+  const unusable = [
+    { v: 2, entries: {} },
+    { v: 1, entries: { "stock:sh603278": { receivedAt: "yesterday", data: { bars: [], adjustment: "qfq", sourceUrl: null } } } },
+    { v: 1, entries: { "stock:sh603278": { receivedAt: 1, data: { bars: [{ date: "2026-11-06", close: -1, volumeShares: 0 }], adjustment: "qfq", sourceUrl: null } } } },
+    [],
+    "x",
+  ];
+  for (const saved of unusable) {
+    let calls = 0;
+    const load = async (symbol) => { calls += 1; return history(symbol); };
+    const f = fixture({ barCache: memoryCache(saved), fetchDailyBarsImpl: load, fetchSectorDailyBarsImpl: load });
+    const data = await f.service.snapshot();
+    assert.equal(calls, 5, JSON.stringify(saved));
+    assert.equal(data.groups[0].cores[0].close, 11);
+  }
+  const broken = { read() { throw new SyntaxError("Unexpected end of JSON input"); }, write() { throw new Error("EACCES"); } };
+  const data = await fixture({ barCache: broken }).service.snapshot();
+  assert.equal(data.groups[0].cores[0].close, 11);
+  assert.equal(data.cache.state, "fresh");
+  assert.equal(data.warnings.length, 1, "the page is told the bars were not saved");
+});
+
+test("the saved file holds the series of the current themes only", async () => {
+  const barCache = memoryCache();
+  let list = groups;
+  const f = fixture({ groups: () => list, barCache });
+  await f.service.snapshot();
+  assert.deepEqual(Object.keys(barCache.saved.entries).sort(), ["index:BK1090", "stock:sh603278", "stock:sh688836", "stock:sz002896", "stock:sz300718"]);
+  list = [{ ...groups[0], index: null, followers: [{ symbol: "sz002050", name: "三花智控" }] }];
+  await f.service.snapshot();
+  assert.deepEqual(Object.keys(barCache.saved.entries).sort(), ["stock:sh603278", "stock:sh688836", "stock:sz002050"]);
+});
+
+test("a store keeps the bars in daily-bars.json, and a second run reads them from there", async (t) => {
+  const tmp = await mkdtemp(join(tmpdir(), "bars-"));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const dir = join(tmp, "workbench");
+  await fixture({ barCache: barCacheIn(() => createStore({ dir })) }).service.snapshot();
+  assert.equal(existsSync(join(dir, "daily-bars.json")), true);
+  let calls = 0;
+  const load = async (symbol) => { calls += 1; return history(symbol); };
+  const restarted = fixture({ barCache: barCacheIn(() => createStore({ dir })), fetchDailyBarsImpl: load, fetchSectorDailyBarsImpl: load });
+  const data = await restarted.service.snapshot();
+  assert.equal(calls, 0);
+  assert.equal(data.groups[0].cores[0].close, 11);
 });
 
 test("concurrent snapshots coalesce per resource and preserve the upstream concurrency bound", async () => {

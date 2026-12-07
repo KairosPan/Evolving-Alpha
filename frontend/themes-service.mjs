@@ -117,6 +117,21 @@ function resourceCount(themes) {
   return keys.size;
 }
 
+const tooManyThemes = () => `题材最多 ${MAX_THEMES} 个，先删掉一个再加。`;
+const tooManySeries = (count) =>
+  `所有题材合起来最多 ${MAX_SECTOR_RESOURCES} 只股票和板块指数（几个题材共用的只算一次），这样保存会有 ${count} 个。`;
+
+/**
+ * Why `themes` has no room for one more theme `added`, in the words upsert
+ * refuses it with; null when it has. For a caller that wants to know before
+ * it tries (the daily review).
+ */
+export function noRoomReason(themes, added) {
+  if (themes.length >= MAX_THEMES) return tooManyThemes();
+  const count = resourceCount([...themes, added]);
+  return count > MAX_SECTOR_RESOURCES ? tooManySeries(count) : null;
+}
+
 // The saved file must be exactly what upsert and remove write; anything else
 // is reported rather than read around.
 function isSavedList(saved) {
@@ -178,8 +193,7 @@ export function createThemesService({ store, seed = CORE_GROUPS, resolveNames = 
       const themes = load();
       const at = themes.findIndex((theme) => theme.id === input.id);
       const old = at < 0 ? undefined : themes[at];
-      if (!old && themes.length >= MAX_THEMES)
-        throw new RangeError(`题材最多 ${MAX_THEMES} 个，先删掉一个再加。`);
+      if (!old && themes.length >= MAX_THEMES) throw new RangeError(tooManyThemes());
       const saved = membersOf(old);
       const member = (leader) => ({ symbol, name, role }) => {
         const kept = saved.get(symbol) ?? earlier.get(symbol);
@@ -214,10 +228,7 @@ export function createThemesService({ store, seed = CORE_GROUPS, resolveNames = 
       if (old) themes[at] = theme;
       else themes.push(theme);
       const count = resourceCount(themes);
-      if (count > MAX_SECTOR_RESOURCES)
-        throw new RangeError(
-          `所有题材合起来最多 ${MAX_SECTOR_RESOURCES} 只股票和板块指数（几个题材共用的只算一次），这样保存会有 ${count} 个。`,
-        );
+      if (count > MAX_SECTOR_RESOURCES) throw new RangeError(tooManySeries(count));
       save(themes);
       return theme;
     },

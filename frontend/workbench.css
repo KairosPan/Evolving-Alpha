@@ -645,6 +645,16 @@ details:not(.panel details) > summary {
   font-variant-numeric: tabular-nums;
 }
 
+/* The latest daily review, folded under the index strip:
+   <details class="day-review"><summary>12-07 收盘复盘：没有新主线</summary><div class="day-review-text">…</div></details> */
+.day-review-text {
+  margin: 0 0 8px;
+  color: var(--ink2);
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+
 /* One theme's heading:
    <div class="theme-head"><button type="button" aria-pressed="true">机器人</button><span class="n down">−0.8%</span>
      <span>样本 8 只：3 涨 5 跌</span><button type="button" class="wb-pill">改</button></div>
@@ -980,6 +990,444 @@ details:not(.panel details) > summary {
     grid-row: 2;
   }
   .hd-row > :nth-child(5) {
+    grid-column: 1 / -1;
+  }
+}
+
+/* ---------- Mode ----------
+   Top bar, on every tab:
+     <button class="wb-chip [is-gone]" data-plan="chip" aria-expanded="…"><b>修复</b><small>按预案</small></button>
+     <div class="wb-pop" role="dialog"><p class="wb-cap">…</p>
+       <div class="pop-modes"><button aria-pressed="…">混沌</button> ×7</div>
+       <div class="pop-acts"><button class="wb-btn">放弃计划</button><button class="wb-btn plain">回到盘前预案</button></div></div>
+   Under the top bar while a drill is on:
+     <p class="wb-drill"><span>合成演练，数字不是结果。…</span><button>结束演练</button></p>
+   The mode page:
+     <section class="mode-hero"><h1 class="mode-name">修复</h1><p class="mode-say">…</p>
+       <div class="mode-rail"><button class="mode-opt [is-current|is-base]"><b>修复</b><small>49%</small></button> ×7</div>
+       <div class="mode-acts"><button class="wb-btn">放弃计划</button>…</div><p class="wb-cap">…</p></section>
+     <div class="wb-two"><section><h2>…</h2>
+         <div class="mode-pb [is-off]"><div><strong>…</strong><small>…</small></div><div class="mode-bar"><span></span></div><div class="n">22%</div></div>
+         <div class="mode-sig"><div><strong>…</strong><small>…</small></div><div>不高于 12.60</div><div class="n">12.05 <span class="n up">+0.4%</span></div><div>…</div></div>
+       </section><aside><h2>…</h2><ol class="mode-changes"><li><time class="n">12-03</time><div><b>…</b>…</div></li></ol>
+         <a class="mode-more" href="#evolution/changes">…<span>在进化页</span></a></aside></div>
+   Without a plan: <div class="mode-none"><p class="wb-empty">…</p>…<button class="wb-btn">看合成演练</button></div> */
+
+.wb-chip.is-gone {
+  background: var(--ink);
+  color: var(--bg);
+}
+.wb-chip.is-gone:hover {
+  color: var(--bg);
+}
+.wb-chip.is-gone small {
+  color: inherit;
+  opacity: 0.7;
+}
+.wb-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  width: min(380px, calc(100vw - 32px));
+  padding: 6px 16px 16px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--bg);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.14);
+}
+.wb-pop .wb-cap a {
+  margin-left: 8px;
+  color: var(--accent);
+}
+.pop-modes {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin: 12px 0;
+}
+.pop-modes button {
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+}
+.pop-modes button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.pop-modes button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+/* The mode in force cannot be picked again, but it is not a dimmed choice. */
+.pop-modes button[aria-pressed="true"]:disabled,
+.mode-opt.is-current:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.pop-acts,
+.mode-acts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.mode-acts {
+  margin-top: 18px;
+}
+.wb-drill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 8px 0 0;
+  padding: 8px 18px;
+  border-radius: 14px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-weight: 600;
+}
+.wb-drill button {
+  min-height: 32px;
+  text-decoration: underline;
+}
+.mode-hero {
+  margin-top: 10px;
+  padding: 30px 40px;
+  border-radius: 28px;
+  background: var(--band);
+}
+.mode-name {
+  margin: 0 0 12px;
+  font-size: clamp(64px, 11vw, 108px);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.06em;
+}
+.mode-say {
+  max-width: 32em;
+  margin: 0 0 28px;
+  font-size: 20px;
+  line-height: 1.65;
+}
+.mode-rail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mode-opt {
+  flex: 1 1 110px;
+  min-height: 44px;
+  padding: 12px 14px 11px;
+  border: 1.5px solid transparent;
+  border-radius: 16px;
+  background: var(--bg);
+  text-align: left;
+}
+.mode-opt b {
+  display: block;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.mode-opt small {
+  color: var(--ink2);
+  font-size: 13px;
+}
+.mode-opt:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.mode-opt.is-current {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.mode-opt.is-current small {
+  color: var(--on-accent2);
+}
+.mode-opt.is-base {
+  border-style: dashed;
+  border-color: var(--ink);
+}
+.mode-pb,
+.mode-sig {
+  display: grid;
+  align-items: center;
+  gap: 18px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.mode-pb {
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) 4.2em;
+}
+.mode-sig {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr) 5.4em minmax(0, 1.2fr);
+}
+:is(.mode-pb, .mode-sig) strong {
+  display: block;
+  font-weight: 600;
+}
+:is(.mode-pb, .mode-sig) small {
+  display: block;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.mode-pb.is-off strong {
+  color: var(--ink3);
+}
+.mode-pb > .n {
+  font-size: 24px;
+  line-height: 1;
+  text-align: right;
+}
+.mode-off {
+  color: var(--ink2);
+  font-size: 13px;
+}
+.mode-pb > .mode-off {
+  text-align: right;
+}
+.mode-bar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--line);
+  overflow: hidden;
+}
+.mode-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+}
+.mode-sig > .n {
+  font-size: 20px;
+  line-height: 1.1;
+  text-align: right;
+}
+.mode-sig > .n > .n {
+  display: block;
+  font-size: 13px;
+}
+.mode-sig > :last-child {
+  font-size: 14px;
+}
+.mode-changes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mode-changes li {
+  display: grid;
+  grid-template-columns: 3.4em 1fr;
+  gap: 12px;
+  padding: 13px 0;
+}
+.mode-changes li + li {
+  border-top: 1px solid var(--line);
+}
+.mode-changes time {
+  color: var(--ink3);
+  font-size: 15px;
+}
+.mode-changes b {
+  font-weight: 600;
+}
+.mode-more {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 18px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+  text-decoration: none;
+}
+.mode-more span {
+  color: var(--ink2);
+}
+.mode-none {
+  max-width: 44em;
+  padding: 0 24px;
+}
+@media (max-width: 640px) {
+  .mode-hero {
+    padding: 22px 18px;
+  }
+  .mode-pb {
+    grid-template-columns: minmax(0, 1fr) 4.2em;
+  }
+  .mode-pb > :nth-child(2) {
+    display: none;
+  }
+  .mode-sig {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .mode-sig > .n {
+    text-align: left;
+  }
+}
+
+/* ---------- Evolution: 今天 and 改动 ----------
+   <section class="evo-head"><p>账本停在…</p><p>headline</p></section>
+   <div class="wb-two"><section><h2>刚结算的<small>…</small></h2>
+       <div class="evo-row"><div><strong>…</strong><small>…</small></div><div class="n up">+2.1%</div><div>…</div></div>
+       <div class="evo-day"><time class="n">12-01</time><strong [class="is-quiet"]>多赚 0.20%</strong><div>…</div></div>
+       <ol class="evo-versions"><li><span class="n">v7</span><time class="n">12-03</time>…</li></ol>
+       <details class="evo-pb"><summary><strong>…</strong><small>在做</small></summary><p>…</p><ol class="evo-passages"><li><span class="n">P0243</span>…</li></ol></details>
+     </section><aside><h2>…</h2><div class="evo-note"><strong>…</strong><small>…</small></div><p class="evo-box">…</p>
+       <ul class="evo-reports"><li>…</li></ul></aside></div> */
+
+.evo-head {
+  margin-top: 10px;
+  padding: 26px 40px;
+  border-radius: 28px;
+  background: var(--band);
+}
+.evo-head p {
+  max-width: 36em;
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.65;
+}
+.evo-head p + p {
+  margin-top: 8px;
+}
+.wb-two h2 small {
+  margin-left: 8px;
+  color: var(--ink2);
+  font-size: 13px;
+  font-weight: 400;
+}
+.evo-row,
+.evo-day {
+  display: grid;
+  gap: 18px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.evo-row {
+  grid-template-columns: minmax(0, 1.2fr) 6.6em minmax(0, 1.5fr);
+  align-items: center;
+}
+.evo-row strong,
+.evo-note strong {
+  display: block;
+  font-weight: 600;
+}
+.evo-row small,
+.evo-note small {
+  display: block;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.evo-row > .n {
+  font-size: 20px;
+  line-height: 1.1;
+  text-align: right;
+}
+.evo-row > :last-child {
+  font-size: 14px;
+}
+.evo-day {
+  grid-template-columns: 3.4em 6.4em minmax(0, 1fr);
+  align-items: baseline;
+}
+.evo-day time {
+  color: var(--ink2);
+}
+.evo-day strong {
+  font-weight: 600;
+}
+.evo-day strong.is-quiet {
+  color: var(--ink2);
+}
+.evo-day > div {
+  font-size: 14px;
+}
+.evo-note {
+  padding: 14px 0;
+}
+.evo-note + .evo-note {
+  border-top: 1px solid var(--line);
+}
+.evo-box {
+  margin: 26px 0 0;
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: var(--band);
+}
+.evo-box b {
+  font-size: 20px;
+}
+.evo-box a {
+  margin-left: 6px;
+  font-weight: 600;
+}
+.evo-versions,
+.evo-passages,
+.evo-reports {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.evo-versions li {
+  display: grid;
+  grid-template-columns: 3em 3.4em minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.evo-versions span,
+.evo-versions time {
+  color: var(--ink3);
+}
+.evo-pb {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.evo-pb summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-height: 32px;
+}
+.evo-pb summary small {
+  color: var(--ink2);
+  font-size: 13px;
+}
+.evo-pb p {
+  margin: 8px 0;
+  font-size: 14px;
+}
+.evo-passages li {
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr);
+  gap: 8px;
+  padding: 2px 0;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.evo-reports li {
+  padding: 6px 0;
+  font-size: 14px;
+}
+@media (max-width: 640px) {
+  .evo-head {
+    padding: 22px 18px;
+  }
+  .evo-row {
+    grid-template-columns: minmax(0, 1fr) 6.6em;
+  }
+  .evo-row > :last-child {
+    grid-column: 1 / -1;
+  }
+  .evo-day {
+    grid-template-columns: 3.4em minmax(0, 1fr);
+  }
+  .evo-day > div {
     grid-column: 1 / -1;
   }
 }

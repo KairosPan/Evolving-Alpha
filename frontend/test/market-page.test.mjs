@@ -71,6 +71,7 @@ const routes = (map) => (url, o = {}) => {
   if (url === "/api/watchlist")
     return put ? { symbols: JSON.parse(o.body).symbols, isDefault: false } : map.watchlist ?? { symbols: ["sz002050", "sh600000"], isDefault: false };
   if (url === "/api/themes") return map.themes ?? THEMES;
+  if (url === "/api/review" && map.review) return map.review;
   if (url.startsWith("/api/themes/") && put) return map.saveTheme ?? { theme: { id: url.slice("/api/themes/".length), ...JSON.parse(o.body) } };
   throw new Error(`unexpected ${o.method ?? "GET"} ${url}`);
 };
@@ -116,8 +117,8 @@ function fixture(t, handler, storage = { getItem: () => null, removeItem() {} },
       const el = { dataset: { [key]: action, ...data } };
       for (const fn of on("click")) fn({ target: { closest: (selector) => (selector === `[data-${hook}]` ? el : null) } });
     },
-    toggle(open) {
-      for (const fn of on("toggle")) fn({ target: { open, matches: (selector) => selector === "[data-market-page-review]" } });
+    toggle(open, hook = "[data-market-page-review]") {
+      for (const fn of on("toggle")) fn({ target: { open, matches: (selector) => selector === hook } });
     },
     visible() {
       for (const fn of on("visibilitychange")) fn({});
@@ -306,7 +307,8 @@ test("quotes and sectors down on a board that came back: their lines, blanks and
   f.page.setActive(true); await settle();
   const html = f.page.render();
   assert.match(html, /行情暂时拿不到。/);
-  assert.match(html, /板块日线暂时拿不到，题材的涨跌分布先不显示。/);
+  assert.match(html, /板块日线暂时拿不到，板块指数的涨跌、龙头的连板和强弱先不显示。/);
+  assert.doesNotMatch(html, /涨跌分布先不显示/, "the up/down count comes from the quotes now, not from the daily bars");
   assert.doesNotMatch(html, /样本 \d+ 只/);
   assert.match(html, /大业股份<\/strong><\/div><div>—<\/div><div>—<\/div>/);
   assert.doesNotMatch(html, /板块 null|板块 \S+ 日线/);
@@ -317,7 +319,7 @@ test("quotes and sectors down on a board that came back: their lines, blanks and
 });
 
 test("final fix M1: sector data from an earlier read says so; fresh or cached sector data says nothing", async (t) => {
-  const STALE_SECTORS = "板块日线这次没拿到，下面是上一次的；有些涨跌分布可能缺。";
+  const STALE_SECTORS = "板块日线有一部分不是最新的，板块指数的涨跌、龙头的连板和强弱可能还是上一个交易日的。";
   for (const [sectorState, said] of [["stale", STALE_SECTORS], ["warm", STALE_SECTORS], [undefined, STALE_SECTORS], ["fresh", null], ["cached", null]]) {
     const board = { ...copy(BOARD), sectorState };
     const f = fixture(t, routes({ board }));
@@ -712,4 +714,182 @@ test("reads only while active; reads carry no method and no token", async (t) =>
   f.click("view", { view: "top" }); await settle();
   assert.ok(f.calls.length > 0);
   assert.ok(f.calls.every((c) => !c.o?.method && !c.o?.headers));
+});
+
+// ---- the daily review under the index strip ----
+
+const REVIEW = {
+  review: { v: 1, date: "2026-12-07", headline: "加了 1 个题材：IT服务Ⅱ", text: '2026-12-07 收盘复盘\n\n1. IT服务Ⅱ：已加成题材"IT服务Ⅱ"。\n   相关个股：<甲>、乙。' },
+  pending: null,
+  schedule: { time: "07:30", timeZone: "America/New_York" },
+};
+
+test("the latest daily review sits folded under the index strip, and stays unfolded across redraws once opened", async (t) => {
+  const f = fixture(t, routes({ board: BOARD, review: REVIEW }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  assert.match(html, /index-strip[\s\S]*<details class="day-review" data-market-page-daily><summary>12-07 收盘复盘：加了 1 个题材：IT服务Ⅱ<\/summary>[\s\S]*题材和龙头/);
+  assert.ok(html.includes('<div class="day-review-text">2026-12-07 收盘复盘\n\n1. IT服务Ⅱ：已加成题材&quot;IT服务Ⅱ&quot;。\n   相关个股：&lt;甲&gt;、乙。</div>'), "the text is escaped and keeps its lines");
+  f.toggle(true, "[data-market-page-daily]");
+  assert.match(f.page.render(), /<details class="day-review" data-market-page-daily open>/);
+  assert.doesNotMatch(f.page.render(), /data-market-page-review open/, "the other disclosure is not opened with it");
+  f.toggle(false, "[data-market-page-daily]");
+  assert.doesNotMatch(f.page.render(), /data-market-page-daily open/);
+});
+
+test("a day whose review could not be made is said plainly; before the first review nothing is shown", async (t) => {
+  const failed = { review: null, pending: { date: "2026-12-07", dueAt: "2026-12-07T12:30:00.000Z", message: "涨停池暂时拿不到。", retrying: true }, schedule: REVIEW.schedule };
+  const f = fixture(t, routes({ board: BOARD, review: failed }));
+  f.page.setActive(true); await settle();
+  assert.match(f.page.render(), /<p class="wb-warn"><span>2026-12-07 的收盘复盘还没做成：涨停池暂时拿不到。稍后会再试。<\/span><\/p>/);
+  assert.doesNotMatch(f.page.render(), /day-review/);
+
+  const givenUp = fixture(t, routes({ board: BOARD, review: { ...REVIEW, pending: { ...failed.pending, retrying: false } } }));
+  givenUp.page.setActive(true); await settle();
+  assert.match(givenUp.page.render(), /还没做成：涨停池暂时拿不到。<\/span>[\s\S]*12-07 收盘复盘：/);
+
+  for (const quiet of [
+    { review: null, pending: { date: "2026-12-07", dueAt: "2026-12-07T12:30:00.000Z", message: null, retrying: false }, schedule: REVIEW.schedule },
+    { review: null, pending: { date: null, dueAt: null, message: "交易日历缺失，不知道该复盘哪一天。", retrying: false }, schedule: REVIEW.schedule },
+    { review: { date: "2026-12-07", headline: "", text: "x" }, pending: null, schedule: null },
+    {},
+  ]) {
+    const g = fixture(t, routes({ board: BOARD, review: quiet }));
+    g.page.setActive(true); await settle();
+    assert.doesNotMatch(g.page.render(), /收盘复盘|day-review/, JSON.stringify(quiet));
+  }
+});
+
+// The board with the market shut: the session is over for the day.
+const SHUT = { ...BOARD, session: { isOpen: false } };
+
+test("with the market shut the daily review is read with the board once in five minutes; a failed read leaves the page as it was", async (t) => {
+  const f = fixture(t, routes({ board: SHUT, review: REVIEW }));
+  const count = (url) => f.calls.filter((c) => c.url === url).length;
+  f.page.setActive(true); await settle();
+  await f.page.refresh(); await f.page.refresh();
+  assert.deepEqual([count("/api/market/board"), count("/api/review")], [3, 1]);
+
+  // A day still waiting for its review: asked with every board read, so the review shows soon after it is made.
+  const waiting = { review: null, pending: { date: "2026-12-07", dueAt: "2026-12-07T12:30:00.000Z", message: null, retrying: false }, schedule: REVIEW.schedule };
+  const answers = { board: SHUT, review: waiting };
+  const w = fixture(t, (url, o) => routes(answers)(url, o));
+  const asked = () => w.calls.filter((c) => c.url === "/api/review").length;
+  w.page.setActive(true); await settle();
+  await w.page.refresh();
+  assert.equal(asked(), 2);
+  answers.review = REVIEW; // the review has been made meanwhile
+  await w.page.refresh(); await settle();
+  assert.equal(asked(), 3);
+  assert.match(w.page.render(), /12-07 收盘复盘：加了 1 个题材：IT服务Ⅱ/);
+  await w.page.refresh();
+  assert.equal(asked(), 3, "reviewed: kept for five minutes again");
+
+  // No answer for the review at all (the stub throws): the board is shown as ever, and it is asked again next time.
+  const down = fixture(t, routes({ board: SHUT }));
+  const tries = () => down.calls.filter((c) => c.url === "/api/review").length;
+  down.page.setActive(true); await settle();
+  assert.match(down.page.render(), /机器人[\s\S]*大业股份/);
+  assert.doesNotMatch(down.page.render(), /day-review/);
+  await down.page.refresh();
+  assert.equal(tries(), 2);
+});
+
+test("during the session the line shows the server's latest look at the pool, with its time, and follows it at every refresh", async (t) => {
+  const look = (at, headline) => ({ v: 1, live: true, date: "2026-12-08", at, headline, text: `2026-12-08 盘中\n\n${headline}` });
+  const answers = { board: BOARD, review: { ...REVIEW, live: look("2026-12-08T02:00:00.000Z", "没有新主线") } };
+  const f = fixture(t, (url, o) => routes(answers)(url, o));
+  const asked = () => f.calls.filter((c) => c.url === "/api/review").length;
+  f.page.setActive(true); await settle();
+  // The look comes before yesterday's review: it is the newer of the two.
+  assert.match(f.page.render(), /<summary>12-08 盘中 10:00：没有新主线<\/summary><div class="day-review-text">2026-12-08 盘中\n\n没有新主线<\/div>/);
+  assert.doesNotMatch(f.page.render(), /收盘复盘：/);
+
+  answers.review = { ...REVIEW, live: look("2026-12-08T02:03:00.000Z", "有新主线：IT服务Ⅱ，下一次检查还够线就加") };
+  await f.page.refresh(); await settle();
+  assert.equal(asked(), 2, "the market is open: asked with every board read");
+  assert.match(f.page.render(), /12-08 盘中 10:03：有新主线：IT服务Ⅱ，下一次检查还够线就加/);
+
+  // The session is over and the look still shows (the day has no review yet): it keeps being read,
+  // and a look at the closed market is labelled so.
+  answers.board = SHUT;
+  answers.review = { ...REVIEW, live: { ...look("2026-12-08T07:01:00.000Z", "没有新主线"), closed: true } };
+  await f.page.refresh(); await f.page.refresh(); await settle();
+  assert.equal(asked(), 4);
+  assert.match(f.page.render(), /<summary>12-08 收盘 15:01：没有新主线<\/summary>/);
+  // The day's review is made: the look is gone, the review shows, and reads go back to once in five minutes.
+  answers.review = { ...REVIEW, review: { ...REVIEW.review, date: "2026-12-08", headline: "没有新主线" } };
+  await f.page.refresh(); await settle();
+  assert.equal(asked(), 5);
+  assert.match(f.page.render(), /12-08 收盘复盘：没有新主线/);
+  await f.page.refresh();
+  assert.equal(asked(), 5);
+
+  // With the market open and no look yet, it is still asked every time; a look that is not whole is not shown.
+  const open = fixture(t, routes({ board: BOARD, review: { ...REVIEW, live: { date: "2026-12-08", at: "2026-12-08T02:00:00.000Z", headline: "", text: "x" } } }));
+  open.page.setActive(true); await settle();
+  await open.page.refresh();
+  assert.equal(open.calls.filter((c) => c.url === "/api/review").length, 2);
+  assert.match(open.page.render(), /12-07 收盘复盘：/);
+});
+
+// ---- the plan's signals and the drift alert (the mode service, through the board) ----
+
+const signalRow = (symbol, name, extra = {}) =>
+  ({ ...row(symbol, name, 12.05, 0.4), kind: "signal", playbook: "核心分歧后的日线修复", condition: "不高于 12.60", note: "价格合适，低于上限 4.4%", ...extra });
+
+test("a signal is a row of its own: whose signal and on what condition under the name, where it stands at the end", async (t) => {
+  const board = copy(BOARD);
+  board.themes[0].yours.unshift(signalRow("sz002050", "三花智控"));
+  board.others.unshift(signalRow("sh600010", "包钢股份", { note: "这个模式不做", last: null, changePercent: null, quality: null, qualityLabel: null }));
+  const f = fixture(t, routes({ board }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  assert.match(html, /<div class="theme-row"><div><strong>三花智控<\/strong><small>信号，核心分歧后的日线修复，不高于 12\.60<\/small><\/div><div>12\.05<\/div><div class="up">\+0\.4%<\/div><div>价格合适，低于上限 4\.4%<\/div><\/div>/);
+  assert.match(html, /<strong>包钢股份<\/strong><small>信号，核心分歧后的日线修复，不高于 12\.60<\/small><\/div><div>—<\/div><div>—<\/div><div>这个模式不做<\/div>/);
+  // The owner's own rows read as before.
+  assert.match(html, /<strong>中大力德<\/strong><small>持仓<\/small>/);
+  assert.match(html, /<strong>三花智控<\/strong><small>自选<\/small>/);
+});
+
+test("a drill's signal row is marked as that", async (t) => {
+  const board = copy(BOARD);
+  board.others.unshift(signalRow("sh609901", "演练甲", { drill: true }));
+  const f = fixture(t, routes({ board }));
+  f.page.setActive(true); await settle();
+  assert.match(f.page.render(), /<strong>演练甲<\/strong><small>演练信号，核心分歧后的日线修复，不高于 12\.60<\/small>/);
+});
+
+test("what a signal row carries is text", async (t) => {
+  const evil = '<img src=x onerror=1>"';
+  const board = copy(BOARD);
+  board.themes[0].yours.unshift(signalRow("sz002050", evil, { playbook: evil, condition: evil, note: evil }));
+  board.signalsNote = evil;
+  board.driftAlert = { changePercent: -1.8, threshold: -1.5, mode: "REPAIR", modeName: evil };
+  const f = fixture(t, routes({ board }));
+  f.page.setActive(true); await settle();
+  assert.doesNotMatch(f.page.render(), /<img/);
+});
+
+test("signals that could not be read are said, above the list", async (t) => {
+  const board = { ...copy(BOARD), signalsNote: "今天的信号暂时读不出来。" };
+  const f = fixture(t, routes({ board }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  assert.equal(html.split("今天的信号暂时读不出来。").length, 2);
+  assert.ok(html.indexOf("今天的信号暂时读不出来。") < html.indexOf("theme-head"));
+});
+
+test("the drift alert leads the page and offers the switch; without one there is no such line", async (t) => {
+  const board = { ...copy(BOARD), driftAlert: { changePercent: -1.82, threshold: -1.5, mode: "REPAIR", modeName: "修复" } };
+  const f = fixture(t, routes({ board }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  const alert = '<p class="wb-warn"><span>上证今天跌了 1.8%，过了提醒线（1.5%）。现在还按盘前预案（修复）在跑。</span><button type="button" data-plan="chip">切换模式</button></p>';
+  assert.ok(html.startsWith(alert), html.slice(0, 300));
+  for (const none of [null, undefined, {}, { changePercent: "x", threshold: -1.5, modeName: "修复" }]) {
+    const quiet = fixture(t, routes({ board: { ...copy(BOARD), driftAlert: none } }));
+    quiet.page.setActive(true); await settle();
+    assert.doesNotMatch(quiet.page.render(), /切换模式|提醒线/);
+  }
 });

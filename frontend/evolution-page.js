@@ -1,14 +1,14 @@
-// The evolution tab: four sub-pages. 今天 and 改动 need the evolution ledger,
-// which arrives in phase two, and say so. 周期研判 and AI 分析 host the kept
-// modules unchanged. Only the module of the sub-page on screen is active. The
-// page reads nothing itself, and the analysis takes its symbols from the
-// caller's getSymbols as given, so holdings never reach it from here.
+// The evolution tab: four sub-pages. 今天 and 改动 show the evolution ledger
+// (the mode tab's), drawn and read by evolution-views.js. 周期研判 and AI 分析
+// host the kept modules unchanged. Only what is on screen is active. The page
+// reads nothing itself, and the analysis takes its symbols from the caller's
+// getSymbols as given, so holdings never reach it from here.
 import { esc } from "./page-io.js";
 import { createCycleReviewUI } from "./cycle-review-ui.js";
 import { createAnalysisUI } from "./analysis-ui.js";
+import { createEvolutionData } from "./evolution-views.js";
 
 export const EVOLUTION_SUBS = [["today", "今天"], ["changes", "改动"], ["cycle", "周期研判"], ["ai", "AI 分析"]];
-const NOT_CONNECTED = '"今天"和"改动"两页还没接上，要等进化账本接入（第二段）。周期研判和 AI 分析可以照常用。';
 
 // The sub-page to show: an unknown one is 今天.
 const subOf = (sub) => (EVOLUTION_SUBS.some(([id]) => id === sub) ? sub : "today");
@@ -17,6 +17,7 @@ export function createEvolutionPage({
   onChange, toast, getSymbols,
   cycleReviewUI = createCycleReviewUI({ onChange }),
   analysisUI = createAnalysisUI({ onChange, toast, getSymbols }),
+  ledgerData = createEvolutionData({ onChange }),
 }) {
   const modules = { cycle: cycleReviewUI, ai: analysisUI };
   let activeModule = null; // the key in `modules` now active; both start inactive
@@ -36,7 +37,7 @@ export function createEvolutionPage({
     if (sub === "ai")
       return `${analysisUI.actions()}${analysisUI.render()}${analysisUI.sourcePanel()}` +
         `<details data-evolution-runtime${runtimeOpen ? " open" : ""}><summary>运行环境</summary>${analysisUI.runtimeMarkup()}</details>`;
-    return `<p class="wb-empty">${esc(NOT_CONNECTED)}</p>`;
+    return ledgerData.render(sub);
   }
 
   return {
@@ -48,6 +49,7 @@ export function createEvolutionPage({
     // module leaving is turned off before the one arriving is turned on.
     setActive(active, sub) {
       const shown = subOf(sub);
+      ledgerData.setActive(active && (shown === "today" || shown === "changes") ? shown : null);
       const next = active && Object.hasOwn(modules, shown) ? shown : null;
       if (next === activeModule) return;
       activeModule = next;

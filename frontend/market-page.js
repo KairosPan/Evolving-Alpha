@@ -9,6 +9,8 @@ import { esc, readJson, writeJson } from "./page-io.js";
 import { createWatchEditor } from "./watch-editor.js";
 
 const HISTORY_TTL_MS = 300000;
+// The daily review changes once a day: with no day waiting for its review, it is read again after this long.
+const REVIEW_TTL_MS = 300000;
 // The board waits for the holdings, the quotes and up to 8 s of sector data.
 const BOARD_TIMEOUT_MS = 20000;
 const MAX_THEME_NAME = 12;
@@ -19,8 +21,11 @@ const VIEWS = [["mine", "我关注的"], ["top", "今天最强的"]];
 const STALE_QUOTES = "行情暂时拿不到，下面是上一次的数据。";
 const NO_QUOTES = "行情暂时拿不到。";
 const NO_CALENDAR = "交易日历只核实到 2026-12-31，价格日期没法核对。";
-const NO_SECTORS = "板块日线暂时拿不到，题材的涨跌分布先不显示。";
-const STALE_SECTORS = "板块日线这次没拿到，下面是上一次的；有些涨跌分布可能缺。";
+// What the daily bars give the board: the sector index's change, and each
+// leader's streak wording and strength against the sector. The followers and
+// the up/down count come from the quotes.
+const NO_SECTORS = "板块日线暂时拿不到，板块指数的涨跌、龙头的连板和强弱先不显示。";
+const STALE_SECTORS = "板块日线有一部分不是最新的，板块指数的涨跌、龙头的连板和强弱可能还是上一个交易日的。";
 // Sector states that need no sentence; any other one (stale, or one this page
 // does not know) may be missing followers' changes, breadth and 比板块强/弱.
 const SECTORS_IN_FULL = new Set(["fresh", "cached"]);
@@ -108,10 +113,11 @@ export function createMarketPage({
     pool: null, poolFailed: false,
     theme: null, symbol: null, // the selected theme and leader; the first of each when unset or gone
     reviewOpen: false, following: false,
+    daily: null, dailyOpen: false, // the latest daily review as the server keeps it, and whether it is unfolded
   };
   const history = new Map(); // code -> { bars, adjustment, at }
   const reads = {}; // kind -> the AbortController of the read of that kind still out
-  let timer, boardId = 0, poolId = 0, historyId = 0, themesId = 0;
+  let timer, boardId = 0, poolId = 0, historyId = 0, themesId = 0, dailyId = 0, dailyAt = 0;
   let historyFor = null, historyLoading = false, historyFailed = null;
   const changed = () => { if (state.active) onChange(); };
 
@@ -150,6 +156,7 @@ export function createMarketPage({
     const id = ++boardId;
     state.loading = true;
     const pool = state.view === "top" ? loadPool() : undefined;
+    loadDaily();
     changed();
     let data = null;
     try {
@@ -184,6 +191,23 @@ export function createMarketPage({
     } finally {
       if (id === poolId) changed();
     }
+  }
+  // The latest daily review and, during a session, the server's latest look
+  // at the pool. While the session is open, a look is showing, or a day is
+  // still to be reviewed, it is read with every board read, so a change shows
+  // within one refresh; otherwise what was read is kept for 300 seconds. A
+  // failed read keeps what is shown and is tried again with the next board read.
+  async function loadDaily() {
+    const settled = state.daily && !state.daily.pending && !state.daily.live && state.board?.session?.isOpen !== true;
+    if (settled && Date.now() - dailyAt < REVIEW_TTL_MS) return;
+    const id = ++dailyId;
+    try {
+      const data = await read("daily", "/api/review");
+      if (id !== dailyId) return;
+      state.daily = data;
+      dailyAt = Date.now();
+      changed();
+    } catch { /* the review is an extra: the page stays as it is */ }
   }
   // Daily bars for main-board codes only, kept for 300 seconds.
   async function loadHistory(symbol) {
@@ -243,6 +267,15 @@ export function createMarketPage({
 
   // ---- markup ----
 
+  // The index fell past the owner's line while the plan runs unchanged: a
+  // question, with the chip's own switch beside it (mode-page.js answers the click).
+  function driftAlert() {
+    const alert = state.board?.driftAlert;
+    if (!finite(alert?.changePercent) || !finite(alert.threshold) || !isText(alert.modeName)) return "";
+    const size = (value) => String(Number(Math.abs(value).toFixed(1)));
+    return `<p class="wb-warn"><span>${esc(`上证今天跌了 ${size(alert.changePercent)}%，过了提醒线（${size(alert.threshold)}%）。现在还按盘前预案（${alert.modeName}）在跑。`)}</span>` +
+      '<button type="button" data-plan="chip">切换模式</button></p>';
+  }
   function notices() {
     const board = state.board;
     const lines = [];
@@ -271,8 +304,13 @@ export function createMarketPage({
   };
   const leaderRow = (row) =>
     stockRow(row, `<span class="leader-pill">龙头</span><strong>${esc(row.name)}</strong>${small([row.streakText, row.held ? "持仓" : ""])}`, relative(row.relativePercent));
+  // A signal of the plan says whose it is and on what condition under the
+  // name, and where it stands under the mode in force in the last column. A
+  // drill's signal is marked as that.
   const ownRow = (row) =>
-    stockRow(row, `<strong>${esc(row.name)}</strong>${small([row.kind === "holding" ? "持仓" : "自选"])}`, row.kind === "holding" ? row.note : "");
+    row.kind === "signal"
+      ? stockRow(row, `<strong>${esc(row.name)}</strong>${small([row.drill === true ? "演练信号" : "信号", row.playbook, row.condition])}`, isText(row.note) ? row.note : "")
+      : stockRow(row, `<strong>${esc(row.name)}</strong>${small([row.kind === "holding" ? "持仓" : "自选"])}`, row.kind === "holding" ? row.note : "");
   function themeBlock(theme, selected) {
     const index = theme.index && finite(theme.index.changePercent)
       ? `<span class="n${tone(theme.index.changePercent) ? ` ${tone(theme.index.changePercent)}` : ""}" title="${esc(theme.index.name)}">${pct(theme.index.changePercent)}</span>` : "";
@@ -286,12 +324,27 @@ export function createMarketPage({
     if (!board) return state.boardFailed || state.offline ? "" : '<p class="wb-empty">正在读取行情。</p>';
     const selected = selectedTheme();
     return `${isText(board.holdingsNote) ? `<p class="wb-cap">${esc(board.holdingsNote)}</p>` : ""}` +
+      `${isText(board.signalsNote) ? `<p class="wb-cap">${esc(board.signalsNote)}</p>` : ""}` +
       (themes().length ? themes().map((theme) => themeBlock(theme, theme.id === selected?.id)).join("") : `<p class="wb-empty">${esc(NO_THEMES)}</p>`) +
       `<div class="theme-head is-others"><span>不在这些题材里的</span><button type="button" class="wb-pill" data-market-page="edit-watch">编辑自选</button></div>` +
       `${list(board.others).map(ownRow).join("")}<p><button type="button" class="wb-btn plain" data-market-page="add-theme">加一个题材</button></p>` +
-      '<p class="wb-cap">题材和龙头是你自己定的名单。每个题材下面先是龙头，再是你在这个题材里的持仓和自选。</p>';
+      '<p class="wb-cap">题材和龙头是你自己定的名单。每个题材下面先是龙头，再是当天预案在这个题材里的信号，然后是你的持仓和自选。</p>';
   }
   const warnLine = (text) => `<p class="wb-warn"><span>${esc(text)}</span></p>`;
+  // One line, folded to its headline: the server's look at today's pool while
+  // the day has no review yet (盘中, or 收盘 once the market has closed, with
+  // the time the pool stood so), else the latest day's review. Above it, the day a review could not be made for.
+  // Nothing before the first review or look.
+  function dailyReview() {
+    const { review, live, pending } = state.daily ?? {};
+    const failed = isText(pending?.date) && isText(pending.message)
+      ? warnLine(`${pending.date} 的收盘复盘还没做成：${pending.message}${pending.retrying === true ? "稍后会再试。" : ""}`) : "";
+    const usable = (item) => isText(item?.date) && isText(item.headline) && isText(item.text);
+    const [shown, label] = usable(live) ? [live, `${live.closed === true ? "收盘" : "盘中"} ${clock(live.at)}`] : usable(review) ? [review, "收盘复盘"] : [null, ""];
+    if (!shown) return failed;
+    return `${failed}<details class="day-review" data-market-page-daily${state.dailyOpen ? " open" : ""}>` +
+      `<summary>${esc(`${shown.date.slice(5)} ${label}：${shown.headline}`)}</summary><div class="day-review-text">${esc(shown.text)}</div></details>`;
+  }
   const stalePool = (receivedAt) => `涨停池这次没拿到，下面是 ${clock(receivedAt)} 的。`;
   function poolRow(group, followed) {
     const leader = group.leader;
@@ -353,7 +406,7 @@ export function createMarketPage({
       `<button type="button" data-market-page="pause">${state.paused ? "继续" : "暂停"}</button></p>`;
   }
   function render() {
-    return `${notices()}${indexStrip()}<div class="wb-two wide"><section><header><h1>题材和龙头</h1>` +
+    return `${driftAlert()}${notices()}${indexStrip()}${dailyReview()}<div class="wb-two wide"><section><header><h1>题材和龙头</h1>` +
       `<div class="wb-seg" role="group" aria-label="看哪些题材">${VIEWS.map(([id, label]) =>
         `<button type="button" data-market-page="view" data-view="${id}" aria-pressed="${state.view === id}">${label}</button>`).join("")}</div></header>` +
       `${state.view === "top" ? strongestView() : mineView()}</section>${aside()}</div>${freshness()}` +
@@ -394,6 +447,7 @@ export function createMarketPage({
   });
   // <details> toggles do not bubble, so this listens while capturing.
   document.addEventListener("toggle", (event) => {
+    if (event.target?.matches?.("[data-market-page-daily]")) state.dailyOpen = event.target.open;
     if (!event.target?.matches?.("[data-market-page-review]")) return;
     state.reviewOpen = event.target.open;
     coreSectorUI.setActive(state.active && state.reviewOpen);
@@ -433,7 +487,7 @@ export function createMarketPage({
         return;
       }
       // Leaving: whatever is still out is cancelled, and ignored if it lands.
-      boardId++; poolId++; historyId++; themesId++;
+      boardId++; poolId++; historyId++; themesId++; dailyId++;
       for (const kind of Object.keys(reads)) { reads[kind].abort(); delete reads[kind]; }
       state.loading = false;
       historyLoading = false;

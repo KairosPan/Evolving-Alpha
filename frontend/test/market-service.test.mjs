@@ -552,14 +552,19 @@ test("quotes() admits STAR and ChiNext codes while snapshot() stays main-board o
   const service = createMarketService({ fetchQuotesImpl: async (symbols) => { seen.push(symbols); return []; }, now: () => new Date("2026-12-04T10:00:00+08:00") });
   await service.quotes(["sh688836", "sz300750"]);
   assert.deepEqual(seen[0], ["sh688836", "sz300750"]);
+  // Sixty codes are one request to the source, not three.
+  await service.quotes(Array.from({ length: 60 }, (_, i) => `sz00${String(1000 + i)}`));
+  assert.deepEqual(seen.map((symbols) => symbols.length), [2, 60]);
   await assert.rejects(() => service.snapshot(["sh688836"]), RangeError);
   await assert.rejects(() => service.quotes(["bj830001"]), RangeError);
 });
 
-test("validateQuoteSymbols trims, dedupes and sorts, needs input and caps at 20", () => {
+test("validateQuoteSymbols trims, dedupes and sorts, needs input and caps at the hundred one request can carry", () => {
   assert.deepEqual(validateQuoteSymbols([" SZ300750 ", "sh688836", "sh000001", "sz300750"]), ["sh000001", "sh688836", "sz300750"]);
   assert.deepEqual(validateQuoteSymbols("sz002242,sh600261"), ["sh600261", "sz002242"]);
-  assert.throws(() => validateQuoteSymbols(Array.from({ length: 21 }, (_, i) => `sh6000${String(i).padStart(2, "0")}`)), RangeError);
+  const codes = (count) => Array.from({ length: count }, (_, i) => `sh60${String(i).padStart(4, "0")}`);
+  assert.equal(validateQuoteSymbols(codes(100)).length, 100);
+  assert.throws(() => validateQuoteSymbols(codes(101)), RangeError);
   assert.throws(() => validateQuoteSymbols([]), RangeError);
   assert.throws(() => validateQuoteSymbols(), RangeError);
   assert.throws(() => validateQuoteSymbols(["sz200001"]), RangeError);

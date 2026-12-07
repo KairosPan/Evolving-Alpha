@@ -36,6 +36,24 @@ test("only expected board JSON is accepted; provider errors and executable wrapp
   assert.equal(calls, 0);
 });
 
+test("a board that is not one of the seed themes' three is fetched like any other", async () => {
+  const result = await fetchSectorDailyBars("BK0995", { fetchImpl: async (url) => {
+    assert.equal(new URL(url).searchParams.get("secid"), "90.BK0995");
+    return new Response(JSON.stringify({ rc: 0, data: { code: "BK0995", market: 90, name: "华为昇腾", klines: ["2026-12-04,100,102,103,99,123,12345,4,2,2,1.5"] } }));
+  } });
+  assert.equal(result.symbol, "BK0995");
+  assert.equal(result.name, "华为昇腾");
+  assert.deepEqual(result.bars.map((bar) => bar.date), ["2026-12-04"]);
+});
+
+test("a code that is not exactly BK plus four digits is refused before any request", async () => {
+  let calls = 0;
+  const fetchImpl = async () => { calls += 1; return new Response("{}"); };
+  for (const code of ["BK099", "BK09955", "bk0995", "BK0995 ", "90.BK0995", "BK0995&secid=1.000001", "", null, 995, ["BK0995"]])
+    await assert.rejects(fetchSectorDailyBars(code, { fetchImpl }), RangeError, `${JSON.stringify(code)} was not refused`);
+  assert.equal(calls, 0);
+});
+
 test("fetch uses fixed endpoint, plain JSON and strict request timeout even when source ignores abort", async () => {
   const result = await fetchSectorDailyBars("BK1090", { fetchImpl: async (url, options) => {
     const parsed = new URL(url);

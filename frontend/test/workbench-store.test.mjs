@@ -5,13 +5,19 @@ import * as nodeFs from "node:fs";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createStore, resolveDataDir } from "../workbench-store.mjs";
+import { createStore, resolveCacheDir, resolveDataDir } from "../workbench-store.mjs";
 
 const fresh = async () => join(await mkdtemp(join(tmpdir(), "wb-")), "data");
 
 test("data dir comes from the env var, else ~/.lunhui/workbench", () => {
   assert.equal(resolveDataDir({ LUNHUI_WORKBENCH_DATA: "/x/y" }, "/home/u"), "/x/y");
   assert.equal(resolveDataDir({}, "/home/u"), "/home/u/.lunhui/workbench");
+});
+
+test("the cache dir is a separate place: its own env var, else ~/.lunhui/workbench-cache", () => {
+  assert.equal(resolveCacheDir({ LUNHUI_WORKBENCH_CACHE: "/x/c" }, "/home/u"), "/x/c");
+  assert.equal(resolveCacheDir({}, "/home/u"), "/home/u/.lunhui/workbench-cache");
+  assert.equal(resolveCacheDir({ LUNHUI_WORKBENCH_DATA: "/x/y" }, "/home/u"), "/home/u/.lunhui/workbench-cache", "moving the data does not move the cache into it");
 });
 
 test("reading never creates anything", async () => {

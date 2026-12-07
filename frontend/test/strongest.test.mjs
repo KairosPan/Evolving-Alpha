@@ -18,7 +18,7 @@ test("parse keeps Shanghai and Shenzhen stocks only", () => {
   assert.deepEqual(stocks.map((s) => [s.symbol, s.streak, s.brokenCount, s.industry]), [
     ["sz000555", 2, 0, "IT服务"], ["sz002268", 3, 1, "IT服务"], ["sh603038", 1, 1, "装修建材"]]);
   // Fix round 1 added `received` and `truncated` to the parser result.
-  assert.deepEqual(parseLimitUpPool({ data: null }), { total: 0, received: 0, stocks: [], truncated: false });
+  assert.deepEqual(parseLimitUpPool({ data: null }), { total: 0, received: 0, stocks: [], truncated: false, quoteDate: null });
   assert.throws(() => parseLimitUpPool({ data: { pool: "nope" } }), { code: "PROVIDER_FORMAT" });
 });
 
@@ -194,7 +194,7 @@ test("oversized, non-JSON or misshapen bodies are refused", async () => {
   await assert.rejects(fetchWith(new Response(`cb(${JSON.stringify(payload)})`)), { code: "PROVIDER_FORMAT" });
   await assert.rejects(fetchWith(new Response(new Uint8Array([0x7b, 0xff, 0x7d]))), { code: "PROVIDER_FORMAT" });
   await assert.rejects(fetchWith(okResponse({ data: { pool: "nope" } })), { code: "PROVIDER_FORMAT" });
-  assert.deepEqual(await fetchWith(okResponse({ rc: 102, data: null })), { total: 0, received: 0, stocks: [], truncated: false });
+  assert.deepEqual(await fetchWith(okResponse({ rc: 102, data: null })), { total: 0, received: 0, stocks: [], truncated: false, quoteDate: null });
 });
 
 test("a bad date or bad settings never reach the network", async () => {
@@ -280,8 +280,12 @@ test("outside trading hours the window is five minutes", async () => {
 test("a fresh result carries its date, time received, count and groups", async () => {
   const service = createStrongestService({ now: at("2026-12-04T10:00:00+08:00"), fetchPoolImpl: async () => parseLimitUpPool(payload) });
   const snap = await service.snapshot();
-  assert.deepEqual(Object.keys(snap), ["date", "state", "receivedAt", "total", "truncated", "groups", "message"]);
+  assert.deepEqual(Object.keys(snap), ["date", "state", "receivedAt", "sourceDate", "total", "truncated", "groups", "message"]);
   assert.deepEqual([snap.date, snap.state, snap.receivedAt, snap.total, snap.truncated, snap.message], ["2026-12-04", "ok", "2026-12-04T02:00:00.000Z", 4, false, null]);
+  // The source's own day comes through when the pool carries it, and is null when it does not.
+  assert.equal(snap.sourceDate, null);
+  const dated = createStrongestService({ now: at("2026-12-04T10:00:00+08:00"), fetchPoolImpl: async () => parseLimitUpPool({ data: { ...payload.data, qdate: 20261203 } }) });
+  assert.equal((await dated.snapshot()).sourceDate, "2026-12-03");
   assert.deepEqual(snap.groups, rankIndustries(parseLimitUpPool(payload).stocks));
   snap.groups.length = 0;
   assert.equal((await service.snapshot()).groups.length, 2, "a caller cannot change the cached result");
@@ -290,7 +294,7 @@ test("a fresh result carries its date, time received, count and groups", async (
 test("an empty pool is a result, not a failure", async () => {
   const service = createStrongestService({ now: at("2026-12-04T09:16:00+08:00"), fetchPoolImpl: async () => parseLimitUpPool({ data: null }) });
   assert.deepEqual(await service.snapshot(), {
-    date: "2026-12-04", state: "empty", receivedAt: "2026-12-04T01:16:00.000Z", total: 0, truncated: false, groups: [], message: null,
+    date: "2026-12-04", state: "empty", receivedAt: "2026-12-04T01:16:00.000Z", sourceDate: null, total: 0, truncated: false, groups: [], message: null,
   });
 });
 

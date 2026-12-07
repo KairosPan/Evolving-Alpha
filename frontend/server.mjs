@@ -3,14 +3,20 @@ import { readFile } from "node:fs/promises";
 import { dirname, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createMarketService, validateSymbols } from "./market-service.mjs";
+import { fetchDailyBars } from "./market-provider.mjs";
+import { createDailyBarGate, gateStateIn } from "./daily-bar-gate.mjs";
 import { createAnalysisService } from "./analysis-service.mjs";
-import { createCoreSectorService } from "./core-sector-service.mjs";
-import { createStore, resolveDataDir } from "./workbench-store.mjs";
+import { barCacheIn, createCoreSectorService } from "./core-sector-service.mjs";
+import { createStore, resolveCacheDir, resolveDataDir } from "./workbench-store.mjs";
 import { createHoldingsService } from "./holdings-service.mjs";
 import { createWatchlistService } from "./watchlist-service.mjs";
 import { createThemesService, THEME_ID_RE, THEME_KEYS } from "./themes-service.mjs";
 import { createStrongestService } from "./strongest-service.mjs";
+import { createDailyReviewService, parseReviewTime } from "./daily-review-service.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
+import { createModeService } from "./mode-service.mjs";
+import { createEvolutionLedger } from "./evolution-ledger.mjs";
+import { createEvolutionService } from "./evolution-service.mjs";
 import { getWorkbenchPhase } from "./market-calendar.mjs";
 import { LedgerError } from "./trades-ledger.mjs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -42,6 +48,9 @@ const allowed = new Set([
   "theme-editor.js",
   "holdings-page.js",
   "evolution-page.js",
+  "mode-page.js",
+  "mode-words.js",
+  "evolution-views.js",
   "market-defaults.js",
   "core-sector-ui.js",
   "cycle-review-ui.js",
@@ -73,15 +82,34 @@ export function createNameResolver(market) {
   };
 }
 export function createWorkbenchServer({
-  market = createMarketService(),
+  market,
   coreSectors,
+  // Reads one symbol's daily bars from the source, for the market and sector
+  // services the server builds itself. Left out, it is the real source behind
+  // the machine's one gate (see below).
+  readDailyBars,
   analysis,
   store,
+  cache,
   holdings,
   watchlist,
   themes,
   strongest,
   board,
+  review,
+  mode,
+  // The evolution tab's 今天 and 改动 (evolution-service.mjs).
+  evolutionPages,
+  // Where the owner's evolution ledger is: { store, namespace }, or null for
+  // none. Left out, the environment says (LUNHUI_EVOLUTION_STORE).
+  evolution,
+  // Whether the daily review's timer runs with the server: it starts when the
+  // server listens and stops when it closes. Off unless asked for, so a server
+  // built in a test never reviews on its own.
+  autoReview = false,
+  // Whether the mode service watches today's resting orders with the server
+  // (a quote look a minute in the session, for 纠错对不对). Off unless asked for.
+  watchSignals = false,
   getPhase = getWorkbenchPhase,
   // The clock of the workbench routes: the session's phase, and the holdings
   // and strongest-list services the server builds itself. Tests set it so they
@@ -89,6 +117,17 @@ export function createWorkbenchServer({
   now = () => new Date(),
   listenPort = port,
 } = {}) {
+  // Every daily-bar read of this server (the theme board's, a leader's daily
+  // K, an analysis run's) goes through one gate: the source cuts the machine
+  // off when the reads add up, whoever made them. The gate's count is kept in
+  // the machine's cache directory whatever `cache` is, so a second workbench
+  // started beside this one counts with it. Built at the first read.
+  let dailyGate;
+  readDailyBars ??= (symbol) => {
+    dailyGate ??= createDailyBarGate({ state: gateStateIn(() => createStore({ dir: resolveCacheDir() })) });
+    return fetchDailyBars(symbol, { gate: dailyGate });
+  };
+  market ??= createMarketService({ fetchDailyBarsImpl: readDailyBars });
   analysis ||= createAnalysisService({ market });
   // Built on first use, so constructing the server reads and writes nothing.
   const workbenchStore = () => (store ??= createStore({ dir: resolveDataDir() }));
@@ -102,8 +141,43 @@ export function createWorkbenchServer({
       resolveNames: createNameResolver(market),
     }));
   const strongestService = () => (strongest ??= createStrongestService({ now }));
+  // The daily review reads the limit-up pool itself, for the day it reviews,
+  // and adds themes through the themes service: it never removes or changes one.
+  const reviewService = () =>
+    (review ??= createDailyReviewService({
+      store: workbenchStore(),
+      themes: themesService(),
+      // Its looks during the session read the pool through the same service
+      // as the page's 今天最强的, so the two share one request window.
+      strongest: strongestService(),
+      now,
+      time: parseReviewTime(process.env.LUNHUI_REVIEW_TIME),
+    }));
+  // Daily bars are kept apart from the owner's files: reading the board saves
+  // them, and a GET must never create the data directory.
+  const cacheStore = () => (cache ??= createStore({ dir: resolveCacheDir() }));
   // The sector board follows the editable theme list, read at each snapshot.
-  coreSectors ??= createCoreSectorService({ groups: () => themesService().list() });
+  coreSectors ??= createCoreSectorService({
+    groups: () => themesService().list(),
+    barCache: barCacheIn(cacheStore),
+    fetchDailyBarsImpl: readDailyBars,
+  });
+  // The mode tab: the plan read from the evolution ledger, and the owner's
+  // corrections, kept in the data directory. It only ever reads the ledger.
+  // One reader for the ledger, shared by the mode tab and the evolution tab.
+  const evolutionLedger = createEvolutionLedger();
+  const modeService = () =>
+    (mode ??= createModeService({
+      store: workbenchStore(),
+      market,
+      now,
+      getPhase,
+      ledger: evolutionLedger,
+      ...(evolution === undefined ? {} : { evolution }),
+    }));
+  // Reads the ledger the mode tab reads (the drill's while one is on).
+  const evolutionService = () =>
+    (evolutionPages ??= createEvolutionService({ mode: modeService(), ledger: evolutionLedger, market, store: workbenchStore(), now }));
   const boardService = () =>
     (board ??= createMarketBoardService({
       themes: themesService(),
@@ -111,6 +185,7 @@ export function createWorkbenchServer({
       market,
       holdings: holdingsService(),
       watchlist: watchlistService(),
+      mode: modeService(),
     }));
   // One token per server (the process runs one): the analysis routes take it
   // in X-Analysis-Token, the workbench writes in X-Workbench-Token.
@@ -288,6 +363,74 @@ export function createWorkbenchServer({
       },
     },
     {
+      path: /^\/api\/mode$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, await modeService().view()),
+      },
+    },
+    {
+      path: /^\/api\/mode\/signals$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, await modeService().signals()),
+      },
+    },
+    {
+      // One correction of today's plan. The same operation sent again is
+      // answered with the first record and 200.
+      path: /^\/api\/mode\/corrections$/,
+      methods: {
+        POST: async (req, res) => {
+          const result = await modeService().correct(await body(req));
+          json(res, result.duplicate ? 200 : 201, result);
+        },
+      },
+    },
+    {
+      // Switches the drill on or off; repeating it changes nothing, so it
+      // takes no opId.
+      path: /^\/api\/mode\/drill$/,
+      methods: {
+        PUT: async (req, res) => {
+          const input = await body(req);
+          if (!isPlainObject(input) || typeof input.on !== "boolean" || Object.keys(input).some((key) => key !== "on"))
+            throw badRequest("开关演练只需要带 on：true 或者 false。");
+          json(res, 200, await modeService().setDrill(input.on));
+        },
+      },
+    },
+    {
+      path: /^\/api\/evolution\/today$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, await evolutionService().today()),
+      },
+    },
+    {
+      path: /^\/api\/evolution\/changes$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, await evolutionService().changes()),
+      },
+    },
+    {
+      path: /^\/api\/review$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, reviewService().status()),
+      },
+    },
+    {
+      // Reviews the latest completed trading day now, whatever the hour; a day
+      // already reviewed is answered as it stands. Takes no body, like DELETE.
+      path: /^\/api\/review\/run$/,
+      methods: {
+        POST: async (req, res) => {
+          if (await hasBody(req)) {
+            res.setHeader("Connection", "close");
+            throw badRequest("复盘不用带内容。");
+          }
+          json(res, 200, await reviewService().run());
+        },
+      },
+    },
+    {
       // PUT and DELETE write one whole theme, so repeating them changes
       // nothing and they take no opId. The path names the theme.
       path: /^\/api\/themes\/(.+)$/,
@@ -338,7 +481,7 @@ export function createWorkbenchServer({
     }
     return null;
   };
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     try {
       const boundPort = req.socket.localPort || listenPort;
       const allowedHosts = new Set([
@@ -539,12 +682,22 @@ export function createWorkbenchServer({
       );
     }
   });
+  if (autoReview) {
+    server.once("listening", () => reviewService().start());
+    server.once("close", () => reviewService().stop());
+  }
+  if (watchSignals) server.once("listening", () => modeService().startWatch());
+  // A drill's files and the watch go when the server does; a mode service never used has neither.
+  server.once("close", () => mode?.close?.());
+  return server;
 }
 if (
   process.argv[1] &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
-  createWorkbenchServer().listen(port, "127.0.0.1", () =>
+  // A review time that cannot be read stops the start, with its reason.
+  parseReviewTime(process.env.LUNHUI_REVIEW_TIME);
+  createWorkbenchServer({ autoReview: true, watchSignals: true }).listen(port, "127.0.0.1", () =>
     console.log(`Lunhui workbench: http://127.0.0.1:${port}`),
   );
 }
