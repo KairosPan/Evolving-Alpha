@@ -54,7 +54,7 @@ test("before 9:25 the live price stands in and the figures say they are not sett
 test("a stock without a quote of today is left out and said; no members, no yesterday block", async () => {
   const source = quotesOf({ ...indices(3030), sh600001: q("sh600001", { open: 10.5 }), sh600002: q("sh600002", { open: 10.5, quality: "stale" }) });
   const one = await readAuction({ quotes: source.quotes, members: [member("sh600001"), member("sh600002")], date: "2026-12-04" });
-  assert.deepEqual([one.auction.yesterday.count, one.auction.yesterday.quoted, one.complete], [2, 1, false]);
+  assert.deepEqual([one.auction.yesterday.count, one.auction.yesterday.quoted, one.complete], [2, 1, true], "said, not waited for");
   assert.deepEqual(one.missing, ["1 只没有报价"]);
   const none = await readAuction({ quotes: source.quotes, members: null, date: "2026-12-04" });
   assert.equal(none.auction.yesterday, null);

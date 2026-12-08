@@ -59,12 +59,16 @@ export async function readAuction({ quotes, members, date }) {
   });
   if (!indices.every((index) => index.settled)) missing.push("指数的竞价");
 
+  // Once the indices have opened the auction is over: a stock still without an
+  // opening price (suspended, say) is left out and named, not waited for.
+  const over = indices.every((index) => index.settled);
   let yesterday = null;
   if (!members) missing.push("上一交易日的涨停池");
   else {
-    const read = members.map((member) => ({ member, at: priced(memberQuotes.get(member.symbol)) })).filter((item) => item.at);
+    const all = members.map((member) => ({ member, at: priced(memberQuotes.get(member.symbol)) })).filter((item) => item.at);
+    const read = over ? all.filter((item) => item.at.settled) : all;
     const changes = read.map((item) => changeOf(item.at));
-    const settled = read.length > 0 && read.every((item) => item.at.settled);
+    const settled = over || (read.length > 0 && read.every((item) => item.at.settled));
     yesterday = {
       date, count: members.length, quoted: read.length,
       avg: changes.length ? changes.reduce((sum, value) => sum + value, 0) / changes.length : null,
@@ -74,8 +78,9 @@ export async function readAuction({ quotes, members, date }) {
       sealed: settled ? read.filter(({ member, at }) => Math.abs(at.price - (limitUpPrice(member.symbol, member.name, at.previousClose) ?? Infinity)) < 0.005).length : null,
       settled,
     };
-    if (read.length < members.length) missing.push(`${members.length - read.length} 只没有报价`);
+    if (all.length < members.length) missing.push(`${members.length - all.length} 只没有报价`);
+    if (read.length < all.length) missing.push(`${all.length - read.length} 只没有开盘价`);
   }
-  const complete = indices.every((index) => index.settled) && yesterday !== null && yesterday.quoted === yesterday.count && yesterday.settled;
+  const complete = over && yesterday !== null && yesterday.quoted > 0;
   return { auction: { indices, yesterday }, complete, missing };
 }

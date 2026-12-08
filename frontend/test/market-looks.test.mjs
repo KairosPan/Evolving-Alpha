@@ -190,6 +190,32 @@ test("the day view: the market's mode, the opening carried from an earlier day, 
   assert.deepEqual(made.service.days(), ["2026-12-07", "2026-12-04"]);
 });
 
+test("on a weekend today is still the first day: the page opens on the current view, Friday's close under it", async () => {
+  const made = make({ at: bj("2026-12-05", "10:00:00") });
+  fridayDone(made.store);
+  assert.deepEqual(made.service.days(), ["2026-12-05", "2026-12-04"]);
+  const view = made.service.dayView("2026-12-05");
+  assert.deepEqual([view.isToday, view.market.mode, view.previous.id, view.refresh.can, view.refresh.why], [true, "REPAIR", "fri", false, "今天休市。"]);
+});
+
+test("a stock with no opening price does not hold the auction open, and a fetched pool is asked once", async () => {
+  const made = make({ at: bj("2026-12-07", "09:25:40") });
+  let asked = 0;
+  const pool = { stocks: [{ symbol: "sh600001", name: "甲", streak: 1 }, { symbol: "sh600002", name: "停", streak: 1 }] };
+  const looks = createMarketLooks({
+    store: made.store, now: () => bj("2026-12-07", "09:25:40"), cycle: { look: async () => board(), coolingUntil: () => null },
+    market: { quotes: async (symbols) => ({ quotes: symbols.filter((s) => s !== "sh600002").map((s) => quote(s, /^(sh000|sz399)/.test(s) ? 3030 : 11, /^(sh000|sz399)/.test(s) ? 3000 : 10)) }) },
+    fetchUpPool: async () => { asked++; return pool; },
+  });
+  await looks.tick();
+  const auction = readLooks(made.store, "2026-12-07").records.find((r) => r.kind === "auction");
+  assert.equal(auction.complete, true);
+  assert.deepEqual([auction.auction.yesterday.quoted, auction.auction.yesterday.sealed], [1, 1]);
+  assert.deepEqual(auction.missing, ["1 只没有报价"]);
+  await looks.tick();
+  assert.equal(asked, 1);
+});
+
 test("started, it ticks at once and every 30 s; stopped, it stops; a tick after a long gap counts as a restart", async () => {
   const made = make({ at: bj("2026-12-04", "17:10:00"), looks: [board({ date: "2026-12-04", complete: false })] });
   appendLook(made.store, { ...fridayRecord(), complete: false, judged: null, missing: ["跌停池"] });

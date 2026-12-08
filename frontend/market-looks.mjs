@@ -37,6 +37,7 @@ export function createMarketLooks({
   tickMs = 30_000, freshMs = 60_000, retryMs = RETRY_MS, waitMs = 20_000,
 }) {
   let tail = Promise.resolve();
+  const fetched = new Map(); // previous trading day -> its limit-up members, as asked of Eastmoney
   let active = 0, manual = null, ticking = false, lastTick = null, resumedAt = now(), timer = null, on = false;
 
   // Looks are taken one at a time, key and manual alike.
@@ -53,9 +54,16 @@ export function createMarketLooks({
     if (!previous) return { previous: null, members: null };
     const kept = readLooks(store, previous).records.findLast((record) => Array.isArray(record.members));
     if (kept) return { previous, members: kept.members.map(({ symbol, name, streak }) => ({ symbol, name, streak })) };
+    // A pool asked of Eastmoney is kept for the retries, so it is asked once.
+    if (fetched.has(previous)) return { previous, members: fetched.get(previous) };
     try {
       const pool = await fetchUpPool(previous.replaceAll("-", ""));
-      if (Array.isArray(pool?.stocks)) return { previous, members: pool.stocks.map(({ symbol, name, streak }) => ({ symbol, name: name ?? null, streak })) };
+      if (Array.isArray(pool?.stocks)) {
+        const members = pool.stocks.map(({ symbol, name, streak }) => ({ symbol, name: name ?? null, streak }));
+        fetched.clear();
+        fetched.set(previous, members);
+        return { previous, members };
+      }
     } catch { /* said as missing */ }
     return { previous, members: null };
   }
@@ -182,7 +190,8 @@ export function createMarketLooks({
   /** The days to pick from: today when it is a trading day, then the days with looks; newest first. */
   function days() {
     const read = getPhase(now());
-    const today = read.phase !== "unknown" && !["weekend", "holiday"].includes(read.session?.status) ? [read.date] : [];
+    // Today comes first even on a day off: its view is the current one (plan, drill, the close carried in).
+    const today = read.phase !== "unknown" && read.date ? [read.date] : [];
     return [...new Set([...today, ...lookDates(store)])].slice(0, 20);
   }
 
