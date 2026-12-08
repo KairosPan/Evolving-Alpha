@@ -1,8 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
-  MODE_NAMES, conditionText, entryRuleText, exitRuleText, modeName, priceNote, reasonText, shareText, signalNote,
+  MODE_NAMES, buyRuleText, conditionLines, conditionText, entryRuleText, exitRuleText, modeName, priceNote, priorityText, reasonText,
+  sellRuleText, shareText, signalNote,
 } from "../mode-words.js";
+
+// The repo's own definitions, read as they are: the words must fit what the engine runs.
+const BATCH = JSON.parse(readFileSync(new URL("../../packages/playbooks/data/batch-1.json", import.meta.url), "utf8"));
+const playbook = (id) => BATCH.playbooks.find((item) => item.id === id);
+const f = (feature, extra = {}) => ({ feature, ...extra });
+const cmp = (op, left, right) => ({ cmp: op, left, right });
+const k = (value) => ({ const: value });
 
 test("the seven modes have their plain names; no mode at all is 空仓", () => {
   assert.deepEqual(MODE_NAMES, { CHAOS: "混沌", IGNITION: "启动", EXPANSION: "发酵", CLIMAX: "高潮", RETREAT: "退潮", REPAIR: "修复", UNKNOWN: "未知" });
@@ -74,4 +83,91 @@ test("a signal's line: the plan's answer comes before the price", () => {
   assert.equal(signalNote({ reason: "observing", abandoned: true, entry, quote }), "观察中，系统不给预算", "it had no budget to give up");
   for (const reason of ["not-allowed", "paused", "no-budget", "retired"])
     assert.equal(signalNote({ reason, abandoned: false, entry, quote }), "这个模式不做");
+});
+
+test("the four playbooks' conditions in plain words", () => {
+  const lines = (id) => conditionLines(playbook(id).when, playbook(id).params);
+  assert.deepEqual(lines("S01-D-core-repair"), [
+    "信号日之前 10 个交易日里，最高连板 3 板及以上",
+    "信号日前一天跌 5% 及以上，或者前一天炸板",
+    "信号日涨 2% 及以上",
+    "信号日收盘不低于 5 日线",
+    "信号日不是一字涨停",
+    "信号日主板跌停不超过 15 家",
+  ]);
+  assert.deepEqual(lines("R05-D-first-yin"), ["信号日前一天连板 2 板及以上", "信号日前一天不是一字涨停", "信号日跌 5% 及以上"]);
+  assert.deepEqual(lines("R05-D-upper-shadow"), [
+    "近 10 个交易日里（含信号日），最高连板 2 板及以上",
+    "信号日上影线 5% 及以上（按昨收算）",
+    "信号日涨幅不超过 3%（跌也算）",
+    "信号日收盘没涨停",
+  ]);
+  assert.deepEqual(lines("R06-D-old-dragon-platform"), [
+    "近 60 个交易日里（含信号日），最高连板 5 板及以上",
+    "信号日收盘比近 60 个交易日的最高收盘价低 25% 到 50%",
+    "信号日收盘在 20 日线上下 3% 以内",
+    "信号日收盘没涨停",
+    "信号日收盘没跌停",
+  ]);
+});
+
+test("bounds merge only when both are inclusive, on one quantity, inside one 并且", () => {
+  const change = f("pct_change");
+  assert.deepEqual(conditionLines({ all: [cmp("gte", change, k(-0.02)), cmp("lte", change, k(0.03))] }), ["信号日涨跌幅在 −2% 到 +3% 之间"]);
+  assert.equal(conditionLines({ all: [cmp("gte", change, k(-0.02)), cmp("lt", change, k(0.03))] }).length, 2, "an exclusive bound is no range's end");
+  assert.equal(conditionLines({ all: [cmp("gte", f("close_to_ma", { n: 5 }), k(-0.03)), cmp("lte", f("close_to_ma", { n: 20 }), k(0.03))] }).length, 2,
+    "two moving averages are two quantities");
+  assert.equal(conditionLines({ all: [cmp("gte", change, k(-0.02)), cmp("lte", f("pct_change", { lag: 1 }), k(0.03))] }).length, 2, "two days are two quantities");
+  assert.deepEqual(conditionLines({ any: [cmp("gte", change, k(-0.02)), cmp("lte", change, k(0.03))] }), ["信号日跌幅不超过 2%（涨也算），或者涨幅不超过 3%（跌也算）"]);
+});
+
+test("a 不 reads as the opposite, and 或者 and 并且 nest", () => {
+  assert.deepEqual(conditionLines({ not: cmp("lt", f("close_to_ma", { n: 5 }), k(0)) }), ["信号日收盘不低于 5 日线"]);
+  assert.deepEqual(conditionLines({ not: cmp("eq", f("is_broken_board"), k(1)) }), ["信号日没炸板"]);
+  assert.deepEqual(conditionLines({ any: [{ all: [cmp("gte", f("pct_change"), k(0.02)), cmp("eq", f("is_limit_up_close"), k(0))] }, cmp("eq", f("is_broken_board"), k(1))] }),
+    ["（信号日涨 2% 及以上，并且收盘没涨停），或者炸板"]);
+  assert.match(conditionLines({ not: { all: [cmp("gte", f("pct_change"), k(0.02)), cmp("eq", f("is_limit_up_close"), k(0))] } })[0], /^不是这样：/);
+});
+
+test("what this page has no words for is shown as it is, never left out", () => {
+  assert.deepEqual(conditionLines({ all: [cmp("gte", f("mystery", { n: 3 }), k(2))] }), ["mystery（n=3） ≥ 2"]);
+  assert.match(conditionLines(cmp("gte", f("consecutive_boards"), { param: "missing" }), {})[0], /没给值/);
+  assert.match(conditionLines({ all: [{ some: "thing" }] })[0], /读不懂的条件/);
+  assert.deepEqual(conditionLines(cmp("gt", f("pct_change"), f("pct_change", { lag: 1 }))), ["信号日的涨跌幅 高于 信号日前一天的涨跌幅"]);
+  assert.deepEqual(conditionLines(cmp("lte", k(3), f("consecutive_boards"))), ["信号日连板 3 板及以上"]);
+});
+
+test("rises and falls are said by their sign", () => {
+  const change = f("pct_change");
+  assert.deepEqual(conditionLines(cmp("gte", change, k(-0.02))), ["信号日跌幅不超过 2%（涨也算）"]);
+  assert.deepEqual(conditionLines(cmp("lt", change, k(0))), ["信号日收跌"]);
+  assert.deepEqual(conditionLines(cmp("gt", change, k(0))), ["信号日收涨"]);
+  assert.deepEqual(conditionLines(cmp("gte", f("mkt_limit_up"), k(60))), ["信号日主板涨停 60 家及以上"]);
+});
+
+test("the order among a day's signals", () => {
+  assert.equal(priorityText(playbook("S01-D-core-repair").priority), "同一天信号多时，按信号日之前 10 个交易日里的最高连板从高到低排");
+  assert.equal(priorityText(playbook("R05-D-first-yin").priority), "同一天信号多时，按信号日前一天的连板数从高到低排");
+  assert.equal(priorityText(playbook("R06-D-old-dragon-platform").priority), "同一天信号多时，按近 60 个交易日里（含信号日）的最高连板从高到低排");
+  assert.equal(priorityText({ const: 1 }), "");
+  assert.equal(priorityText(undefined), "");
+});
+
+test("how a playbook buys, as the engine fills it", () => {
+  assert.equal(buyRuleText({ mode: "OPEN_MARKETABLE", upperBound: { base: "SIGNAL_CLOSE", bps: 500 } }), "开盘买；开盘价高于信号日收盘 +5% 就不买");
+  assert.equal(buyRuleText({ mode: "OPEN_MARKETABLE", upperBound: { base: "SIGNAL_HIGH", bps: 0 } }), "开盘买；开盘价高于信号日最高价就不买");
+  assert.equal(buyRuleText({ mode: "OPEN_MARKETABLE", upperBound: null }), "开盘买，不限价");
+  assert.equal(buyRuleText({ mode: "PASSIVE_LIMIT", limit: { base: "SIGNAL_CLOSE", bps: -200 } }),
+    "挂单买，价格是信号日收盘 −2%，只挂下一个交易日；那天最低价跌破挂单价才算买到");
+  assert.equal(buyRuleText({ mode: "SOMETHING_NEW" }), "");
+});
+
+test("how a playbook sells, as the engine settles it", () => {
+  assert.equal(sellRuleText({ maxHoldDays: 2, stopLossPct: -0.05, takeProfitPct: null }),
+    "最晚买入后第 2 个交易日开盘卖；哪天收盘跌到买入价 −5% 及以下（买入当天也算），下一个交易日开盘卖");
+  assert.equal(sellRuleText({ maxHoldDays: 1, stopLossPct: null, takeProfitPct: null }), "买入后的下一个交易日开盘卖");
+  assert.equal(sellRuleText({ maxHoldDays: 5, stopLossPct: -0.07, takeProfitPct: 0.1 }),
+    "最晚买入后第 5 个交易日开盘卖；买入后第 1 到第 4 个交易日挂买入价 +10% 的卖单；哪天收盘跌到买入价 −7% 及以下（买入当天也算），下一个交易日开盘卖");
+  assert.equal(sellRuleText({ maxHoldDays: 2, stopLossPct: null, takeProfitPct: 0.1 }), "最晚买入后第 2 个交易日开盘卖；买入后第 1 个交易日挂买入价 +10% 的卖单");
+  assert.equal(sellRuleText({ maxHoldDays: 1, stopLossPct: null, takeProfitPct: 0.1 }), "买入后的下一个交易日开盘卖", "a take-profit never tried is not said");
 });
