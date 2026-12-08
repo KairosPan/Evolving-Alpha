@@ -158,7 +158,7 @@ export function lookListHtml(day, { planned = false } = {}) {
     const later = item.complete && item.attempts > 1 && done !== first ? ` … ${done} 补齐` : "";
     return `<li><time class="n">${esc(when)}</time><span class="look-by">${esc(byWhom(item))}${esc(later)}</span><span>${esc(whatSaid(item, planned))}</span></li>`;
   }).join("");
-  return `<section class="look-list"><h2>${esc(label)}看了 ${items.length} 次</h2><ol>${rows}</ol></section>`;
+  return `<section class="look-list"><h2>${esc(day?.isToday ? label : `${label} `)}看了 ${items.length} 次</h2><ol>${rows}</ol></section>`;
 }
 
 // The engine's mode beside the book's reading; `mode` is GET /api/mode's view.

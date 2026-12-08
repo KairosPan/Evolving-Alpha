@@ -172,5 +172,6 @@ test("the list folds a key time's retries into one row and marks a change only w
   assert.match(html, /13:12 你刷新 现在看像修复；模式到 14:30 再定/);
   assert.match(html, /14:30 到点 没看全：缺跌停池/);
   assert.doesNotMatch(text(lookListHtml(day, { planned: true })), /切到/);
+  assert.match(lookListHtml({ ...day, isToday: false }, { planned: false }), /<h2>12-07 看了 5 次<\/h2>/);
   assert.match(text(lookListHtml({ ...day, isToday: false, items: [] }, { planned: false })), /12-07 没有看盘记录/);
 });
