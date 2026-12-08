@@ -113,3 +113,15 @@ test("file names are restricted", () => {
   for (const bad of ["../x.json", "a/b.json", "x.txt", "X.json"])
     assert.throws(() => store.readJson(bad, null), RangeError);
 });
+
+test("names lists the files with a prefix, sorted, and never creates the directory", async () => {
+  const dir = await fresh();
+  const store = createStore({ dir });
+  assert.deepEqual(store.names("looks-"), []);
+  assert.equal(existsSync(dir), false);
+  store.appendLine("looks-2026-12-07.jsonl", { a: 1 });
+  store.appendLine("looks-2026-12-04.jsonl", { a: 1 });
+  store.writeJson("watchlist.json", { a: 1 });
+  nodeFs.writeFileSync(join(dir, "looks-x.txt"), "no");
+  assert.deepEqual(store.names("looks-"), ["looks-2026-12-04.jsonl", "looks-2026-12-07.jsonl"]);
+});

@@ -18,6 +18,7 @@ import { fetchLimitUpPool, fetchMarketPool } from "./limit-up-provider.mjs";
 import { createDailyReviewService, parseReviewTime } from "./daily-review-service.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createModeService } from "./mode-service.mjs";
+import { createMarketLooks } from "./market-looks.mjs";
 import { createEvolutionLedger } from "./evolution-ledger.mjs";
 import { createEvolutionService } from "./evolution-service.mjs";
 import { createNewsService } from "./news-service.mjs";
@@ -29,9 +30,6 @@ const root = dirname(fileURLToPath(import.meta.url));
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // Workbench API methods that never write; every other method needs the write guard.
 const READ_METHODS = new Set(["GET", "HEAD"]);
-// How often the market is looked at for the mode, and when: the continuous session.
-const FOLLOW_MS = 180_000;
-const CONTINUOUS = new Set(["morning", "afternoon", "closing"]);
 const isPlainObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 // Request bodies: invalid UTF-8 throws. ignoreBOM keeps a leading BOM in the
@@ -127,10 +125,13 @@ export function createWorkbenchServer({
   // Whether the mode service watches today's resting orders with the server
   // (a quote look a minute in the session, for 纠错对不对). Off unless asked for.
   watchSignals = false,
-  // Whether the mode follows the market with the server: every three minutes
-  // in the continuous session the cycle reading goes to the mode service,
-  // which decides whether to switch (mode-service.mjs follow). Off unless asked for.
-  followMarket = false,
+  // The looks at the market (market-looks.mjs): the mode tab's days, each
+  // day's looks, and the owner's 刷新.
+  looks,
+  // Whether the workbench looks at the market by itself at the key times
+  // (9:25, 10:00, 11:30, 14:30, the close) while the server runs: the schedule
+  // starts when it listens and stops when it closes. Off unless asked for.
+  keyLooks = false,
   getPhase = getWorkbenchPhase,
   // The clock of the workbench routes: the session's phase, and the holdings
   // and strongest-list services the server builds itself. Tests set it so they
@@ -207,6 +208,13 @@ export function createWorkbenchServer({
       getPhase,
       ledger: evolutionLedger,
       ...(evolution === undefined ? {} : { evolution }),
+    }));
+  // Every look goes through the cycle service and the Eastmoney gate; a
+  // complete key look is handed to the mode, which switches a plan in force.
+  const marketLooks = () =>
+    (looks ??= createMarketLooks({
+      store: workbenchStore(), cycle: cycleService(), market, fetchUpPool: gatedUpPool,
+      judge: (record) => modeService().judge(record), now, getPhase,
     }));
   // Reads the ledger the mode tab reads (the drill's while one is on).
   const evolutionService = () =>
@@ -483,6 +491,42 @@ export function createWorkbenchServer({
       path: /^\/api\/mode\/signals$/,
       methods: {
         GET: async (req, res) => json(res, 200, await modeService().signals()),
+      },
+    },
+    {
+      path: /^\/api\/mode\/days$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, { days: marketLooks().days() }),
+      },
+    },
+    {
+      // One day's looks; a date that is not a real day is refused.
+      path: /^\/api\/mode\/looks\/(\d{4}-\d{2}-\d{2})$/,
+      methods: {
+        GET: async (req, res, [date]) => {
+          let view;
+          try {
+            view = marketLooks().dayView(date);
+          } catch (error) {
+            if (error instanceof RangeError) throw badRequest(error.message);
+            throw error;
+          }
+          json(res, 200, view);
+        },
+      },
+    },
+    {
+      // The owner's 刷新: a look now. 201 when one was written, 202 while it is
+      // still going (it is written when done), 200 for one taken within the
+      // minute or when nothing could be read.
+      path: /^\/api\/mode\/looks$/,
+      methods: {
+        POST: async (req, res) => {
+          const input = await body(req);
+          if (!isPlainObject(input) || Object.keys(input).length) throw badRequest("刷新不用带内容。");
+          const answer = await marketLooks().refresh();
+          json(res, answer.status === "saved" ? 201 : answer.status === "running" ? 202 : 200, answer);
+        },
       },
     },
     {
@@ -798,25 +842,9 @@ export function createWorkbenchServer({
     server.once("close", () => reviewService().stop());
   }
   if (watchSignals) server.once("listening", () => modeService().startWatch());
-  if (followMarket) {
-    let followTimer = null, following = true;
-    const look = async () => {
-      try {
-        const { phase, session } = getPhase(now());
-        if (phase !== "mid" || !CONTINUOUS.has(session?.status)) return;
-        const { reading, dataAt } = await cycleService().snapshot();
-        await modeService().follow({ stage: reading?.stage ?? null, because: reading?.because ?? null, at: now(), dataAt: dataAt ?? null });
-      } catch { /* the next look tries again */ }
-    };
-    const tick = async () => {
-      await look();
-      if (following) followTimer = setTimeout(tick, FOLLOW_MS);
-    };
-    server.once("listening", tick);
-    server.once("close", () => {
-      following = false;
-      clearTimeout(followTimer);
-    });
+  if (keyLooks) {
+    server.once("listening", () => marketLooks().start());
+    server.once("close", () => marketLooks().stop());
   }
   // A drill's files and the watch go when the server does; a mode service never used has neither.
   server.once("close", () => mode?.close?.());
@@ -828,7 +856,7 @@ if (
 ) {
   // A review time that cannot be read stops the start, with its reason.
   parseReviewTime(process.env.LUNHUI_REVIEW_TIME);
-  createWorkbenchServer({ autoReview: true, watchSignals: true, followMarket: true }).listen(port, "127.0.0.1", () =>
+  createWorkbenchServer({ autoReview: true, watchSignals: true, keyLooks: true }).listen(port, "127.0.0.1", () =>
     console.log(`Lunhui workbench: http://127.0.0.1:${port}`),
   );
 }

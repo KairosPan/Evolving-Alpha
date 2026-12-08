@@ -1298,6 +1298,38 @@ details:not(.panel details) > summary {
 .mode-changes b {
   font-weight: 600;
 }
+/* The days to pick, 刷新, and the day's looks (2026-12-08). */
+.mode-days {
+  margin: 0 0 16px;
+}
+.mode-past {
+  margin: 0 0 8px;
+  color: var(--ink2);
+}
+.mode-refresh {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0 4px;
+}
+.look-list ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.look-list li {
+  display: grid;
+  grid-template-columns: 9em 7em 1fr;
+  gap: 12px;
+  padding: 11px 0;
+}
+.look-list li + li {
+  border-top: 1px solid var(--line);
+}
+.look-list time,
+.look-by {
+  color: var(--ink3);
+}
 .mode-more {
   display: flex;
   justify-content: space-between;

@@ -8,6 +8,8 @@ import { createLedgerBuilder } from "../evolution-drill.mjs";
 import { createModeService } from "../mode-service.mjs";
 import { chipHtml, createModeUI, drillBannerHtml, holdingsNoteHtml, modePageHtml } from "../mode-page.js";
 import { createStore } from "../workbench-store.mjs";
+import { appendLook } from "../look-log.mjs";
+import { STAGE_TO_MODE } from "../mode-words.js";
 
 const fresh = () => mkdtempSync(join(tmpdir(), "wb-mode-page-"));
 const S01 = "S01-D-core-repair", R06 = "R06-D-old-dragon-platform";
@@ -16,19 +18,27 @@ const TABLE = { [S01]: { REPAIR: 0.22, EXPANSION: 0.25 }, [R06]: { IGNITION: 0.1
 const op = (input) => ({ opId: randomUUID(), ...input });
 const settle = async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setImmediate(resolve)); };
 const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-// The market switching the mode: two looks in a row in the session (Monday 2026-12-07, Beijing).
+// The market judging the mode: a complete key look in the session (Monday 2026-12-07, Beijing),
+// written to the look file (what a day without a plan is read from) and handed to the service.
 const at = (clock) => new Date(`2026-12-07T${clock}:00+08:00`);
+let looks = 0;
 async function marketTo(made, stage, from = "10:42", next = "10:45") {
-  await made.follow({ stage, because: "亏钱效应，高标回落。", at: at(from) });
-  await made.follow({ stage, because: "亏钱效应，高标回落。", at: at(next) });
+  made.setTime(at(next).toISOString());
+  const look = {
+    v: 1, id: `look-${++looks}`, date: "2026-12-07", at: at(next).toISOString(), kind: "board", trigger: "key", keyTime: "10:00", attempt: 1,
+    complete: true, missing: [], notes: [], auction: null, snapshot: null, judged: { stage, mode: STAGE_TO_MODE[stage], because: "亏钱效应，高标回落。" }, members: null,
+  };
+  appendLook(made.store, look);
+  await made.judge(look);
   return made.view();
 }
 
 // The views are the real service's, so the page is tested against what it will get.
 function service({ at = MID, evolution = null } = {}) {
   let time = at;
-  const made = createModeService({ store: createStore({ dir: join(fresh(), "data") }), evolution, now: () => new Date(time), market: { quotes: async () => ({ cache: { state: "unavailable" }, quotes: [] }) }, drillRoot: () => join(fresh(), "drill") });
-  return Object.assign(made, { setTime: (next) => { time = next; } });
+  const store = createStore({ dir: join(fresh(), "data") });
+  const made = createModeService({ store, evolution, now: () => new Date(time), market: { quotes: async () => ({ cache: { state: "unavailable" }, quotes: [] }) }, drillRoot: () => join(fresh(), "drill") });
+  return Object.assign(made, { store, setTime: (next) => { time = next; } });
 }
 async function ledger(script = {}) {
   const dir = join(fresh(), "store");
@@ -95,7 +105,7 @@ test("the mode page on the plan: the big name, one sentence, the rail, the playb
   const { view, quotes } = await drill();
   const html = modePageHtml(view, { quotes });
   assert.match(html, /<h1 class="mode-name">修复<\/h1>/);
-  assert.match(html, /<p class="mode-say">按盘前预案在跑。10:00 起每 3 分钟看一次市场，判出别的模式就切换。修复模式下做三个打法，预算 49%。<\/p>/);
+  assert.match(html, /<p class="mode-say">按盘前预案在跑。10:00、11:30、14:30 到点看一次市场，判出别的模式就切换。修复模式下做三个打法，预算 49%。<\/p>/);
   assert.deepEqual([...html.matchAll(/<div class="mode-opt[^"]*" role="listitem"[^>]*><b>([^<]+)<\/b><small>([^<]+)<\/small>/g)].map((m) => [m[1], m[2]]),
     [["混沌", "空仓"], ["启动", "25%"], ["发酵", "53%"], ["高潮", "空仓"], ["退潮", "空仓"], ["修复", "49%"], ["未知", "空仓"]]);
   assert.match(html, /<div class="mode-opt is-current" role="listitem" aria-current="true"><b>修复<\/b>/);
@@ -246,7 +256,7 @@ test("a redraw that throws is reported and does not stop the mode from being fol
   assert.deepEqual([...f.pending.values()].map((timer) => timer.ms), [20000], "the next read is still set");
   f.ui.setActive(true);
   await settle();
-  assert.deepEqual([...f.pending.values()].map((timer) => timer.ms).sort((a, b) => a - b), [15000, 20000, 300000]);
+  assert.deepEqual([...f.pending.values()].map((timer) => timer.ms).sort((a, b) => a - b), [15000, 20000, 20000]);
   assert.ok(reported.length >= 2 && reported.every(([error]) => error === failure));
 });
 
@@ -473,77 +483,35 @@ test("a drill that cannot be made is said aloud", async (t) => {
 
 test("on screen the page also reads the signals' prices, and stops when it leaves", async (t) => {
   const { made, view } = await drill();
-  const f = fixture(t, async (url) => (url === "/api/mode" ? view : url === "/api/cycle" ? CYCLE : made.signals()));
+  const f = fixture(t, async (url) => (url === "/api/mode" ? view : url === "/api/mode/days" ? { days: ["2026-12-07"] } : url.startsWith("/api/mode/looks/") ? DAY : made.signals()));
   f.ui.start();
   await settle();
   assert.doesNotMatch(text(f.ui.render()), /演练甲/);
   f.ui.setActive(true);
   await settle();
-  assert.deepEqual(f.calls.map((call) => call.url).sort(), ["/api/cycle", "/api/mode", "/api/mode/signals"]);
+  assert.deepEqual(f.calls.map((call) => call.url).sort(), ["/api/mode", "/api/mode/days", "/api/mode/looks/2026-12-07", "/api/mode/signals"]);
   assert.match(text(f.ui.render()), /演练甲 核心分歧后的日线修复 不高于 12\.60 12\.05/);
-  // The cycle is read again in 30 s in the session, in 5 minutes otherwise.
-  assert.deepEqual([...f.pending.values()].map((timer) => timer.ms).sort((a, b) => a - b), [15000, 20000, 30000]);
+  // Today's looks are read again in 20 s.
+  assert.deepEqual([...f.pending.values()].map((timer) => timer.ms).sort((a, b) => a - b), [15000, 20000, 20000]);
   f.ui.setActive(false);
   assert.deepEqual([...f.pending.values()].map((timer) => timer.ms), [20000], "the mode itself is still followed for the chip");
 });
 
 // ---- 观察到的市场 and 周期理解 ----
 
+const lookAt = (clock, day = "2026-12-07") => new Date(`${day}T${clock}:00+08:00`).toISOString();
+const DAY_BOARD = { id: "b1", kind: "board", date: "2026-12-07", at: lookAt("10:00") };
+// A day's looks as GET /api/mode/looks/:date answers them.
+const dayOf = (over = {}) => ({
+  date: "2026-12-07", isToday: true, market: null, opening: null, items: [], board: null, auction: null, previous: null,
+  refresh: { can: true, why: null, running: false, lastAt: null }, damaged: 0, ...over,
+});
 const CYCLE = {
   date: "2026-12-07", phase: "mid", servedAt: "2026-12-07T02:32:00.000Z",
   limitUp: { count: 51, maxHeight: 5, ladder: [], top: [] }, limitDown: { count: 42 }, broken: { count: 23, rate: 0.31 }, yesterday: null,
   indices: [], turnover: null, history: [], notes: [],
   reading: { stage: "退潮", effect: "亏钱", because: "亏钱效应，高标回落。", signals: [], notes: [], missing: [] },
 };
-
-test("the two blocks sit under the big mode name, or on top when there is no plan", async () => {
-  const { view } = await drill();
-  const html = modePageHtml(view, { cycle: CYCLE });
-  const at = (pattern) => html.search(pattern);
-  assert.ok(at(/class="mode-hero"/) < at(/观察到的市场/));
-  assert.ok(at(/观察到的市场/) < at(/周期理解/));
-  assert.ok(at(/周期理解/) < at(/这个模式下做什么/));
-  assert.match(text(html), /上面的模式是合成演练造的，不拿来比/);
-  const none = modePageHtml(await service().view(), { cycle: CYCLE });
-  assert.ok(none.search(/观察到的市场/) < none.search(/class="mode-none"/));
-  assert.match(text(none), /没有进化账本，没有引擎的判断可比/);
-  assert.match(text(modePageHtml(view, {})), /正在读取市场情况/);
-  assert.match(text(modePageHtml(view, { cycleFailed: true })), /市场情况这次没读到，15 秒后再试/);
-});
-
-test("a failed cycle read keeps the last answer; off screen the cycle is not read", async (t) => {
-  const { view } = await drill();
-  let down = false;
-  const f = fixture(t, async (url) => (url === "/api/mode" ? view : url === "/api/cycle" ? (down ? { status: 503, body: {} } : CYCLE) : { signals: [] }));
-  f.ui.start();
-  await settle();
-  assert.ok(!f.calls.some((call) => call.url === "/api/cycle"));
-  f.ui.setActive(true);
-  await settle();
-  assert.match(text(f.ui.render()), /像「 ?退潮 ?」/);
-  down = true;
-  await f.runTimers();
-  assert.match(text(f.ui.render()), /像「 ?退潮 ?」/);
-  assert.match(text(f.ui.render()), /市场情况这次没读到，下面是上一次读到的/);
-  f.ui.setActive(false);
-  assert.ok(![...f.pending.values()].some((timer) => timer.ms === 30000));
-});
-
-test("with no answer yet a failed cycle read is tried again in 15 s, and does not blame the service", async (t) => {
-  const { view } = await drill();
-  let down = true;
-  const f = fixture(t, async (url) => (url === "/api/mode" ? view : url === "/api/cycle" ? (down ? { status: 503, body: {} } : CYCLE) : { signals: [] }));
-  f.ui.start();
-  await settle();
-  f.ui.setActive(true);
-  await settle();
-  assert.match(text(f.ui.render()), /市场情况这次没读到，15 秒后再试/);
-  assert.doesNotMatch(text(f.ui.render()), /服务可能没在运行/);
-  assert.ok([...f.pending.values()].some((timer) => timer.ms === 15000 && timer.fn.name === "readCycle"));
-  down = false;
-  await f.runTimers();
-  assert.match(text(f.ui.render()), /像「 ?退潮 ?」/);
-});
 
 test("a 放弃计划 that got no answer keeps its opId only for its own day", async (t) => {
   const { view } = await drill();
@@ -583,29 +551,111 @@ test("closing the chip takes back a first click on 放弃计划", async (t) => {
   assert.doesNotMatch(f.ui.chip(), /确认放弃/, "closed by the chip itself");
 });
 
-test("without a ledger the big name is only ever a judged mode: in the session it waits for the rules", async () => {
-  const cycleAt = (over) => ({ ...CYCLE, ...over, reading: { ...CYCLE.reading, ...(over.reading ?? {}) } });
-  // In the session, before the market's first switch: the live reading is not the mode.
-  const waiting = modePageHtml(await service().view(), { cycle: cycleAt({ basis: "live" }) });
+const DAY = dayOf({
+  board: { ...DAY_BOARD, snapshot: CYCLE },
+  items: [{ id: "b1", keyTime: "10:00", trigger: "key", kind: "board", at: lookAt("10:00"), doneAt: lookAt("10:00"), attempts: 1, complete: true, missing: [], stage: "退潮", because: "亏钱效应，高标回落。", mode: "RETREAT", changed: false }],
+  refresh: { can: true, why: null, running: false, lastAt: lookAt("10:00") },
+});
+const AUCTION = {
+  id: "a1", kind: "auction", date: "2026-12-07", at: lookAt("09:25"),
+  auction: { indices: [{ name: "上证指数", changePercent: 0.3, settled: true }], yesterday: { date: "2026-12-04", count: 51, quoted: 51, avg: 2.1, up: 30, down: 12, flat: 9, sealed: 5, settled: true } },
+};
+const PREVIOUS = { id: "p1", kind: "board", date: "2026-12-04", at: lookAt("15:05", "2026-12-04"), snapshot: { ...CYCLE, date: "2026-12-04", phase: "post", servedAt: lookAt("15:05", "2026-12-04"), reading: { ...CYCLE.reading, stage: "修复", because: "赚钱效应，高标回落。" } } };
+
+test("the day strip lists today first and each day with looks; clicking a day reads that day", async (t) => {
+  const { view } = await drill();
+  const html = modePageHtml(view, { day: DAY, days: ["2026-12-07", "2026-12-04"] });
+  assert.deepEqual([...html.matchAll(/data-plan="day" data-day="([^"]+)" aria-pressed="(true|false)">([^<]+)</g)].map((m) => [m[1], m[2], m[3]]),
+    [["2026-12-07", "true", "今天 12-07"], ["2026-12-04", "false", "12-04"]]);
+  const f = fixture(t, async (url) => (url === "/api/mode" ? view : url === "/api/mode/days" ? { days: ["2026-12-07", "2026-12-04"] } : url === "/api/mode/looks/2026-12-04" ? dayOf({ date: "2026-12-04", isToday: false }) : url.startsWith("/api/mode/looks/") ? DAY : { signals: [] }));
+  f.ui.start();
+  await settle();
+  f.ui.setActive(true);
+  await settle();
+  await f.click({ plan: "day", day: "2026-12-04" });
+  assert.ok(f.calls.some((call) => call.url === "/api/mode/looks/2026-12-04"));
+  assert.match(text(f.ui.render()), /12-04 的记录/);
+});
+
+test("the refresh button: enabled in the session with the last look's time, disabled with the reason outside it and while a look runs", async () => {
+  const { view } = await drill();
+  const on = modePageHtml(view, { day: DAY });
+  assert.match(on, /<button type="button" class="wb-btn" data-plan="refresh">刷新<\/button><span class="wb-cap">上次看 10:00<\/span>/);
+  const off = modePageHtml(view, { day: dayOf({ refresh: { can: false, why: "9:15 开始可以刷新。", running: false, lastAt: null } }) });
+  assert.match(off, /data-plan="refresh" disabled>刷新<\/button><span class="wb-cap">9:15 开始可以刷新。<\/span>/);
+  assert.match(modePageHtml(view, { day: dayOf({ refresh: { can: true, why: null, running: true, lastAt: null } }) }), /data-plan="refresh" disabled>刷新<\/button><span class="wb-cap">正在看…<\/span>/);
+});
+
+test("a refresh: saved draws at once, running reads the day every 5 s until it lands, refused says why", async (t) => {
+  const { view } = await drill();
+  let day = DAY, post = { status: 202, body: { status: "running", look: null, message: null } };
+  const f = fixture(t, async (url, o) => (o?.method === "POST" ? post : url === "/api/mode" ? view : url === "/api/mode/days" ? { days: ["2026-12-07"] } : url.startsWith("/api/mode/looks/") ? day : { signals: [] }));
+  f.ui.start();
+  await settle();
+  f.ui.setActive(true);
+  await settle();
+  day = dayOf({ ...DAY, refresh: { ...DAY.refresh, running: true } });
+  await f.click({ plan: "refresh" });
+  const sent = f.calls.find((call) => call.method === "POST");
+  assert.deepEqual([sent.url, sent.body, sent.token], ["/api/mode/looks", {}, "tok"]);
+  assert.ok([...f.pending.values()].some((timer) => timer.ms === 5000), "read again in 5 s while the look runs");
+  day = DAY;
+  post = { status: 422, body: { error: { code: "REFRESH_REFUSED", message: "已经收盘，收盘那次 15:05 自己会记。" } } };
+  await f.click({ plan: "refresh" });
+  assert.deepEqual(f.toasts, ["已经收盘，收盘那次 15:05 自己会记。"]);
+});
+
+test("the two blocks are the latest board look's; before 10:00 the auction block and the previous close's blocks, said as that", async () => {
+  const { view } = await drill();
+  const html = modePageHtml(view, { day: DAY });
+  const at = (pattern) => html.search(pattern);
+  assert.ok(at(/class="mode-hero"/) < at(/data-plan="refresh"/));
+  assert.ok(at(/data-plan="refresh"/) < at(/观察到的市场/));
+  assert.ok(at(/周期理解/) < at(/今天看了 1 次/));
+  assert.ok(at(/今天看了 1 次/) < at(/这个模式下做什么/));
+  const early = text(modePageHtml(view, { day: dayOf({ auction: AUCTION, previous: PREVIOUS }) }));
+  assert.match(early, /竞价 12-07 09:25 看的/);
+  assert.match(early, /上一交易日 12-04 收盘的数/);
+  assert.match(early, /像「 ?修复 ?」/);
+  assert.match(text(modePageHtml(view, {})), /正在读取市场情况/);
+});
+
+test("a past day shows its record only: no plan, no refresh, no 放弃计划", async () => {
+  const { view } = await drill();
+  const past = dayOf({ date: "2026-12-04", isToday: false, board: PREVIOUS, market: { mode: "REPAIR", stage: "修复", because: "赚钱效应，高标回落。", since: PREVIOUS.at, date: "2026-12-04", keyTime: "15:00", carried: false },
+    refresh: { can: false, why: null, running: false, lastAt: null } });
+  const html = modePageHtml(view, { day: past, days: ["2026-12-07", "2026-12-04"], selected: "2026-12-04" });
+  assert.match(text(html), /12-04 的记录/);
+  assert.match(html, /<h1 class="mode-name">修复<\/h1>/);
+  assert.match(text(html), /15:00 收盘 市场判定是修复/);
+  assert.doesNotMatch(html, /data-plan="(refresh|abandon)"/);
+  assert.doesNotMatch(html, /这个模式下做什么/);
+});
+
+test("without a ledger the big name is the looks' mode: judged today, carried from an earlier day, or none yet", async () => {
+  const none = await service().view();
+  const waiting = modePageHtml(none, { day: dayOf() });
   assert.match(waiting, /<h1 class="mode-name">还没判定<\/h1>/);
-  assert.match(waiting, /盘中 10:00 起每 3 分钟看一次市场，连着两次一样才算市场判定/);
-  assert.doesNotMatch(waiting.slice(waiting.indexOf('class="mode-rail"'), waiting.indexOf("观察到的市场")), /aria-current/);
-  // Once the market has switched, that is the mode.
-  const held = modePageHtml(await marketTo(service(), "退潮"), { cycle: cycleAt({ basis: "live", reading: { stage: "修复" } }) });
-  assert.match(held, /<h1 class="mode-name">退潮<\/h1>/);
-  assert.match(held, /10:45 市场判定是退潮/);
-  assert.match(held, /aria-current="true"><b>退潮<\/b>/);
-  // Before the open, a close's reading, said as that.
-  const before = modePageHtml(await service({ at: PRE }).view(), { cycle: cycleAt({ phase: "pre", basis: "close", date: "2026-12-04" }) });
-  assert.match(before, /<h1 class="mode-name">退潮<\/h1>/);
-  assert.match(before, /按12-04 收盘的数看像退潮。盘中 10:00 起由市场判定，连着两次一样才切换。/);
-  // After the close, the day's close reading, even when the market switched today.
-  const made = service();
-  await marketTo(made, "修复");
-  made.setTime(POST);
-  const after = await made.view();
-  assert.equal(after.market, null);
-  const closed = modePageHtml(after, { cycle: cycleAt({ phase: "post", basis: "close", date: "2026-12-07" }) });
-  assert.match(closed, /<h1 class="mode-name">退潮<\/h1>/);
-  assert.match(closed, /按12-07 收盘的数看像退潮。没有进化账本/);
+  assert.match(text(waiting), /还没有判定过的模式。9:25 看竞价，10:00 起到点判。/);
+  const judged = modePageHtml(await marketTo(service(), "退潮", "10:00", "10:00"), { day: DAY });
+  assert.match(judged, /<h1 class="mode-name">退潮<\/h1>/);
+  assert.match(text(judged), /10:00 市场判定是退潮：亏钱效应，高标回落。没有进化账本/);
+  assert.match(judged, /aria-current="true"><b>退潮<\/b>/);
+  const carried = { ...none, market: { mode: "REPAIR", stage: "修复", because: "赚钱效应，高标回落。", since: PREVIOUS.at, date: "2026-12-04", keyTime: "15:00", carried: true } };
+  const html = modePageHtml(carried, { day: dayOf() });
+  assert.match(html, /<h1 class="mode-name">修复<\/h1>/);
+  assert.match(text(html), /沿用 12-04 15:00 收盘 的判定：修复。10:00、11:30、14:30 到点再看。/);
+  assert.match(chipHtml(carried, {}), /<b>修复<\/b><small>沿用 12-04<\/small>/);
+});
+
+test("the page never reads /api/cycle", async (t) => {
+  const { view } = await drill();
+  const f = fixture(t, async (url) => (url === "/api/mode" ? view : url === "/api/mode/days" ? { days: ["2026-12-07"] } : url.startsWith("/api/mode/looks/") ? DAY : { signals: [] }));
+  f.ui.start();
+  await settle();
+  f.ui.setActive(true);
+  await settle();
+  await f.runTimers();
+  await f.runTimers();
+  assert.ok(!f.calls.some((call) => call.url === "/api/cycle"));
 });

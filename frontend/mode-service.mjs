@@ -1,9 +1,11 @@
 // The mode tab's service: today's plan from the evolution ledger (the mode the
 // day starts from and each mode's row of budgets), the corrections on top of
 // it, and the drill that stands in while there is no ledger.
-// The mode is the market's to judge (2026-12-08): from 10:00 the server hands
-// follow() the cycle reading every three minutes, and the mode in force
-// follows it. The owner's one correction left is 放弃计划. A correction changes
+// The mode is the market's to judge (2026-12-08): the workbench looks at the
+// market at the owner's key times (market-looks.mjs), and each complete key
+// look is handed to judge(), which switches a plan in force. Without a plan
+// the market's mode is read from the look files (look-log.mjs). The owner's
+// one correction left is 放弃计划. A correction changes
 // which row of the same frozen table the workbench shows as in force; it is
 // kept in the workbench's own corrections.jsonl (one line each, never
 // rewritten) and never reaches the ledger, which is only read.
@@ -13,9 +15,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DRILL_DAYS, DRILL_QUOTES, writeDrill } from "./evolution-drill.mjs";
 import { MODES, createEvolutionLedger, unreadable } from "./evolution-ledger.mjs";
+import { marketOn } from "./look-log.mjs";
 import { getWorkbenchPhase, isKnownTradingDate } from "./market-calendar.mjs";
 import { validateQuoteSymbols } from "./market-service.mjs";
-import { STAGE_TO_MODE, conditionText, modeName, signalNote } from "./mode-words.js";
+import { conditionText, modeName, signalNote } from "./mode-words.js";
 import { LedgerError } from "./trades-ledger.mjs";
 
 const FILE = "corrections.jsonl";
@@ -39,12 +42,6 @@ const CLOCK = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour
 export const NO_STORE = "还没有指定进化账本的位置（环境变量 LUNHUI_EVOLUTION_STORE）。";
 const BAD_INPUT = "这次纠错的内容不对，刷新页面后再试。";
 const BY_MARKET = "模式由市场判定，这里只能放弃计划。";
-// The market is followed in the continuous session from 10:00 (before it the
-// day's limit-ups have not sealed yet); a new mode needs the same reading
-// twice in a row, and a switch holds for thirty minutes.
-const FOLLOW_FROM = "10:00";
-const HOLD_MS = 30 * 60_000;
-const CONTINUOUS = new Set(["morning", "afternoon", "closing"]);
 export const OPERATOR_TEXT = {
   param_patch: "改了参数", predicate_add: "加了一个条件", predicate_remove: "去掉了一个条件", allowed_states_patch: "改了允许的模式",
   exit_policy_patch: "改了卖出规则", ablate: "去掉了一部分规则",
@@ -99,7 +96,8 @@ function checkInput(input) {
 const isCorrection = (record) =>
   typeof record.id === "string" && typeof record.opId === "string" && typeof record.date === "string" && typeof record.at === "string" &&
   ACTIONS.has(record.action) && (record.to === null || MODES.includes(record.to)) && (record.from === null || MODES.includes(record.from)) &&
-  (record.by === undefined || record.by === "owner" || (record.by === "market" && record.action === "switch"));
+  (record.by === undefined || record.by === "owner" || (record.by === "market" && record.action === "switch")) &&
+  (record.lookId === undefined || typeof record.lookId === "string");
 const byOf = (record) => record.by ?? "owner";
 
 /**
@@ -123,11 +121,6 @@ export function createModeService({
 }) {
   // The drill in force: its directory, the day it plans for, and its corrections.
   let drill = null;
-  // The market reading as follow() last counted it: { date, mode, count, seen },
-  // `seen` the time the counted figures were read.
-  let pending = { date: null, mode: null, count: 0, seen: null };
-  // Without a plan the market's mode is only kept here: { date, mode, stage, because, since }.
-  let unplanned = null;
   // Corrections are applied one at a time.
   let tail = Promise.resolve();
 
@@ -241,9 +234,16 @@ export function createModeService({
     };
   }
 
-  // Without a plan: the market's mode of today, as follow() last set it.
-  const unplannedOf = (today) => (unplanned?.date === today
-    ? { mode: unplanned.mode, stage: unplanned.stage, because: unplanned.because, since: unplanned.since } : null);
+  // Without a plan: the market's mode as the day's looks give it (carried from an earlier day until today judges one).
+  function lookedOf(today) {
+    let found;
+    try {
+      found = today ? marketOn(store, today) : null;
+    } catch {
+      found = null;
+    }
+    return found ? { mode: found.mode, stage: found.stage, because: found.because, since: found.at, date: found.date, keyTime: found.keyTime, carried: found.carried } : null;
+  }
 
   function present(s) {
     const { plan } = s;
@@ -254,8 +254,7 @@ export function createModeService({
       source: s.kind,
       problem: s.problem,
       ledgerDay: s.ledgerDay,
-      // Without a plan the market's mode is the session's: outside it the page shows a close's reading.
-      market: plan ? s.market ?? null : s.phase === "mid" ? unplannedOf(s.today) : null,
+      market: plan ? s.market ?? null : lookedOf(s.today),
       plan: plan && {
         date: plan.date, isToday: s.isToday, frozenOn: plan.frozenOn,
         base: plan.base, current: s.current, abandoned: s.abandoned,
@@ -315,56 +314,31 @@ export function createModeService({
     return run;
   }
 
-  async function followNow(stage, because, at, dataAt) {
+  async function judgeNow(record) {
     const nothing = { switched: false, to: null };
-    const { phase, date: today, session } = getPhase(at);
-    if (phase !== "mid" || !CONTINUOUS.has(session?.status) || CLOCK.format(at) < FOLLOW_FROM) return nothing;
-    const mode = typeof stage === "string" && Object.hasOwn(STAGE_TO_MODE, stage) ? STAGE_TO_MODE[stage] : null;
-    // A reading that cannot tell neither counts nor breaks the count.
-    if (!mode) return nothing;
-    // Figures read before 10:00 (Eastmoney silent since) are no look of the
-    // session, and the same figures looked at again are not a second look.
-    const seen = dataAt == null ? null : new Date(dataAt);
-    if (seen) {
-      if (!Number.isFinite(seen.getTime()) || getPhase(seen).date !== today || CLOCK.format(seen) < FOLLOW_FROM) return nothing;
-      if (pending.date === today && pending.seen !== null && seen.getTime() <= pending.seen) return nothing;
-    }
-    if (pending.date !== today) pending = { date: today, mode, count: 0, seen: null };
-    else if (pending.mode !== mode) pending = { ...pending, mode, count: 0 };
-    pending.count += 1;
-    if (seen) pending.seen = seen.getTime();
-    if (pending.count < 2) return nothing;
+    const mode = record?.judged?.mode;
+    if (record?.kind !== "board" || record.trigger !== "key" || record.complete !== true || !MODES.includes(mode)) return nothing;
     const s = await read();
-    const why = typeof because === "string" ? because : null;
-    if (s.plan) {
-      if (!s.isToday || !s.canCorrect || s.abandoned || s.current === mode) return nothing;
-      if (s.market && at.getTime() - Date.parse(s.market.since) < HOLD_MS) return nothing;
-      const record = {
-        id: randomUUID(), opId: randomUUID(), at: at.toISOString(), date: s.plan.date, action: "switch", by: "market",
-        from: s.current, to: mode, stage, because: why, base: s.plan.base, frozenOn: s.plan.frozenOn, versionId: s.plan.versionId,
-      };
-      if (drill) drill.corrections.push(record);
-      else store.appendLine(FILE, record);
-      return { switched: true, to: mode };
-    }
-    const held = unplanned?.date === today ? unplanned : null;
-    if (held?.mode === mode || (held && at.getTime() - Date.parse(held.since) < HOLD_MS)) return nothing;
-    unplanned = { date: today, mode, stage, because: why, since: at.toISOString() };
+    if (!s.plan || s.phase !== "mid" || record.date !== s.plan.date || !s.isToday || !s.canCorrect || s.abandoned || s.current === mode) return nothing;
+    const correction = {
+      id: randomUUID(), opId: randomUUID(), at: record.at, date: s.plan.date, action: "switch", by: "market",
+      from: s.current, to: mode, stage: record.judged.stage ?? null, because: record.judged.because ?? null, lookId: record.id,
+      base: s.plan.base, frozenOn: s.plan.frozenOn, versionId: s.plan.versionId,
+    };
+    if (drill) drill.corrections.push(correction);
+    else store.appendLine(FILE, correction);
     return { switched: true, to: mode };
   }
   /**
-   * One look at the market: `stage` is the cycle reading's (cycle-reading.mjs,
-   * null when it cannot tell), `because` its reason, `at` the time of the look,
-   * `dataAt` when the figures it was read from were read (cycle-service.mjs):
-   * figures from before 10:00, or no newer than the last look's, do not count.
-   * Only in the continuous session from 10:00, and not once the plan is given
-   * up. A mode other than the one in force is switched to when two looks in a
-   * row read it and the last switch is at least thirty minutes old. With a
-   * plan the switch is a correction by the market (in the drill's memory while
-   * one is on); without one it is kept in memory only. Answers { switched, to }.
+   * A complete key look at the market (market-looks.mjs) that judged a mode:
+   * with a plan of the look's day in force in the session, not given up and
+   * in another mode, the plan switches to it, as a correction by the market
+   * that names the look (in the drill's memory while one is on). Manual,
+   * incomplete and auction looks switch nothing, and without a plan nothing is
+   * written: the mode is read from the looks themselves. Answers { switched, to }.
    */
-  async function follow({ stage = null, because = null, at = now(), dataAt = null } = {}) {
-    const run = tail.then(() => followNow(stage, because, at, dataAt));
+  async function judge(record) {
+    const run = tail.then(() => judgeNow(record));
     tail = run.catch(() => {});
     return run;
   }
@@ -561,7 +535,7 @@ export function createModeService({
   }
 
   return {
-    view, correct, follow, setDrill, signals, boardSignals, driftAlert, touchesFor, watchOnce, startWatch, stopWatch, ledgerSource,
+    view, correct, judge, setDrill, signals, boardSignals, driftAlert, touchesFor, watchOnce, startWatch, stopWatch, ledgerSource,
     close() {
       stopWatch();
       endDrill();

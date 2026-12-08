@@ -8,6 +8,8 @@ import { loadEngine, segmentsDir } from "../evolution-engine.mjs";
 import { createLedgerBuilder } from "../evolution-drill.mjs";
 import { createModeService, resolveEvolutionStore } from "../mode-service.mjs";
 import { LedgerError } from "../trades-ledger.mjs";
+import { appendLook } from "../look-log.mjs";
+import { STAGE_TO_MODE } from "../mode-words.js";
 import { createStore } from "../workbench-store.mjs";
 
 const fresh = () => mkdtempSync(join(tmpdir(), "wb-mode-"));
@@ -45,16 +47,20 @@ function make({ at = MID, evolution, dataDir = join(fresh(), "data"), ...rest } 
   return { service, dataDir, setTime: (next) => { time = next; } };
 }
 const op = (input) => ({ opId: randomUUID(), ...input });
-// One look at the market at a Beijing time of Monday 2026-12-07 (or `day`).
 const bj = (clock, day = "2026-12-07") => new Date(`${day}T${clock}:00+08:00`);
-async function look(made, clock, stage, because = "亏钱效应，高标回落。", day) {
-  made.setTime(bj(clock, day).toISOString());
-  return made.service.follow({ stage, because, at: bj(clock, day) });
+// A key look at the market (look-log.mjs) at a Beijing time of Monday 2026-12-07 (or `day`).
+let lookCount = 0;
+function keyLook({ clock = "10:00", stage = "退潮", because = "亏钱效应，高标回落。", keyTime = "10:00", complete = true, trigger = "key", kind = "board", day = "2026-12-07" } = {}) {
+  return {
+    v: 1, id: `look-${++lookCount}`, date: day, at: bj(clock, day).toISOString(), kind, trigger, keyTime: trigger === "key" ? keyTime : null, attempt: 1,
+    complete, missing: complete ? [] : ["跌停池"], notes: [], auction: null, snapshot: null,
+    judged: complete && kind === "board" && stage ? { stage, mode: STAGE_TO_MODE[stage], because } : null, members: null,
+  };
 }
-// The market switching the mode: two looks in a row, three minutes apart.
+// The market switching the mode: a complete key look at `next` (`from` is kept for the callers' sake).
 async function marketTo(made, stage, from = "10:42", next = "10:45", day) {
-  await look(made, from, stage, undefined, day);
-  return look(made, next, stage, undefined, day);
+  made.setTime(bj(next, day).toISOString());
+  return made.service.judge(keyLook({ clock: next, stage, day }));
 }
 const refused = (code, pattern) => (error) => error instanceof LedgerError && error.code === code && (!pattern || pattern.test(error.message));
 
@@ -283,8 +289,8 @@ test("the drill is a made-up ledger with its own corrections, kept nowhere", asy
   assert.deepEqual(on.plan.modes.map((mode) => mode.budget), [0, 0.25, 0.53, 0, 0, 0.49, 0]);
   assert.equal(on.plan.signals.length, 4);
   assert.equal(on.plan.changes[0].head, "撤回一个改动。");
-  // Giving up works at any hour here, and stays in memory; the market is only followed in the session.
-  assert.deepEqual(await service.follow({ stage: "退潮", at: new Date(POST) }), { switched: false, to: null });
+  // Giving up works at any hour here, and stays in memory; the market switches it only in the session.
+  assert.deepEqual(await service.judge(keyLook({ clock: "16:00", keyTime: "15:00" })), { switched: false, to: null });
   const corrected = await service.correct(op({ action: "abandon" }));
   assert.deepEqual([corrected.view.source, corrected.view.plan.current, corrected.view.plan.status], ["drill", null, "abandoned"]);
   assert.equal(existsSync(dataDir), false);
@@ -490,67 +496,60 @@ test("the ledger the evolution tab reads is the mode tab's: the owner's, or the 
 
 // ---- the market's mode ----
 
-test("the market is followed from 10:00, and a new mode needs two looks in a row", async () => {
+test("a complete key look that judges another mode switches the plan at once, recorded as the market's with the look's id", async () => {
   const { dir } = await ledger();
-  const made = make({ evolution: { store: dir, namespace: "main" } });
-  assert.deepEqual(await look(made, "09:50", "退潮"), { switched: false, to: null });
-  assert.deepEqual(await look(made, "09:53", "退潮"), { switched: false, to: null }, "not before 10:00");
-  assert.deepEqual(await look(made, "10:03", "退潮"), { switched: false, to: null }, "two looks before 10:00 do not count as one");
-  assert.deepEqual(await look(made, "10:06", "退潮"), { switched: true, to: "RETREAT" });
+  const made = make({ evolution: { store: dir, namespace: "main" }, at: bj("10:00").toISOString() });
+  const look = keyLook({ clock: "10:00", stage: "退潮" });
+  assert.deepEqual(await made.service.judge(look), { switched: true, to: "RETREAT" });
   const { plan, market } = await made.service.view();
-  assert.deepEqual([plan.current, plan.status, market.stage, market.since], ["RETREAT", "market", "退潮", "2026-12-07T02:06:00.000Z"]);
-  // The mode in force read again changes nothing.
-  assert.deepEqual(await look(made, "10:09", "退潮"), { switched: false, to: null });
+  assert.deepEqual([plan.current, plan.status, market.stage, market.since], ["RETREAT", "market", "退潮", look.at]);
+  const line = JSON.parse(readFileSync(join(made.dataDir, "corrections.jsonl"), "utf8").trim());
+  assert.deepEqual([line.lookId, line.by, line.stage, line.from, line.to, line.at], [look.id, "market", "退潮", "REPAIR", "RETREAT", look.at]);
+  // The mode in force judged again changes nothing.
+  assert.deepEqual(await made.service.judge(keyLook({ clock: "11:30", keyTime: "11:30", stage: "退潮" })), { switched: false, to: null });
 });
 
-test("a switch holds thirty minutes; a reading that cannot tell neither counts nor breaks the count", async () => {
+test("a manual, an incomplete, an auction or another day's look switches nothing", async () => {
   const { dir } = await ledger();
-  const made = make({ evolution: { store: dir, namespace: "main" } });
-  await marketTo(made, "退潮", "10:03", "10:06");
-  assert.equal((await look(made, "10:20", "修复")).switched, false);
-  assert.equal((await look(made, "10:23", "修复")).switched, false, "held until 10:36");
-  assert.equal((await look(made, "10:26", null)).switched, false);
-  assert.deepEqual(await look(made, "10:40", "修复"), { switched: true, to: "REPAIR" });
-  // A different reading in between starts the count again.
-  assert.equal((await look(made, "11:15", "发酵")).switched, false);
-  assert.equal((await look(made, "11:18", "退潮")).switched, false);
-  assert.equal((await look(made, "11:21", "发酵")).switched, false);
-  assert.deepEqual(await look(made, "11:24", "发酵"), { switched: true, to: "EXPANSION" });
-  const { plan } = await made.service.view();
-  assert.deepEqual(plan.corrections.map(({ clock, to }) => [clock, to]), [["10:06", "RETREAT"], ["10:40", "REPAIR"], ["11:24", "EXPANSION"]]);
+  const made = make({ evolution: { store: dir, namespace: "main" }, at: bj("10:30").toISOString() });
+  for (const look of [keyLook({ trigger: "manual" }), keyLook({ complete: false }), keyLook({ kind: "auction", keyTime: "09:25" }), keyLook({ day: "2026-12-04" })])
+    assert.deepEqual(await made.service.judge(look), { switched: false, to: null });
+  assert.equal(existsSync(join(made.dataDir, "corrections.jsonl")), false);
 });
 
-test("分歧 uses the engine's UNKNOWN row; the lunch break, the close and a plan given up are not followed", async () => {
+test("the 11:30 look switches in the lunch break; after the close and once given up nothing switches", async () => {
+  const { dir } = await ledger();
+  const made = make({ evolution: { store: dir, namespace: "main" }, at: bj("11:30").toISOString() });
+  assert.deepEqual(await made.service.judge(keyLook({ clock: "11:30", keyTime: "11:30" })), { switched: true, to: "RETREAT" });
+  made.setTime(bj("13:20").toISOString());
+  await made.service.correct(op({ action: "abandon" }));
+  made.setTime(bj("14:30").toISOString());
+  assert.equal((await made.service.judge(keyLook({ clock: "14:30", keyTime: "14:30", stage: "修复" }))).switched, false, "given up");
+  const late = make({ evolution: { store: dir, namespace: "main" }, at: bj("15:05").toISOString() });
+  assert.equal((await late.service.judge(keyLook({ clock: "15:05", keyTime: "15:00" }))).switched, false, "after the close");
+});
+
+test("分歧 uses the engine's UNKNOWN row", async () => {
   const { dir } = await ledger();
   const made = make({ evolution: { store: dir, namespace: "main" } });
   await marketTo(made, "分歧");
-  let { plan, market } = await made.service.view();
+  const { plan, market } = await made.service.view();
   assert.deepEqual([plan.current, market.stage], ["UNKNOWN", "分歧"]);
-  assert.equal((await look(made, "12:00", "退潮")).switched, false);
-  assert.equal((await look(made, "12:03", "退潮")).switched, false, "lunch break");
-  made.setTime(bj("13:20").toISOString());
-  await made.service.correct(op({ action: "abandon" }));
-  assert.equal((await look(made, "13:30", "退潮")).switched, false);
-  assert.equal((await look(made, "13:33", "退潮")).switched, false, "given up");
-  ({ plan } = await made.service.view());
-  assert.deepEqual([plan.current, plan.status], [null, "abandoned"]);
-  const late = make({ evolution: { store: dir, namespace: "main" }, dataDir: join(fresh(), "data") });
-  assert.equal((await look(late, "15:10", "退潮")).switched, false);
-  assert.equal((await look(late, "15:13", "退潮")).switched, false, "after the close");
 });
 
-test("without a plan the market's mode is kept in memory only", async () => {
-  const made = make({ evolution: null });
-  await marketTo(made, "退潮", "10:03", "10:06");
-  const view = await made.service.view();
-  assert.deepEqual([view.plan, view.market], [null, { mode: "RETREAT", stage: "退潮", because: "亏钱效应，高标回落。", since: "2026-12-07T02:06:00.000Z" }]);
-  assert.equal(existsSync(made.dataDir), false, "nothing written");
-  // The hold and the count are the same as with a plan.
-  await marketTo(made, "修复", "10:20", "10:23");
-  assert.equal((await made.service.view()).market.mode, "RETREAT");
-  // The next day starts empty.
-  made.setTime("2026-12-08T02:00:00Z");
+test("without a plan the market's mode is read from the day's looks, survives a new service, and carries into the next day", async () => {
+  const made = make({ evolution: null, at: bj("14:40").toISOString() });
   assert.equal((await made.service.view()).market, null);
+  assert.deepEqual(await made.service.judge(keyLook({ clock: "14:30", keyTime: "14:30" })), { switched: false, to: null }, "nothing to switch without a plan");
+  const look = keyLook({ clock: "14:30", keyTime: "14:30" });
+  appendLook(createStore({ dir: made.dataDir }), look);
+  const want = { mode: "RETREAT", stage: "退潮", because: "亏钱效应，高标回落。", since: look.at, date: "2026-12-07", keyTime: "14:30", carried: false };
+  assert.deepEqual((await made.service.view()).market, want);
+  const again = make({ evolution: null, dataDir: made.dataDir, at: bj("14:50").toISOString() });
+  assert.deepEqual((await again.service.view()).market, want);
+  again.setTime(bj("09:00", "2026-12-08").toISOString());
+  assert.deepEqual((await again.service.view()).market, { ...want, carried: true });
+  assert.equal(existsSync(join(made.dataDir, "corrections.jsonl")), false);
 });
 
 test("corrections the owner made before 2026-12-08 still read as the owner's", async () => {
@@ -561,19 +560,4 @@ test("corrections the owner made before 2026-12-08 still read as the owner's", a
   const { service } = make({ evolution: { store: dir, namespace: "main" }, dataDir });
   const { plan, market } = await service.view();
   assert.deepEqual([plan.current, plan.status, plan.corrections[0].by, market], ["EXPANSION", "corrected", "owner", null]);
-});
-
-test("the same data looked at twice is one look, and data from before 10:00 is no look at all", async () => {
-  const { dir } = await ledger();
-  const made = make({ evolution: { store: dir, namespace: "main" } });
-  const lookAt = (clock, dataClock, stage = "退潮") => {
-    made.setTime(bj(clock).toISOString());
-    return made.service.follow({ stage, because: "亏钱效应，高标回落。", at: bj(clock), dataAt: bj(dataClock).toISOString() });
-  };
-  // Eastmoney silent since 9:36: the looks after 10:00 still read 9:36's figures.
-  assert.equal((await lookAt("10:03", "09:36")).switched, false);
-  assert.equal((await lookAt("10:06", "09:36")).switched, false);
-  assert.equal((await lookAt("10:09", "10:09")).switched, false, "the first look with data of the session");
-  assert.equal((await lookAt("10:12", "10:09")).switched, false, "the same data again is not a second look");
-  assert.deepEqual(await lookAt("10:15", "10:15"), { switched: true, to: "RETREAT" });
 });

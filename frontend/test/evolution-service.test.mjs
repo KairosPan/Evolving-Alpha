@@ -217,10 +217,11 @@ test("before the open, today's signals are not held yet; and an open price is on
 test("a switch by the market is named as the market's in 纠错对不对", async () => {
   const { evolution } = await ownLedger();
   const { service, mode, setTime } = make({ evolution, at: "2026-12-07T02:42:00Z" });
-  for (const clock of ["10:42", "10:45"]) {
-    setTime(`2026-12-07T${clock}:00+08:00`);
-    await mode.follow({ stage: "退潮", because: "亏钱效应，高标回落。", at: new Date(`2026-12-07T${clock}:00+08:00`) });
-  }
+  setTime("2026-12-07T10:45:00+08:00");
+  await mode.judge({
+    v: 1, id: "look-1", date: "2026-12-07", at: new Date("2026-12-07T10:45:00+08:00").toISOString(), kind: "board", trigger: "key", keyTime: "10:00", attempt: 1,
+    complete: true, missing: [], notes: [], auction: null, snapshot: null, judged: { stage: "退潮", mode: "RETREAT", because: "亏钱效应，高标回落。" }, members: null,
+  });
   setTime("2026-12-07T02:50:00Z");
   await mode.correct({ opId: randomUUID(), action: "abandon" });
   const { reconcile } = await service.today();

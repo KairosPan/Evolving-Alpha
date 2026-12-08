@@ -116,13 +116,15 @@ export function createStrongestService({
   const unavailable = (date, message) =>
     ({ date, state: "unavailable", receivedAt: null, sourceDate: null, total: 0, truncated: false, groups: [], message });
 
-  async function snapshot() {
+  // `maxAgeMs`: a caller that needs fresh figures asks again once the last
+  // request is that old, whatever the window.
+  async function snapshot({ maxAgeMs } = {}) {
     try {
       const time = clock();
       const session = getMarketSessionImpl(new Date(time));
       const date = session?.expectedQuoteDate;
       if (!validDate(date)) return unavailable(null, NO_CALENDAR);
-      const windowMs = session.isOpen === true ? openTtlMs : closedTtlMs;
+      const windowMs = Number.isFinite(maxAgeMs) && maxAgeMs > 0 ? maxAgeMs : session.isOpen === true ? openTtlMs : closedTtlMs;
       if (!inFlight && time - requestedAt >= windowMs) {
         requestedAt = time;
         inFlight = request(date).finally(() => { inFlight = null; });

@@ -435,3 +435,15 @@ test("final fix S13: past the calendar the default service says so and asks noth
   const session = await (await realFetch(`http://127.0.0.1:${server.address().port}/api/session`)).json();
   assert.deepEqual([session.phase, session.date], ["unknown", "2027-01-04"]);
 });
+
+test("a caller that needs fresh figures gets a new request once the last is a minute old, even while closed", async () => {
+  let clock = Date.parse("2026-12-04T12:00:00+08:00"), calls = 0;
+  const service = createStrongestService({ now: () => new Date(clock), fetchPoolImpl: async () => { calls++; return parseLimitUpPool(payload); } });
+  await service.snapshot();
+  clock += 61_000;
+  await service.snapshot({ maxAgeMs: 60_000 });
+  assert.equal(calls, 2);
+  clock += 61_000;
+  await service.snapshot();
+  assert.equal(calls, 2, "the lunch break's own window still holds for other callers");
+});
