@@ -575,6 +575,22 @@ export function createWorkbenchServer({
       },
     },
     {
+      // One day's review, for the 复盘 tab.
+      path: /^\/api\/review\/(\d{4}-\d{2}-\d{2})$/,
+      methods: {
+        GET: async (req, res, [date]) => {
+          let day;
+          try {
+            day = reviewService().reviewOf(date);
+          } catch (error) {
+            if (error instanceof RangeError) throw badRequest(error.message);
+            throw error;
+          }
+          json(res, 200, day);
+        },
+      },
+    },
+    {
       // Reviews the latest completed trading day now, whatever the hour; a day
       // already reviewed is answered as it stands. Takes no body, like DELETE.
       path: /^\/api\/review\/run$/,

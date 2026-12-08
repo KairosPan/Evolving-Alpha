@@ -133,3 +133,22 @@ test("the server builds its own review service on the workbench's data, at 07:30
   const off = await serve(t, { store: await tempStore(t), now: () => new Date("2026-12-07T08:00:00Z") });
   assert.equal((await off.call("GET", "/api/review")).data.schedule, null);
 });
+
+test("GET /api/review/<date> answers that day's review; a date that is not a day is refused", async (t) => {
+  const asked = [];
+  const review = {
+    status: () => ({ review: null, live: null, pending: null, schedule: null }),
+    reviewOf: (date) => {
+      asked.push(date);
+      if (date === "2026-02-30") throw new RangeError("日期不对。");
+      return { date, review: { date, headline: "主线：通用设备", text: "…" }, live: null };
+    },
+    start() {}, stop() {},
+  };
+  const { call } = await serve(t, { review });
+  const ok = await call("GET", "/api/review/2026-12-07");
+  assert.deepEqual([ok.status, ok.data.review.headline], [200, "主线：通用设备"]);
+  assert.equal((await call("GET", "/api/review/2026-02-30")).status, 400);
+  assert.equal((await call("POST", "/api/review/2026-12-07")).status, 405);
+  assert.deepEqual(asked, ["2026-12-07", "2026-02-30"]);
+});

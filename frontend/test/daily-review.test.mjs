@@ -944,3 +944,13 @@ test("the pool parser reports the day the pool is for", () => {
   for (const bad of [undefined, null, 20261340, "2026-12-07", 2026127, 20261207.5, {}]) assert.equal(pool(bad).quoteDate, null, String(bad));
   assert.deepEqual(rankIndustries(pool(20261207).stocks).map((group) => group.industry), ["IT服务"]);
 });
+
+test("a day's own review is read by its date, for the 复盘 tab", async (t) => {
+  const { service } = await setup(t, { clock: MONDAY_DUE });
+  await service.tick();
+  const day = service.reviewOf(MONDAY);
+  assert.deepEqual([day.date, day.review.date, day.live], [MONDAY, MONDAY, null]);
+  assert.match(day.review.headline, /IT服务Ⅱ/);
+  assert.deepEqual(service.reviewOf("2026-12-04"), { date: "2026-12-04", review: null, live: null });
+  assert.throws(() => service.reviewOf("2026-02-30"), RangeError);
+});
