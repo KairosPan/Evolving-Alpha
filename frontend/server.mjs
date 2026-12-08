@@ -13,6 +13,8 @@ import { createWatchlistService } from "./watchlist-service.mjs";
 import { createThemesService, THEME_ID_RE, THEME_KEYS } from "./themes-service.mjs";
 import { createStrongestService } from "./strongest-service.mjs";
 import { createCycleService } from "./cycle-service.mjs";
+import { createPoolGate } from "./eastmoney-gate.mjs";
+import { fetchLimitUpPool, fetchMarketPool } from "./limit-up-provider.mjs";
 import { createDailyReviewService, parseReviewTime } from "./daily-review-service.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createModeService } from "./mode-service.mjs";
@@ -99,6 +101,10 @@ export function createWorkbenchServer({
   strongest,
   // The mode tab's 观察到的市场 and 周期理解 (cycle-service.mjs).
   cycle,
+  // Eastmoney's pool pages: `up` the limit-up pool by day, `market` the
+  // limit-down, 炸板 and yesterday's-limit-up pools. Every request the server
+  // makes to them goes through one cool-down (eastmoney-gate.mjs).
+  poolFetchers = { up: fetchLimitUpPool, market: fetchMarketPool },
   board,
   review,
   mode,
@@ -144,14 +150,24 @@ export function createWorkbenchServer({
       store: workbenchStore(),
       resolveNames: createNameResolver(market),
     }));
-  const strongestService = () => (strongest ??= createStrongestService({ now }));
+  // Eastmoney stops answering this machine when it is asked too often: after
+  // any failure every pool request of this server waits ten minutes.
+  const poolGate = createPoolGate({ now });
+  const gatedUpPool = (dateYmd) => poolGate.run(() => poolFetchers.up(dateYmd));
+  const gatedMarketPool = (kind, dateYmd) => poolGate.run(() => poolFetchers.market(kind, dateYmd));
+  const strongestService = () => (strongest ??= createStrongestService({ now, fetchPoolImpl: gatedUpPool }));
   // Reads the day's pools and the indices; it keeps nothing on disk.
-  const cycleService = () => (cycle ??= createCycleService({ strongest: strongestService(), market, now, getPhase }));
+  const cycleService = () =>
+    (cycle ??= createCycleService({
+      strongest: strongestService(), market, now, getPhase,
+      gate: poolGate, fetchPoolImpl: gatedMarketPool, fetchUpPoolImpl: gatedUpPool,
+    }));
   // The daily review reads the limit-up pool itself, for the day it reviews,
   // and adds themes through the themes service: it never removes or changes one.
   const reviewService = () =>
     (review ??= createDailyReviewService({
       store: workbenchStore(),
+      fetchPoolImpl: gatedUpPool,
       themes: themesService(),
       // Its looks during the session read the pool through the same service
       // as the page's 今天最强的, so the two share one request window.

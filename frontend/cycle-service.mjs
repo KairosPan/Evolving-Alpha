@@ -67,8 +67,11 @@ function yesterdayOf(pool) {
  *   indices: [{ symbol, name, changePercent|null }], turnover: number|null,
  *   history: [{ date, limitUp, maxHeight } | { date, missing: true }],
  *   notes: string[], reading } (reading from cycle-reading.mjs).
- * The three pools are asked at most once per window (60 s while the session
- * is open, 300 s otherwise); concurrent callers share the request.
+ * The three pools are asked at most once per window (three minutes while the
+ * session is open, five otherwise); concurrent callers share the request. A
+ * past day not obtained is asked again at most every ten minutes. `gate` is
+ * the Eastmoney cool-down (eastmoney-gate.mjs) the pool fetchers go through:
+ * while it cools, the snapshot says until when.
  */
 export function createCycleService({
   strongest,
@@ -77,13 +80,16 @@ export function createCycleService({
   fetchUpPoolImpl = fetchLimitUpPool,
   getPhase = getWorkbenchPhase,
   now = () => new Date(),
-  openTtlMs = 60_000,
+  gate = null,
+  openTtlMs = 180_000,
   closedTtlMs = 300_000,
+  pastRetryMs = 600_000,
 }) {
   // kind -> { date, value, at, notYet } of the last answer for its day; failures keep the last value.
   const pools = new Map();
   const failed = new Set();
   const past = new Map(); // date -> { limitUp, maxHeight }
+  const pastTried = new Map(); // date -> when it was last asked and not obtained
   let requestedAt = -Infinity, requestedFor = null, inFlight = null;
 
   async function askPool(kind, date) {
@@ -99,12 +105,16 @@ export function createCycleService({
   async function askPast(date, today) {
     if (!today) return;
     for (const day of previousTradingDates(date, PAST_DAYS)) {
-      if (past.has(day)) continue;
+      if (past.has(day) || now().getTime() - (pastTried.get(day) ?? -Infinity) < pastRetryMs) continue;
       try {
         const pool = await fetchUpPoolImpl(ymd(day));
-        if (!pool?.stocks?.length || sameAsToday(pool, today)) continue;
-        past.set(day, { limitUp: pool.total, maxHeight: Math.max(...pool.stocks.map((stock) => stock.streak)) });
-      } catch { /* asked again next window */ }
+        if (pool?.stocks?.length && !sameAsToday(pool, today)) {
+          past.set(day, { limitUp: pool.total, maxHeight: Math.max(...pool.stocks.map((stock) => stock.streak)) });
+          pastTried.delete(day);
+          continue;
+        }
+      } catch { /* below */ }
+      pastTried.set(day, now().getTime());
     }
   }
   // The past days are asked in the background: up to four requests one after
@@ -192,6 +202,8 @@ export function createCycleService({
         inFlight = refresh(date, today).finally(() => { inFlight = null; });
       }
       await inFlight;
+      const cooling = gate?.coolingUntil?.();
+      if (cooling instanceof Date) notes.push(`东方财富没回应，${CLOCK.format(cooling)} 后再试。`);
       const down = poolValue("down", date, notes);
       const brokenPool = poolValue("broken", date, notes);
       const yesterdayPool = poolValue("yesterday", date, notes);

@@ -23,7 +23,7 @@ const pastPool = (total, heights, quoteDate = "2026-12-07") => ({
 });
 const quote = (symbol, changePercent, amountCny, quality = "current") => ({ symbol, changePercent, amountCny, quality });
 
-function setup({ pools = {}, past = {}, snap = todaySnap(), quotes } = {}) {
+function setup({ pools = {}, past = {}, snap = todaySnap(), quotes, gate } = {}) {
   let clock = MID;
   const calls = { down: 0, broken: 0, yesterday: 0, up: [] };
   const state = { pools: { down: { total: 42, quoteDate: "2026-12-07" }, broken: { total: 23, quoteDate: "2026-12-07" },
@@ -31,6 +31,7 @@ function setup({ pools = {}, past = {}, snap = todaySnap(), quotes } = {}) {
     ...pools }, snap, past: { "20261204": pastPool(37, [7, 2, 1]), "20261203": pastPool(40, [6, 1]), "20261202": pastPool(45, [5]), "20261201": pastPool(30, [4]), ...past } };
   const service = createCycleService({
     now: () => new Date(clock),
+    gate,
     strongest: { snapshot: async () => structuredClone(state.snap) },
     market: { quotes: async () => quotes ?? ({ cache: { state: "fresh" }, quotes: [quote("sh000001", -0.5, 7.3e11), quote("sz399001", -0.95, 8.4e11), quote("sz399006", -2.25, 3.8e11)] }) },
     fetchPoolImpl: async (kind, ymd) => {
@@ -79,12 +80,15 @@ test("one snapshot puts the day's figures together and reads them", async () => 
   assert.deepEqual(snap.notes, []);
 });
 
-test("inside a window the pools are asked once; past days once ever", async () => {
+test("in the session the pools are asked once in three minutes; past days once ever", async () => {
   const { service, calls, tick } = setup();
   await Promise.all([service.snapshot(), service.snapshot()]);
   await service.snapshot();
   assert.equal(calls.down, 1);
-  tick(61_000);
+  tick(179_000);
+  await service.snapshot();
+  assert.equal(calls.down, 1);
+  tick(2_000);
   await service.snapshot();
   assert.equal(calls.down, 2);
   assert.equal(calls.up.length, 4);
@@ -95,7 +99,7 @@ test("a pool that fails keeps the same day's last figure and says so; never obta
   await service.snapshot();
   state.pools.down = new Error("timeout");
   state.pools.broken = new Error("timeout");
-  tick(61_000);
+  tick(181_000);
   const snap = await service.snapshot();
   assert.deepEqual(snap.limitDown, { count: 42 });
   assert.ok(snap.notes.some((note) => /跌停池这次没取到，用的是 10:30 的/.test(note)));
@@ -123,8 +127,13 @@ test("a past day that came back empty or as today's pool is not kept, and is ask
   assert.deepEqual(snap.history.map((d) => d.missing === true), [true, true, false, false]);
   // 4 and 3 missing, the 2nd at 5 and today at 5: not known to be falling, not known not to be.
   assert.equal(snap.reading.stage, null);
-  tick(61_000);
+  // Not asked again for ten minutes, however many windows pass.
+  tick(181_000);
   await service.snapshot();
+  assert.deepEqual(calls.up.slice(4), []);
+  tick(420_000);
+  await service.snapshot();
+  await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(calls.up.slice(4), ["20261204", "20261203"]);
 });
 
@@ -179,4 +188,12 @@ test("the answer does not wait for the past days; they come in a later read", as
   const later = await made.snapshot();
   assert.deepEqual(later.history.map((day) => day.maxHeight), [7, 6, 5, 4]);
   assert.equal(later.reading.stage, "退潮");
+});
+
+test("while Eastmoney is cooling the snapshot says until when", async () => {
+  const { service } = setup({ gate: { coolingUntil: () => new Date("2026-12-07T02:40:00Z") } });
+  const snap = await service.snapshot();
+  assert.ok(snap.notes.includes("东方财富没回应，10:40 后再试。"));
+  const open = await setup({ gate: { coolingUntil: () => null } }).service.snapshot();
+  assert.ok(!open.notes.some((note) => /东方财富没回应/.test(note)));
 });

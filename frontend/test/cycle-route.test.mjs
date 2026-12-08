@@ -34,3 +34,19 @@ test("GET /api/cycle answers the cycle snapshot, creates no data directory, and 
   assert.equal((await fetch(`${base}/api/cycle`, { method: "POST" })).status, 405);
   assert.equal((await fetch(`${base}/api/cycle?x=1`)).status, 400);
 });
+
+test("one failing pool request cools every Eastmoney pool", async (t) => {
+  let marketCalls = 0;
+  const base = await serve(t, {
+    now: () => new Date("2026-12-07T02:30:00Z"),
+    market: { quotes: async () => ({ quotes: [] }) },
+    poolFetchers: {
+      up: async () => { throw new Error("no answer"); },
+      market: async () => { marketCalls++; return { total: 1, quoteDate: "2026-12-07", stocks: [] }; },
+    },
+  });
+  assert.equal((await fetch(`${base}/api/market/strongest`)).status, 200);
+  const body = await (await fetch(`${base}/api/cycle`)).json();
+  assert.equal(marketCalls, 0, "nothing more is asked of Eastmoney while it cools");
+  assert.ok(body.notes.some((note) => /东方财富没回应，10:40 后再试/.test(note)), body.notes.join(" | "));
+});
