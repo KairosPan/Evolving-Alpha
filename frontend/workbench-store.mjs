@@ -103,6 +103,19 @@ export function createStore({ dir, fs = nodeFs }) {
       writeFlushed(path, "a", `${lead}${JSON.stringify(record)}\n`);
     },
 
+    // The data files whose names start with `prefix`, sorted; none when the
+    // directory is not there yet (which this never creates).
+    names(prefix) {
+      let entries;
+      try {
+        entries = fs.readdirSync(dir);
+      } catch (error) {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      }
+      return entries.filter((name) => NAME.test(name) && name.startsWith(prefix)).sort();
+    },
+
     readLines(name) {
       const text = readText(pathOf(name));
       const records = [];
