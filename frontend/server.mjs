@@ -13,7 +13,7 @@ import { createWatchlistService } from "./watchlist-service.mjs";
 import { createThemesService, THEME_ID_RE, THEME_KEYS } from "./themes-service.mjs";
 import { createStrongestService } from "./strongest-service.mjs";
 import { createCycleService } from "./cycle-service.mjs";
-import { createPoolGate } from "./eastmoney-gate.mjs";
+import { createPoolGate, poolGateStateIn } from "./eastmoney-gate.mjs";
 import { fetchLimitUpPool, fetchMarketPool } from "./limit-up-provider.mjs";
 import { createDailyReviewService, parseReviewTime } from "./daily-review-service.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
@@ -106,7 +106,7 @@ export function createWorkbenchServer({
   cycle,
   // Eastmoney's pool pages: `up` the limit-up pool by day, `market` the
   // limit-down, 炸板 and yesterday's-limit-up pools. Every request the server
-  // makes to them goes through one cool-down (eastmoney-gate.mjs).
+  // makes to them goes through one gate (eastmoney-gate.mjs).
   poolFetchers = { up: fetchLimitUpPool, market: fetchMarketPool },
   board,
   review,
@@ -162,9 +162,12 @@ export function createWorkbenchServer({
       store: workbenchStore(),
       resolveNames: createNameResolver(market),
     }));
-  // Eastmoney stops answering this machine when it is asked too often: after
-  // any failure every pool request of this server waits ten minutes.
-  const poolGate = createPoolGate({ now });
+  // Eastmoney stops answering this machine when it is asked too often: the
+  // pool requests go one at a time, three a minute at most, and after any
+  // failure every one waits ten minutes. Like the daily-bar gate, its count is
+  // kept in the machine's cache directory, so a restart or a second workbench
+  // does not start it again.
+  const poolGate = createPoolGate({ now, state: poolGateStateIn(() => createStore({ dir: resolveCacheDir() })) });
   const gatedUpPool = (dateYmd) => poolGate.run(() => poolFetchers.up(dateYmd));
   const gatedMarketPool = (kind, dateYmd) => poolGate.run(() => poolFetchers.market(kind, dateYmd));
   const strongestService = () => (strongest ??= createStrongestService({ now, fetchPoolImpl: gatedUpPool }));
