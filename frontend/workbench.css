@@ -1302,10 +1302,6 @@ details:not(.panel details) > summary {
 .mode-days {
   margin: 0 0 16px;
 }
-.mode-past {
-  margin: 0 0 8px;
-  color: var(--ink2);
-}
 .mode-refresh {
   display: flex;
   align-items: center;
@@ -1357,8 +1353,10 @@ details:not(.panel details) > summary {
   color: var(--ink3);
   font-weight: 500;
 }
+/* 够线 is not always bad news (涨停满 60 家 is a 够线 too): bold, not a warning colour. */
 .mode-mark.is-met {
-  color: var(--warn);
+  color: var(--ink);
+  font-weight: 600;
 }
 .review-title {
   margin: 8px 0;

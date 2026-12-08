@@ -126,9 +126,15 @@ export function createModeService({
   let drill = null;
   // Corrections are applied one at a time.
   let tail = Promise.resolve();
-  // The playbook definitions, read at the first view without a plan.
+  // The playbook definitions, read at the first view without a plan and kept
+  // once read whole; a read with a problem is tried again at the next view.
   let defs = null;
-  const defsOf = () => (defs ??= playbookDefs());
+  function defsOf() {
+    if (defs) return defs;
+    const read = playbookDefs();
+    if (!read.problem) defs = read;
+    return read;
+  }
 
   function endDrill() {
     if (!drill) return;

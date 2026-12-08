@@ -187,13 +187,13 @@ test("the day view: the market's mode, the opening carried from an earlier day, 
   const past = made.service.dayView("2026-12-04");
   assert.deepEqual([past.isToday, past.board.id, past.previous, past.refresh.can, past.refresh.why], [false, "fri", null, false, null]);
   assert.throws(() => made.service.dayView("2026-02-30"), RangeError);
-  assert.deepEqual(made.service.days(), ["2026-12-07", "2026-12-04"]);
+  assert.deepEqual(made.service.days(), { today: "2026-12-07", days: ["2026-12-07", "2026-12-04"] });
 });
 
-test("on a weekend today is still the first day: the page opens on the current view, Friday's close under it", async () => {
+test("on a weekend the days to pick start from Friday, and today's view still carries Friday's close", async () => {
   const made = make({ at: bj("2026-12-05", "10:00:00") });
   fridayDone(made.store);
-  assert.deepEqual(made.service.days(), ["2026-12-05", "2026-12-04"]);
+  assert.deepEqual(made.service.days(), { today: "2026-12-05", days: ["2026-12-04"] });
   const view = made.service.dayView("2026-12-05");
   assert.deepEqual([view.isToday, view.market.mode, view.previous.id, view.refresh.can, view.refresh.why], [true, "REPAIR", "fri", false, "今天休市。"]);
 });
@@ -234,4 +234,16 @@ test("started, it ticks at once and every 30 s; stopped, it stops; a tick after 
   assert.equal(made.calls.look, 2);
   made.service.stop();
   assert.equal(made.pending.at(-1).cleared, true);
+});
+
+test("today's close look: waiting until it is done, missed after 17:05; none on a day off or another day", async () => {
+  const made = make({ at: bj("2026-12-07", "15:02:00") });
+  assert.equal(made.service.dayView("2026-12-07").close, "waiting");
+  assert.equal(made.service.dayView("2026-12-04").close, null);
+  made.setTime(bj("2026-12-07", "17:06:00"));
+  assert.equal(made.service.dayView("2026-12-07").close, "missed");
+  appendLook(made.store, { ...fridayRecord(), id: "mon", date: "2026-12-07", at: bj("2026-12-07", "15:05:10").toISOString() });
+  assert.equal(made.service.dayView("2026-12-07").close, "done");
+  made.setTime(bj("2026-12-05", "10:00:00"));
+  assert.equal(made.service.dayView("2026-12-05").close, null);
 });

@@ -24,8 +24,9 @@ test("the repo's own playbook definitions: each with its title, the modes it is 
 });
 
 test("a definition that is not one is left out; a file that cannot be read gives none and says why", () => {
-  const { playbooks } = readPlaybookDefs(file({ playbooks: [def(), def({ id: 3 }), def({ id: "X", allowedStates: ["SOMEWHERE"] }), def({ id: "Y", exit: null })] }));
+  const { playbooks, problem } = readPlaybookDefs(file({ playbooks: [def(), def({ id: 3 }), def({ id: "X", allowedStates: ["SOMEWHERE"] }), def({ id: "Y", exit: null })] }));
   assert.deepEqual(playbooks.map((p) => p.id), ["S01-D-core-repair"]);
+  assert.equal(problem, "有 3 条打法定义读不出来，下面只列读得出来的。", "a dropped definition is said, so 'none allowed' is never read as certain");
   for (const bad of [file("{oops"), file({ nothing: true }), join(tmpdir(), "no-such-dir-here", "batch.json")]) {
     const answer = readPlaybookDefs(bad);
     assert.deepEqual(answer.playbooks, []);

@@ -19,8 +19,9 @@ const isDef = (item) =>
 
 /**
  * { playbooks: [{ id, title, modes, entry, exit }], problem }: the definitions
- * in the file's order, those that are not one left out. Never throws: a file
- * that cannot be read gives none, and `problem` says so (null otherwise).
+ * in the file's order, those that are not one left out and counted in
+ * `problem`. Never throws: a file that cannot be read gives none, and
+ * `problem` says so (null when every definition was read).
  */
 export function readPlaybookDefs(path = BATCH) {
   let data;
@@ -31,5 +32,6 @@ export function readPlaybookDefs(path = BATCH) {
   }
   if (!isObject(data) || !Array.isArray(data.playbooks)) return { playbooks: [], problem: UNREADABLE };
   const playbooks = data.playbooks.filter(isDef).map(({ id, title, allowedStates, entry, exit }) => ({ id, title, modes: [...allowedStates], entry, exit }));
-  return { playbooks, problem: null };
+  const dropped = data.playbooks.length - playbooks.length;
+  return { playbooks, problem: dropped ? `有 ${dropped} 条打法定义读不出来，下面只列读得出来的。` : null };
 }

@@ -674,10 +674,45 @@ test("without a ledger the guidance lists the playbooks the mode allows by their
   const market = (mode, stage) => ({ mode, stage, because: "理由。", since: lookAt("10:00"), date: "2026-12-07", keyTime: "10:00", carried: false });
   const repair = text(modePageHtml({ ...base, market: market("REPAIR", "修复"), defs }, { day: dayOf() }));
   assert.match(repair, /打法定义里允许在修复做的/);
-  assert.match(repair, /核心分歧后的日线修复 开盘买，不高于信号日收盘 \+5%；最多持有 2 天，止损 −5%/);
+  assert.match(repair, /核心分歧后的日线修复 定义允许：修复、发酵/);
+  assert.doesNotMatch(repair, /开盘买|最多持有|止损/, "names and modes only, no recipes");
   assert.doesNotMatch(repair, /老龙回撤/);
-  assert.match(repair, /没有进化账本：不知道哪几个已经启用，也没有预算和信号。/);
-  assert.match(text(modePageHtml({ ...base, market: market("RETREAT", "退潮"), defs }, { day: dayOf() })), /打法定义里没有一个打法允许在退潮做，系统这个模式下不新开仓。/);
+  assert.match(repair, /这是打法定义，不是买卖建议：定义还没检验过；账本建起来以后，新打法先观察、不给预算。/);
+  const retreat = text(modePageHtml({ ...base, market: market("RETREAT", "退潮"), defs }, { day: dayOf() }));
+  assert.match(retreat, /打法定义里没有一个打法允许在退潮做。/);
+  assert.doesNotMatch(retreat, /不新开仓/);
   assert.match(text(modePageHtml({ ...base, market: market("UNKNOWN", "分歧"), defs }, { day: dayOf() })), /没有一个打法允许在分歧（用「未知」那一行）做/);
   assert.doesNotMatch(text(modePageHtml({ ...base, market: null, defs }, { day: dayOf() })), /打法定义里/);
+});
+
+test("between 15:00 and the close look the next day's start is not settled yet", async () => {
+  const base = await service({ at: POST }).view();
+  const market = { mode: "REPAIR", stage: "修复", because: "赚钱效应，高标回落。", since: lookAt("14:30"), date: "2026-12-07", keyTime: "14:30", carried: false };
+  const waiting = text(modePageHtml({ ...base, market }, { day: dayOf({ close: "waiting" }) }));
+  assert.match(waiting, /14:30 判定是修复：赚钱效应，高标回落。收盘那次 15:05 看完，才定下一个交易日从哪个模式开始。/);
+  assert.match(waiting, /今天还要看：15:05 收盘/);
+  assert.doesNotMatch(waiting, /下一个交易日开盘按它看/);
+  const done = text(modePageHtml({ ...base, market: { ...market, since: lookAt("15:05"), keyTime: "15:00" } }, { day: dayOf({ close: "done" }) }));
+  assert.match(done, /15:00 收盘 判定是修复：赚钱效应，高标回落。下一个交易日开盘按它看。/);
+  assert.match(done, /下一个交易日：9:25 竞价/);
+});
+
+test("without a calendar the tab says so instead of naming a day or the key times", async () => {
+  const base = await service().view();
+  const words = text(modePageHtml({ ...base, phase: "unknown", next: null }, { day: dayOf() }));
+  assert.match(words, /交易日历缺失，不知道该指导哪一天/);
+  assert.match(words, /交易日历缺失，工作台不会到点看盘。/);
+  assert.doesNotMatch(words, /下一个交易日/);
+});
+
+test("the guidance says it is not advice, says when the looks could not be read, and shows the 9:25 auction before 10:00", async () => {
+  const { view } = await drill();
+  const auction = { id: "a", kind: "auction", date: "2026-12-07", at: lookAt("09:25"),
+    auction: { indices: [], yesterday: { date: "2026-12-04", count: 51, quoted: 51, avg: 2.1, up: 30, down: 12, flat: 9, sealed: 5, settled: true } } };
+  const early = text(modePageHtml(view, { day: dayOf({ auction, previous: { ...PREVIOUS, snapshot: watched("退潮", lookAt("15:05", "2026-12-04"), "2026-12-04") } }) }));
+  assert.match(early, /9:25 竞价：昨天涨停 51 只，平均高开 \+2\.1%，一字 5 只，高开 30 只，低开 12 只/);
+  assert.match(early, /只描述市场和你的打法定义，不是买卖建议。/);
+  const later = text(modePageHtml(view, { day: dayOf({ auction, board: { ...DAY_BOARD, snapshot: watched("修复", lookAt("10:00")) } }) }));
+  assert.doesNotMatch(later, /9:25 竞价：/, "once the market has been looked at, the auction is the 复盘 tab's");
+  assert.match(text(modePageHtml(view, { day: DAY, looksFailed: true })), /看盘记录这次没读到，下面是上一次读到的。/);
 });

@@ -500,7 +500,7 @@ export function createWorkbenchServer({
     {
       path: /^\/api\/mode\/days$/,
       methods: {
-        GET: async (req, res) => json(res, 200, { days: marketLooks().days() }),
+        GET: async (req, res) => json(res, 200, marketLooks().days()),
       },
     },
     {

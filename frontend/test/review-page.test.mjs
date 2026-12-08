@@ -51,7 +51,12 @@ function fixture(t, handler) {
   let key = 0, renders = 0;
   const original = Object.getOwnPropertyDescriptor(globalThis, "document"), fetchOriginal = Object.getOwnPropertyDescriptor(globalThis, "fetch");
   Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: { addEventListener: (type, fn) => listeners.set(type, [...(listeners.get(type) ?? []), fn]) } });
-  Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: async (url) => { calls.push(url); const body = await handler(url); return { ok: true, status: 200, json: async () => structuredClone(body) }; } });
+  Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: async (url) => {
+    calls.push(url);
+    const body = await handler(url);
+    const status = body?.status ?? 200;
+    return { ok: status < 400, status, json: async () => structuredClone(body?.body ?? body) };
+  } });
   t.after(() => {
     original ? Object.defineProperty(globalThis, "document", original) : delete globalThis.document;
     fetchOriginal ? Object.defineProperty(globalThis, "fetch", fetchOriginal) : delete globalThis.fetch;
@@ -63,7 +68,7 @@ function fixture(t, handler) {
 }
 
 test("on screen it reads the days, then the shown day's looks and review; a click reads another day; off screen it stops", async (t) => {
-  const f = fixture(t, (url) => (url === "/api/mode/days" ? { days: ["2026-12-08", "2026-12-07"] }
+  const f = fixture(t, (url) => (url === "/api/mode/days" ? { today: "2026-12-08", days: ["2026-12-08", "2026-12-07"] }
     : url.startsWith("/api/mode/looks/") ? { ...DAY, date: url.slice(-10), isToday: url.endsWith("2026-12-08") }
     : { date: url.slice(-10), review: null, live: null }));
   f.page.setActive(true);
@@ -77,4 +82,52 @@ test("on screen it reads the days, then the shown day's looks and review; a clic
   f.page.setActive(false);
   await f.click({ review: "day", day: "2026-12-08" });
   assert.equal(f.calls.length, 5, "nothing is read off screen");
+});
+
+test("on a day off the strip starts from the last trading day, and 今天 marks only today", () => {
+  const html = reviewPageHtml({ days: ["2026-12-04"], today: "2026-12-05", day: { ...DAY, date: "2026-12-04" }, review: null });
+  const strip = /<div class="wb-seg mode-days"[\s\S]*?<\/div>/.exec(html)[0];
+  assert.match(strip, /data-day="2026-12-04" aria-pressed="true">12-04</);
+  assert.doesNotMatch(strip, /今天/);
+});
+
+test("the close's wording: a live look after the close says 收盘, today's review waits for the evening, the auction comes before 10:00", () => {
+  const today = { ...DAY, date: "2026-12-08", isToday: true, items: [], board: null, market: null, opening: null };
+  const closed = { date: "2026-12-08", review: null, live: { date: "2026-12-08", at: at("15:14", "2026-12-08"), closed: true, headline: "收盘主线：通用设备", text: "…" } };
+  assert.match(text(reviewPageHtml({ days: ["2026-12-08"], today: "2026-12-08", day: today, review: closed })), /收盘 15:14 收盘主线：通用设备/);
+  assert.match(text(reviewPageHtml({ days: ["2026-12-08"], today: "2026-12-08", day: today, review: { date: "2026-12-08", review: null, live: null } })), /今天的收盘复盘要等晚上定稿。/);
+  const auction = { kind: "auction", date: "2026-12-08", at: at("09:25", "2026-12-08"), auction: { indices: [], yesterday: null } };
+  const early = text(reviewPageHtml({ days: ["2026-12-08"], today: "2026-12-08", day: { ...today, auction }, review: null }));
+  assert.match(early, /10:00 起到点看盘面。/);
+  assert.doesNotMatch(early, /9:25 看竞价/);
+  assert.match(text(reviewPageHtml({ days: ["2026-12-08"], today: "2026-12-08", day: today, review: null, reviewFailed: true })), /收盘复盘这次没读到/);
+});
+
+test("a failed read is tried again in 15 s; a review that cannot be read is said as that", async (t) => {
+  let down = true;
+  const f = fixture(t, (url) => (down ? { status: 503, body: {} }
+    : url === "/api/mode/days" ? { today: "2026-12-07", days: ["2026-12-07"] }
+    : url.startsWith("/api/review/") ? { status: 500, body: {} }
+    : { ...DAY, isToday: true }));
+  f.page.setActive(true);
+  await settle();
+  assert.match(text(f.page.render()), /复盘这次没读到，稍后再试/);
+  assert.deepEqual([...f.pending.values()].map((timer) => timer.ms), [15000]);
+  down = false;
+  for (const { fn } of [...f.pending.values()]) fn();
+  f.pending.clear();
+  await settle();
+  const words = text(f.page.render());
+  assert.match(words, /今天 12-07 复盘/);
+  assert.match(words, /收盘复盘这次没读到/);
+});
+
+test("on a day off the tab opens on the last trading day and does not call it 今天", async (t) => {
+  const f = fixture(t, (url) => (url === "/api/mode/days" ? { today: "2026-12-05", days: ["2026-12-04"] }
+    : url.startsWith("/api/mode/looks/") ? { ...DAY, date: "2026-12-04" } : { date: "2026-12-04", review: null, live: null }));
+  f.page.setActive(true);
+  await settle();
+  assert.deepEqual(f.calls.slice(1), ["/api/mode/looks/2026-12-04", "/api/review/2026-12-04"]);
+  const strip = /<div class="wb-seg mode-days"[\s\S]*?<\/div>/.exec(f.page.render())[0];
+  assert.doesNotMatch(strip, /今天/);
 });

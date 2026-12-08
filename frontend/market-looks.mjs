@@ -7,13 +7,16 @@
 import { randomUUID } from "node:crypto";
 import { readAuction } from "./auction-look.mjs";
 import { appendLook, foldLooks, lookDates, marketOn, openingOf, readLooks } from "./look-log.mjs";
-import { RETRY_MS, dueLooks } from "./look-schedule.mjs";
+import { KEY_LOOKS, RETRY_MS, dueLooks } from "./look-schedule.mjs";
 import { getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { STAGE_TO_MODE } from "./mode-words.js";
 
 const GAP_MS = 5 * 60_000;
 const POOLS = ["涨停池", "跌停池", "炸板池", "昨日涨停池"];
 const CLOCK = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const CLOCK_S = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+// The close look's retries end then (look-schedule.mjs KEY_LOOKS).
+const CLOSE_RETRIES_END = KEY_LOOKS.find((key) => key.keyTime === "15:00").until;
 
 const realDate = (value) => {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -187,12 +190,24 @@ export function createMarketLooks({
     }
   }
 
-  /** The days to pick from: today when it is a trading day, then the days with looks; newest first. */
+  /**
+   * The days to pick for the 复盘 tab, newest first: today when it is a
+   * trading day, then the days with looks. { today, days }: `today` is today's
+   * date whatever the day (null without a calendar), so the page can tell it apart.
+   */
   function days() {
     const read = getPhase(now());
-    // Today comes first even on a day off: its view is the current one (plan, drill, the close carried in).
-    const today = read.phase !== "unknown" && read.date ? [read.date] : [];
-    return [...new Set([...today, ...lookDates(store)])].slice(0, 20);
+    const trading = read.phase !== "unknown" && !["weekend", "holiday"].includes(read.session?.status);
+    return { today: read.phase !== "unknown" ? read.date ?? null : null, days: [...new Set([...(trading ? [read.date] : []), ...lookDates(store)])].slice(0, 20) };
+  }
+
+  // Today's close look: "done" once it is complete, "waiting" until then (its
+  // retries end at 17:05), "missed" after; null for another day or a day off.
+  function closeOf(date, read, records) {
+    const trading = read.phase !== "unknown" && !["weekend", "holiday"].includes(read.session?.status);
+    if (date !== read.date || !trading) return null;
+    if (records.some((record) => record.kind === "board" && record.trigger === "key" && record.keyTime === "15:00" && record.complete)) return "done";
+    return CLOCK_S.format(now()) < CLOSE_RETRIES_END ? "waiting" : "missed";
   }
 
   /** What the mode tab shows of one day. */
@@ -211,6 +226,7 @@ export function createMarketLooks({
       items: foldLooks(records, opening),
       board: boardLook, auction: records.findLast((record) => record.kind === "auction") ?? null, previous,
       refresh: { can: isToday && !why, why, running: active > 0, lastAt: isToday ? records.at(-1)?.at ?? null : null },
+      close: closeOf(date, read, records),
       damaged,
     };
   }

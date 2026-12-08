@@ -8,8 +8,10 @@ import { auctionHtml, cycleHtml, lookListHtml, observedHtml } from "./cycle-view
 import { modeName } from "./mode-words.js";
 import { esc, readJson } from "./page-io.js";
 
-// Today's looks and review are read again every 20 s while the tab is on screen.
+// Today's looks and review are read again every 20 s while the tab is on screen;
+// a read that failed is tried again in 15 s.
 const TODAY_MS = 20000;
+const RETRY_MS = 15000;
 const CLOCK = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const monthDay = (date) => String(date ?? "").slice(5);
 const clockOf = (iso) => {
@@ -38,14 +40,15 @@ function trailHtml(day) {
 }
 
 // The closing review of the day (自动复盘), or today's latest look at the pool until the close's.
-function closingReviewHtml(day, review) {
+function closingReviewHtml(day, review, failed) {
   const head = "<h2>收盘复盘</h2>";
+  if (failed && !review) return `<section class="review-day">${head}<p class="wb-warn"><span>收盘复盘这次没读到，稍后再试。</span></p></section>`;
   const saved = review?.review, live = review?.live;
   if (saved && isText(saved.headline))
     return `<section class="review-day">${head}<p><b>${esc(saved.headline)}</b></p>${isText(saved.text) ? `<p class="day-review-text">${esc(saved.text)}</p>` : ""}</section>`;
   if (live && isText(live.headline))
-    return `<section class="review-day">${head}<p><b>${esc(`盘中 ${clockOf(live.at)} ${live.headline}`)}</b></p>${isText(live.text) ? `<p class="day-review-text">${esc(live.text)}</p>` : ""}</section>`;
-  return `<section class="review-day">${head}<p class="wb-empty">${day.isToday ? "今天的收盘复盘收盘以后才有。" : "这一天没有收盘复盘。"}</p></section>`;
+    return `<section class="review-day">${head}<p><b>${esc(`${live.closed === true ? "收盘" : "盘中"} ${clockOf(live.at)} ${live.headline}`)}</b></p>${isText(live.text) ? `<p class="day-review-text">${esc(live.text)}</p>` : ""}</section>`;
+  return `<section class="review-day">${head}<p class="wb-empty">${day.isToday ? "今天的收盘复盘要等晚上定稿。" : "这一天没有收盘复盘。"}</p></section>`;
 }
 
 /**
@@ -53,7 +56,7 @@ function closingReviewHtml(day, review) {
  * button; `day` is the day's looks (GET /api/mode/looks/:date), `review` its
  * review (GET /api/review/:date).
  */
-export function reviewPageHtml({ days = [], selected = null, today = null, day = null, review = null, failed = false } = {}) {
+export function reviewPageHtml({ days = [], selected = null, today = null, day = null, review = null, failed = false, reviewFailed = false } = {}) {
   const strip = dayStripHtml(days, selected ?? days[0] ?? null, today);
   if (!day) return `${strip}<p class="wb-empty">${failed ? "复盘这次没读到，稍后再试。" : "正在读取复盘。"}</p>`;
   const stale = failed ? '<p class="wb-warn"><span>复盘这次没读到，下面是上一次读到的。</span></p>' : "";
@@ -61,8 +64,8 @@ export function reviewPageHtml({ days = [], selected = null, today = null, day =
   const auction = day.auction ? auctionHtml(day.auction) : "";
   const figures = day.board?.snapshot
     ? `<div class="wb-two cyc-two">${observedHtml(day.board.snapshot)}${cycleHtml(day.board.snapshot, null)}</div>`
-    : `<p class="wb-empty">${day.isToday ? "今天还没看过市场。9:25 看竞价，10:00 起到点看。" : "这一天没有看盘记录。"}</p>`;
-  return strip + stale + title + trailHtml(day) + closingReviewHtml(day, review) + auction + figures + lookListHtml(day, { planned: false });
+    : `<p class="wb-empty">${!day.isToday ? "这一天没有看盘记录。" : day.auction ? "10:00 起到点看盘面。" : "今天还没看过市场。9:25 看竞价，10:00 起到点看。"}</p>`;
+  return strip + stale + title + trailHtml(day) + closingReviewHtml(day, review, reviewFailed) + auction + figures + lookListHtml(day, { planned: false });
 }
 
 /**
@@ -71,15 +74,36 @@ export function reviewPageHtml({ days = [], selected = null, today = null, day =
  * a click on a day reads that day. `timers` is { setTimeout, clearTimeout }.
  */
 export function createReviewPage({ onChange, timers = globalThis }) {
-  const state = { active: false, days: [], selected: null, day: null, review: null, failed: false };
+  const state = { active: false, today: null, days: [], selected: null, day: null, review: null, failed: false, reviewFailed: false };
   let timer, readId = 0;
   const shownDate = () => state.selected ?? state.days[0] ?? null;
 
+  // The days to pick and today's date; false when they could not be read.
   async function readDays() {
     try {
       const data = await readJson("/api/mode/days");
-      if (Array.isArray(data?.days)) state.days = data.days.filter((date) => typeof date === "string");
-    } catch { /* the strip waits for the next visit */ }
+      if (!Array.isArray(data?.days)) return false;
+      state.days = data.days.filter((date) => typeof date === "string");
+      state.today = typeof data.today === "string" ? data.today : null;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  // On screen: the days (until they are read), then the shown day; a failure is tried again in 15 s.
+  async function readAll() {
+    timers.clearTimeout(timer);
+    if (!state.active) return;
+    const id = readId;
+    // Read again at every visit (a new day may have begun); without any days yet a failure waits.
+    if (!(await readDays()) && !state.days.length) {
+      if (!state.active || id !== readId) return;
+      state.failed = true;
+      onChange();
+      timer = timers.setTimeout(readAll, RETRY_MS);
+      return;
+    }
+    if (state.active && id === readId) readDay();
   }
   async function readDay() {
     timers.clearTimeout(timer);
@@ -89,12 +113,17 @@ export function createReviewPage({ onChange, timers = globalThis }) {
     try {
       const [day, review] = await Promise.all([
         readJson(`/api/mode/looks/${encodeURIComponent(date)}`),
-        readJson(`/api/review/${encodeURIComponent(date)}`).catch(() => null),
+        readJson(`/api/review/${encodeURIComponent(date)}`).catch(() => undefined),
       ]);
       if (id !== readId) return;
       if (day?.date === date) {
         state.day = day;
-        state.review = review?.date === date ? review : null;
+        // A review that could not be read keeps the last one of the same day, and says so.
+        if (review === undefined) state.reviewFailed = true;
+        else {
+          state.review = review?.date === date ? review : null;
+          state.reviewFailed = false;
+        }
         state.failed = false;
       }
     } catch {
@@ -103,7 +132,8 @@ export function createReviewPage({ onChange, timers = globalThis }) {
     }
     if (!state.active) return;
     onChange();
-    if (state.day?.isToday) timer = timers.setTimeout(readDay, TODAY_MS);
+    if (state.failed) timer = timers.setTimeout(readDay, RETRY_MS);
+    else if (state.day?.isToday) timer = timers.setTimeout(readDay, TODAY_MS);
   }
 
   document.addEventListener("click", (event) => {
@@ -114,18 +144,20 @@ export function createReviewPage({ onChange, timers = globalThis }) {
     state.selected = date;
     state.day = null;
     state.review = null;
+    state.failed = false;
+    state.reviewFailed = false;
     onChange();
     readDay();
   });
 
   return {
-    render: () => reviewPageHtml({ ...state, today: state.days[0] ?? null }),
+    render: () => reviewPageHtml(state),
     setActive(active) {
       if (state.active === active) return;
       state.active = active;
       timers.clearTimeout(timer);
       readId++;
-      if (active) readDays().then(readDay);
+      if (active) readAll();
     },
   };
 }

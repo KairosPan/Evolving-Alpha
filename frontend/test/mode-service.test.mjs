@@ -89,6 +89,11 @@ test("without a plan the view carries the playbook definitions, read once; with 
   assert.equal(reads, 1);
   const { dir } = await ledger();
   assert.equal((await make({ evolution: { store: dir, namespace: "main" }, playbookDefs }).service.view()).defs, null);
+  // A read that failed is not kept: the next view reads again.
+  let tries = 0;
+  const flaky = make({ evolution: null, playbookDefs: () => (++tries === 1 ? { playbooks: [], problem: "打法定义读不出来，这里不列打法。" } : { playbooks: [], problem: null }) });
+  assert.equal((await flaky.service.view()).defs.problem, "打法定义读不出来，这里不列打法。");
+  assert.equal((await flaky.service.view()).defs.problem, null);
 });
 
 test("the view names the next trading day, for the guidance after the close", async () => {

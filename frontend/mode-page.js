@@ -10,6 +10,7 @@
 // The markup is built by the four pure functions below from the server's view
 // (GET /api/mode); createModeUI holds the state, reads and writes.
 import { esc, readJson, writeJson } from "./page-io.js";
+import { auctionSummary } from "./cycle-view.js";
 import { MODE_NAMES, conditionText, entryRuleText, exitRuleText, modeName, reasonText, shareText, signalNote } from "./mode-words.js";
 
 const MODE_MS = 20000;
@@ -186,37 +187,45 @@ function emptyPage(view, sending) {
 
 // Which day the tab guides: today until the close, then the next trading day.
 function guidedDay(view) {
+  if (view.phase === "unknown") return "交易日历缺失，不知道该指导哪一天";
   if (view.phase === "mid") return `今天 ${monthDay(view.date)} 盘中`;
   if (view.phase === "pre") return `今天 ${monthDay(view.date)} 盘前`;
   return view.next ? `下一个交易日 ${monthDay(view.next)} 盘前` : "下一个交易日盘前";
 }
 const isAhead = (view) => view.phase !== "pre" && view.phase !== "mid";
 
-// The key times still to come for the day guided.
-function keyTimesLine(view) {
+// Whether today's close look (15:05, retried to 17:05) is still to come after 15:00.
+const closeWaiting = (view, day) => view.phase === "post" && day?.close === "waiting";
+
+// The key times still to come for the day guided. In the session the close
+// (15:05) is always still to come: the session ends at 15:00.
+function keyTimesLine(view, day) {
   const all = KEY_STEPS.map(([, label]) => label).join(" → ");
+  if (view.phase === "unknown") return "交易日历缺失，工作台不会到点看盘。";
   if (view.phase === "pre") return `今天还要看：${all}`;
+  if (closeWaiting(view, day)) return `今天还要看：${KEY_STEPS.at(-1)[1]}`;
   if (isAhead(view)) return `下一个交易日：${all}`;
   const now = CLOCK.format(new Date(view.servedAt));
-  const rest = KEY_STEPS.filter(([time]) => time > now).map(([, label]) => label);
-  return rest.length ? `今天还要看：${rest.join(" → ")}` : "今天到点的看盘都看完了。";
+  return `今天还要看：${KEY_STEPS.filter(([time]) => time > now).map(([, label]) => label).join(" → ")}`;
 }
 
 // Without a plan the big name is the market's mode as the looks give it:
 // today's own judgment, or the one carried in from an earlier day, said as
 // that, and after the close as where the next trading day starts. No budgets,
 // nothing to give up.
-function unplannedHero(view) {
+function unplannedHero(view, day) {
   const market = view.market;
   const ahead = isAhead(view);
+  const unknown = view.phase === "unknown";
   const modes = Object.entries(MODE_NAMES).map(([id, name]) => ({ id, name }));
   const hero = (name, line, current, split) =>
     `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(name)}</h1><p class="mode-say">${esc(line)}没有进化账本，所以没有预算。</p>` +
     `<div class="mode-rail" role="list" aria-label="${RAIL_LABEL}">${railHtml(modes, { current, split, budgets: false })}</div></section>`;
-  if (!market) return hero("还没判定", `还没有判定过的模式。${ahead ? "下一个交易日 " : ""}9:25 看竞价，10:00 起到点判。`, null, false);
+  if (!market) return hero("还没判定", unknown ? "还没有判定过的模式。" : `还没有判定过的模式。${ahead ? "下一个交易日 " : ""}9:25 看竞价，10:00 起到点判。`, null, false);
   const name = market.stage ?? modeName(market.mode);
   const when = `${market.keyTime === "15:00" ? "15:00 收盘" : CLOCK.format(new Date(market.since))}`;
-  const then = ahead ? "下一个交易日开盘按它看。" : "10:00、11:30、14:30 到点再看。";
+  const then = unknown ? "" : closeWaiting(view, day) ? "收盘那次 15:05 看完，才定下一个交易日从哪个模式开始。"
+    : ahead ? "下一个交易日开盘按它看。" : "10:00、11:30、14:30 到点再看。";
   const line = market.carried
     ? `沿用 ${monthDay(market.date)} ${when} 的判定：${name}。${then}`
     : ahead
@@ -238,18 +247,22 @@ export function refreshHtml(day, { refreshing = false } = {}) {
 // (today's, else the close the day opened from), and the key times to come.
 function watchHtml(view, day, { looksFailed = false } = {}) {
   const head = `<h2>${view.phase === "mid" ? "盘中盯这几条" : "开盘以后盯这几条"}</h2>`;
-  const times = `<p class="wb-cap mode-times">${esc(keyTimesLine(view))}</p>`;
-  const more = '<a class="mode-more" href="#review">每次看盘的数和判断<span>在复盘栏</span></a>';
+  const times = `<p class="wb-cap mode-times">${esc(keyTimesLine(view, day))}</p>`;
+  const more = '<a class="mode-more" href="#review">每次看盘的数和判断<span>在复盘栏</span></a>' +
+    '<p class="wb-cap">只描述市场和你的打法定义，不是买卖建议。</p>';
   if (!day) return `<section class="mode-guide">${head}<p class="wb-empty">${looksFailed ? "看盘记录这次没读到，稍后再试。" : "正在读取看盘记录。"}</p>${times}</section>`;
+  const stale = looksFailed ? '<p class="wb-warn"><span>看盘记录这次没读到，下面是上一次读到的。</span></p>' : "";
+  // From 9:25 until the first look at the whole market, the auction is the day's only fresh figure.
+  const auction = day.auction && !day.board ? `<p class="mode-auction">${esc(`9:25 竞价：${auctionSummary(day.auction)}`)}</p>` : "";
   const look = day.board ?? day.previous ?? null;
   const reading = look?.snapshot?.reading;
-  if (!reading) return `<section class="mode-guide">${head}<p class="wb-empty">还没有看盘记录，9:25 以后才有可盯的数。</p>${times}${more}</section>`;
+  if (!reading) return `<section class="mode-guide">${head}${stale}${auction}<p class="wb-empty">还没有看盘记录，9:25 以后才有可盯的数。</p>${times}${more}</section>`;
   const at = new Date(look.at);
   const stamp = `${look.date === view.date ? "" : `${monthDay(look.date)} `}${Number.isFinite(at.getTime()) ? CLOCK.format(at) : ""} 的数，${reading.stage ? `看像${reading.stage}` : "看不出是哪一段"}`;
   const rows = (reading.signals ?? []).map((signal) =>
     `<li><span>${esc(signal.text)}</span><b class="mode-mark${signal.met === true ? " is-met" : ""}">${MARK[signal.met] ?? MARK.null}</b></li>`).join("");
   const notes = (reading.notes ?? []).map((note) => `<p class="wb-cap">${esc(note)}</p>`).join("");
-  return `<section class="mode-guide">${head}<p class="wb-cap">${esc(stamp)}</p><ul class="mode-watch">${rows}</ul>` +
+  return `<section class="mode-guide">${head}${stale}${auction}<p class="wb-cap">${esc(stamp)}</p><ul class="mode-watch">${rows}</ul>` +
     '<p class="wb-cap">到点时按这几条判：前三条有一条够线算亏钱效应，最高板低于前 4 天算高标回落。</p>' + notes + times + more + "</section>";
 }
 
@@ -258,14 +271,18 @@ function allowedHtml(view) {
   const { market, defs } = view;
   if (!market?.mode || !defs) return "";
   const label = market.mode === "UNKNOWN" && market.stage === "分歧" ? "分歧（用「未知」那一行）" : modeName(market.mode);
-  if (defs.problem) return `<section class="mode-guide"><h2>这个模式下的打法</h2><p class="wb-cap">${esc(defs.problem)}</p></section>`;
+  if (defs.problem && !defs.playbooks.length) return `<section class="mode-guide"><h2>这个模式下的打法</h2><p class="wb-cap">${esc(defs.problem)}</p></section>`;
   const allowed = defs.playbooks.filter((playbook) => playbook.modes.includes(market.mode));
+  // Some definitions could not be read: what is said is about the ones that could.
+  const where = defs.problem ? "读得出来的打法定义里" : "打法定义里";
+  const caveat = (defs.problem ? `<p class="wb-cap">${esc(defs.problem)}</p>` : "") +
+    '<p class="wb-cap">这是打法定义，不是买卖建议：定义还没检验过；账本建起来以后，新打法先观察、不给预算。</p>';
   if (!allowed.length)
-    return `<section class="mode-guide"><h2>这个模式下的打法</h2><p>${esc(`打法定义里没有一个打法允许在${label}做，系统这个模式下不新开仓。`)}</p></section>`;
+    return `<section class="mode-guide"><h2>这个模式下的打法</h2><p>${esc(`${where}没有一个打法允许在${label}做。`)}</p>${caveat}</section>`;
+  // Names and the modes each is allowed in, never the rules' prices: those are the ledger's plan's to show.
   const rows = allowed.map((playbook) =>
-    `<div class="mode-pb"><div><strong>${esc(playbook.title)}</strong><small>${esc(`${entryRuleText(playbook.entry)}；${exitRuleText(playbook.exit)}`)}</small></div></div>`).join("");
-  return `<section class="mode-guide"><h2>${esc(`打法定义里允许在${label}做的`)}</h2>${rows}` +
-    '<p class="wb-cap">没有进化账本：不知道哪几个已经启用，也没有预算和信号。</p></section>';
+    `<div class="mode-pb"><div><strong>${esc(playbook.title)}</strong><small>${esc(`定义允许：${playbook.modes.map(modeName).join("、")}`)}</small></div></div>`).join("");
+  return `<section class="mode-guide"><h2>${esc(`${where}允许在${label}做的`)}</h2>${rows}${caveat}</section>`;
 }
 
 /**
@@ -282,7 +299,7 @@ export function modePageHtml(view, { quotes = [], sending = false, failed = fals
   // What to watch and when, above the plan's own parts.
   const guide = refreshHtml(day, { refreshing }) + watchHtml(view, day, { looksFailed });
   const { plan } = view;
-  if (!plan) return stale + head + unplannedHero(view) + guide + allowedHtml(view) + emptyPage(view, sending);
+  if (!plan) return stale + head + unplannedHero(view, day) + guide + allowedHtml(view) + emptyPage(view, sending);
 
   const givenUp = plan.abandoned;
   const shown = plan.current;
