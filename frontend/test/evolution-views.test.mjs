@@ -78,7 +78,7 @@ test("改动: whether evolving helped, from the weekly report; then the changes 
   assert.match(text(html), /自适应预算比固定预算 12-04 为止 6 天 \+0\.04%\/日 只有均值，没有误差范围/);
   assert.match(html, /<h2>正在检验的改动<\/h2><div class="evo-row"><div><strong>核心分歧后的日线修复<\/strong><small>改了参数<\/small><\/div><div><\/div><div>用每天的新数据观察，12-03 开始，最多 60 天<\/div><\/div>/);
   assert.match(html, /<li><span class="n">v\d+<\/span><time class="n">\d\d-\d\d<\/time>撤回：连板股首阴次日反包<\/li>/);
-  assert.match(html, /<details class="evo-pb"><summary><strong>核心分歧后的日线修复<\/strong><small>在做<\/small><\/summary><p>开盘买，不高于信号日收盘 \+5%；最多持有 2 天，止损 −5%。能做的模式：修复、发酵。<\/p><ol class="evo-passages"><li><span class="n">P0243<\/span>分化弱分歧<\/li>/);
+  assert.match(html, /<details class="evo-pb"><summary><strong>核心分歧后的日线修复<\/strong><small>在做<\/small><\/summary><p>开盘买，不高于信号日收盘 \+5%；最多持有 2 天，收盘止损 −5%。能做的模式：修复、发酵。<\/p><ol class="evo-passages"><li><span class="n">P0243<\/span>分化弱分歧<\/li>/);
   assert.match(html, /<h2>等你签字<\/h2><p class="wb-cap">尺子和修订的签字状态工作台读不到/);
   assert.match(text(html), /账本 11 段，11-20 到 12-04。 周报 2026-W49（12-04）/);
 });

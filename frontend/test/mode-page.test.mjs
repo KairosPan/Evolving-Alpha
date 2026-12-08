@@ -10,6 +10,7 @@ import { chipHtml, createModeUI, drillBannerHtml, holdingsNoteHtml, modePageHtml
 import { createStore } from "../workbench-store.mjs";
 import { appendLook } from "../look-log.mjs";
 import { STAGE_TO_MODE } from "../mode-words.js";
+import { readPlaybookDefs } from "../playbook-defs.mjs";
 
 const fresh = () => mkdtempSync(join(tmpdir(), "wb-mode-page-"));
 const S01 = "S01-D-core-repair", R06 = "R06-D-old-dragon-platform";
@@ -112,7 +113,7 @@ test("the mode page on the plan: the big name, one sentence, the rail, the playb
   // Shown, not offered: nothing on the rail can be clicked.
   assert.doesNotMatch(html.slice(html.indexOf('class="mode-rail"'), html.indexOf('class="mode-acts"')), /<button|data-plan=/);
   // Each playbook: its rules and its share, or why it is not done.
-  assert.match(html, /<strong>核心分歧后的日线修复<\/strong><small>开盘买，不高于信号日收盘 \+5%；最多持有 2 天，止损 −5%<\/small>/);
+  assert.match(html, /<strong>核心分歧后的日线修复<\/strong><small>开盘买，不高于信号日收盘 \+5%；最多持有 2 天，收盘止损 −5%<\/small>/);
   assert.match(html, /<span style="width: 88\.0%"><\/span><\/div><div class="n">22%<\/div>/);
   assert.match(html, /<strong>人气股上影线次日反包<\/strong><small>证据不够，暂时停用<\/small><\/div><div><\/div><div class="mode-off">停用<\/div>/);
   // The signals, each against its own condition.
@@ -665,24 +666,53 @@ test("without a ledger after the close the big name is the close's judgment, sai
   assert.match(words, /15:05 判定是修复：亏钱效应，高标回落。下一个交易日开盘按它看/);
 });
 
-test("without a ledger the guidance lists the playbooks the mode allows by their definitions, or says none are", async () => {
-  const defs = { playbooks: [
-    { id: "S01", title: "核心分歧后的日线修复", modes: ["REPAIR", "EXPANSION"], entry: { mode: "OPEN_MARKETABLE", upperBound: { base: "SIGNAL_CLOSE", bps: 500 } }, exit: { maxHoldDays: 2, stopLossPct: -0.05, takeProfitPct: null } },
-    { id: "R06", title: "老龙回撤到 20 日线的平台低吸", modes: ["IGNITION"], entry: { mode: "PASSIVE_LIMIT", limit: { base: "SIGNAL_CLOSE", bps: -200 } }, exit: { maxHoldDays: 5, stopLossPct: -0.07, takeProfitPct: 0.1 } },
-  ], problem: null };
+test("without a ledger the guidance writes out each playbook the mode allows, from its definition, or says none are", async () => {
+  // The repo's own definitions, as the server reads them.
+  const real = readPlaybookDefs().playbooks;
+  const byId = (id) => real.find((playbook) => playbook.id === id);
+  const plain = { ...byId("R05-D-first-yin"), id: "PLAIN", title: "没有说明的打法", notes: "", book: null };
+  const defs = { playbooks: [byId("S01-D-core-repair"), { ...byId("R06-D-old-dragon-platform"), modes: ["IGNITION"] }, plain], problem: null };
   const base = await service().view();
   const market = (mode, stage) => ({ mode, stage, because: "理由。", since: lookAt("10:00"), date: "2026-12-07", keyTime: "10:00", carried: false });
   const repair = text(modePageHtml({ ...base, market: market("REPAIR", "修复"), defs }, { day: dayOf() }));
   assert.match(repair, /打法定义里允许在修复做的/);
+  assert.match(repair, /信号日是收盘后算出信号的那天，买在它的下一个交易日：指导哪天，信号日就是那天的前一个交易日。/);
+  assert.match(repair, /信号只从沪深主板、不是 ST 的股票里出；条件里的跌停、涨停家数也只数这些（刚上市 5 天内的不算）。/);
   assert.match(repair, /核心分歧后的日线修复 定义允许：修复、发酵/);
-  assert.doesNotMatch(repair, /开盘买|最多持有|止损/, "names and modes only, no recipes");
-  assert.doesNotMatch(repair, /老龙回撤/);
+  assert.match(repair, /看什么 信号日之前 10 个交易日里，最高连板 3 板及以上 信号日前一天跌 5% 及以上，或者前一天炸板 信号日涨 2% 及以上/);
+  assert.match(repair, /怎么买 开盘买；开盘价加上滑点后高于信号日收盘 \+5% 就不买。同一天信号多时，按信号日之前 10 个交易日里的最高连板从高到低排/);
+  assert.match(repair, /怎么卖 最晚买入后第 2 个交易日开盘卖；哪天收盘跌到买入价 −5% 及以下（买入当天也算），下一个交易日开盘卖/);
+  assert.match(repair, /和书里不一样的地方 定义自带：无题材成员数据/);
+  assert.match(repair, /对照原书：书里这是主升期大分歧时的做法/);
+  assert.match(repair, /开盘涨停买不进就不买；开盘跌停卖不掉，就顺延到下一个交易日。均线和离高点按复权收盘价算，含信号日/);
   assert.match(repair, /这是打法定义，不是买卖建议：定义还没检验过；账本建起来以后，新打法先观察、不给预算。/);
+  assert.doesNotMatch(repair, /老龙回撤/);
+  const plainPart = repair.slice(repair.indexOf("没有说明的打法"), repair.indexOf("开盘涨停买不进"));
+  assert.match(plainPart, /怎么卖 买入后的下一个交易日开盘卖/);
+  assert.doesNotMatch(plainPart, /和书里不一样的地方/, "a playbook with no note and no book note says none");
   const retreat = text(modePageHtml({ ...base, market: market("RETREAT", "退潮"), defs }, { day: dayOf() }));
   assert.match(retreat, /打法定义里没有一个打法允许在退潮做。/);
+  assert.doesNotMatch(retreat, /信号日是收盘后/, "no playbook, nothing to explain");
   assert.doesNotMatch(retreat, /不新开仓/);
   assert.match(text(modePageHtml({ ...base, market: market("UNKNOWN", "分歧"), defs }, { day: dayOf() })), /没有一个打法允许在分歧（用「未知」那一行）做/);
   assert.doesNotMatch(text(modePageHtml({ ...base, market: null, defs }, { day: dayOf() })), /打法定义里/);
+});
+
+test("the playbooks' words from the definitions are escaped, and a partly read file still lists what it read", async () => {
+  const s01 = readPlaybookDefs().playbooks[0];
+  const base = await service().view();
+  const market = { mode: "REPAIR", stage: "修复", because: "理由。", since: lookAt("10:00"), date: "2026-12-07", keyTime: "10:00", carried: false };
+  const odd = { ...s01, title: "<b>坏</b>", notes: "a<i>b", book: "c&d" };
+  const html = modePageHtml({ ...base, market, defs: { playbooks: [odd], problem: null } }, { day: dayOf() });
+  assert.match(html, /&lt;b&gt;坏&lt;\/b&gt;/);
+  assert.match(html, /定义自带：a&lt;i&gt;b/);
+  assert.match(html, /对照原书：c&amp;d/);
+  assert.doesNotMatch(html, /<b>坏<\/b>|<i>/);
+  const problem = "有 1 条打法定义读不出来，下面只列读得出来的。";
+  const partly = text(modePageHtml({ ...base, market, defs: { playbooks: [s01], problem } }, { day: dayOf() }));
+  assert.match(partly, /读得出来的打法定义里允许在修复做的/);
+  assert.match(partly, /看什么 信号日之前 10 个交易日里/);
+  assert.match(partly, new RegExp(problem));
 });
 
 test("between 15:00 and the close look the next day's start is not settled yet", async () => {
