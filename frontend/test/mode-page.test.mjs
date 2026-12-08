@@ -752,7 +752,7 @@ test("回踩: the big name, the book's place under it, the 发酵 row lit with a
   const made = service();
   const html = modePageHtml(await marketTo(made, "回踩", "10:00", "10:00"), { day: dayOf() });
   assert.match(html, /<h1 class="mode-name">回踩<\/h1>/);
-  assert.match(text(html), /书里：主升期：最高板断了、没有亏钱效应，是情绪正常换挡 \[P0429\]。/);
+  assert.match(text(html), /书里：主升期里，最高板断了、没有亏钱效应，是情绪正常换挡 \[P0429\]。/);
   assert.match(html, /aria-current="true"><b>发酵<\/b><small>回踩时用这一行<\/small>/);
   const base = await service().view();
   const defs = { playbooks: readPlaybookDefs().playbooks, problem: null };

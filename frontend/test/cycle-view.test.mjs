@@ -181,7 +181,7 @@ test("周期理解 says the judged name and its reason when the look judged one,
   const words = text(cycleHtml(snapshot(), null, judged));
   assert.match(words, /按书看，像「 ?回踩 ?」/);
   assert.match(words, /之前不在退潮，算主升期里的回踩/);
-  assert.match(words, /书里：主升期：最高板断了、没有亏钱效应，是情绪正常换挡 \[P0429\]/);
+  assert.match(words, /书里：主升期里，最高板断了、没有亏钱效应，是情绪正常换挡 \[P0429\]/);
   assert.match(words, /书里的震荡期 \[P0280\] 这里分不出来/);
   const plain = text(cycleHtml(snapshot(), null, null));
   assert.match(plain, /按书看，像「 ?退潮 ?」/, "no judgment: the reading");
