@@ -55,6 +55,7 @@ const allowed = new Set([
   "evolution-page.js",
   "mode-page.js",
   "mode-words.js",
+  "review-page.js",
   "news-page.js",
   "cycle-view.js",
   "evolution-views.js",

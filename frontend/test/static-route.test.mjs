@@ -7,7 +7,7 @@ const frontend = new URL("../", import.meta.url);
 // The static whitelist: the page, its modules and stylesheets, the icon.
 const SERVED = [
   "index.html", "app.js", "shell-ui.js", "page-io.js", "market-page.js", "watch-editor.js", "theme-editor.js",
-  "holdings-page.js", "evolution-page.js", "mode-page.js", "mode-words.js", "news-page.js", "cycle-view.js", "evolution-views.js", "market-defaults.js", "core-sector-ui.js", "cycle-review-ui.js",
+  "holdings-page.js", "evolution-page.js", "mode-page.js", "mode-words.js", "review-page.js", "news-page.js", "cycle-view.js", "evolution-views.js", "market-defaults.js", "core-sector-ui.js", "cycle-review-ui.js",
   "cycle-review-data.js", "analysis-ui.js", "workbench.css", "legacy-modules.css", "favicon.svg",
 ];
 const GONE = ["data.js", "market-ui.js", "styles.css"];

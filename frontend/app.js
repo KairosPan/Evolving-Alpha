@@ -10,6 +10,7 @@ import { createHoldingsPage } from "./holdings-page.js";
 import { createMarketPage } from "./market-page.js";
 import { createModeUI } from "./mode-page.js";
 import { createNewsPage } from "./news-page.js";
+import { createReviewPage } from "./review-page.js";
 import { esc, readJson } from "./page-io.js";
 import { placeholderPage, renderInto, renderShell, routeFromHash } from "./shell-ui.js";
 import { createThemeEditor } from "./theme-editor.js";
@@ -71,7 +72,9 @@ const holdingsPage = createHoldingsPage({ onChange: render, toast, getToken });
 const evolutionPage = createEvolutionPage({ onChange: render, toast, getSymbols: () => [...INDICES, ...marketPage.getWatch().slice(0, 4)] });
 // A correction changes what the market board says of each signal: it is read again at once.
 const modeUI = createModeUI({ onChange: render, toast, getToken, onCorrected: () => marketPage.refresh() });
-const pages = { market: marketPage, mode: modeUI, news: newsPage, holdings: holdingsPage, evolution: evolutionPage };
+// The 复盘 tab: what happened, day by day (the mode tab looks forward).
+const reviewPage = createReviewPage({ onChange: render });
+const pages = { market: marketPage, mode: modeUI, review: reviewPage, news: newsPage, holdings: holdingsPage, evolution: evolutionPage };
 
 function pageHtml({ tab, sub }) {
   if (tab === "evolution") return evolutionPage.render(sub);
