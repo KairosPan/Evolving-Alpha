@@ -107,9 +107,13 @@ export function createCycleService({
       } catch { /* asked again next window */ }
     }
   }
+  // The past days are asked in the background: up to four requests one after
+  // another must not hold up the answer (the page stops waiting at 12 s);
+  // what they find shows from the next read on.
+  let pastInFlight = null;
   async function refresh(date, today) {
+    pastInFlight ??= askPast(date, today).finally(() => { pastInFlight = null; });
     await Promise.all(Object.keys(POOL_NAMES).map((kind) => askPool(kind, date)));
-    await askPast(date, today);
   }
 
   async function readToday(date, notes) {

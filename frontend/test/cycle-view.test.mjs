@@ -56,7 +56,7 @@ test("missing figures say so; the time label follows the phase", () => {
   assert.doesNotMatch(before, /今天 5 板/);
   assert.match(text(observedHtml(snapshot({ phase: "post" }))), /两市成交 1\.57 万亿（全天）/);
   assert.match(text(observedHtml(null)), /正在读取市场情况/);
-  assert.match(text(observedHtml(null, { failed: true })), /市场情况暂时读不到/);
+  assert.match(text(observedHtml(null, { failed: true })), /市场情况这次没读到，15 秒后再试/);
 });
 
 test("周期理解 gives the book's stage, each signal with its paragraph, and borrowed lines marked", () => {

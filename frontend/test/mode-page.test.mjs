@@ -505,7 +505,7 @@ test("the two blocks sit under the big mode name, or on top when there is no pla
   assert.ok(none.search(/观察到的市场/) < none.search(/class="mode-none"/));
   assert.match(text(none), /没有进化账本，没有引擎的判断可比/);
   assert.match(text(modePageHtml(view, {})), /正在读取市场情况/);
-  assert.match(text(modePageHtml(view, { cycleFailed: true })), /市场情况暂时读不到/);
+  assert.match(text(modePageHtml(view, { cycleFailed: true })), /市场情况这次没读到，15 秒后再试/);
 });
 
 test("a failed cycle read keeps the last answer; off screen the cycle is not read", async (t) => {
@@ -524,4 +524,20 @@ test("a failed cycle read keeps the last answer; off screen the cycle is not rea
   assert.match(text(f.ui.render()), /市场情况这次没读到，下面是上一次读到的/);
   f.ui.setActive(false);
   assert.ok(![...f.pending.values()].some((timer) => timer.ms === 30000));
+});
+
+test("with no answer yet a failed cycle read is tried again in 15 s, and does not blame the service", async (t) => {
+  const { view } = await drill();
+  let down = true;
+  const f = fixture(t, async (url) => (url === "/api/mode" ? view : url === "/api/cycle" ? (down ? { status: 503, body: {} } : CYCLE) : { signals: [] }));
+  f.ui.start();
+  await settle();
+  f.ui.setActive(true);
+  await settle();
+  assert.match(text(f.ui.render()), /市场情况这次没读到，15 秒后再试/);
+  assert.doesNotMatch(text(f.ui.render()), /服务可能没在运行/);
+  assert.ok([...f.pending.values()].some((timer) => timer.ms === 15000 && timer.fn.name === "readCycle"));
+  down = false;
+  await f.runTimers();
+  assert.match(text(f.ui.render()), /像「 ?退潮 ?」/);
 });

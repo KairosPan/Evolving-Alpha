@@ -14,6 +14,8 @@ const SIGNALS_IDLE_MS = 60000;
 // 观察到的市场 is read every 30 s in the session (its pools change once a minute), every 5 minutes otherwise.
 const CYCLE_MS = 30000;
 const CYCLE_IDLE_MS = 300000;
+// With nothing to show yet, a failed read is tried again soon.
+const CYCLE_RETRY_MS = 15000;
 // A bar is full at the largest share a playbook can get (the engine's cap).
 const FULL_SHARE = 0.25;
 const COUNT = ["零", "一", "两", "三", "四", "五", "六", "七", "八", "九"];
@@ -259,7 +261,8 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     }
     if (!state.active) return;
     redraw();
-    cycleTimer = timers.setTimeout(readCycle, state.cycle?.phase === "mid" ? CYCLE_MS : CYCLE_IDLE_MS);
+    const wait = !state.cycle && state.cycleFailed ? CYCLE_RETRY_MS : state.cycle?.phase === "mid" ? CYCLE_MS : CYCLE_IDLE_MS;
+    cycleTimer = timers.setTimeout(readCycle, wait);
   }
 
   async function correct(action, to) {

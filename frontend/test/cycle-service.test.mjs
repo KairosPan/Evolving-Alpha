@@ -158,3 +158,25 @@ test("a past day that shares a few first boards with today is still its own day"
   const snap = await service.snapshot();
   assert.deepEqual(snap.history[2], { date: "2026-12-02", limitUp: 85, maxHeight: 6 });
 });
+
+test("the answer does not wait for the past days; they come in a later read", async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const { state } = setup();
+  const made = createCycleService({
+    now: () => new Date(MID),
+    strongest: { snapshot: async () => structuredClone(state.snap) },
+    market: { quotes: async () => ({ quotes: [] }) },
+    fetchPoolImpl: async (kind) => structuredClone(state.pools[kind]),
+    fetchUpPoolImpl: async (day) => { await gate; return structuredClone(state.past[day]); },
+  });
+  const first = await made.snapshot();
+  assert.deepEqual(first.limitDown, { count: 42 });
+  assert.ok(first.history.every((day) => day.missing));
+  assert.equal(first.reading.stage, null);
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const later = await made.snapshot();
+  assert.deepEqual(later.history.map((day) => day.maxHeight), [7, 6, 5, 4]);
+  assert.equal(later.reading.stage, "退潮");
+});

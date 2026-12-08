@@ -44,7 +44,7 @@ function trillion(cny) {
 /** 观察到的市场. `failed`: the last read got no answer. */
 export function observedHtml(cycle, { failed = false } = {}) {
   const head = (label) => `<header><h2>观察到的市场</h2>${label ? `<span class="wb-cap">${esc(label)}</span>` : ""}</header>`;
-  if (!cycle) return `<section class="cyc">${head("")}<p class="wb-empty">${failed ? "市场情况暂时读不到，工作台的服务可能没在运行。" : "正在读取市场情况。"}</p></section>`;
+  if (!cycle) return `<section class="cyc">${head("")}<p class="wb-empty">${failed ? "市场情况这次没读到，15 秒后再试。" : "正在读取市场情况。"}</p></section>`;
   const { limitUp, limitDown, broken, yesterday } = cycle;
   const tiles = `<div class="wb-tiles cyc-tiles">` +
     tile("涨停", limitUp ? `${limitUp.count} 家` : MISSING) +
