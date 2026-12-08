@@ -80,6 +80,22 @@ test("with no store named there is nothing to show, and the view says why", asyn
   assert.equal(existsSync(dataDir), false, "looking writes nothing");
 });
 
+test("without a plan the view carries the playbook definitions, read once; with a plan it does not", async () => {
+  let reads = 0;
+  const playbookDefs = () => (reads++, { playbooks: [{ id: "S01", title: "甲", modes: ["REPAIR"], entry: {}, exit: { maxHoldDays: 1 } }], problem: null });
+  const none = make({ evolution: null, playbookDefs });
+  assert.deepEqual((await none.service.view()).defs.playbooks.map((p) => p.id), ["S01"]);
+  await none.service.view();
+  assert.equal(reads, 1);
+  const { dir } = await ledger();
+  assert.equal((await make({ evolution: { store: dir, namespace: "main" }, playbookDefs }).service.view()).defs, null);
+});
+
+test("the view names the next trading day, for the guidance after the close", async () => {
+  assert.equal((await make({ evolution: null, at: POST }).service.view()).next, "2026-12-08");
+  assert.equal((await make({ evolution: null, at: "2026-12-05T02:00:00Z" }).service.view()).next, "2026-12-07", "a Saturday's next is Monday");
+});
+
 test("a store that holds no ledger yet is reported as that", async () => {
   const { service } = make({ evolution: { store: join(fresh(), "empty"), namespace: "main" } });
   const view = await service.view();

@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { DRILL_DAYS, DRILL_QUOTES, writeDrill } from "./evolution-drill.mjs";
 import { MODES, createEvolutionLedger, unreadable } from "./evolution-ledger.mjs";
 import { marketOn } from "./look-log.mjs";
+import { readPlaybookDefs } from "./playbook-defs.mjs";
 import { getWorkbenchPhase, isKnownTradingDate } from "./market-calendar.mjs";
 import { validateQuoteSymbols } from "./market-service.mjs";
 import { conditionText, modeName, signalNote } from "./mode-words.js";
@@ -118,11 +119,16 @@ export function createModeService({
   drillRoot = () => mkdtempSync(join(tmpdir(), "lunhui-drill-")),
   writeDrillImpl = writeDrill,
   timers = globalThis,
+  // The repo's playbook definitions, for the mode tab without a plan (playbook-defs.mjs).
+  playbookDefs = readPlaybookDefs,
 }) {
   // The drill in force: its directory, the day it plans for, and its corrections.
   let drill = null;
   // Corrections are applied one at a time.
   let tail = Promise.resolve();
+  // The playbook definitions, read at the first view without a plan.
+  let defs = null;
+  const defsOf = () => (defs ??= playbookDefs());
 
   function endDrill() {
     if (!drill) return;
@@ -178,7 +184,8 @@ export function createModeService({
         await startDrill(drillPlanDate(today, session));
       } catch { /* no drill any more */ }
     }
-    const nothing = { time, phase, today, kind: "none", ledgerDay: null, plan: null, changes: [] };
+    const next = session?.nextTradingDate ?? null;
+    const nothing = { time, phase, today, next, kind: "none", ledgerDay: null, plan: null, changes: [] };
     const source = drill ? { store: drill.dir, namespace: "main" } : evolution;
     if (!source) return { ...nothing, problem: { code: "NO_STORE", message: NO_STORE } };
     const book = await ledger.read(source.store, source.namespace);
@@ -227,7 +234,7 @@ export function createModeService({
     }
     const lastMarket = corrections.findLast((record) => byOf(record) === "market");
     return {
-      time, phase, today, kind, problem: null, ledgerDay: book.lastDay, plan, changes: book.changes,
+      time, phase, today, next, kind, problem: null, ledgerDay: book.lastDay, plan, changes: book.changes,
       isToday, corrections, damaged, allRecords: records,
       current, abandoned: current === null, status, canCorrect, whyNot,
       market: lastMarket ? { mode: lastMarket.to, stage: lastMarket.stage ?? null, because: lastMarket.because ?? null, since: lastMarket.at } : null,
@@ -251,10 +258,14 @@ export function createModeService({
       servedAt: s.time.toISOString(),
       phase: s.phase,
       date: s.today,
+      // The next trading day: after the close the mode tab guides for it.
+      next: s.next ?? null,
       source: s.kind,
       problem: s.problem,
       ledgerDay: s.ledgerDay,
       market: plan ? s.market ?? null : lookedOf(s.today),
+      // Without a plan: which playbooks each mode allows, by their definitions.
+      defs: plan ? null : defsOf(),
       plan: plan && {
         date: plan.date, isToday: s.isToday, frozenOn: plan.frozenOn,
         base: plan.base, current: s.current, abandoned: s.abandoned,

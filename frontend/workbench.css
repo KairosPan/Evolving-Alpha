@@ -1330,6 +1330,45 @@ details:not(.panel details) > summary {
 .look-by {
   color: var(--ink3);
 }
+/* The mode tab's guidance, and the 复盘 tab (2026-12-08). */
+.mode-for {
+  margin: 0 0 8px;
+  color: var(--ink2);
+  font-weight: 600;
+}
+.mode-guide {
+  margin: 20px 0;
+}
+.mode-watch {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+.mode-watch li {
+  display: grid;
+  grid-template-columns: 1fr 4em;
+  gap: 12px;
+  padding: 9px 0;
+}
+.mode-watch li + li {
+  border-top: 1px solid var(--line);
+}
+.mode-mark {
+  color: var(--ink3);
+  font-weight: 500;
+}
+.mode-mark.is-met {
+  color: var(--warn);
+}
+.review-title {
+  margin: 8px 0;
+}
+.review-trail {
+  color: var(--ink2);
+}
+.review-day {
+  margin: 16px 0;
+}
 .mode-more {
   display: flex;
   justify-content: space-between;

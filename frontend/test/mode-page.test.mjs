@@ -489,7 +489,7 @@ test("on screen the page also reads the signals' prices, and stops when it leave
   assert.doesNotMatch(text(f.ui.render()), /演练甲/);
   f.ui.setActive(true);
   await settle();
-  assert.deepEqual(f.calls.map((call) => call.url).sort(), ["/api/mode", "/api/mode/days", "/api/mode/looks/2026-12-07", "/api/mode/signals"]);
+  assert.deepEqual(f.calls.map((call) => call.url).sort(), ["/api/mode", "/api/mode/looks/2026-12-07", "/api/mode/signals"], "today's looks only: the days are the 复盘 tab's");
   assert.match(text(f.ui.render()), /演练甲 核心分歧后的日线修复 不高于 12\.60 12\.05/);
   // Today's looks are read again in 20 s.
   assert.deepEqual([...f.pending.values()].map((timer) => timer.ms).sort((a, b) => a - b), [15000, 20000, 20000]);
@@ -562,21 +562,6 @@ const AUCTION = {
 };
 const PREVIOUS = { id: "p1", kind: "board", date: "2026-12-04", at: lookAt("15:05", "2026-12-04"), snapshot: { ...CYCLE, date: "2026-12-04", phase: "post", servedAt: lookAt("15:05", "2026-12-04"), reading: { ...CYCLE.reading, stage: "修复", because: "赚钱效应，高标回落。" } } };
 
-test("the day strip lists today first and each day with looks; clicking a day reads that day", async (t) => {
-  const { view } = await drill();
-  const html = modePageHtml(view, { day: DAY, days: ["2026-12-07", "2026-12-04"] });
-  assert.deepEqual([...html.matchAll(/data-plan="day" data-day="([^"]+)" aria-pressed="(true|false)">([^<]+)</g)].map((m) => [m[1], m[2], m[3]]),
-    [["2026-12-07", "true", "今天 12-07"], ["2026-12-04", "false", "12-04"]]);
-  const f = fixture(t, async (url) => (url === "/api/mode" ? view : url === "/api/mode/days" ? { days: ["2026-12-07", "2026-12-04"] } : url === "/api/mode/looks/2026-12-04" ? dayOf({ date: "2026-12-04", isToday: false }) : url.startsWith("/api/mode/looks/") ? DAY : { signals: [] }));
-  f.ui.start();
-  await settle();
-  f.ui.setActive(true);
-  await settle();
-  await f.click({ plan: "day", day: "2026-12-04" });
-  assert.ok(f.calls.some((call) => call.url === "/api/mode/looks/2026-12-04"));
-  assert.match(text(f.ui.render()), /12-04 的记录/);
-});
-
 test("the refresh button: enabled in the session with the last look's time, disabled with the reason outside it and while a look runs", async () => {
   const { view } = await drill();
   const on = modePageHtml(view, { day: DAY });
@@ -605,33 +590,6 @@ test("a refresh: saved draws at once, running reads the day every 5 s until it l
   assert.deepEqual(f.toasts, ["已经收盘，收盘那次 15:05 自己会记。"]);
 });
 
-test("the two blocks are the latest board look's; before 10:00 the auction block and the previous close's blocks, said as that", async () => {
-  const { view } = await drill();
-  const html = modePageHtml(view, { day: DAY });
-  const at = (pattern) => html.search(pattern);
-  assert.ok(at(/class="mode-hero"/) < at(/data-plan="refresh"/));
-  assert.ok(at(/data-plan="refresh"/) < at(/观察到的市场/));
-  assert.ok(at(/周期理解/) < at(/今天看了 1 次/));
-  assert.ok(at(/今天看了 1 次/) < at(/这个模式下做什么/));
-  const early = text(modePageHtml(view, { day: dayOf({ auction: AUCTION, previous: PREVIOUS }) }));
-  assert.match(early, /竞价 12-07 09:25 看的/);
-  assert.match(early, /上一交易日 12-04 收盘的数/);
-  assert.match(early, /像「 ?修复 ?」/);
-  assert.match(text(modePageHtml(view, {})), /正在读取市场情况/);
-});
-
-test("a past day shows its record only: no plan, no refresh, no 放弃计划", async () => {
-  const { view } = await drill();
-  const past = dayOf({ date: "2026-12-04", isToday: false, board: PREVIOUS, market: { mode: "REPAIR", stage: "修复", because: "赚钱效应，高标回落。", since: PREVIOUS.at, date: "2026-12-04", keyTime: "15:00", carried: false },
-    refresh: { can: false, why: null, running: false, lastAt: null } });
-  const html = modePageHtml(view, { day: past, days: ["2026-12-07", "2026-12-04"], selected: "2026-12-04" });
-  assert.match(text(html), /12-04 的记录/);
-  assert.match(html, /<h1 class="mode-name">修复<\/h1>/);
-  assert.match(text(html), /15:00 收盘 市场判定是修复/);
-  assert.doesNotMatch(html, /data-plan="(refresh|abandon)"/);
-  assert.doesNotMatch(html, /这个模式下做什么/);
-});
-
 test("without a ledger the big name is the looks' mode: judged today, carried from an earlier day, or none yet", async () => {
   const none = await service().view();
   const waiting = modePageHtml(none, { day: dayOf() });
@@ -658,4 +616,68 @@ test("the page never reads /api/cycle", async (t) => {
   await f.runTimers();
   await f.runTimers();
   assert.ok(!f.calls.some((call) => call.url === "/api/cycle"));
+});
+
+// A reading with the signals the watch list is drawn from (cycle-reading.mjs).
+const signal = (id, words, met) => ({ id, text: words, met, ref: "P0", borrowed: false });
+const watched = (stage, servedAt, date = "2026-12-07") => ({
+  ...CYCLE, date, servedAt, phase: date === "2026-12-07" ? "mid" : "post",
+  reading: { ...CYCLE.reading, stage, because: "赚钱效应，高标回落。", notes: stage === "退潮" ? ["板高降到 4 板以下才算退潮结束 [P0034]。"] : [],
+    signals: [signal("down", "跌停 6 家，满 20 家算亏钱效应", false), signal("broken", "炸板率 17%，满 40% 算批量炸板", false),
+      signal("yesterday", "昨日涨停今天平均 +0.7%，不红算亏钱效应", false), signal("height", "今天最高 3 板，前 4 天最高 5 板，低于前几天算高标回落", true)] },
+});
+
+test("the mode tab looks forward: the day it guides, what to watch from the latest look, the key times still to come; nothing that looks back", async () => {
+  const { view } = await drill();
+  const html = modePageHtml(view, { day: dayOf({ board: { ...DAY_BOARD, snapshot: watched("修复", lookAt("10:00")) } }) });
+  const words = text(html);
+  assert.match(words, /今天 12-07 盘中/);
+  assert.match(words, /盘中盯这几条/);
+  assert.match(words, /10:00 的数/);
+  assert.match(words, /跌停 6 家，满 20 家算亏钱效应 没够/);
+  assert.match(words, /今天最高 3 板，前 4 天最高 5 板，低于前几天算高标回落 够线/);
+  assert.match(words, /今天还要看：11:30 → 14:30 → 15:05 收盘/);
+  assert.match(html, /href="#review"/);
+  assert.doesNotMatch(html, /data-plan="day"|data-review=|看了 \d+ 次|观察到的市场|周期理解/);
+  assert.ok(html.indexOf("盘中盯这几条") < html.indexOf("这个模式下做什么"), "the plan's own parts stay, under the guidance");
+});
+
+test("after the close it guides the next trading day; before 10:00 it reads the close the day opened from", async () => {
+  const closed = await service({ at: POST }).view();
+  const after = text(modePageHtml(closed, { day: dayOf({ board: { ...DAY_BOARD, snapshot: watched("修复", lookAt("15:05")) } }) }));
+  assert.match(after, /下一个交易日 12-08 盘前/);
+  assert.match(after, /开盘以后盯这几条/);
+  assert.match(after, /下一个交易日：9:25 竞价 → 10:00 → 11:30 → 14:30 → 15:05 收盘/);
+  const early = await service({ at: PRE }).view();
+  const before = text(modePageHtml(early, { day: dayOf({ previous: { ...PREVIOUS, snapshot: watched("退潮", lookAt("15:05", "2026-12-04"), "2026-12-04") } }) }));
+  assert.match(before, /今天 12-07 盘前/);
+  assert.match(before, /12-04 15:05 的数/);
+  assert.match(before, /今天还要看：9:25 竞价 → 10:00 → 11:30 → 14:30 → 15:05 收盘/);
+  assert.match(before, /板高降到 4 板以下才算退潮结束/);
+  assert.match(text(modePageHtml(early, { day: dayOf() })), /还没有看盘记录，9:25 以后才有可盯的数/);
+});
+
+test("without a ledger after the close the big name is the close's judgment, said as tomorrow's start", async () => {
+  const made = service();
+  await marketTo(made, "修复", "15:05", "15:05");
+  made.setTime(POST);
+  const words = text(modePageHtml(await made.view(), { day: dayOf() }));
+  assert.match(words, /15:05 判定是修复：亏钱效应，高标回落。下一个交易日开盘按它看/);
+});
+
+test("without a ledger the guidance lists the playbooks the mode allows by their definitions, or says none are", async () => {
+  const defs = { playbooks: [
+    { id: "S01", title: "核心分歧后的日线修复", modes: ["REPAIR", "EXPANSION"], entry: { mode: "OPEN_MARKETABLE", upperBound: { base: "SIGNAL_CLOSE", bps: 500 } }, exit: { maxHoldDays: 2, stopLossPct: -0.05, takeProfitPct: null } },
+    { id: "R06", title: "老龙回撤到 20 日线的平台低吸", modes: ["IGNITION"], entry: { mode: "PASSIVE_LIMIT", limit: { base: "SIGNAL_CLOSE", bps: -200 } }, exit: { maxHoldDays: 5, stopLossPct: -0.07, takeProfitPct: 0.1 } },
+  ], problem: null };
+  const base = await service().view();
+  const market = (mode, stage) => ({ mode, stage, because: "理由。", since: lookAt("10:00"), date: "2026-12-07", keyTime: "10:00", carried: false });
+  const repair = text(modePageHtml({ ...base, market: market("REPAIR", "修复"), defs }, { day: dayOf() }));
+  assert.match(repair, /打法定义里允许在修复做的/);
+  assert.match(repair, /核心分歧后的日线修复 开盘买，不高于信号日收盘 \+5%；最多持有 2 天，止损 −5%/);
+  assert.doesNotMatch(repair, /老龙回撤/);
+  assert.match(repair, /没有进化账本：不知道哪几个已经启用，也没有预算和信号。/);
+  assert.match(text(modePageHtml({ ...base, market: market("RETREAT", "退潮"), defs }, { day: dayOf() })), /打法定义里没有一个打法允许在退潮做，系统这个模式下不新开仓。/);
+  assert.match(text(modePageHtml({ ...base, market: market("UNKNOWN", "分歧"), defs }, { day: dayOf() })), /没有一个打法允许在分歧（用「未知」那一行）做/);
+  assert.doesNotMatch(text(modePageHtml({ ...base, market: null, defs }, { day: dayOf() })), /打法定义里/);
 });
