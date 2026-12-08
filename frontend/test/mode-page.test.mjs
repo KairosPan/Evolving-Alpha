@@ -680,7 +680,7 @@ test("without a ledger the guidance writes out each playbook the mode allows, fr
   assert.match(repair, /信号只从沪深主板、不是 ST 的股票里出；条件里的跌停、涨停家数也只数这些（刚上市 5 天内的不算）。/);
   assert.match(repair, /核心分歧后的日线修复 定义允许：修复、发酵/);
   assert.match(repair, /看什么 信号日之前 10 个交易日里，最高连板 3 板及以上 信号日前一天跌 5% 及以上，或者前一天炸板 信号日涨 2% 及以上/);
-  assert.match(repair, /怎么买 开盘买；开盘价高于信号日收盘 \+5% 就不买。同一天信号多时，按信号日之前 10 个交易日里的最高连板从高到低排/);
+  assert.match(repair, /怎么买 开盘买；开盘价加上滑点后高于信号日收盘 \+5% 就不买。同一天信号多时，按信号日之前 10 个交易日里的最高连板从高到低排/);
   assert.match(repair, /怎么卖 最晚买入后第 2 个交易日开盘卖；哪天收盘跌到买入价 −5% 及以下（买入当天也算），下一个交易日开盘卖/);
   assert.match(repair, /和书里不一样的地方 定义自带：无题材成员数据/);
   assert.match(repair, /对照原书：书里这是主升期大分歧时的做法/);

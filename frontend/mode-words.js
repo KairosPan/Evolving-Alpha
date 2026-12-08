@@ -295,13 +295,21 @@ function flipped(node) {
   return null;
 }
 
-// Parts said one after another: when the first starts at 信号日, the later
-// ones drop it ("信号日前一天跌 5% 及以上，或者前一天炸板"); a window keeps its own.
+// The day a part starts with ("信号日", "信号日前一天", "信号日往前第 2 个交易日"), or null for a window or no day.
+function dayAt(part) {
+  const text = part.replace(/^（/, "");
+  if (/^信号日之前/.test(text) || /^信号日往前第 \d+ 个交易日为止/.test(text)) return null;
+  return text.match(/^信号日(前一天|往前第 \d+ 个交易日)?/)?.[0] ?? null;
+}
+// Parts said one after another: a later part of the same day as the first
+// drops its 信号日 ("信号日前一天跌 5% 及以上，或者前一天炸板"); a part of
+// another day, or a window, keeps its own.
 function joined(parts, glue, wrapWhen) {
-  const first = (parts[0] ?? "").replace(/^（/, "");
-  const shorten = first.startsWith("信号日");
+  const day = dayAt(parts[0] ?? "");
   return parts.map((part, at) => {
-    const text = at > 0 && shorten && part.startsWith("信号日") && !/^信号日(之前|往前)/.test(part) && part.length > 3 ? part.slice(3) : part;
+    const rest = part.slice(3);
+    const same = at > 0 && day !== null && dayAt(part) === day && rest !== "" && !rest.startsWith("，");
+    const text = same ? rest : part;
     return text.includes(wrapWhen) ? `（${text}）` : text;
   }).join(glue);
 }
@@ -376,7 +384,8 @@ export function buyRuleText(entry) {
   if (entry?.mode === "OPEN_MARKETABLE") {
     if (!entry.upperBound) return "开盘买，不限价";
     const rule = priceRule(entry.upperBound);
-    return `开盘买；开盘价高于${rule}${rule.endsWith("%") ? " " : ""}就不买`;
+    // The engine adds its slippage to the open before it compares (fill.ts).
+    return `开盘买；开盘价加上滑点后高于${rule}${rule.endsWith("%") ? " " : ""}就不买`;
   }
   if (entry?.mode === "PASSIVE_LIMIT" && entry.limit) return `挂单买，价格是${priceRule(entry.limit)}，只挂下一个交易日；那天最低价跌破挂单价才算买到`;
   return "";

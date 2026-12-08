@@ -126,6 +126,10 @@ test("a 不 reads as the opposite, and 或者 and 并且 nest", () => {
   assert.deepEqual(conditionLines({ not: cmp("eq", f("is_broken_board"), k(1)) }), ["信号日没炸板"]);
   assert.deepEqual(conditionLines({ any: [{ all: [cmp("gte", f("pct_change"), k(0.02)), cmp("eq", f("is_limit_up_close"), k(0))] }, cmp("eq", f("is_broken_board"), k(1))] }),
     ["（信号日涨 2% 及以上，并且收盘没涨停），或者炸板"]);
+  assert.deepEqual(conditionLines({ any: [cmp("lte", f("pct_change", { lag: 1 }), k(-0.05)), cmp("gte", f("pct_change"), k(0.02))] }),
+    ["信号日前一天跌 5% 及以上，或者信号日涨 2% 及以上"], "a later part of another day keeps its own day");
+  assert.deepEqual(conditionLines({ any: [cmp("lte", f("pct_change", { lag: 2 }), k(-0.05)), cmp("eq", f("is_broken_board", { lag: 1 }), k(1))] }),
+    ["信号日往前第 2 个交易日跌 5% 及以上，或者信号日前一天炸板"]);
   assert.match(conditionLines({ not: { all: [cmp("gte", f("pct_change"), k(0.02)), cmp("eq", f("is_limit_up_close"), k(0))] } })[0], /^不是这样：/);
 });
 
@@ -154,8 +158,8 @@ test("the order among a day's signals", () => {
 });
 
 test("how a playbook buys, as the engine fills it", () => {
-  assert.equal(buyRuleText({ mode: "OPEN_MARKETABLE", upperBound: { base: "SIGNAL_CLOSE", bps: 500 } }), "开盘买；开盘价高于信号日收盘 +5% 就不买");
-  assert.equal(buyRuleText({ mode: "OPEN_MARKETABLE", upperBound: { base: "SIGNAL_HIGH", bps: 0 } }), "开盘买；开盘价高于信号日最高价就不买");
+  assert.equal(buyRuleText({ mode: "OPEN_MARKETABLE", upperBound: { base: "SIGNAL_CLOSE", bps: 500 } }), "开盘买；开盘价加上滑点后高于信号日收盘 +5% 就不买");
+  assert.equal(buyRuleText({ mode: "OPEN_MARKETABLE", upperBound: { base: "SIGNAL_HIGH", bps: 0 } }), "开盘买；开盘价加上滑点后高于信号日最高价就不买");
   assert.equal(buyRuleText({ mode: "OPEN_MARKETABLE", upperBound: null }), "开盘买，不限价");
   assert.equal(buyRuleText({ mode: "PASSIVE_LIMIT", limit: { base: "SIGNAL_CLOSE", bps: -200 } }),
     "挂单买，价格是信号日收盘 −2%，只挂下一个交易日；那天最低价跌破挂单价才算买到");
