@@ -728,8 +728,8 @@ export function createWorkbenchServer({
       try {
         const { phase, session } = getPhase(now());
         if (phase !== "mid" || !CONTINUOUS.has(session?.status)) return;
-        const { reading } = await cycleService().snapshot();
-        await modeService().follow({ stage: reading?.stage ?? null, because: reading?.because ?? null, at: now() });
+        const { reading, dataAt } = await cycleService().snapshot();
+        await modeService().follow({ stage: reading?.stage ?? null, because: reading?.because ?? null, at: now(), dataAt: dataAt ?? null });
       } catch { /* the next look tries again */ }
     };
     const tick = async () => {

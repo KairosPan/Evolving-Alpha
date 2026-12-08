@@ -53,12 +53,12 @@ test("one failing pool request cools every Eastmoney pool", async (t) => {
 
 test("with followMarket the server hands the cycle reading to the mode every three minutes in the session; by default it does not", async (t) => {
   const looks = [];
-  const cycle = { snapshot: async () => ({ reading: { stage: "退潮", because: "亏钱效应，高标回落。" } }) };
+  const cycle = { snapshot: async () => ({ dataAt: "2026-12-07T02:29:30.000Z", reading: { stage: "退潮", because: "亏钱效应，高标回落。" } }) };
   const mode = { follow: async (input) => { looks.push(input); return { switched: false, to: null }; }, close() {} };
   const at = new Date("2026-12-07T02:30:00Z"); // 10:30 in Beijing, a Monday
   await serve(t, { cycle, mode, now: () => at, followMarket: true });
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(looks, [{ stage: "退潮", because: "亏钱效应，高标回落。", at }]);
+  assert.deepEqual(looks, [{ stage: "退潮", because: "亏钱效应，高标回落。", at, dataAt: "2026-12-07T02:29:30.000Z" }]);
 
   const quiet = [];
   await serve(t, { cycle, mode: { follow: async (input) => { quiet.push(input); }, close() {} }, now: () => at });

@@ -201,8 +201,8 @@ test("while Eastmoney is cooling the snapshot says until when", async () => {
 // ---- the day the figures are for, and what 高低切 needs ----
 
 const AUCTION = Date.parse("2026-12-08T09:21:00+08:00");
-function auctionSetup({ kept = false } = {}) {
-  let clock = kept ? Date.parse("2026-12-08T09:10:00+08:00") : AUCTION;
+function auctionSetup({ kept = false, start = kept ? "2026-12-08T09:10:00+08:00" : null } = {}) {
+  let clock = start ? Date.parse(start) : AUCTION;
   const calls = { down: 0, broken: 0, yesterday: 0, up: [], strongest: 0 };
   const service = createCycleService({
     now: () => new Date(clock),
@@ -220,7 +220,7 @@ function auctionSetup({ kept = false } = {}) {
       return structuredClone(pools[day]);
     },
   });
-  return { service, calls, toAuction: () => { clock = AUCTION; } };
+  return { service, calls, toAuction: () => { clock = AUCTION; }, setClock: (iso) => { clock = Date.parse(iso); } };
 }
 
 test("from 9:15 to 9:30 the figures are the previous day's close, and the three pools are not asked", async () => {
@@ -294,4 +294,28 @@ test("高低切 figures are null when the previous day's pool or today's is miss
   assert.equal(highLow.firstBoards.length, 3);
   const none = await setup({ snap: { state: "unavailable", date: null, groups: [] } }).service.snapshot();
   assert.equal(none.highLow.firstBoards, null);
+});
+
+test("at 9:15 the previous day's own pool is asked at once, not after the window", async () => {
+  const { service, calls, setClock } = auctionSetup({ start: "2026-12-08T09:13:00+08:00" });
+  assert.equal((await service.snapshot()).limitUp.count, 51);
+  setClock("2026-12-08T09:15:30+08:00");
+  const snap = await service.snapshot();
+  assert.equal(snap.waitingOpen, true);
+  assert.equal(snap.limitUp?.count, 51);
+  assert.ok(calls.up.includes("20261207"));
+});
+
+test("the snapshot says when its newest data was read, and a stale read does not move it", async () => {
+  const { service, state, tick } = setup();
+  const first = await service.snapshot();
+  assert.equal(first.dataAt, "2026-12-07T02:30:00.000Z");
+  // Three minutes on: every pool fails and the limit-up pool is the old one.
+  state.pools.down = state.pools.broken = state.pools.yesterday = new Error("no answer");
+  state.snap = todaySnap({ state: "stale" });
+  tick(181_000);
+  assert.equal((await service.snapshot()).dataAt, "2026-12-07T02:30:00.000Z");
+  // A fresh limit-up pool moves it.
+  state.snap = todaySnap({ receivedAt: "2026-12-07T02:33:01.000Z" });
+  assert.equal((await service.snapshot()).dataAt, "2026-12-07T02:33:01.000Z");
 });

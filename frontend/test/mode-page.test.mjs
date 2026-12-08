@@ -544,3 +544,68 @@ test("with no answer yet a failed cycle read is tried again in 15 s, and does no
   await f.runTimers();
   assert.match(text(f.ui.render()), /像「 ?退潮 ?」/);
 });
+
+test("a 放弃计划 that got no answer keeps its opId only for its own day", async (t) => {
+  const { view } = await drill();
+  let current = view, offline = true;
+  const f = fixture(t, (url) => {
+    if (url === "/api/mode") return current;
+    if (offline) throw new Error("offline");
+    return { status: 201, body: { correction: {}, duplicate: false, view: current } };
+  });
+  f.ui.start();
+  await settle();
+  await f.click({ plan: "abandon" });
+  await f.click({ plan: "abandon-confirm" });
+  // The next trading day, in the same open page.
+  current = structuredClone(view);
+  current.plan.date = "2026-12-08";
+  await f.runTimers();
+  await f.click({ plan: "abandon" });
+  await f.click({ plan: "abandon-confirm" });
+  assert.deepEqual(f.calls.filter((call) => call.method === "POST").map((call) => call.body.opId), ["op-1", "op-2"], "a new day, a new operation");
+});
+
+test("closing the chip takes back a first click on 放弃计划", async (t) => {
+  const { view } = await drill();
+  const f = fixture(t, (url) => (url === "/api/mode" ? view : { signals: [] }));
+  f.ui.start();
+  await settle();
+  await f.click({ plan: "chip" });
+  await f.click({ plan: "abandon" });
+  assert.match(f.ui.chip(), /确认放弃/);
+  await f.clickOutside();
+  await f.click({ plan: "chip" });
+  assert.doesNotMatch(f.ui.chip(), /确认放弃/, "closed by a click elsewhere");
+  await f.click({ plan: "abandon" });
+  await f.click({ plan: "chip" });
+  await f.click({ plan: "chip" });
+  assert.doesNotMatch(f.ui.chip(), /确认放弃/, "closed by the chip itself");
+});
+
+test("without a ledger the big name is only ever a judged mode: in the session it waits for the rules", async () => {
+  const cycleAt = (over) => ({ ...CYCLE, ...over, reading: { ...CYCLE.reading, ...(over.reading ?? {}) } });
+  // In the session, before the market's first switch: the live reading is not the mode.
+  const waiting = modePageHtml(await service().view(), { cycle: cycleAt({ basis: "live" }) });
+  assert.match(waiting, /<h1 class="mode-name">还没判定<\/h1>/);
+  assert.match(waiting, /盘中 10:00 起每 3 分钟看一次市场，连着两次一样才算市场判定/);
+  assert.doesNotMatch(waiting.slice(waiting.indexOf('class="mode-rail"'), waiting.indexOf("观察到的市场")), /aria-current/);
+  // Once the market has switched, that is the mode.
+  const held = modePageHtml(await marketTo(service(), "退潮"), { cycle: cycleAt({ basis: "live", reading: { stage: "修复" } }) });
+  assert.match(held, /<h1 class="mode-name">退潮<\/h1>/);
+  assert.match(held, /10:45 市场判定是退潮/);
+  assert.match(held, /aria-current="true"><b>退潮<\/b>/);
+  // Before the open, a close's reading, said as that.
+  const before = modePageHtml(await service({ at: PRE }).view(), { cycle: cycleAt({ phase: "pre", basis: "close", date: "2026-12-04" }) });
+  assert.match(before, /<h1 class="mode-name">退潮<\/h1>/);
+  assert.match(before, /按12-04 收盘的数看像退潮。盘中 10:00 起由市场判定，连着两次一样才切换。/);
+  // After the close, the day's close reading, even when the market switched today.
+  const made = service();
+  await marketTo(made, "修复");
+  made.setTime(POST);
+  const after = await made.view();
+  assert.equal(after.market, null);
+  const closed = modePageHtml(after, { cycle: cycleAt({ phase: "post", basis: "close", date: "2026-12-07" }) });
+  assert.match(closed, /<h1 class="mode-name">退潮<\/h1>/);
+  assert.match(closed, /按12-07 收盘的数看像退潮。没有进化账本/);
+});

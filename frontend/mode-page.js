@@ -178,21 +178,27 @@ function emptyPage(view, sending) {
     '<p class="wb-cap">合成演练是一份造出来的账本，用来看这一页接上账本以后的样子。里面的数字和证券都是示意。</p></div>';
 }
 
-// Without a plan: the market's mode, as follow() set it today, or else what the
-// cycle reading says. No budgets, nothing to give up.
+// Without a plan the big name is only ever a judged mode: in the session the
+// market's mode as follow() set it today (until then it says so: the live
+// figures move with every read); before the open and after the close the
+// reading of a day's close, said as that. No budgets, nothing to give up.
 function unplannedHero(view, cycle) {
   const held = view.market;
   const reading = cycle?.reading;
-  if (!held && !reading) return "";
-  const stage = held?.stage ?? reading?.stage ?? null;
-  let line;
-  if (held) line = `${CLOCK.format(new Date(held.since))} 市场判定是${held.stage}${held.because ? `：${held.because}` : "。"}`;
-  else if (stage) line = `按${cycle.basis === "live" ? "今天到现在" : `${monthDay(cycle.date)} 收盘`}的数看像${stage}。盘中 10:00 起每 3 分钟看一次，连着两次一样才算市场判定。`;
-  else line = "市场现在看不出是哪一段。";
-  const current = held?.mode ?? (stage ? STAGE_TO_MODE[stage] ?? null : null);
   const modes = Object.entries(MODE_NAMES).map(([id, name]) => ({ id, name }));
-  return `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(stage ?? "看不出")}</h1><p class="mode-say">${esc(line)}没有进化账本，所以没有预算。</p>` +
-    `<div class="mode-rail" role="list" aria-label="${RAIL_LABEL}">${railHtml(modes, { current, split: stage === "分歧", budgets: false })}</div></section>`;
+  const hero = (name, line, current, split) =>
+    `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(name)}</h1><p class="mode-say">${esc(line)}没有进化账本，所以没有预算。</p>` +
+    `<div class="mode-rail" role="list" aria-label="${RAIL_LABEL}">${railHtml(modes, { current, split, budgets: false })}</div></section>`;
+  if (held)
+    return hero(held.stage ?? modeName(held.mode), `${CLOCK.format(new Date(held.since))} 市场判定是${held.stage}${held.because ? `：${held.because}` : "。"}`, held.mode, held.stage === "分歧");
+  if (!reading) return "";
+  if (cycle.basis === "close") {
+    const stage = reading.stage;
+    const day = `${monthDay(cycle.date)} 收盘`;
+    const line = (stage ? `按${day}的数看像${stage}。` : `按${day}的数看不出是哪一段。`) + (view.phase === "post" ? "" : "盘中 10:00 起由市场判定，连着两次一样才切换。");
+    return hero(stage ?? "看不出", line, stage ? STAGE_TO_MODE[stage] ?? null : null, stage === "分歧");
+  }
+  return hero("还没判定", "盘中 10:00 起每 3 分钟看一次市场，连着两次一样才算市场判定，切换后至少停 30 分钟。现在的数见下面的周期理解。", null, false);
 }
 
 /**
@@ -311,7 +317,9 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     const plan = state.view?.plan;
     state.confirming = false;
     if (!plan?.canCorrect || plan.abandoned) return;
-    if (unanswered?.key !== "abandon") unanswered = { key: "abandon", opId: newOpId() };
+    // Kept for a retry of the same day only: a new day is a new operation.
+    const key = `abandon:${plan.date}`;
+    if (unanswered?.key !== key) unanswered = { key, opId: newOpId() };
     const body = { opId: unanswered.opId, action: "abandon" };
     state.sending = true;
     onChange();
@@ -369,15 +377,17 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     const el = event.target?.closest?.("[data-plan]");
     const action = el?.dataset.plan;
     if (!action) {
-      // A click anywhere else closes the open chip.
+      // A click anywhere else closes the open chip, and takes back a first click in it.
       if (state.open && !event.target?.closest?.('.wb-pop, [data-plan="chip"]')) {
         state.open = false;
+        state.confirming = false;
         onChange();
       }
       return;
     }
     if (action === "chip") {
       state.open = !state.open;
+      if (!state.open) state.confirming = false;
       onChange();
       return;
     }

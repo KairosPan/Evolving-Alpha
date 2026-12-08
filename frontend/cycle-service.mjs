@@ -123,7 +123,8 @@ function highLowOf({ previous, members, yesterdayPool, downPool }) {
 
 /**
  * snapshot() never throws:
- * { date, basis: "live" | "close", waitingOpen, phase, servedAt,
+ * { date, basis: "live" | "close", waitingOpen, phase, servedAt, dataAt
+ *   (when the newest of the figures was read; null without any),
  *   limitUp: { count, maxHeight, ladder, top }|null,
  *   limitDown: { count }|null, broken: { count, rate }|null,
  *   yesterday: { count, avg, red, ladder: { count, avg, red } }|null,
@@ -215,7 +216,7 @@ export function createCycleService({
     }
     if (snap.state === "stale") notes.push(`涨停池这次没取到，用的是 ${CLOCK.format(new Date(snap.receivedAt))} 的。`);
     if (snap.truncated) notes.push("涨停的太多，涨停池只取到一页，连板梯队可能不全。");
-    return { total: snap.total, groups: snap.groups };
+    return { total: snap.total, groups: snap.groups, receivedAt: snap.receivedAt };
   }
   // The data day's limit-ups from a pool read by date (9:15 to 9:30).
   function readKept(date, notes) {
@@ -228,7 +229,8 @@ export function createCycleService({
     return { total: pool.total, groups: rankIndustries(pool.stocks) };
   }
 
-  function poolValue(kind, date, notes) {
+  // A pool's figures for the day, with when they were read pushed to `stamps`.
+  function poolValue(kind, date, notes, stamps) {
     const kept = pools.get(kind);
     const name = POOL_NAMES[kind];
     if (!kept || kept.date !== date) {
@@ -240,6 +242,7 @@ export function createCycleService({
       return null;
     }
     if (failed.has(kind)) notes.push(`${name}这次没取到，用的是 ${CLOCK.format(kept.at)} 的。`);
+    if (kept.value) stamps.push(kept.at.getTime());
     return kept.value;
   }
   // From 9:15 to 9:30: only what was kept for the same day, nothing said per pool.
@@ -276,7 +279,7 @@ export function createCycleService({
     } catch { /* below */ }
     const empty = {
       date: day?.date ?? null, basis: day?.basis ?? null, waitingOpen: day?.waitingOpen ?? false, phase, servedAt: time.toISOString(),
-      limitUp: null, limitDown: null, broken: null, yesterday: null, indices: [], turnover: null, history: [],
+      dataAt: null, limitUp: null, limitDown: null, broken: null, yesterday: null, indices: [], turnover: null, history: [],
       highLow: { high: null, firstBoards: null }, notes,
     };
     try {
@@ -290,9 +293,11 @@ export function createCycleService({
       let today = waitingOpen ? null : await readToday(date, notes);
       const keys = today && { keys: new Set(membersOfGroups(today.groups).map((member) => `${member.symbol}:${member.streak}`)), total: today.total };
       const windowMs = phase === "mid" ? openTtlMs : closedTtlMs;
-      if (!inFlight && (requestedFor !== date || time.getTime() - requestedAt >= windowMs)) {
+      // A new window at 9:15 too: the same data day then needs its own pool read by date.
+      const windowFor = `${date}:${waitingOpen}`;
+      if (!inFlight && (requestedFor !== windowFor || time.getTime() - requestedAt >= windowMs)) {
         requestedAt = time.getTime();
-        requestedFor = date;
+        requestedFor = windowFor;
         inFlight = refresh(day, keys).finally(() => { inFlight = null; });
       }
       await inFlight;
@@ -300,9 +305,12 @@ export function createCycleService({
       const quotes = await quotesRead;
       const cooling = gate?.coolingUntil?.();
       if (cooling instanceof Date) notes.push(`东方财富没回应，${CLOCK.format(cooling)} 后再试。`);
+      // When the newest of the figures was read: a look at the same figures again is no new look.
+      const stamps = today?.receivedAt ? [Date.parse(today.receivedAt)] : [];
       const [down, brokenPool, yesterdayPool] = waitingOpen
         ? ["down", "broken", "yesterday"].map((kind) => keptValue(kind, date))
-        : ["down", "broken", "yesterday"].map((kind) => poolValue(kind, date, notes));
+        : ["down", "broken", "yesterday"].map((kind) => poolValue(kind, date, notes, stamps));
+      const newest = stamps.filter(Number.isFinite);
       if (waitingOpen && !(down && brokenPool && yesterdayPool)) notes.push(BEFORE_OPEN);
       const limitUp = today && limitUpOf(today);
       const broken = brokenPool && { count: brokenPool.total, rate: limitUp && limitUp.count + brokenPool.total > 0 ? brokenPool.total / (limitUp.count + brokenPool.total) : null };
@@ -315,6 +323,7 @@ export function createCycleService({
       });
       const observed = {
         ...empty, ...quotes, limitUp,
+        dataAt: newest.length ? new Date(Math.max(...newest)).toISOString() : null,
         limitDown: down && { count: down.total },
         broken,
         yesterday: yesterdayPool && yesterdayOf(yesterdayPool),

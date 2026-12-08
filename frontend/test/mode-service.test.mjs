@@ -562,3 +562,18 @@ test("corrections the owner made before 2026-12-08 still read as the owner's", a
   const { plan, market } = await service.view();
   assert.deepEqual([plan.current, plan.status, plan.corrections[0].by, market], ["EXPANSION", "corrected", "owner", null]);
 });
+
+test("the same data looked at twice is one look, and data from before 10:00 is no look at all", async () => {
+  const { dir } = await ledger();
+  const made = make({ evolution: { store: dir, namespace: "main" } });
+  const lookAt = (clock, dataClock, stage = "退潮") => {
+    made.setTime(bj(clock).toISOString());
+    return made.service.follow({ stage, because: "亏钱效应，高标回落。", at: bj(clock), dataAt: bj(dataClock).toISOString() });
+  };
+  // Eastmoney silent since 9:36: the looks after 10:00 still read 9:36's figures.
+  assert.equal((await lookAt("10:03", "09:36")).switched, false);
+  assert.equal((await lookAt("10:06", "09:36")).switched, false);
+  assert.equal((await lookAt("10:09", "10:09")).switched, false, "the first look with data of the session");
+  assert.equal((await lookAt("10:12", "10:09")).switched, false, "the same data again is not a second look");
+  assert.deepEqual(await lookAt("10:15", "10:15"), { switched: true, to: "RETREAT" });
+});

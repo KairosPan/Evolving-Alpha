@@ -123,8 +123,9 @@ export function createModeService({
 }) {
   // The drill in force: its directory, the day it plans for, and its corrections.
   let drill = null;
-  // The market reading as follow() last counted it: { date, mode, count }.
-  let pending = { date: null, mode: null, count: 0 };
+  // The market reading as follow() last counted it: { date, mode, count, seen },
+  // `seen` the time the counted figures were read.
+  let pending = { date: null, mode: null, count: 0, seen: null };
   // Without a plan the market's mode is only kept here: { date, mode, stage, because, since }.
   let unplanned = null;
   // Corrections are applied one at a time.
@@ -253,7 +254,8 @@ export function createModeService({
       source: s.kind,
       problem: s.problem,
       ledgerDay: s.ledgerDay,
-      market: plan ? s.market ?? null : unplannedOf(s.today),
+      // Without a plan the market's mode is the session's: outside it the page shows a close's reading.
+      market: plan ? s.market ?? null : s.phase === "mid" ? unplannedOf(s.today) : null,
       plan: plan && {
         date: plan.date, isToday: s.isToday, frozenOn: plan.frozenOn,
         base: plan.base, current: s.current, abandoned: s.abandoned,
@@ -313,15 +315,24 @@ export function createModeService({
     return run;
   }
 
-  async function followNow(stage, because, at) {
+  async function followNow(stage, because, at, dataAt) {
     const nothing = { switched: false, to: null };
     const { phase, date: today, session } = getPhase(at);
     if (phase !== "mid" || !CONTINUOUS.has(session?.status) || CLOCK.format(at) < FOLLOW_FROM) return nothing;
     const mode = typeof stage === "string" && Object.hasOwn(STAGE_TO_MODE, stage) ? STAGE_TO_MODE[stage] : null;
     // A reading that cannot tell neither counts nor breaks the count.
     if (!mode) return nothing;
-    if (pending.date !== today || pending.mode !== mode) pending = { date: today, mode, count: 0 };
+    // Figures read before 10:00 (Eastmoney silent since) are no look of the
+    // session, and the same figures looked at again are not a second look.
+    const seen = dataAt == null ? null : new Date(dataAt);
+    if (seen) {
+      if (!Number.isFinite(seen.getTime()) || getPhase(seen).date !== today || CLOCK.format(seen) < FOLLOW_FROM) return nothing;
+      if (pending.date === today && pending.seen !== null && seen.getTime() <= pending.seen) return nothing;
+    }
+    if (pending.date !== today) pending = { date: today, mode, count: 0, seen: null };
+    else if (pending.mode !== mode) pending = { ...pending, mode, count: 0 };
     pending.count += 1;
+    if (seen) pending.seen = seen.getTime();
     if (pending.count < 2) return nothing;
     const s = await read();
     const why = typeof because === "string" ? because : null;
@@ -343,15 +354,17 @@ export function createModeService({
   }
   /**
    * One look at the market: `stage` is the cycle reading's (cycle-reading.mjs,
-   * null when it cannot tell), `because` its reason, `at` the time of the look.
+   * null when it cannot tell), `because` its reason, `at` the time of the look,
+   * `dataAt` when the figures it was read from were read (cycle-service.mjs):
+   * figures from before 10:00, or no newer than the last look's, do not count.
    * Only in the continuous session from 10:00, and not once the plan is given
    * up. A mode other than the one in force is switched to when two looks in a
    * row read it and the last switch is at least thirty minutes old. With a
    * plan the switch is a correction by the market (in the drill's memory while
    * one is on); without one it is kept in memory only. Answers { switched, to }.
    */
-  async function follow({ stage = null, because = null, at = now() } = {}) {
-    const run = tail.then(() => followNow(stage, because, at));
+  async function follow({ stage = null, because = null, at = now(), dataAt = null } = {}) {
+    const run = tail.then(() => followNow(stage, because, at, dataAt));
     tail = run.catch(() => {});
     return run;
   }
