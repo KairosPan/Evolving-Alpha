@@ -9,6 +9,8 @@
 // out here so the workbench never loads the engine to read a page; a test
 // checks they still match. Each signal says whether its line is borrowed.
 
+import { STAGE_TO_MODE } from "./mode-words.js";
+
 export const CYCLE_LINES = Object.freeze({
   limitDown: 20, // 跌停满 20 家：亏钱效应 (engine retreat.limitDownMin)
   brokenRate: 0.4, // 炸板率满 40%：批量炸板 (engine retreat.brokenRateMin)
@@ -95,6 +97,31 @@ export function readCycle(obs) {
   if (stage === "发酵" || stage === "高潮") notes.push(`${CYCLE_LINES.ladder} 板以上、形成梯队才算龙头接力打开 [P0237]。`);
   const because = stage === null ? "" : `${effect}效应，${falling ? "高标回落" : `高标没回落，最高 ${height} 板`}。`;
   return { stage, effect, because, signals, notes, missing, highLow: readHighLow(obs?.highLow) };
+}
+
+/**
+ * The judgment of a look: the day's reading with the mode in force before it
+ * (design 2026-12-09). 修复 follows only 退潮 or 修复; the same reading
+ * elsewhere is 回踩, the book's 主升期 [P0429], on the 发酵 row. After 退潮,
+ * boards down to three are 混沌 [P0034]; after 混沌 or 修复, earning with 60
+ * limit-ups is 启动. First rule that holds; 看不出 stays null.
+ * @param {{ reading, limitUp }} snapshot the cycle service's
+ * @param {string|null} current the mode id in force, null when none is known
+ * @returns {{ stage, mode, because }|null}
+ */
+export function judgeStage(snapshot, current) {
+  const reading = snapshot?.reading;
+  if (!reading?.stage) return null;
+  const count = snapshot?.limitUp?.count;
+  const height = snapshot?.limitUp?.maxHeight;
+  const said = reading.because ?? "";
+  const judged = (stage, why = "") => ({ stage, mode: STAGE_TO_MODE[stage] ?? null, because: `${said}${why}` });
+  if ((current === "CHAOS" || current === "REPAIR") && reading.effect === "赚钱" && finite(count) && count >= CYCLE_LINES.ignition && reading.stage !== "高潮")
+    return judged("启动", `接在混沌或修复后面，涨停满 ${CYCLE_LINES.ignition} 家，算启动。`);
+  if (reading.stage === "修复" && current !== "RETREAT" && current !== "REPAIR") return judged("回踩", "之前不在退潮，算主升期里的回踩。");
+  if (current === "RETREAT" && finite(height) && height < CYCLE_LINES.high && reading.stage !== "退潮") return judged("混沌", "退潮后最高板降到 3 板以下，算退潮结束。");
+  if (reading.stage === "修复") return judged("修复", "前面是退潮或修复，算修复。");
+  return judged(reading.stage);
 }
 
 // 高低切: money leaving the high boards for the low ones. 高位 are the

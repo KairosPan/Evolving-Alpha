@@ -582,3 +582,17 @@ test("corrections the owner made before 2026-12-08 still read as the owner's", a
   const { plan, market } = await service.view();
   assert.deepEqual([plan.current, plan.status, plan.corrections[0].by, market], ["EXPANSION", "corrected", "owner", null]);
 });
+
+test("modeNow: the plan's mode in force on its day, none once given up; without a plan the looks' mode", async () => {
+  const { dir } = await ledger();
+  const made = make({ evolution: { store: dir, namespace: "main" }, at: bj("10:30").toISOString() });
+  assert.equal(await made.service.modeNow("2026-12-07"), "REPAIR");
+  await made.service.judge(keyLook({ clock: "10:00", stage: "退潮" }));
+  assert.equal(await made.service.modeNow("2026-12-07"), "RETREAT");
+  await made.service.correct(op({ action: "abandon" }));
+  assert.equal(await made.service.modeNow("2026-12-07"), null);
+  const bare = make({ evolution: null, at: bj("14:40").toISOString() });
+  assert.equal(await bare.service.modeNow("2026-12-07"), null);
+  appendLook(createStore({ dir: bare.dataDir }), keyLook({ clock: "14:30", keyTime: "14:30" }));
+  assert.equal(await bare.service.modeNow("2026-12-07"), "RETREAT");
+});

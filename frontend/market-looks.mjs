@@ -9,7 +9,7 @@ import { readAuction } from "./auction-look.mjs";
 import { appendLook, foldLooks, lookDates, marketOn, openingOf, readLooks } from "./look-log.mjs";
 import { KEY_LOOKS, RETRY_MS, dueLooks } from "./look-schedule.mjs";
 import { getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
-import { STAGE_TO_MODE } from "./mode-words.js";
+import { judgeStage } from "./cycle-reading.mjs";
 
 const GAP_MS = 5 * 60_000;
 const POOLS = ["涨停池", "跌停池", "炸板池", "昨日涨停池"];
@@ -33,9 +33,11 @@ const isAuctionTime = ({ session, date }) => session.status === "auction" || (se
  * @param {{ quotes: Function }} options.market quotes for the auction's look
  * @param {(dateYmd: string) => Promise<{ stocks }>} options.fetchUpPool a past day's limit-up pool, through the Eastmoney gate
  * @param {(record) => Promise<unknown>} [options.judge] told of each complete key board look
+ * @param {(date: string) => Promise<string|null>} [options.current] the mode in force on a day, which a look
+ *   judges with (cycle-reading.mjs judgeStage); by default the looks' own mode (look-log.mjs marketOn)
  */
 export function createMarketLooks({
-  store, cycle, market, fetchUpPool, judge = async () => {},
+  store, cycle, market, fetchUpPool, judge = async () => {}, current = async (date) => marketOn(store, date)?.mode ?? null,
   now = () => new Date(), getPhase = getWorkbenchPhase, timers = globalThis,
   tickMs = 30_000, freshMs = 60_000, retryMs = RETRY_MS, waitMs = 20_000,
 }) {
@@ -87,10 +89,17 @@ export function createMarketLooks({
     const missing = [...gaps];
     if (date && snapshot?.date !== date) missing.push("数据日不对");
     const complete = whole && missing.length === 0;
-    const stage = snapshot?.reading?.stage ?? null;
+    let judged = null;
+    if (complete && snapshot?.reading?.stage) {
+      // The mode in force before this look; one that cannot be read is taken as none.
+      let inForce = null;
+      try {
+        inForce = await current(day);
+      } catch { /* none */ }
+      judged = judgeStage(snapshot, inForce);
+    }
     return {
-      ...base, date: day, complete, missing, notes: snapshot?.notes ?? [], snapshot,
-      judged: complete && stage ? { stage, mode: STAGE_TO_MODE[stage] ?? null, because: snapshot.reading.because ?? null } : null,
+      ...base, date: day, complete, missing, notes: snapshot?.notes ?? [], snapshot, judged,
       members: keyTime === "15:00" && complete ? members : null,
     };
   }

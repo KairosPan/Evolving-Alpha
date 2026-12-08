@@ -175,3 +175,16 @@ test("how a playbook sells, as the engine settles it", () => {
   assert.equal(sellRuleText({ maxHoldDays: 2, stopLossPct: null, takeProfitPct: 0.1 }), "最晚买入后第 2 个交易日开盘卖；买入后第 1 个交易日挂买入价 +10% 的卖单");
   assert.equal(sellRuleText({ maxHoldDays: 1, stopLossPct: null, takeProfitPct: 0.1 }), "买入后的下一个交易日开盘卖", "a take-profit never tried is not said");
 });
+
+test("回踩 uses the 发酵 row; each name says where it sits in the book", async () => {
+  const { STAGE_TO_MODE, bookPlace, rowOf, splitStage, SWING_NOTE } = await import("../mode-words.js");
+  assert.equal(STAGE_TO_MODE.回踩, "EXPANSION");
+  assert.equal(rowOf("回踩"), "EXPANSION");
+  assert.equal(rowOf("看不出"), null);
+  assert.deepEqual(["分歧", "回踩", "修复", "发酵", "退潮", null].map(splitStage), [true, true, false, false, false, false]);
+  for (const stage of Object.keys(STAGE_TO_MODE)) assert.match(bookPlace(stage), /\[P0\d{3}\]/, stage);
+  assert.match(bookPlace("回踩"), /主升期.*\[P0429\]/);
+  assert.match(bookPlace("修复"), /\[P0165\].*\[P0373\]/);
+  assert.equal(bookPlace("别的"), "");
+  assert.match(SWING_NOTE, /震荡期 \[P0280\]/);
+});

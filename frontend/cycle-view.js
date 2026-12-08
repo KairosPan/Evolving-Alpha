@@ -5,7 +5,7 @@
 // looks. The mode tab uses only the auction's one-line summary. Pure: each
 // function turns the server's answer into HTML.
 import { esc } from "./page-io.js";
-import { modeName } from "./mode-words.js";
+import { SWING_NOTE, bookPlace, modeName } from "./mode-words.js";
 
 const CLOCK = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const MISSING = "没取到";
@@ -178,12 +178,20 @@ function engineLine(stage, mode) {
   return engine === stage ? `${said}，和这里一样。` : `${said}，和这里不一样。引擎看的是昨天，这里看的是今天的数。`;
 }
 
-/** 周期理解, from the server's reading; `mode` (GET /api/mode) for the comparison. */
-export function cycleHtml(cycle, mode) {
+/**
+ * 周期理解, from the server's reading; `mode` (GET /api/mode) for the
+ * comparison; `judged` the look's judgment with the mode in force
+ * (cycle-reading.mjs judgeStage), said instead of the bare reading when there is one.
+ */
+export function cycleHtml(cycle, mode, judged = null) {
   if (!cycle?.reading) return '<section class="cyc"><h2>周期理解</h2><p class="wb-empty">正在读取。</p></section>';
-  const { stage, because, signals, notes, missing } = cycle.reading;
+  const { signals, notes, missing } = cycle.reading;
+  const stage = judged?.stage ?? cycle.reading.stage;
+  const because = judged?.stage ? judged.because : cycle.reading.because;
+  const place = bookPlace(stage);
   const verdict = stage
-    ? `<p class="cyc-verdict">按书看，像「<b>${esc(stage)}</b>」。</p><p class="cyc-because">${esc(because)}</p>`
+    ? `<p class="cyc-verdict">按书看，像「<b>${esc(stage)}</b>」。</p><p class="cyc-because">${esc(because)}</p>` +
+      (place ? `<p class="wb-cap">${esc(`书里：${place}。`)}</p>` : "")
     : `<p class="cyc-verdict">看不出。缺：${esc(missing.join("、"))}。</p>`;
   const rows = signals.map((signal) =>
     `<div class="cyc-sig${signal.met === true ? " is-met" : ""}"><div>${esc(signal.text)}</div>` +
@@ -197,5 +205,6 @@ export function cycleHtml(cycle, mode) {
   return `<section class="cyc"><h2>周期理解</h2>${verdict}<div class="cyc-sigs">${rows}</div>` +
     notes.map((note) => `<p class="wb-cap">${esc(note)}</p>`).join("") + highLowLine +
     (engine ? `<p class="cyc-engine">${esc(engine)}</p>` : "") +
+    `<p class="wb-cap">${esc(SWING_NOTE)}</p>` +
     '<p class="wb-cap">按《轮回》第二章：先看赚钱还是亏钱效应，再看连板高度 [P0020]。旧核止跌、新核反核、活口这些要人看，这里不判 [P0041]。只描述市场，不是买卖建议。</p></section>';
 }

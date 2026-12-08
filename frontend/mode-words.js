@@ -10,7 +10,29 @@ export const MODE_NAMES = { CHAOS: "混沌", IGNITION: "启动", EXPANSION: "发
 // The book's stage (cycle-reading.mjs) to the engine's mode whose row of the
 // budget table is used. 分歧 has no mode of its own: the engine too says
 // UNKNOWN when strong stocks make money while many close limit-down.
-export const STAGE_TO_MODE = Object.freeze({ 混沌: "CHAOS", 启动: "IGNITION", 发酵: "EXPANSION", 高潮: "CLIMAX", 退潮: "RETREAT", 修复: "REPAIR", 分歧: "UNKNOWN" });
+// 回踩 (the highest board broke while money is still made, not after 退潮) is
+// the book's 主升期 and uses the 发酵 row (design 2026-12-09).
+export const STAGE_TO_MODE = Object.freeze({ 混沌: "CHAOS", 启动: "IGNITION", 发酵: "EXPANSION", 回踩: "EXPANSION", 高潮: "CLIMAX", 退潮: "RETREAT", 修复: "REPAIR", 分歧: "UNKNOWN" });
+
+// Where each name sits in 《轮回》: the book's four stages, and the step within one.
+const BOOK_PLACE = Object.freeze({
+  混沌: "混沌期、情绪冰点 [P0161]",
+  启动: "混沌期的最后一步：题材启动日 [P0191]",
+  发酵: "主升期 [P0198]，发酵是其中一步 [P0208]",
+  回踩: "主升期里，最高板断了、没有亏钱效应，是情绪正常换挡 [P0429]",
+  高潮: "主升期的加速高潮，书里说不一定有 [P0253]",
+  分歧: "主升期的大分歧 [P0258]；震荡期也有分歧 [P0294]，这里分不出",
+  退潮: "退潮期 [P0372]，短则 3 天 [P0375]；板高降到 4 板以下才算结束 [P0034]",
+  修复: "退潮之后的修复 [P0165]，也可能只是退潮中间的反弹 [P0373]",
+});
+export const SWING_NOTE = "书里的震荡期 [P0280] 这里分不出来，会落在退潮、分歧、回踩里。";
+
+/** Where a judged name sits in the book; "" for a name it does not know. */
+export const bookPlace = (stage) => BOOK_PLACE[stage] ?? "";
+/** The row of the budget table a judged name uses; null for none. */
+export const rowOf = (stage) => STAGE_TO_MODE[stage] ?? null;
+/** A name that uses a row of another name (分歧 the 未知 row, 回踩 the 发酵 row). */
+export const splitStage = (stage) => Boolean(rowOf(stage)) && MODE_NAMES[rowOf(stage)] !== stage;
 
 const REASONS = {
   observing: "还在观察，没有启用",

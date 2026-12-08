@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CYCLE_LINES, readCycle } from "../cycle-reading.mjs";
+import { CYCLE_LINES, judgeStage, readCycle } from "../cycle-reading.mjs";
 import { loadEngine } from "../evolution-engine.mjs";
 
 const days = (...heights) => heights.map((maxHeight, i) => (maxHeight === null ? { date: `2026-12-0${i + 1}`, missing: true } : { date: `2026-12-0${i + 1}`, limitUp: 50, maxHeight }));
@@ -127,4 +127,36 @@ test("高低切: what cannot be read says why", () => {
   assert.match(readHighLow({ high: unpriced, firstBoards: boards }).text, /高位今天的涨跌没取到/);
   assert.equal(readCycle({ highLow: { high: high(), firstBoards: boards } }).highLow.status, "switching");
   assert.equal(readCycle({}).highLow.status, "unknown");
+});
+
+// judgeStage: the reading with the mode in force (design 2026-12-09).
+const snap = ({ stage = "修复", effect = "赚钱", count = 50, height = 4, because = "赚钱效应，高标回落。" } = {}) =>
+  ({ limitUp: { count, maxHeight: height }, reading: { stage, effect, because } });
+
+test("修复 only after 退潮 or 修复; elsewhere the same reading is 回踩 on the 发酵 row", () => {
+  for (const current of ["RETREAT", "REPAIR"])
+    assert.deepEqual(judgeStage(snap(), current), { stage: "修复", mode: "REPAIR", because: "赚钱效应，高标回落。前面是退潮或修复，算修复。" });
+  for (const current of ["EXPANSION", "UNKNOWN", "IGNITION", "CLIMAX", null])
+    assert.deepEqual(judgeStage(snap(), current), { stage: "回踩", mode: "EXPANSION", because: "赚钱效应，高标回落。之前不在退潮，算主升期里的回踩。" });
+});
+
+test("after 退潮 boards down to three are 混沌; a 退潮 reading stays 退潮", () => {
+  assert.deepEqual(judgeStage(snap({ height: 3 }), "RETREAT"), { stage: "混沌", mode: "CHAOS", because: "赚钱效应，高标回落。退潮后最高板降到 3 板以下，算退潮结束。" });
+  assert.deepEqual(judgeStage(snap({ stage: "退潮", effect: "亏钱", height: 2, because: "亏钱效应，高标回落。" }), "RETREAT"), { stage: "退潮", mode: "RETREAT", because: "亏钱效应，高标回落。" });
+  assert.equal(judgeStage(snap({ height: 4 }), "RETREAT").stage, "修复");
+});
+
+test("after 混沌 or 修复, earning with 60 limit-ups is 启动, but not a 高潮 reading", () => {
+  for (const current of ["CHAOS", "REPAIR"])
+    assert.deepEqual(judgeStage(snap({ count: 60 }), current), { stage: "启动", mode: "IGNITION", because: "赚钱效应，高标回落。接在混沌或修复后面，涨停满 60 家，算启动。" });
+  assert.equal(judgeStage(snap({ count: 59 }), "CHAOS").stage, "回踩");
+  assert.equal(judgeStage(snap({ stage: "高潮", count: 120, height: 7 }), "REPAIR").stage, "高潮");
+  assert.equal(judgeStage(snap({ stage: "分歧", effect: "亏钱", count: 80 }), "CHAOS").stage, "分歧", "losing is never 启动");
+});
+
+test("other readings keep their mode; 看不出 is still nothing", () => {
+  assert.deepEqual(judgeStage(snap({ stage: "分歧", effect: "亏钱", because: "x。" }), "EXPANSION"), { stage: "分歧", mode: "UNKNOWN", because: "x。" });
+  assert.equal(judgeStage(snap({ stage: "发酵" }), "RETREAT").mode, "EXPANSION");
+  assert.equal(judgeStage(snap({ stage: null }), "RETREAT"), null);
+  assert.equal(judgeStage({ reading: null }, "RETREAT"), null);
 });
