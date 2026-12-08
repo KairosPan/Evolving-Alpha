@@ -45,6 +45,17 @@ function make({ at = MID, evolution, dataDir = join(fresh(), "data"), ...rest } 
   return { service, dataDir, setTime: (next) => { time = next; } };
 }
 const op = (input) => ({ opId: randomUUID(), ...input });
+// One look at the market at a Beijing time of Monday 2026-12-07 (or `day`).
+const bj = (clock, day = "2026-12-07") => new Date(`${day}T${clock}:00+08:00`);
+async function look(made, clock, stage, because = "亏钱效应，高标回落。", day) {
+  made.setTime(bj(clock, day).toISOString());
+  return made.service.follow({ stage, because, at: bj(clock, day) });
+}
+// The market switching the mode: two looks in a row, three minutes apart.
+async function marketTo(made, stage, from = "10:42", next = "10:45", day) {
+  await look(made, from, stage, undefined, day);
+  return look(made, next, stage, undefined, day);
+}
 const refused = (code, pattern) => (error) => error instanceof LedgerError && error.code === code && (!pattern || pattern.test(error.message));
 
 test("the evolution store comes from the environment; without it there is none", () => {
@@ -76,7 +87,7 @@ test("in the session the plan for today runs as frozen: the mode of the day befo
   assert.deepEqual([view.source, view.problem, view.ledgerDay], ["ledger", null, "2026-12-04"]);
   const { plan } = view;
   assert.deepEqual([plan.date, plan.isToday, plan.frozenOn, plan.base, plan.current, plan.abandoned], ["2026-12-07", true, "2026-12-04", "REPAIR", "REPAIR", false]);
-  assert.deepEqual([plan.status, plan.canCorrect, plan.canPreview, plan.whyNot, plan.allObserving], ["on-plan", true, false, null, false]);
+  assert.deepEqual([plan.status, plan.canCorrect, plan.whyNot, plan.allObserving], ["on-plan", true, null, false]);
   assert.deepEqual(plan.modes.map((mode) => [mode.id, mode.name, mode.budget]), [
     ["CHAOS", "混沌", 0], ["IGNITION", "启动", 0.11], ["EXPANSION", "发酵", 0.25], ["CLIMAX", "高潮", 0], ["RETREAT", "退潮", 0], ["REPAIR", "修复", 0.37], ["UNKNOWN", "未知", 0],
   ]);
@@ -96,18 +107,18 @@ test("before 9:15 the plan is only a preview, and nothing can be corrected yet",
   const { service } = make({ at: PRE, evolution: { store: dir, namespace: "main" } });
   const { plan, phase } = await service.view();
   assert.equal(phase, "pre");
-  assert.deepEqual([plan.status, plan.canCorrect, plan.canPreview], ["preview", false, true]);
-  assert.match(plan.whyNot, /9:15/);
+  assert.deepEqual([plan.status, plan.canCorrect], ["preview", false]);
+  assert.match(plan.whyNot, /9:15 开始才能放弃计划/);
   await assert.rejects(service.correct(op({ action: "abandon" })), refused("CORRECTION_REFUSED", /9:15/));
 });
 
-test("after the close today's plan is read-only, with no preview either", async () => {
+test("after the close today's plan is read-only", async () => {
   const { dir } = await ledger();
   const { service, dataDir } = make({ at: POST, evolution: { store: dir, namespace: "main" } });
   const { plan } = await service.view();
-  assert.deepEqual([plan.date, plan.status, plan.canCorrect, plan.canPreview], ["2026-12-07", "on-plan", false, false]);
+  assert.deepEqual([plan.date, plan.status, plan.canCorrect], ["2026-12-07", "on-plan", false]);
   assert.match(plan.whyNot, /收盘/);
-  await assert.rejects(service.correct(op({ action: "switch", to: "RETREAT" })), refused("CORRECTION_REFUSED", /收盘/));
+  await assert.rejects(service.correct(op({ action: "abandon" })), refused("CORRECTION_REFUSED", /收盘/));
   assert.equal(existsSync(dataDir), false, "a refused correction leaves no file");
 });
 
@@ -117,7 +128,7 @@ test("once the ledger has run today, the page moves on to the next trading day's
   const { service, setTime } = make({ at: POST, evolution: { store: dir, namespace: "main" } });
   const { plan, ledgerDay } = await service.view();
   assert.equal(ledgerDay, "2026-12-07");
-  assert.deepEqual([plan.date, plan.isToday, plan.base, plan.status, plan.canCorrect, plan.canPreview], ["2026-12-08", false, "EXPANSION", "preview", false, true]);
+  assert.deepEqual([plan.date, plan.isToday, plan.base, plan.status, plan.canCorrect], ["2026-12-08", false, "EXPANSION", "preview", false]);
   assert.match(plan.whyNot, /12-08/);
   // In the session it is still today's plan that runs, whatever the ledger holds for later.
   setTime(MID);
@@ -129,7 +140,7 @@ test("on a day off the plan shown is the next trading day's", async () => {
   const { service } = make({ at: "2026-12-05T03:00:00Z", evolution: { store: dir, namespace: "main" } });
   const { plan, phase } = await service.view();
   assert.equal(phase, "post");
-  assert.deepEqual([plan.date, plan.isToday, plan.status, plan.canPreview], ["2026-12-07", false, "preview", true]);
+  assert.deepEqual([plan.date, plan.isToday, plan.status], ["2026-12-07", false, "preview"]);
 });
 
 test("a ledger that stopped before today has no plan for today, and says where it stopped", async () => {
@@ -172,59 +183,56 @@ test("when every playbook is still in observation the plan says so", async () =>
   assert.deepEqual(plan.modes.map((mode) => mode.budget), [0, 0, 0, 0, 0, 0, 0]);
 });
 
-test("a correction takes effect at once and is kept, the plan it corrects stays as it was", async () => {
+test("the market switches the mode, the owner can only give up the plan; both are kept and the plan stays as it was", async () => {
   const { dir } = await ledger();
-  const { service, dataDir, setTime } = make({ evolution: { store: dir, namespace: "main" } });
+  const made = make({ evolution: { store: dir, namespace: "main" } });
+  const { service, dataDir, setTime } = made;
   const before = readdirSync(segmentsDir(dir)).map((name) => readFileSync(join(segmentsDir(dir), name), "utf8"));
 
-  const first = await service.correct(op({ action: "switch", to: "EXPANSION" }));
-  assert.equal(first.duplicate, false);
-  assert.deepEqual([first.correction.action, first.correction.from, first.correction.to, first.correction.date, first.correction.at], ["switch", "REPAIR", "EXPANSION", "2026-12-07", "2026-12-07T02:42:00.000Z"]);
-  assert.deepEqual([first.view.plan.base, first.view.plan.current, first.view.plan.status, first.view.plan.abandoned], ["REPAIR", "EXPANSION", "corrected", false]);
+  assert.deepEqual(await marketTo(made, "发酵"), { switched: true, to: "EXPANSION" });
+  let { plan, market } = await service.view();
+  assert.deepEqual([plan.base, plan.current, plan.status, plan.abandoned], ["REPAIR", "EXPANSION", "market", false]);
+  assert.deepEqual(market, { mode: "EXPANSION", stage: "发酵", because: "亏钱效应，高标回落。", since: "2026-12-07T02:45:00.000Z" });
 
   setTime("2026-12-07T02:50:00Z");
-  const second = await service.correct(op({ action: "abandon" }));
-  assert.deepEqual([second.view.plan.current, second.view.plan.abandoned, second.view.plan.status], [null, true, "corrected"]);
-  setTime("2026-12-07T05:10:00Z");
-  const third = await service.correct(op({ action: "restore" }));
-  assert.deepEqual([third.view.plan.current, third.view.plan.abandoned, third.view.plan.status], ["REPAIR", false, "on-plan"]);
-  assert.deepEqual(third.view.plan.corrections.map(({ clock, action, from, to }) => [clock, action, from, to]), [
-    ["10:42", "switch", "REPAIR", "EXPANSION"], ["10:50", "abandon", "EXPANSION", null], ["13:10", "restore", null, "REPAIR"],
+  const given = await service.correct(op({ action: "abandon" }));
+  assert.equal(given.duplicate, false);
+  assert.deepEqual([given.correction.action, given.correction.by, given.correction.from, given.correction.to], ["abandon", "owner", "EXPANSION", null]);
+  assert.deepEqual([given.view.plan.current, given.view.plan.abandoned, given.view.plan.status], [null, true, "abandoned"]);
+  assert.deepEqual(given.view.plan.corrections.map(({ clock, action, by, stage, from, to }) => [clock, action, by, stage, from, to]), [
+    ["10:45", "switch", "market", "发酵", "REPAIR", "EXPANSION"], ["10:50", "abandon", "owner", null, "EXPANSION", null],
   ]);
 
   // Kept in the workbench's own file, one line each, and in no engine file.
   const lines = readFileSync(join(dataDir, "corrections.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-  assert.deepEqual(lines.map((line) => [line.date, line.action, line.to, line.base, line.frozenOn]), [
-    ["2026-12-07", "switch", "EXPANSION", "REPAIR", "2026-12-04"], ["2026-12-07", "abandon", null, "REPAIR", "2026-12-04"], ["2026-12-07", "restore", "REPAIR", "REPAIR", "2026-12-04"],
+  assert.deepEqual(lines.map((line) => [line.date, line.action, line.by, line.to, line.base, line.frozenOn]), [
+    ["2026-12-07", "switch", "market", "EXPANSION", "REPAIR", "2026-12-04"], ["2026-12-07", "abandon", "owner", null, "REPAIR", "2026-12-04"],
   ]);
   assert.deepEqual(readdirSync(segmentsDir(dir)).map((name) => readFileSync(join(segmentsDir(dir), name), "utf8")), before, "the ledger has not changed by a byte");
   // A fresh service over the same files is where this one left off.
   const again = make({ at: "2026-12-07T05:20:00Z", evolution: { store: dir, namespace: "main" }, dataDir });
-  assert.equal((await again.service.view()).plan.corrections.length, 3);
+  assert.equal((await again.service.view()).plan.corrections.length, 2);
 });
 
-test("a correction that would change nothing is refused and not recorded", async () => {
+test("a switch or a return to the plan is the market's: the owner's request is refused and nothing is written", async () => {
   const { dir } = await ledger();
   const { service, dataDir } = make({ evolution: { store: dir, namespace: "main" } });
-  await assert.rejects(service.correct(op({ action: "switch", to: "REPAIR" })), refused("CORRECTION_REFUSED", /已经是修复/));
-  await assert.rejects(service.correct(op({ action: "restore" })), refused("CORRECTION_REFUSED", /盘前预案/));
+  await assert.rejects(service.correct(op({ action: "switch", to: "RETREAT" })), refused("INVALID_CORRECTION", /模式由市场判定，这里只能放弃计划/));
+  await assert.rejects(service.correct(op({ action: "restore" })), refused("INVALID_CORRECTION", /只能放弃计划/));
   assert.equal(existsSync(dataDir), false);
   await service.correct(op({ action: "abandon" }));
   await assert.rejects(service.correct(op({ action: "abandon" })), refused("CORRECTION_REFUSED", /已经放弃/));
-  // Out of a plan given up, any mode is a change, the starting one included.
-  assert.equal((await service.correct(op({ action: "switch", to: "REPAIR" }))).view.plan.status, "on-plan");
 });
 
-test("the same operation sent twice is recorded once; its id reused for another is refused", async () => {
+test("the same abandon sent twice is recorded once", async () => {
   const { dir } = await ledger();
   const { service, dataDir } = make({ evolution: { store: dir, namespace: "main" } });
-  const input = op({ action: "switch", to: "RETREAT" });
+  const input = op({ action: "abandon" });
   const first = await service.correct(input);
   const again = await service.correct({ ...input });
   assert.deepEqual([again.duplicate, again.correction.id], [true, first.correction.id]);
-  assert.equal(again.view.plan.current, "RETREAT");
+  assert.equal(again.view.plan.abandoned, true);
   assert.equal(readFileSync(join(dataDir, "corrections.jsonl"), "utf8").trim().split("\n").length, 1);
-  await assert.rejects(service.correct({ opId: input.opId, action: "abandon" }), refused("OPERATION_CONFLICT"));
 });
 
 test("two corrections sent together are applied one after the other", async () => {
@@ -247,8 +255,9 @@ test("a correction that is not one is refused before anything is read or written
 
 test("yesterday's corrections are yesterday's: a new day starts from its own plan", async () => {
   const { dir, builder } = await ledger();
-  const { service, setTime } = make({ evolution: { store: dir, namespace: "main" } });
-  await service.correct(op({ action: "switch", to: "RETREAT" }));
+  const made = make({ evolution: { store: dir, namespace: "main" } });
+  const { service, setTime } = made;
+  await marketTo(made, "退潮");
   builder.day("2026-12-07", "2026-12-08", { state: "EXPANSION", table: TABLE });
   setTime("2026-12-08T02:00:00Z");
   const { plan } = await service.view();
@@ -257,8 +266,9 @@ test("yesterday's corrections are yesterday's: a new day starts from its own pla
 
 test("a line of the corrections file that cannot be read is counted, the rest still apply", async () => {
   const { dir } = await ledger();
-  const { service, dataDir } = make({ evolution: { store: dir, namespace: "main" } });
-  await service.correct(op({ action: "switch", to: "RETREAT" }));
+  const made = make({ evolution: { store: dir, namespace: "main" } });
+  const { service, dataDir } = made;
+  await marketTo(made, "退潮");
   writeFileSync(join(dataDir, "corrections.jsonl"), `${readFileSync(join(dataDir, "corrections.jsonl"), "utf8")}{"half a li\n`);
   const { plan } = await service.view();
   assert.deepEqual([plan.current, plan.damaged], ["RETREAT", 1]);
@@ -273,9 +283,10 @@ test("the drill is a made-up ledger with its own corrections, kept nowhere", asy
   assert.deepEqual(on.plan.modes.map((mode) => mode.budget), [0, 0.25, 0.53, 0, 0, 0.49, 0]);
   assert.equal(on.plan.signals.length, 4);
   assert.equal(on.plan.changes[0].head, "撤回一个改动。");
-  // Corrections work at any hour here, and stay in memory.
-  const corrected = await service.correct(op({ action: "switch", to: "EXPANSION" }));
-  assert.deepEqual([corrected.view.source, corrected.view.plan.current, corrected.view.plan.status], ["drill", "EXPANSION", "corrected"]);
+  // Giving up works at any hour here, and stays in memory; the market is only followed in the session.
+  assert.deepEqual(await service.follow({ stage: "退潮", at: new Date(POST) }), { switched: false, to: null });
+  const corrected = await service.correct(op({ action: "abandon" }));
+  assert.deepEqual([corrected.view.source, corrected.view.plan.current, corrected.view.plan.status], ["drill", null, "abandoned"]);
   assert.equal(existsSync(dataDir), false);
   assert.equal(existsSync(drills[0]), true);
 
@@ -327,8 +338,9 @@ test("on a day off the drill plans for the next trading day, and follows the cal
 
 test("the drill leaves the owner's ledger and corrections alone, and they are back when it ends", async () => {
   const { dir } = await ledger();
-  const { service, dataDir } = make({ evolution: { store: dir, namespace: "main" } });
-  await service.correct(op({ action: "switch", to: "RETREAT" }));
+  const made = make({ evolution: { store: dir, namespace: "main" } });
+  const { service, dataDir } = made;
+  await marketTo(made, "退潮");
   const kept = readFileSync(join(dataDir, "corrections.jsonl"), "utf8");
   await service.setDrill(true);
   await service.correct(op({ action: "abandon" }));
@@ -379,8 +391,8 @@ test("for the market board: the codes to quote with the rest, and each signal's 
     { symbol: "sz002230", name: "sz002230", kind: "signal", last: null, changePercent: null, quality: null, qualityLabel: null, drill: false, playbook: "连板股首阴次日反包", condition: "不高于 8.82", note: "观察中，系统不给预算" },
     { symbol: "bj830001", name: "bj830001", kind: "signal", last: null, changePercent: null, quality: null, qualityLabel: null, drill: false, playbook: "老龙回撤到 20 日线的平台低吸", condition: "挂 21.36", note: "还没有报价" },
   ]);
-  // A correction changes the lines, not the list.
-  await service.correct(op({ action: "switch", to: "EXPANSION" }));
+  // A switch changes the lines, not the list.
+  await marketTo({ service, setTime: () => {} }, "发酵");
   board = await service.boardSignals();
   assert.deepEqual(board.rows(quoteOf).map((row) => row.note), ["价格合适，低于上限 4.4%", "观察中，系统不给预算", "这个模式不做"]);
   await service.correct(op({ action: "abandon" }));
@@ -433,10 +445,11 @@ test("two requests to start the drill make one drill", async () => {
   assert.equal(existsSync(drills[0]), false);
 });
 
-test("the drift alert: only in the session, only while on the plan, only past the line", async () => {
+test("the drift alert: only in the session, only while not given up, only past the line", async () => {
   const { dir } = await ledger();
-  const { service, dataDir, setTime } = make({ evolution: { store: dir, namespace: "main" } });
-  assert.deepEqual(await service.driftAlert(-1.8), { changePercent: -1.8, threshold: -1.5, mode: "REPAIR", modeName: "修复" });
+  const made = make({ evolution: { store: dir, namespace: "main" } });
+  const { service, dataDir, setTime } = made;
+  assert.deepEqual(await service.driftAlert(-1.8), { changePercent: -1.8, threshold: -1.5, mode: "REPAIR", modeName: "修复", byMarket: false });
   assert.notEqual(await service.driftAlert(-1.5), null, "the line itself counts");
   assert.equal(await service.driftAlert(-1.49), null);
   assert.equal(await service.driftAlert(null), null);
@@ -447,19 +460,20 @@ test("the drift alert: only in the session, only while on the plan, only past th
   assert.equal((await service.driftAlert(-3.2)).threshold, -3);
   writeFileSync(join(dataDir, "settings.json"), JSON.stringify({ driftAlertPercent: "soon" }));
   assert.equal((await service.driftAlert(-1.8)).threshold, -1.5, "a setting that is no number is the default");
-  // Once corrected, the owner has already answered it.
-  await service.correct(op({ action: "switch", to: "RETREAT" }));
+  // After the market switched it still asks, naming the mode in force; once given up it does not.
+  await marketTo(made, "退潮");
+  assert.deepEqual(await service.driftAlert(-4), { changePercent: -4, threshold: -1.5, mode: "RETREAT", modeName: "退潮", byMarket: true });
+  await service.correct(op({ action: "abandon" }));
   assert.equal(await service.driftAlert(-4), null);
-  await service.correct(op({ action: "restore" }));
-  assert.notEqual(await service.driftAlert(-4), null);
   setTime(POST);
   assert.equal(await service.driftAlert(-4), null);
 });
 
 test("the ledger the evolution tab reads is the mode tab's: the owner's, or the drill's while one is on, with its corrections", async () => {
   const { dir } = await ledger();
-  const { service } = make({ evolution: { store: dir, namespace: "main" } });
-  await service.correct(op({ action: "switch", to: "RETREAT" }));
+  const made = make({ evolution: { store: dir, namespace: "main" } });
+  const { service } = made;
+  await marketTo(made, "退潮");
   const real = await service.ledgerSource();
   assert.deepEqual([real.kind, real.store, real.namespace, real.today, real.phase], ["ledger", dir, "main", "2026-12-07", "mid"]);
   assert.deepEqual(real.corrections.map((item) => [item.date, item.to]), [["2026-12-07", "RETREAT"]]);
@@ -472,4 +486,79 @@ test("the ledger the evolution tab reads is the mode tab's: the owner's, or the 
   assert.ok(drilled.corrections.length > 0);
   const none = await make({ evolution: null }).service.ledgerSource();
   assert.deepEqual([none.kind, none.store], ["none", null]);
+});
+
+// ---- the market's mode ----
+
+test("the market is followed from 10:00, and a new mode needs two looks in a row", async () => {
+  const { dir } = await ledger();
+  const made = make({ evolution: { store: dir, namespace: "main" } });
+  assert.deepEqual(await look(made, "09:50", "退潮"), { switched: false, to: null });
+  assert.deepEqual(await look(made, "09:53", "退潮"), { switched: false, to: null }, "not before 10:00");
+  assert.deepEqual(await look(made, "10:03", "退潮"), { switched: false, to: null }, "two looks before 10:00 do not count as one");
+  assert.deepEqual(await look(made, "10:06", "退潮"), { switched: true, to: "RETREAT" });
+  const { plan, market } = await made.service.view();
+  assert.deepEqual([plan.current, plan.status, market.stage, market.since], ["RETREAT", "market", "退潮", "2026-12-07T02:06:00.000Z"]);
+  // The mode in force read again changes nothing.
+  assert.deepEqual(await look(made, "10:09", "退潮"), { switched: false, to: null });
+});
+
+test("a switch holds thirty minutes; a reading that cannot tell neither counts nor breaks the count", async () => {
+  const { dir } = await ledger();
+  const made = make({ evolution: { store: dir, namespace: "main" } });
+  await marketTo(made, "退潮", "10:03", "10:06");
+  assert.equal((await look(made, "10:20", "修复")).switched, false);
+  assert.equal((await look(made, "10:23", "修复")).switched, false, "held until 10:36");
+  assert.equal((await look(made, "10:26", null)).switched, false);
+  assert.deepEqual(await look(made, "10:40", "修复"), { switched: true, to: "REPAIR" });
+  // A different reading in between starts the count again.
+  assert.equal((await look(made, "11:15", "发酵")).switched, false);
+  assert.equal((await look(made, "11:18", "退潮")).switched, false);
+  assert.equal((await look(made, "11:21", "发酵")).switched, false);
+  assert.deepEqual(await look(made, "11:24", "发酵"), { switched: true, to: "EXPANSION" });
+  const { plan } = await made.service.view();
+  assert.deepEqual(plan.corrections.map(({ clock, to }) => [clock, to]), [["10:06", "RETREAT"], ["10:40", "REPAIR"], ["11:24", "EXPANSION"]]);
+});
+
+test("分歧 uses the engine's UNKNOWN row; the lunch break, the close and a plan given up are not followed", async () => {
+  const { dir } = await ledger();
+  const made = make({ evolution: { store: dir, namespace: "main" } });
+  await marketTo(made, "分歧");
+  let { plan, market } = await made.service.view();
+  assert.deepEqual([plan.current, market.stage], ["UNKNOWN", "分歧"]);
+  assert.equal((await look(made, "12:00", "退潮")).switched, false);
+  assert.equal((await look(made, "12:03", "退潮")).switched, false, "lunch break");
+  made.setTime(bj("13:20").toISOString());
+  await made.service.correct(op({ action: "abandon" }));
+  assert.equal((await look(made, "13:30", "退潮")).switched, false);
+  assert.equal((await look(made, "13:33", "退潮")).switched, false, "given up");
+  ({ plan } = await made.service.view());
+  assert.deepEqual([plan.current, plan.status], [null, "abandoned"]);
+  const late = make({ evolution: { store: dir, namespace: "main" }, dataDir: join(fresh(), "data") });
+  assert.equal((await look(late, "15:10", "退潮")).switched, false);
+  assert.equal((await look(late, "15:13", "退潮")).switched, false, "after the close");
+});
+
+test("without a plan the market's mode is kept in memory only", async () => {
+  const made = make({ evolution: null });
+  await marketTo(made, "退潮", "10:03", "10:06");
+  const view = await made.service.view();
+  assert.deepEqual([view.plan, view.market], [null, { mode: "RETREAT", stage: "退潮", because: "亏钱效应，高标回落。", since: "2026-12-07T02:06:00.000Z" }]);
+  assert.equal(existsSync(made.dataDir), false, "nothing written");
+  // The hold and the count are the same as with a plan.
+  await marketTo(made, "修复", "10:20", "10:23");
+  assert.equal((await made.service.view()).market.mode, "RETREAT");
+  // The next day starts empty.
+  made.setTime("2026-12-08T02:00:00Z");
+  assert.equal((await made.service.view()).market, null);
+});
+
+test("corrections the owner made before 2026-12-08 still read as the owner's", async () => {
+  const { dir } = await ledger();
+  const dataDir = join(fresh(), "data");
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(dataDir, "corrections.jsonl"), `${JSON.stringify({ id: randomUUID(), opId: randomUUID(), at: "2026-12-07T02:30:00.000Z", date: "2026-12-07", action: "switch", from: "REPAIR", to: "EXPANSION", base: "REPAIR", frozenOn: "2026-12-04" })}\n`);
+  const { service } = make({ evolution: { store: dir, namespace: "main" }, dataDir });
+  const { plan, market } = await service.view();
+  assert.deepEqual([plan.current, plan.status, plan.corrections[0].by, market], ["EXPANSION", "corrected", "owner", null]);
 });

@@ -45,8 +45,8 @@ test("今天: the ledger's state and the headline lead; then what was settled, w
   assert.match(text(html), /演练己 老龙回撤到 20 日线的平台低吸 −0\.8% 未结算 12-03 买入，按挂单价 20\.00 算；现价 19\.85/);
   assert.match(text(html), /演练戊 核心分歧后的日线修复 — 未结算 12-03 买入，买入价要等结算才知道；现价 15\.30/);
   assert.match(text(html), /演练乙 连板股首阴次日反包 — 未结算 今天开盘 9\.10 高于上限 8\.82，照规则买不到；现价 9\.05/);
-  assert.match(html, /<h2>纠错对不对<\/h2><div class="evo-day"><time class="n">12-03<\/time><strong class="is-quiet">等结算<\/strong><div>10:30 放弃计划。那天的信号还没结算完。<\/div><\/div>/);
-  assert.match(html, /<time class="n">12-01<\/time><strong>多赚 0\.20%<\/strong><div>09:20 退潮改成修复。照预案 0\.00%，照纠错 \+0\.20%。<\/div>/);
+  assert.match(html, /<h2>纠错对不对<\/h2><div class="evo-day"><time class="n">12-03<\/time><strong class="is-quiet">等结算<\/strong><div>10:30 你放弃了计划。那天的信号还没结算完。<\/div><\/div>/);
+  assert.match(html, /<time class="n">12-01<\/time><strong>多赚 0\.20%<\/strong><div>09:20 你切到修复。照预案 0\.00%，照纠错 \+0\.20%。<\/div>/);
   assert.match(html, /近 30 天纠错、已经对完账的 1 天里，1 天比原预案好，0 天一样，0 天差；还有 1 天等结算。这只是给你看的对照，不计入系统的评分。/);
   assert.match(html, /<aside><h2>系统为 12-07 调了什么<\/h2><p class="wb-empty">预算没有变。<\/p>/);
   assert.doesNotMatch(html, /你买了其中/, "a drill says nothing of the owner's trades");

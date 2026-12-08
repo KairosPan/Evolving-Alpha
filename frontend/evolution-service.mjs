@@ -99,8 +99,11 @@ function settledText(row) {
   return "数据缺，这一笔算不出来。";
 }
 
-function correctionWords({ at, action, from, to }) {
-  const what = action === "abandon" ? "放弃计划" : action === "restore" ? "回到盘前预案" : from === null ? `改回${modeName(to)}` : `${modeName(from)}改成${modeName(to)}`;
+// One correction of a day in words. The mode is the market's since
+// 2026-12-08 (by: "market"); lines without `by` are the owner's own switches.
+function correctionWords({ at, action, to, by, stage }) {
+  const what = action === "abandon" ? "你放弃了计划" : by === "market" ? `市场判定${stage ?? modeName(to)}`
+    : action === "restore" ? "你回到盘前预案" : `你切到${modeName(to)}`;
   return `${CLOCK.format(new Date(at))} ${what}`;
 }
 
@@ -207,7 +210,7 @@ export function createEvolutionService({ mode, ledger, market, store, now = () =
       const uncertain = day.uncertain ? `有 ${day.uncertain} 个挂单信号不知道碰到挂单价时是哪个模式，两边都按 0 算。` : "";
       return {
         date: day.date, plan: day.plan, corrected: day.corrected, uncertain: day.uncertain, verdict,
-        text: `照盘前预案（${modeName(day.base)}）是 ${signedPercent(day.plan)}，照你的纠错（${day.corrections.join("，")}）是 ${signedPercent(day.corrected)}，${outcome}${uncertain}`,
+        text: `照盘前预案（${modeName(day.base)}）是 ${signedPercent(day.plan)}，照盘中纠错（${day.corrections.join("，")}）是 ${signedPercent(day.corrected)}，${outcome}${uncertain}`,
       };
     })();
     const headOf = (day) => {

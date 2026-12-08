@@ -997,14 +997,15 @@ details:not(.panel details) > summary {
 /* ---------- Mode ----------
    Top bar, on every tab:
      <button class="wb-chip [is-gone]" data-plan="chip" aria-expanded="…"><b>修复</b><small>按预案</small></button>
-     <div class="wb-pop" role="dialog"><p class="wb-cap">…</p>
-       <div class="pop-modes"><button aria-pressed="…">混沌</button> ×7</div>
-       <div class="pop-acts"><button class="wb-btn">放弃计划</button><button class="wb-btn plain">回到盘前预案</button></div></div>
+     <div class="wb-pop" role="dialog"><p class="wb-cap">模式由市场判定，…</p>
+       <div class="pop-acts"><button class="wb-btn">放弃计划</button></div></div>
+     (a first click on 放弃计划 asks: 确认放弃？今天不能撤回 / 取消)
    Under the top bar while a drill is on:
      <p class="wb-drill"><span>合成演练，数字不是结果。…</span><button>结束演练</button></p>
    The mode page:
      <section class="mode-hero"><h1 class="mode-name">修复</h1><p class="mode-say">…</p>
-       <div class="mode-rail"><button class="mode-opt [is-current|is-base]"><b>修复</b><small>49%</small></button> ×7</div>
+       <div class="mode-rail" role="list"><div class="mode-opt [is-current|is-base]" role="listitem"><b>修复</b><small>49%</small></div> ×7</div>
+       (shown, not offered: the mode is the market's to judge)
        <div class="mode-acts"><button class="wb-btn">放弃计划</button>…</div><p class="wb-cap">…</p></section>
      <div class="wb-two"><section><h2>…</h2>
          <div class="mode-pb [is-off]"><div><strong>…</strong><small>…</small></div><div class="mode-bar"><span></span></div><div class="n">22%</div></div>
@@ -1039,33 +1040,6 @@ details:not(.panel details) > summary {
 .wb-pop .wb-cap a {
   margin-left: 8px;
   color: var(--accent);
-}
-.pop-modes {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
-  margin: 12px 0;
-}
-.pop-modes button {
-  min-height: 44px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--bg);
-}
-.pop-modes button:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.pop-modes button[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--on-accent);
-}
-/* The mode in force cannot be picked again, but it is not a dimmed choice. */
-.pop-modes button[aria-pressed="true"]:disabled,
-.mode-opt.is-current:disabled {
-  cursor: default;
-  opacity: 1;
 }
 .pop-acts,
 .mode-acts {
@@ -1136,9 +1110,6 @@ details:not(.panel details) > summary {
 .mode-opt small {
   color: var(--ink2);
   font-size: 13px;
-}
-.mode-opt:hover:not(:disabled) {
-  border-color: var(--accent);
 }
 .mode-opt.is-current {
   border-color: var(--accent);

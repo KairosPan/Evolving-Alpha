@@ -880,16 +880,19 @@ test("signals that could not be read are said, above the list", async (t) => {
   assert.ok(html.indexOf("今天的信号暂时读不出来。") < html.indexOf("theme-head"));
 });
 
-test("the drift alert leads the page and offers the switch; without one there is no such line", async (t) => {
-  const board = { ...copy(BOARD), driftAlert: { changePercent: -1.82, threshold: -1.5, mode: "REPAIR", modeName: "修复" } };
+test("the drift alert leads the page, names the mode in force and offers 放弃计划; without one there is no such line", async (t) => {
+  const board = { ...copy(BOARD), driftAlert: { changePercent: -1.82, threshold: -1.5, mode: "REPAIR", modeName: "修复", byMarket: false } };
   const f = fixture(t, routes({ board }));
   f.page.setActive(true); await settle();
   const html = f.page.render();
-  const alert = '<p class="wb-warn"><span>上证今天跌了 1.8%，过了提醒线（1.5%）。现在还按盘前预案（修复）在跑。</span><button type="button" data-plan="chip">切换模式</button></p>';
+  const alert = '<p class="wb-warn"><span>上证今天跌了 1.8%，过了提醒线（1.5%）。模式由市场判定，现在还是盘前预案的修复。</span><button type="button" data-plan="chip">放弃计划</button></p>';
   assert.ok(html.startsWith(alert), html.slice(0, 300));
+  const switched = fixture(t, routes({ board: { ...copy(BOARD), driftAlert: { changePercent: -2, threshold: -1.5, mode: "RETREAT", modeName: "退潮", byMarket: true } } }));
+  switched.page.setActive(true); await settle();
+  assert.match(switched.page.render(), /上证今天跌了 2%，过了提醒线（1\.5%）。模式由市场判定，现在是退潮。/);
   for (const none of [null, undefined, {}, { changePercent: "x", threshold: -1.5, modeName: "修复" }]) {
     const quiet = fixture(t, routes({ board: { ...copy(BOARD), driftAlert: none } }));
     quiet.page.setActive(true); await settle();
-    assert.doesNotMatch(quiet.page.render(), /切换模式|提醒线/);
+    assert.doesNotMatch(quiet.page.render(), /放弃计划|提醒线/);
   }
 });

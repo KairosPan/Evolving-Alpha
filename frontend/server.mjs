@@ -28,6 +28,9 @@ const root = dirname(fileURLToPath(import.meta.url));
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // Workbench API methods that never write; every other method needs the write guard.
 const READ_METHODS = new Set(["GET", "HEAD"]);
+// How often the market is looked at for the mode, and when: the continuous session.
+const FOLLOW_MS = 180_000;
+const CONTINUOUS = new Set(["morning", "afternoon", "closing"]);
 const isPlainObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 // Request bodies: invalid UTF-8 throws. ignoreBOM keeps a leading BOM in the
@@ -120,6 +123,10 @@ export function createWorkbenchServer({
   // Whether the mode service watches today's resting orders with the server
   // (a quote look a minute in the session, for 纠错对不对). Off unless asked for.
   watchSignals = false,
+  // Whether the mode follows the market with the server: every three minutes
+  // in the continuous session the cycle reading goes to the mode service,
+  // which decides whether to switch (mode-service.mjs follow). Off unless asked for.
+  followMarket = false,
   getPhase = getWorkbenchPhase,
   // The clock of the workbench routes: the session's phase, and the holdings
   // and strongest-list services the server builds itself. Tests set it so they
@@ -715,6 +722,26 @@ export function createWorkbenchServer({
     server.once("close", () => reviewService().stop());
   }
   if (watchSignals) server.once("listening", () => modeService().startWatch());
+  if (followMarket) {
+    let followTimer = null, following = true;
+    const look = async () => {
+      try {
+        const { phase, session } = getPhase(now());
+        if (phase !== "mid" || !CONTINUOUS.has(session?.status)) return;
+        const { reading } = await cycleService().snapshot();
+        await modeService().follow({ stage: reading?.stage ?? null, because: reading?.because ?? null, at: now() });
+      } catch { /* the next look tries again */ }
+    };
+    const tick = async () => {
+      await look();
+      if (following) followTimer = setTimeout(tick, FOLLOW_MS);
+    };
+    server.once("listening", tick);
+    server.once("close", () => {
+      following = false;
+      clearTimeout(followTimer);
+    });
+  }
   // A drill's files and the watch go when the server does; a mode service never used has neither.
   server.once("close", () => mode?.close?.());
   return server;
@@ -725,7 +752,7 @@ if (
 ) {
   // A review time that cannot be read stops the start, with its reason.
   parseReviewTime(process.env.LUNHUI_REVIEW_TIME);
-  createWorkbenchServer({ autoReview: true, watchSignals: true }).listen(port, "127.0.0.1", () =>
+  createWorkbenchServer({ autoReview: true, watchSignals: true, followMarket: true }).listen(port, "127.0.0.1", () =>
     console.log(`Lunhui workbench: http://127.0.0.1:${port}`),
   );
 }

@@ -50,3 +50,23 @@ test("one failing pool request cools every Eastmoney pool", async (t) => {
   assert.equal(marketCalls, 0, "nothing more is asked of Eastmoney while it cools");
   assert.ok(body.notes.some((note) => /东方财富没回应，10:40 后再试/.test(note)), body.notes.join(" | "));
 });
+
+test("with followMarket the server hands the cycle reading to the mode every three minutes in the session; by default it does not", async (t) => {
+  const looks = [];
+  const cycle = { snapshot: async () => ({ reading: { stage: "退潮", because: "亏钱效应，高标回落。" } }) };
+  const mode = { follow: async (input) => { looks.push(input); return { switched: false, to: null }; }, close() {} };
+  const at = new Date("2026-12-07T02:30:00Z"); // 10:30 in Beijing, a Monday
+  await serve(t, { cycle, mode, now: () => at, followMarket: true });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(looks, [{ stage: "退潮", because: "亏钱效应，高标回落。", at }]);
+
+  const quiet = [];
+  await serve(t, { cycle, mode: { follow: async (input) => { quiet.push(input); }, close() {} }, now: () => at });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(quiet, []);
+
+  const lunch = [];
+  await serve(t, { cycle, mode: { follow: async (input) => { lunch.push(input); }, close() {} }, now: () => new Date("2026-12-07T04:00:00Z"), followMarket: true });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(lunch, [], "not in the lunch break");
+});

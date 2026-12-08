@@ -273,8 +273,10 @@ export function createMarketPage({
     const alert = state.board?.driftAlert;
     if (!finite(alert?.changePercent) || !finite(alert.threshold) || !isText(alert.modeName)) return "";
     const size = (value) => String(Number(Math.abs(value).toFixed(1)));
-    return `<p class="wb-warn"><span>${esc(`上证今天跌了 ${size(alert.changePercent)}%，过了提醒线（${size(alert.threshold)}%）。现在还按盘前预案（${alert.modeName}）在跑。`)}</span>` +
-      '<button type="button" data-plan="chip">切换模式</button></p>';
+    // The mode is the market's; the owner's one answer is 放弃计划, in the chip it opens.
+    const now = alert.byMarket === true ? `现在是${alert.modeName}` : `现在还是盘前预案的${alert.modeName}`;
+    return `<p class="wb-warn"><span>${esc(`上证今天跌了 ${size(alert.changePercent)}%，过了提醒线（${size(alert.threshold)}%）。模式由市场判定，${now}。`)}</span>` +
+      '<button type="button" data-plan="chip">放弃计划</button></p>';
   }
   function notices() {
     const board = state.board;

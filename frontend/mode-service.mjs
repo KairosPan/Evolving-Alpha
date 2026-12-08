@@ -1,9 +1,12 @@
 // The mode tab's service: today's plan from the evolution ledger (the mode the
-// day starts from and each mode's row of budgets), the owner's corrections on
-// top of it, and the drill that stands in while there is no ledger.
-// A correction changes which row of the same frozen table the workbench shows
-// as in force; it is kept in the workbench's own corrections.jsonl (one line
-// each, never rewritten) and never reaches the ledger, which is only read.
+// day starts from and each mode's row of budgets), the corrections on top of
+// it, and the drill that stands in while there is no ledger.
+// The mode is the market's to judge (2026-12-08): from 10:00 the server hands
+// follow() the cycle reading every three minutes, and the mode in force
+// follows it. The owner's one correction left is 放弃计划. A correction changes
+// which row of the same frozen table the workbench shows as in force; it is
+// kept in the workbench's own corrections.jsonl (one line each, never
+// rewritten) and never reaches the ledger, which is only read.
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +15,7 @@ import { DRILL_DAYS, DRILL_QUOTES, writeDrill } from "./evolution-drill.mjs";
 import { MODES, createEvolutionLedger, unreadable } from "./evolution-ledger.mjs";
 import { getWorkbenchPhase, isKnownTradingDate } from "./market-calendar.mjs";
 import { validateQuoteSymbols } from "./market-service.mjs";
-import { conditionText, modeName, signalNote } from "./mode-words.js";
+import { STAGE_TO_MODE, conditionText, modeName, signalNote } from "./mode-words.js";
 import { LedgerError } from "./trades-ledger.mjs";
 
 const FILE = "corrections.jsonl";
@@ -35,6 +38,13 @@ const CLOCK = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour
 
 export const NO_STORE = "还没有指定进化账本的位置（环境变量 LUNHUI_EVOLUTION_STORE）。";
 const BAD_INPUT = "这次纠错的内容不对，刷新页面后再试。";
+const BY_MARKET = "模式由市场判定，这里只能放弃计划。";
+// The market is followed in the continuous session from 10:00 (before it the
+// day's limit-ups have not sealed yet); a new mode needs the same reading
+// twice in a row, and a switch holds for thirty minutes.
+const FOLLOW_FROM = "10:00";
+const HOLD_MS = 30 * 60_000;
+const CONTINUOUS = new Set(["morning", "afternoon", "closing"]);
 export const OPERATOR_TEXT = {
   param_patch: "改了参数", predicate_add: "加了一个条件", predicate_remove: "去掉了一个条件", allowed_states_patch: "改了允许的模式",
   exit_policy_patch: "改了卖出规则", ablate: "去掉了一部分规则",
@@ -73,19 +83,24 @@ export function wordChange({ date, kind, scope, title, operator, cause }) {
   return { date, kind, head: "采纳一个改动。", text: title ? `${title}${OPERATOR_TEXT[operator] ?? "有一处改动"}。` : `${what}改了。` };
 }
 
+// The owner's one correction: { opId, action: "abandon" }. A switch or a
+// return to the plan is the market's now, and is refused with that reason.
 function checkInput(input) {
-  const bad = () => new LedgerError("INVALID_CORRECTION", BAD_INPUT);
-  if (!isPlainObject(input) || Object.keys(input).some((key) => !["opId", "action", "to"].includes(key))) throw bad();
-  const { opId, action, to } = input;
-  if (typeof opId !== "string" || !UUID_RE.test(opId) || !ACTIONS.has(action)) throw bad();
-  if (action === "switch" ? !MODES.includes(to) : to !== undefined) throw bad();
-  return { opId, action, to: action === "switch" ? to : null };
+  const bad = (message = BAD_INPUT) => new LedgerError("INVALID_CORRECTION", message);
+  if (isPlainObject(input) && (input.action === "switch" || input.action === "restore")) throw bad(BY_MARKET);
+  if (!isPlainObject(input) || Object.keys(input).some((key) => !["opId", "action"].includes(key))) throw bad();
+  const { opId, action } = input;
+  if (typeof opId !== "string" || !UUID_RE.test(opId) || action !== "abandon") throw bad();
+  return { opId, action, to: null };
 }
 
 // A line of corrections.jsonl that this service could have written.
+// Lines written before 2026-12-08 have no `by`: they were the owner's.
 const isCorrection = (record) =>
   typeof record.id === "string" && typeof record.opId === "string" && typeof record.date === "string" && typeof record.at === "string" &&
-  ACTIONS.has(record.action) && (record.to === null || MODES.includes(record.to)) && (record.from === null || MODES.includes(record.from));
+  ACTIONS.has(record.action) && (record.to === null || MODES.includes(record.to)) && (record.from === null || MODES.includes(record.from)) &&
+  (record.by === undefined || record.by === "owner" || (record.by === "market" && record.action === "switch"));
+const byOf = (record) => record.by ?? "owner";
 
 /**
  * @param {object} options
@@ -108,6 +123,10 @@ export function createModeService({
 }) {
   // The drill in force: its directory, the day it plans for, and its corrections.
   let drill = null;
+  // The market reading as follow() last counted it: { date, mode, count }.
+  let pending = { date: null, mode: null, count: 0 };
+  // Without a plan the market's mode is only kept here: { date, mode, stage, because, since }.
+  let unplanned = null;
   // Corrections are applied one at a time.
   let tail = Promise.resolve();
 
@@ -200,19 +219,30 @@ export function createModeService({
     const canCorrect = Boolean(drill) || (isToday && phase === "mid");
     let whyNot = null;
     if (!canCorrect) {
-      if (!isToday) whyNot = `这是 ${monthDay(plan.date)} 的预案，到那天 9:15 之后才能纠错。现在点模式是预演，不留记录。`;
-      else if (phase === "pre") whyNot = "9:15 开始才能纠错。现在点模式是预演，不留记录。";
-      else if (phase === "unknown") whyNot = "交易日历缺失，按盘后处理，今天不能纠错。";
-      else whyNot = "已经收盘，今天不能再纠错。";
+      if (!isToday) whyNot = `这是 ${monthDay(plan.date)} 的预案，到那天 9:15 之后才能放弃。`;
+      else if (phase === "pre") whyNot = "9:15 开始才能放弃计划。";
+      else if (phase === "unknown") whyNot = "交易日历缺失，按盘后处理，今天不能放弃计划。";
+      else whyNot = "已经收盘，今天不能再放弃计划。";
     }
+    let status = "preview";
+    if (inForce) {
+      if (current === null) status = "abandoned";
+      else if (!last) status = "on-plan";
+      else if (byOf(last) === "market") status = "market";
+      else status = current === plan.base ? "on-plan" : "corrected";
+    }
+    const lastMarket = corrections.findLast((record) => byOf(record) === "market");
     return {
       time, phase, today, kind, problem: null, ledgerDay: book.lastDay, plan, changes: book.changes,
       isToday, corrections, damaged, allRecords: records,
-      current, abandoned: current === null,
-      status: !inForce ? "preview" : current === plan.base ? "on-plan" : "corrected",
-      canCorrect, canPreview: !inForce, whyNot,
+      current, abandoned: current === null, status, canCorrect, whyNot,
+      market: lastMarket ? { mode: lastMarket.to, stage: lastMarket.stage ?? null, because: lastMarket.because ?? null, since: lastMarket.at } : null,
     };
   }
+
+  // Without a plan: the market's mode of today, as follow() last set it.
+  const unplannedOf = (today) => (unplanned?.date === today
+    ? { mode: unplanned.mode, stage: unplanned.stage, because: unplanned.because, since: unplanned.since } : null);
 
   function present(s) {
     const { plan } = s;
@@ -223,10 +253,11 @@ export function createModeService({
       source: s.kind,
       problem: s.problem,
       ledgerDay: s.ledgerDay,
+      market: plan ? s.market ?? null : unplannedOf(s.today),
       plan: plan && {
         date: plan.date, isToday: s.isToday, frozenOn: plan.frozenOn,
         base: plan.base, current: s.current, abandoned: s.abandoned,
-        status: s.status, canCorrect: s.canCorrect, canPreview: s.canPreview, whyNot: s.whyNot,
+        status: s.status, canCorrect: s.canCorrect, whyNot: s.whyNot,
         allObserving: plan.playbooks.every((playbook) => playbook.status === "shadow"),
         modes: MODES.map((id) => ({
           id,
@@ -235,7 +266,10 @@ export function createModeService({
           playbooks: plan.rows[id].map(({ playbookId, share, reason }) => ({ id: playbookId, share, reason })),
         })),
         playbooks: plan.playbooks,
-        corrections: s.corrections.map(({ id, at, action, from, to }) => ({ id, at, clock: CLOCK.format(new Date(at)), action, from, to })),
+        corrections: s.corrections.map((record) => ({
+          id: record.id, at: record.at, clock: CLOCK.format(new Date(record.at)), action: record.action, from: record.from, to: record.to,
+          by: byOf(record), stage: record.stage ?? null,
+        })),
         damaged: s.damaged,
         signals: plan.signals,
         changes: s.changes.slice(0, RECENT_CHANGES).map(wordChange),
@@ -253,30 +287,71 @@ export function createModeService({
         throw new LedgerError("OPERATION_CONFLICT", "这个操作标识已经记过另一次纠错，刷新页面后再试。");
       return { correction: existing, duplicate: true, view: present(s) };
     }
-    if (!s.plan) throw refuse(s.problem?.message ?? "现在没有预案可以纠错。");
+    if (!s.plan) throw refuse(s.problem?.message ?? "现在没有预案可以放弃。");
     if (!s.canCorrect) throw refuse(s.whyNot);
-    if (action === "switch" && !s.abandoned && s.current === to) throw refuse(`现在已经是${modeName(to)}模式。`);
-    if (action === "restore" && s.current === s.plan.base) throw refuse("现在就是盘前预案，不用回。");
-    if (action === "abandon" && s.abandoned) throw refuse("计划已经放弃了。");
+    if (s.abandoned) throw refuse("计划已经放弃了。");
     const correction = {
-      id: randomUUID(), opId, at: s.time.toISOString(), date: s.plan.date, action,
-      from: s.current, to: action === "abandon" ? null : action === "restore" ? s.plan.base : to,
-      base: s.plan.base, frozenOn: s.plan.frozenOn, versionId: s.plan.versionId,
+      id: randomUUID(), opId, at: s.time.toISOString(), date: s.plan.date, action, by: "owner",
+      from: s.current, to: null, base: s.plan.base, frozenOn: s.plan.frozenOn, versionId: s.plan.versionId,
     };
     if (drill) drill.corrections.push(correction);
     else store.appendLine(FILE, correction);
     return { correction, duplicate: false, view: await view() };
   }
   /**
-   * Records one correction: { opId, action: "switch" | "abandon" | "restore",
-   * to } (`to`, a mode, with "switch" only). Rejects with LedgerError:
-   * INVALID_CORRECTION, CORRECTION_REFUSED (not in the session, no plan, or it
-   * would change nothing) or OPERATION_CONFLICT (the opId was used for another).
-   * The same operation sent again answers the first record, `duplicate` true.
+   * Records the owner's one correction, { opId, action: "abandon" }. Rejects
+   * with LedgerError: INVALID_CORRECTION (anything else, a switch or a return
+   * to the plan included: the mode is the market's), CORRECTION_REFUSED (not
+   * in the session, no plan, or already given up) or OPERATION_CONFLICT (the
+   * opId was used for another). The same operation sent again answers the
+   * first record, `duplicate` true.
    */
   async function correct(input) {
     const checked = checkInput(input);
     const run = tail.then(() => apply(checked));
+    tail = run.catch(() => {});
+    return run;
+  }
+
+  async function followNow(stage, because, at) {
+    const nothing = { switched: false, to: null };
+    const { phase, date: today, session } = getPhase(at);
+    if (phase !== "mid" || !CONTINUOUS.has(session?.status) || CLOCK.format(at) < FOLLOW_FROM) return nothing;
+    const mode = typeof stage === "string" && Object.hasOwn(STAGE_TO_MODE, stage) ? STAGE_TO_MODE[stage] : null;
+    // A reading that cannot tell neither counts nor breaks the count.
+    if (!mode) return nothing;
+    if (pending.date !== today || pending.mode !== mode) pending = { date: today, mode, count: 0 };
+    pending.count += 1;
+    if (pending.count < 2) return nothing;
+    const s = await read();
+    const why = typeof because === "string" ? because : null;
+    if (s.plan) {
+      if (!s.isToday || !s.canCorrect || s.abandoned || s.current === mode) return nothing;
+      if (s.market && at.getTime() - Date.parse(s.market.since) < HOLD_MS) return nothing;
+      const record = {
+        id: randomUUID(), opId: randomUUID(), at: at.toISOString(), date: s.plan.date, action: "switch", by: "market",
+        from: s.current, to: mode, stage, because: why, base: s.plan.base, frozenOn: s.plan.frozenOn, versionId: s.plan.versionId,
+      };
+      if (drill) drill.corrections.push(record);
+      else store.appendLine(FILE, record);
+      return { switched: true, to: mode };
+    }
+    const held = unplanned?.date === today ? unplanned : null;
+    if (held?.mode === mode || (held && at.getTime() - Date.parse(held.since) < HOLD_MS)) return nothing;
+    unplanned = { date: today, mode, stage, because: why, since: at.toISOString() };
+    return { switched: true, to: mode };
+  }
+  /**
+   * One look at the market: `stage` is the cycle reading's (cycle-reading.mjs,
+   * null when it cannot tell), `because` its reason, `at` the time of the look.
+   * Only in the continuous session from 10:00, and not once the plan is given
+   * up. A mode other than the one in force is switched to when two looks in a
+   * row read it and the last switch is at least thirty minutes old. With a
+   * plan the switch is a correction by the market (in the drill's memory while
+   * one is on); without one it is kept in memory only. Answers { switched, to }.
+   */
+  async function follow({ stage = null, because = null, at = now() } = {}) {
+    const run = tail.then(() => followNow(stage, because, at));
     tail = run.catch(() => {});
     return run;
   }
@@ -389,16 +464,17 @@ export function createModeService({
   }
   /**
    * Whether the market page should ask if the plan still holds: in the
-   * session, still on the plan, and the index down by the line or more.
-   * { changePercent, threshold, mode, modeName }, or null. Never for a drill:
-   * the index is real and the drill's plan is not.
+   * session, not given up, and the index down by the line or more.
+   * { changePercent, threshold, mode, modeName, byMarket } (the mode in force,
+   * and whether the market set it), or null. Never for a drill: the index is
+   * real and the drill's plan is not.
    */
   async function driftAlert(changePercent) {
     if (!finite(changePercent)) return null;
     const s = await read();
-    if (!s.plan || s.kind === "drill" || s.phase !== "mid" || s.status !== "on-plan") return null;
+    if (!s.plan || s.kind === "drill" || s.phase !== "mid" || !["on-plan", "market"].includes(s.status)) return null;
     const threshold = driftLine();
-    return changePercent <= threshold ? { changePercent, threshold, mode: s.plan.base, modeName: modeName(s.plan.base) } : null;
+    return changePercent <= threshold ? { changePercent, threshold, mode: s.current, modeName: modeName(s.current), byMarket: s.status === "market" } : null;
   }
 
   // ---- the touch watch ----
@@ -472,7 +548,7 @@ export function createModeService({
   }
 
   return {
-    view, correct, setDrill, signals, boardSignals, driftAlert, touchesFor, watchOnce, startWatch, stopWatch, ledgerSource,
+    view, correct, follow, setDrill, signals, boardSignals, driftAlert, touchesFor, watchOnce, startWatch, stopWatch, ledgerSource,
     close() {
       stopWatch();
       endDrill();

@@ -5,6 +5,10 @@
 // same wherever it is listed.
 
 export const MODE_NAMES = { CHAOS: "混沌", IGNITION: "启动", EXPANSION: "发酵", CLIMAX: "高潮", RETREAT: "退潮", REPAIR: "修复", UNKNOWN: "未知" };
+// The book's stage (cycle-reading.mjs) to the engine's mode whose row of the
+// budget table is used. 分歧 has no mode of its own: the engine too says
+// UNKNOWN when strong stocks make money while many close limit-down.
+export const STAGE_TO_MODE = Object.freeze({ 混沌: "CHAOS", 启动: "IGNITION", 发酵: "EXPANSION", 高潮: "CLIMAX", 退潮: "RETREAT", 修复: "REPAIR", 分歧: "UNKNOWN" });
 
 const REASONS = {
   observing: "还在观察，没有启用",

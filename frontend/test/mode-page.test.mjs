@@ -16,6 +16,13 @@ const TABLE = { [S01]: { REPAIR: 0.22, EXPANSION: 0.25 }, [R06]: { IGNITION: 0.1
 const op = (input) => ({ opId: randomUUID(), ...input });
 const settle = async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setImmediate(resolve)); };
 const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+// The market switching the mode: two looks in a row in the session (Monday 2026-12-07, Beijing).
+const at = (clock) => new Date(`2026-12-07T${clock}:00+08:00`);
+async function marketTo(made, stage, from = "10:42", next = "10:45") {
+  await made.follow({ stage, because: "亏钱效应，高标回落。", at: at(from) });
+  await made.follow({ stage, because: "亏钱效应，高标回落。", at: at(next) });
+  return made.view();
+}
 
 // The views are the real service's, so the page is tested against what it will get.
 function service({ at = MID, evolution = null } = {}) {
@@ -39,32 +46,32 @@ async function drill() {
 test("the chip before any answer, without a plan, and with one", async () => {
   assert.equal(chipHtml(null, {}), '<span class="wb-chip is-off">模式读取中</span>');
   assert.equal(chipHtml(null, { failed: true }), '<span class="wb-chip is-off">模式读不到</span>');
-  assert.equal(chipHtml(await service().view(), {}), '<a class="wb-chip is-off" href="#mode">没有预案</a>');
+  const none = service();
+  assert.equal(chipHtml(await none.view(), {}), '<a class="wb-chip is-off" href="#mode">没有预案</a>');
+  // Without a plan the chip still names the market's mode once there is one.
+  assert.equal(chipHtml(await marketTo(none, "退潮"), {}), '<a class="wb-chip" href="#mode"><b>退潮</b><small>市场判定</small></a>');
   const { made, view } = await drill();
   assert.equal(chipHtml(view, {}), '<button type="button" class="wb-chip" data-plan="chip" aria-haspopup="dialog" aria-expanded="false"><b>修复</b><small>按预案</small></button>');
-  const switched = (await made.correct(op({ action: "switch", to: "EXPANSION" }))).view;
-  assert.match(chipHtml(switched, {}), /<b>发酵<\/b><small>已纠错<\/small>/);
+  assert.match(chipHtml(await marketTo(made, "发酵"), {}), /<b>发酵<\/b><small>市场判定<\/small>/);
+  assert.match(chipHtml(await marketTo(made, "分歧", "11:20", "11:23"), {}), /<b>分歧<\/b><small>市场判定<\/small>/);
   const gone = (await made.correct(op({ action: "abandon" }))).view;
-  assert.match(chipHtml(gone, {}), /class="wb-chip is-gone"[^>]*><b>空仓<\/b><small>已纠错<\/small>/);
+  assert.match(chipHtml(gone, {}), /class="wb-chip is-gone"[^>]*><b>空仓<\/b><small>已放弃<\/small>/);
   const { evolution } = await ledger();
   assert.match(chipHtml(await service({ at: PRE, evolution }).view(), {}), /<b>修复<\/b><small>盘前预案<\/small>/);
 });
 
-test("the open chip offers the seven modes and the two other corrections, two steps from any tab", async () => {
-  const { made, view } = await drill();
+test("the open chip says the mode is the market's and offers only 放弃计划, which asks once more", async () => {
+  const { view } = await drill();
   const open = chipHtml(view, { open: true });
   assert.match(open, /aria-expanded="true"/);
-  assert.match(open, /<div class="wb-pop" role="dialog" aria-label="切换模式">/);
-  assert.deepEqual([...open.matchAll(/data-plan="pick" data-plan-mode="(\w+)"/g)].map((m) => m[1]), ["CHAOS", "IGNITION", "EXPANSION", "CLIMAX", "RETREAT", "REPAIR", "UNKNOWN"]);
-  // The mode in force cannot be picked again; the others can.
-  assert.match(open, /data-plan-mode="REPAIR" aria-pressed="true" disabled/);
-  assert.match(open, /data-plan-mode="EXPANSION" aria-pressed="false">/);
-  assert.match(open, /data-plan="abandon">放弃计划<\/button>/);
-  assert.match(open, /data-plan="restore" disabled>回到盘前预案<\/button>/);
-  const switched = (await made.correct(op({ action: "switch", to: "EXPANSION" }))).view;
-  assert.match(chipHtml(switched, { open: true }), /data-plan="restore">回到盘前预案<\/button>/);
-  // While one correction is on its way nothing else can be sent.
-  assert.doesNotMatch(chipHtml(switched, { open: true, sending: true }), /data-plan="(pick|abandon|restore)"(?![^>]*disabled)[^>]*>/);
+  assert.match(open, /<div class="wb-pop" role="dialog" aria-label="模式"><p class="wb-cap">模式由市场判定，盘前预案是修复。<\/p>/);
+  assert.doesNotMatch(open, /data-plan="(pick|restore)"/);
+  assert.match(open, /data-plan-at="chip" data-plan="abandon">放弃计划<\/button>/);
+  const asking = chipHtml(view, { open: true, confirming: true });
+  assert.match(asking, /data-plan="abandon-confirm">确认放弃？今天不能撤回<\/button>/);
+  assert.match(asking, /data-plan="abandon-cancel">取消<\/button>/);
+  // While a correction is on its way nothing else can be sent.
+  assert.match(chipHtml(view, { open: true, sending: true, confirming: true }), /data-plan="abandon" disabled>放弃计划/);
 });
 
 test("a control in the open chip is told apart from its twin on the page, so the shell can put focus back on the right one", async () => {
@@ -74,25 +81,26 @@ test("a control in the open chip is told apart from its twin on the page, so the
   assert.equal(new Set([...inChip, ...onPage]).size, inChip.length + onPage.length, "no two buttons carry the same data attributes");
 });
 
-test("outside the session the open chip says why nothing can be corrected", async () => {
+test("outside the session the open chip says why the plan cannot be given up", async () => {
   const { evolution } = await ledger();
   const post = chipHtml(await service({ at: POST, evolution }).view(), { open: true });
-  assert.match(post, /已经收盘，今天不能再纠错。/);
-  assert.doesNotMatch(post, /data-plan="(pick|abandon|restore)"(?![^>]*disabled)[^>]*>/);
+  assert.match(post, /已经收盘，今天不能再放弃计划。/);
+  assert.match(post, /data-plan="abandon" disabled/);
   const pre = chipHtml(await service({ at: PRE, evolution }).view(), { open: true });
-  assert.match(pre, /9:15 开始才能纠错/);
-  assert.match(pre, /<a href="#mode">去模式页预演<\/a>/);
+  assert.match(pre, /9:15 开始才能放弃计划/);
+  assert.doesNotMatch(pre, /预演/);
 });
 
 test("the mode page on the plan: the big name, one sentence, the rail, the playbooks, the signals, the changes", async () => {
   const { view, quotes } = await drill();
   const html = modePageHtml(view, { quotes });
   assert.match(html, /<h1 class="mode-name">修复<\/h1>/);
-  assert.match(html, /<p class="mode-say">按盘前预案在跑。修复模式下做三个打法，预算 49%。<\/p>/);
-  assert.deepEqual([...html.matchAll(/class="mode-opt[^"]*" data-plan="pick" data-plan-mode="\w+"[^>]*><b>([^<]+)<\/b><small>([^<]+)<\/small>/g)].map((m) => [m[1], m[2]]),
+  assert.match(html, /<p class="mode-say">按盘前预案在跑。10:00 起每 3 分钟看一次市场，判出别的模式就切换。修复模式下做三个打法，预算 49%。<\/p>/);
+  assert.deepEqual([...html.matchAll(/<div class="mode-opt[^"]*" role="listitem"[^>]*><b>([^<]+)<\/b><small>([^<]+)<\/small>/g)].map((m) => [m[1], m[2]]),
     [["混沌", "空仓"], ["启动", "25%"], ["发酵", "53%"], ["高潮", "空仓"], ["退潮", "空仓"], ["修复", "49%"], ["未知", "空仓"]]);
-  assert.match(html, /class="mode-opt is-current" data-plan="pick" data-plan-mode="REPAIR"/);
-  assert.match(html, /点上面任意模式立即切换/);
+  assert.match(html, /<div class="mode-opt is-current" role="listitem" aria-current="true"><b>修复<\/b>/);
+  // Shown, not offered: nothing on the rail can be clicked.
+  assert.doesNotMatch(html.slice(html.indexOf('class="mode-rail"'), html.indexOf('class="mode-acts"')), /<button|data-plan=/);
   // Each playbook: its rules and its share, or why it is not done.
   assert.match(html, /<strong>核心分歧后的日线修复<\/strong><small>开盘买，不高于信号日收盘 \+5%；最多持有 2 天，止损 −5%<\/small>/);
   assert.match(html, /<span style="width: 88\.0%"><\/span><\/div><div class="n">22%<\/div>/);
@@ -111,22 +119,26 @@ test("the mode page on the plan: the big name, one sentence, the rail, the playb
   assert.match(html, /<a class="mode-more" href="#evolution\/changes">/);
 });
 
-test("after a switch the page is the new mode's, the plan's own mode stays marked, and the trail says what was done", async () => {
+test("after the market switched, the page is the new mode's, the plan's own mode stays marked, and the trail says what happened", async () => {
   const { made, quotes } = await drill();
-  const switched = (await made.correct(op({ action: "switch", to: "EXPANSION" }))).view;
-  const html = modePageHtml(switched, { quotes });
+  const html = modePageHtml(await marketTo(made, "发酵"), { quotes });
   assert.match(html, /<h1 class="mode-name">发酵<\/h1>/);
-  assert.match(html, /10:42 你把模式切到了发酵。这个模式下做三个打法，预算 53%。/);
-  assert.match(html, /class="mode-opt is-current" data-plan="pick" data-plan-mode="EXPANSION"/);
-  assert.match(html, /class="mode-opt is-base" data-plan="pick" data-plan-mode="REPAIR"[^>]*><b>修复<\/b><small>盘前 49%<\/small>/);
-  assert.match(html, /今天的纠错：10:42 修复改成发酵/);
+  assert.match(html, /10:45 市场判定切到发酵：亏钱效应，高标回落。这个模式下做三个打法，预算 53%。/);
+  assert.match(html, /<div class="mode-opt is-current" role="listitem" aria-current="true"><b>发酵<\/b>/);
+  assert.match(html, /<div class="mode-opt is-base" role="listitem"><b>修复<\/b><small>盘前 49%<\/small>/);
+  assert.match(html, /今天的变化：盘前预案 修复 → 10:45 市场判定 发酵/);
   assert.match(text(html), /演练丁 人气股上影线次日反包 不高于 5\.47 5\.31 −0\.9% 价格合适，低于上限 2\.9%/);
   assert.match(text(html), /演练丙 老龙回撤到 20 日线的平台低吸 挂 21\.36 21\.52 −1\.3% 这个模式不做/);
+  // 分歧 has no mode of its own: the big name is the book's, the row the engine's 未知.
+  const split = modePageHtml(await marketTo(made, "分歧", "11:20", "11:23"), { quotes });
+  assert.match(split, /<h1 class="mode-name">分歧<\/h1>/);
+  assert.match(split, /11:23 市场判定切到分歧：亏钱效应，高标回落。预算用引擎「未知」那一行。这个模式下系统空仓，今天不再新增。/);
+  assert.match(split, /<div class="mode-opt is-current" role="listitem" aria-current="true"><b>未知<\/b><small>分歧时用这一行 空仓<\/small>/);
 });
 
-test("a plan given up shows 空仓, no budgets, and every funded signal as given up; coming back says so", async () => {
+test("a plan given up shows 空仓, no budgets, and every funded signal as given up", async () => {
   const { made, quotes } = await drill();
-  await made.correct(op({ action: "switch", to: "EXPANSION" }));
+  await marketTo(made, "发酵");
   made.setTime("2026-12-07T02:50:00Z");
   const gone = (await made.correct(op({ action: "abandon" }))).view;
   const html = modePageHtml(gone, { quotes });
@@ -137,43 +149,27 @@ test("a plan given up shows 空仓, no budgets, and every funded signal as given
   assert.doesNotMatch(html, /mode-opt is-current/);
   assert.equal((text(html).match(/已放弃/g) ?? []).length, 5, "the line about budgets, and the four signals");
   assert.match(html, /data-plan="abandon" disabled>放弃计划/);
-  assert.match(html, /今天的纠错：10:42 修复改成发酵，10:50 放弃计划/);
-  made.setTime("2026-12-07T05:10:00Z");
-  const back = (await made.correct(op({ action: "restore" }))).view;
-  const again = modePageHtml(back, { quotes });
-  assert.match(again, /13:10 你回到了盘前预案。修复模式下做三个打法，预算 49%。/);
-  assert.match(again, /今天的纠错：10:42 修复改成发酵，10:50 放弃计划，13:10 回到盘前预案/);
+  assert.match(html, /今天的变化：盘前预案 修复 → 10:45 市场判定 发酵 → 10:50 你放弃了计划/);
+  assert.doesNotMatch(html, /回到盘前预案/);
 });
 
-test("before the session a click is a rehearsal: the page shows that mode and says nothing is kept", async () => {
+test("before the session the plan is shown as it is; nothing on the page can be picked", async () => {
   const { evolution } = await ledger();
   const view = await service({ at: PRE, evolution }).view();
   const plain = modePageHtml(view, {});
   assert.match(plain, /今天的盘前预案是修复。修复模式下做两个打法，预算 37%。/);
-  assert.match(plain, /9:15 开始才能纠错。现在点模式是预演，不留记录。/);
-  assert.match(plain, /data-plan="pick" data-plan-mode="EXPANSION">/, "the rail can be clicked");
+  assert.match(plain, /9:15 开始才能放弃计划。/);
+  assert.doesNotMatch(plain, /data-plan="(pick|end-preview|restore)"/);
   assert.match(plain, /data-plan="abandon" disabled/);
-  const rehearsed = modePageHtml(view, { preview: "EXPANSION" });
-  assert.match(rehearsed, /<h1 class="mode-name">发酵<\/h1>/);
-  assert.match(rehearsed, /预演：如果是发酵，做一个打法，预算 25%。不留记录。/);
-  assert.match(rehearsed, /class="mode-opt is-current" data-plan="pick" data-plan-mode="EXPANSION"/);
-  assert.match(rehearsed, /class="mode-opt is-base" data-plan="pick" data-plan-mode="REPAIR"/);
-  assert.match(rehearsed, /data-plan="end-preview">结束预演<\/button>/);
-  assert.match(modePageHtml(view, { preview: "RETREAT" }), /预演：如果是退潮，系统空仓。不留记录。/);
 });
 
-test("a rehearsal is only for a plan not yet in force: on a plan that can be corrected it is ignored", async () => {
-  const { view } = await drill();
-  const html = modePageHtml(view, { preview: "EXPANSION" });
-  assert.match(html, /<h1 class="mode-name">修复<\/h1>/);
-  assert.doesNotMatch(html, /预演|end-preview/);
-});
+
 
 test("after the close the rail is fixed, with the reason; a later day's plan is named by its date", async () => {
   const { evolution, builder } = await ledger({ signals: [{ playbookId: S01, code: "sh600010", entry: { mode: "OPEN_MARKETABLE", upperBoundCents: 1260 } }] });
   const made = service({ at: POST, evolution });
   const closed = modePageHtml(await made.view(), {});
-  assert.match(closed, /已经收盘，今天不能再纠错。/);
+  assert.match(closed, /已经收盘，今天不能再放弃计划。/);
   assert.doesNotMatch(closed, /data-plan="(pick|abandon|restore)"(?![^>]*disabled)[^>]*>/);
   assert.match(closed, /今天一直按盘前预案在跑。修复模式下做两个打法，预算 37%。/);
   assert.match(text(closed), /sh600010 核心分歧后的日线修复 不高于 12\.60 — — 还没有报价/);
@@ -181,13 +177,13 @@ test("after the close the rail is fixed, with the reason; a later day's plan is 
   const next = modePageHtml(await made.view(), {});
   assert.match(next, /12-08 的盘前预案是发酵。发酵模式下做一个打法，预算 25%。/);
   assert.match(next, /<h2>12-08 的信号<\/h2><p class="wb-empty">这一天没有信号。<\/p>/);
-  assert.match(next, /这是 12-08 的预案，到那天 9:15 之后才能纠错。/);
+  assert.match(next, /这是 12-08 的预案，到那天 9:15 之后才能放弃。/);
 });
 
 test("when every playbook is still in observation the page says so in words, not in a row of empty modes", async () => {
   const { evolution } = await ledger({ activate: [], table: {} });
   const html = modePageHtml(await service({ evolution }).view(), {});
-  assert.match(html, /四个打法都还在观察，哪个模式下都没有预算，切换模式不会改变什么。/);
+  assert.match(html, /四个打法都还在观察，哪个模式下都没有预算，模式变了也不会改变什么。/);
   assert.equal((html.match(/还在观察，没有启用/g) ?? []).length, 4);
 });
 
@@ -209,7 +205,7 @@ test("without a plan the page says what is missing and how to get it, and offers
 
 test("a drill is marked on every tab, and can be ended from there", async () => {
   const { view } = await drill();
-  assert.equal(drillBannerHtml(view), '<p class="wb-drill"><span>合成演练，数字不是结果。这里的纠错随时能试，不会留下记录。</span><button type="button" data-plan="drill-off">结束演练</button></p>');
+  assert.equal(drillBannerHtml(view), '<p class="wb-drill"><span>合成演练，数字不是结果。模式跟着真实市场判定，放弃计划随时能试，不会留下记录。</span><button type="button" data-plan="drill-off">结束演练</button></p>');
   assert.equal(drillBannerHtml(await service().view()), "");
   assert.equal(drillBannerHtml(null), "");
 });
@@ -219,8 +215,8 @@ test("the holdings tab is told when the row in force gives no budget", async () 
   const { evolution, builder } = await ledger();
   const real = service({ evolution });
   assert.equal(holdingsNoteHtml(await real.view()), "");
-  assert.equal(holdingsNoteHtml((await real.correct(op({ action: "switch", to: "RETREAT" }))).view), NOTE);
-  assert.equal(holdingsNoteHtml((await real.correct(op({ action: "switch", to: "EXPANSION" }))).view), "");
+  assert.equal(holdingsNoteHtml(await marketTo(real, "退潮")), NOTE);
+  assert.equal(holdingsNoteHtml(await marketTo(real, "发酵", "11:20", "11:23")), "");
   assert.equal(holdingsNoteHtml((await real.correct(op({ action: "abandon" }))).view), NOTE);
   assert.equal(holdingsNoteHtml(await service().view()), "", "no plan, nothing to say");
   assert.equal(holdingsNoteHtml(null), "");
@@ -336,7 +332,7 @@ test("a read that fails keeps what was shown, and with nothing shown says the mo
   assert.match(f.ui.chip(), /<b>修复<\/b>/, "the last good answer stays");
 });
 
-test("two steps: open the chip, pick a mode; the correction is sent once and everything follows its answer", async (t) => {
+test("放弃计划 from the chip: the first click asks, the second sends once, and everything follows its answer", async (t) => {
   const { made, view } = await drill();
   const f = fixture(t, async (url, o) => {
     if (url === "/api/mode") return view;
@@ -347,24 +343,25 @@ test("two steps: open the chip, pick a mode; the correction is sent once and eve
   await settle();
   await f.click({ plan: "chip" });
   assert.match(f.ui.chip(), /aria-expanded="true"/);
-  await f.click({ plan: "pick", planMode:"EXPANSION" });
-  const sent = f.calls.filter((call) => call.method === "POST");
-  assert.deepEqual(sent.map((call) => [call.url, call.body, call.token]), [["/api/mode/corrections", { opId: "op-1", action: "switch", to: "EXPANSION" }, "tok"]]);
-  assert.match(f.ui.chip(), /<b>发酵<\/b><small>已纠错<\/small>/);
-  assert.match(f.ui.chip(), /aria-expanded="false"/, "the chip closes on a correction that took");
-  assert.match(f.ui.render(), /<h1 class="mode-name">发酵<\/h1>/);
-  assert.equal(f.corrected.length, 1, "the other tabs are told");
   await f.click({ plan: "abandon" });
-  await f.click({ plan: "restore" });
-  assert.deepEqual(f.calls.filter((call) => call.method === "POST").map((call) => call.body), [
-    { opId: "op-1", action: "switch", to: "EXPANSION" }, { opId: "op-2", action: "abandon" }, { opId: "op-3", action: "restore" },
-  ]);
-  assert.match(f.ui.chip(), /<b>修复<\/b><small>按预案<\/small>/);
+  assert.equal(f.calls.filter((call) => call.method === "POST").length, 0, "the first click only asks");
+  assert.match(f.ui.chip(), /确认放弃？今天不能撤回/);
+  assert.match(f.ui.render(), /确认放弃？今天不能撤回/, "the page asks too");
+  await f.click({ plan: "abandon-cancel" });
+  assert.doesNotMatch(f.ui.chip(), /确认放弃/);
+  await f.click({ plan: "abandon" });
+  await f.click({ plan: "abandon-confirm" });
+  const sent = f.calls.filter((call) => call.method === "POST");
+  assert.deepEqual(sent.map((call) => [call.url, call.body, call.token]), [["/api/mode/corrections", { opId: "op-1", action: "abandon" }, "tok"]]);
+  assert.match(f.ui.chip(), /<b>空仓<\/b><small>已放弃<\/small>/);
+  assert.match(f.ui.chip(), /aria-expanded="false"/, "the chip closes on a correction that took");
+  assert.match(f.ui.render(), /<h1 class="mode-name">空仓<\/h1>/);
+  assert.equal(f.corrected.length, 1, "the other tabs are told");
 });
 
 test("a refused correction is said aloud and the view is read again; one with no answer keeps its opId for the retry", async (t) => {
   const { view } = await drill();
-  let answer = { status: 422, body: { error: { code: "CORRECTION_REFUSED", message: "已经收盘，今天不能再纠错。" } } };
+  let answer = { status: 422, body: { error: { code: "CORRECTION_REFUSED", message: "已经收盘，今天不能再放弃计划。" } } };
   const f = fixture(t, (url) => {
     if (url === "/api/mode") return view;
     if (answer === "offline") throw new Error("offline");
@@ -372,54 +369,60 @@ test("a refused correction is said aloud and the view is read again; one with no
   });
   f.ui.start();
   await settle();
-  await f.click({ plan: "pick", planMode:"EXPANSION" });
-  assert.deepEqual(f.toasts, ["已经收盘，今天不能再纠错。"]);
+  await f.click({ plan: "abandon" });
+  await f.click({ plan: "abandon-confirm" });
+  assert.deepEqual(f.toasts, ["已经收盘，今天不能再放弃计划。"]);
   assert.deepEqual(f.calls.map((call) => call.url), ["/api/mode", "/api/mode/corrections", "/api/mode"]);
   assert.match(f.ui.chip(), /<b>修复<\/b><small>按预案<\/small>/);
   answer = "offline";
   await f.click({ plan: "abandon" });
+  await f.click({ plan: "abandon-confirm" });
   await f.click({ plan: "abandon" });
+  await f.click({ plan: "abandon-confirm" });
   assert.deepEqual(f.calls.filter((call) => call.method === "POST").map((call) => call.body.opId), ["op-1", "op-2", "op-2"], "the same operation, sent again");
   assert.equal(f.toasts.at(-1), "没连上工作台，这次纠错没有记上，再点一次。");
 });
 
-test("a click on the mode in force, a double click, and a click while one is on its way send nothing", async (t) => {
+test("a click on the rail, a double click, and a click while one is on its way send nothing", async (t) => {
   const { view } = await drill();
   let release;
   const f = fixture(t, (url) => (url === "/api/mode" ? view : new Promise((resolve) => { release = () => resolve({ status: 201, body: { correction: {}, duplicate: false, view } }); })));
   f.ui.start();
   await settle();
-  await f.click({ plan: "pick", planMode:"REPAIR" });
+  await f.click({ plan: "pick", planMode: "RETREAT" });
   await f.click({ plan: "restore" });
-  await f.click({ plan: "pick", planMode:"RETREAT" }, 2);
-  assert.equal(f.calls.filter((call) => call.method === "POST").length, 0);
-  await f.click({ plan: "pick", planMode:"RETREAT" });
-  await f.click({ plan: "pick", planMode:"EXPANSION" });
   await f.click({ plan: "abandon" });
+  await f.click({ plan: "abandon-confirm" }, 2);
+  assert.equal(f.calls.filter((call) => call.method === "POST").length, 0);
+  await f.click({ plan: "abandon-confirm" });
+  await f.click({ plan: "abandon" });
+  await f.click({ plan: "abandon-confirm" });
   assert.equal(f.calls.filter((call) => call.method === "POST").length, 1);
-  assert.doesNotMatch(f.ui.render(), /data-plan="(pick|abandon|restore)"(?![^>]*disabled)[^>]*>/, "everything waits for the answer");
+  assert.doesNotMatch(f.ui.render(), /data-plan="abandon(-confirm)?"(?![^>]*disabled)[^>]*>/, "everything waits for the answer");
   release();
   await settle();
 });
 
-test("before the session a click rehearses on the page and sends nothing; the chip and the other tabs do not move", async (t) => {
+test("before the session nothing can be sent, and Escape takes back a first click on 放弃计划", async (t) => {
   const { evolution } = await ledger();
   const view = await service({ at: PRE, evolution }).view();
   const f = fixture(t, (url) => (url === "/api/mode" ? view : { signals: [] }));
   f.ui.start();
   await settle();
-  await f.click({ plan: "pick", planMode:"EXPANSION" });
-  assert.match(f.ui.render(), /预演：如果是发酵/);
-  assert.match(f.ui.chip(), /<b>修复<\/b><small>盘前预案<\/small>/);
+  await f.click({ plan: "abandon" });
+  await f.click({ plan: "abandon-confirm" });
   assert.equal(f.calls.filter((call) => call.method !== "GET").length, 0);
-  assert.equal(f.corrected.length, 0);
-  await f.click({ plan: "end-preview" });
   assert.match(f.ui.render(), /今天的盘前预案是修复/);
-  // Leaving the tab ends a rehearsal too.
-  await f.click({ plan: "pick", planMode:"RETREAT" });
-  f.ui.setActive(true);
-  f.ui.setActive(false);
-  assert.match(f.ui.render(), /今天的盘前预案是修复/);
+  assert.doesNotMatch(f.ui.render(), /确认放弃/);
+
+  const { view: running } = await drill();
+  const g = fixture(t, (url) => (url === "/api/mode" ? running : { signals: [] }));
+  g.ui.start();
+  await settle();
+  await g.click({ plan: "abandon" });
+  assert.match(g.ui.render(), /确认放弃？今天不能撤回/);
+  await g.key("Escape");
+  assert.doesNotMatch(g.ui.render(), /确认放弃/);
 });
 
 test("the open chip closes on Escape and on a click anywhere else", async (t) => {

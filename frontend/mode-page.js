@@ -1,12 +1,13 @@
 // The mode tab, and what goes with it on every tab: the chip in the top bar
-// (the mode in force; opened, it offers the seven modes, 放弃计划 and
-// 回到盘前预案, so a correction is two clicks from anywhere), the banner while a
-// drill is on, and the line the holdings tab shows when today gives no budget.
+// (the mode in force; opened, it says the mode is the market's and offers
+// 放弃计划, the owner's one correction), the banner while a drill is on, and
+// the line the holdings tab shows when today gives no budget. The mode is the
+// market's to judge (2026-12-08): the seven modes are shown, not offered.
 // The markup is built by the four pure functions below from the server's view
 // (GET /api/mode); createModeUI holds the state, reads and writes.
 import { esc, readJson, writeJson } from "./page-io.js";
 import { cycleHtml, observedHtml } from "./cycle-view.js";
-import { conditionText, entryRuleText, exitRuleText, modeName, reasonText, shareText, signalNote } from "./mode-words.js";
+import { MODE_NAMES, STAGE_TO_MODE, conditionText, entryRuleText, exitRuleText, modeName, reasonText, shareText, signalNote } from "./mode-words.js";
 
 const MODE_MS = 20000;
 const SIGNALS_MS = 15000;
@@ -19,7 +20,9 @@ const CYCLE_RETRY_MS = 15000;
 // A bar is full at the largest share a playbook can get (the engine's cap).
 const FULL_SHARE = 0.25;
 const COUNT = ["零", "一", "两", "三", "四", "五", "六", "七", "八", "九"];
-const STATUS = { preview: "盘前预案", "on-plan": "按预案", corrected: "已纠错" };
+const STATUS = { preview: "盘前预案", "on-plan": "按预案", market: "市场判定", corrected: "已纠错", abandoned: "已放弃" };
+const CONFIRM = "确认放弃？今天不能撤回";
+const CLOCK = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const OFF_LABEL = { paused: "停用", observing: "观察" };
 const NOT_BUILT = "进化账本还没有建立，所以这里没有真实的模式和预算。";
 const HOW_TO_BUILD =
@@ -39,39 +42,51 @@ function does(plan, id) {
   const funded = (modeOf(plan, id)?.playbooks ?? []).filter((playbook) => playbook.share > 0).length;
   return funded ? `做${count(funded)}个打法，预算 ${shareText(budgetOf(plan, id))}` : "系统空仓";
 }
-const correctionWords = ({ action, from, to }) =>
-  action === "abandon" ? "放弃计划" : action === "restore" ? "回到盘前预案" : from === null ? `改回${modeName(to)}` : `${modeName(from)}改成${modeName(to)}`;
+// One step of the day's trail. Lines from before 2026-12-08 are the owner's own switches.
+const stepWords = ({ action, by, stage, to }) =>
+  action === "abandon" ? "你放弃了计划" : by === "market" ? `市场判定 ${stage ?? modeName(to)}` : action === "restore" ? "你回到盘前预案" : `你切到${modeName(to)}`;
+// The big name: the market's stage when the market set the mode (分歧 has no mode of its own), else the mode in force.
+function shownName(view) {
+  const { plan, market } = view;
+  return plan.status === "market" && market?.stage ? market.stage : modeName(plan.current);
+}
+
+// 放弃计划, the owner's one correction: a first click asks, the second sends.
+// `at` marks the chip's twin of the page's control.
+function abandonControls(plan, { sending = false, confirming = false, at = null } = {}) {
+  const mark = at ? ` data-plan-at="${at}"` : "";
+  const fixed = !plan.canCorrect || sending || plan.abandoned;
+  if (confirming && !fixed)
+    return `<button type="button" class="wb-btn"${mark} data-plan="abandon-confirm">${CONFIRM}</button>` +
+      `<button type="button" class="wb-btn plain"${mark} data-plan="abandon-cancel">取消</button>`;
+  return `<button type="button" class="wb-btn"${mark} data-plan="abandon"${off(fixed)}>放弃计划</button>`;
+}
 
 /**
- * The chip in the top bar; `open` adds the panel under it. The panel's buttons
- * carry data-plan-at="chip", which tells each from the same control on the
- * mode page: the shell finds a button again by its data attributes when it
- * puts keyboard focus back after a redraw.
+ * The chip in the top bar; `open` adds the panel under it. Its button carries
+ * data-plan-at="chip", which tells it from the same control on the mode page:
+ * the shell finds a button again by its data attributes when it puts keyboard
+ * focus back after a redraw.
  */
-export function chipHtml(view, { open = false, sending = false, failed = false } = {}) {
+export function chipHtml(view, { open = false, sending = false, failed = false, confirming = false } = {}) {
   if (!view) return `<span class="wb-chip is-off">${failed ? "模式读不到" : "模式读取中"}</span>`;
-  const { plan } = view;
-  if (!plan) return '<a class="wb-chip is-off" href="#mode">没有预案</a>';
+  const { plan, market } = view;
+  if (!plan)
+    return market
+      ? `<a class="wb-chip" href="#mode"><b>${esc(market.stage ?? modeName(market.mode))}</b><small>市场判定</small></a>`
+      : '<a class="wb-chip is-off" href="#mode">没有预案</a>';
   const button = `<button type="button" class="wb-chip${plan.abandoned ? " is-gone" : ""}" data-plan="chip" aria-haspopup="dialog" aria-expanded="${open ? "true" : "false"}">` +
-    `<b>${esc(modeName(plan.current))}</b><small>${STATUS[plan.status] ?? ""}</small></button>`;
+    `<b>${esc(shownName(view))}</b><small>${STATUS[plan.status] ?? ""}</small></button>`;
   if (!open) return button;
-  const fixed = !plan.canCorrect || sending;
-  const modes = plan.modes.map((mode) => {
-    const current = !plan.abandoned && mode.id === plan.current;
-    return `<button type="button" data-plan-at="chip" data-plan="pick" data-plan-mode="${esc(mode.id)}" aria-pressed="${current ? "true" : "false"}"${off(fixed || current)}>${esc(mode.name)}</button>`;
-  }).join("");
-  const why = plan.canCorrect
-    ? `盘前预案是${esc(modeName(plan.base))}。点一个模式立刻切换。`
-    : `${esc(plan.whyNot)}${plan.canPreview ? '<a href="#mode">去模式页预演</a>' : ""}`;
-  return `${button}<div class="wb-pop" role="dialog" aria-label="切换模式"><p class="wb-cap">${why}</p><div class="pop-modes">${modes}</div>` +
-    `<div class="pop-acts"><button type="button" class="wb-btn" data-plan-at="chip" data-plan="abandon"${off(fixed || plan.abandoned)}>放弃计划</button>` +
-    `<button type="button" class="wb-btn plain" data-plan-at="chip" data-plan="restore"${off(fixed || plan.status === "on-plan")}>回到盘前预案</button></div></div>`;
+  const why = plan.canCorrect ? `模式由市场判定，盘前预案是${esc(modeName(plan.base))}。` : esc(plan.whyNot);
+  return `${button}<div class="wb-pop" role="dialog" aria-label="模式"><p class="wb-cap">${why}</p>` +
+    `<div class="pop-acts">${abandonControls(plan, { sending, confirming, at: "chip" })}</div></div>`;
 }
 
 /** The line across every tab while a drill is on; nothing otherwise. */
 export function drillBannerHtml(view) {
   return view?.source === "drill"
-    ? '<p class="wb-drill"><span>合成演练，数字不是结果。这里的纠错随时能试，不会留下记录。</span><button type="button" data-plan="drill-off">结束演练</button></p>'
+    ? '<p class="wb-drill"><span>合成演练，数字不是结果。模式跟着真实市场判定，放弃计划随时能试，不会留下记录。</span><button type="button" data-plan="drill-off">结束演练</button></p>'
     : "";
 }
 
@@ -86,22 +101,40 @@ export function holdingsNoteHtml(view) {
 }
 
 // The one sentence under the big name.
-function say(view, shown, rehearsing) {
-  const { plan } = view;
-  if (rehearsing) return `预演：如果是${modeName(shown)}，${does(plan, shown)}。不留记录。`;
+function say(view) {
+  const { plan, market } = view;
   const watched = plan.playbooks.length;
-  const row = (id) => (plan.allObserving ? `${count(watched)}个打法都还在观察，哪个模式下都没有预算，切换模式不会改变什么。` : `${modeName(id)}模式下${does(plan, id)}。`);
+  const observing = `${count(watched)}个打法都还在观察，哪个模式下都没有预算，模式变了也不会改变什么。`;
+  const row = (id) => (plan.allObserving ? observing : `${modeName(id)}模式下${does(plan, id)}。`);
   const last = plan.corrections.at(-1);
   if (plan.status === "preview") return `${plan.isToday ? "今天" : `${monthDay(plan.date)} `}的盘前预案是${modeName(plan.base)}。${row(plan.base)}`;
   if (plan.abandoned) return `${last.clock} 你放弃了今天的计划。今天不再新增，信号照常记账。`;
-  if (plan.status === "corrected") {
-    const then = plan.allObserving ? row(plan.current) : `这个模式下${does(plan, plan.current)}${budgetOf(plan, plan.current) ? "" : "，今天不再新增"}。`;
-    return `${last.clock} 你把模式切到了${modeName(plan.current)}。${then}`;
+  const then = plan.allObserving ? observing : budgetOf(plan, plan.current) ? `这个模式下${does(plan, plan.current)}。` : "这个模式下系统空仓，今天不再新增。";
+  if (plan.status === "market") {
+    const stage = market?.stage ?? modeName(plan.current);
+    const split = stage === "分歧" ? "预算用引擎「未知」那一行。" : "";
+    return `${last.clock} 市场判定切到${stage}${market?.because ? `：${market.because}` : "。"}${split}${then}`;
   }
+  if (plan.status === "corrected") return `${last.clock} 你把模式切到了${modeName(plan.current)}。${then}`;
   if (last) return `${last.clock} 你回到了盘前预案。${row(plan.base)}`;
-  // A drill can be corrected at any hour, so it reads as a session under way.
-  return `${view.source === "drill" || view.phase === "mid" ? "按盘前预案在跑。" : "今天一直按盘前预案在跑。"}${row(plan.base)}`;
+  // A drill can be looked at any hour, so it reads as a session under way.
+  if (view.source === "drill" || view.phase === "mid") return `按盘前预案在跑。10:00 起每 3 分钟看一次市场，判出别的模式就切换。${row(plan.base)}`;
+  return `今天一直按盘前预案在跑。${row(plan.base)}`;
 }
+
+// The seven modes as they stand, not to be clicked: the one in force filled,
+// the plan's own outlined, each with its budget (none without a plan).
+function railHtml(modes, { current, base = null, split = false, budgets = true }) {
+  return modes.map((mode) => {
+    const isCurrent = mode.id === current;
+    const isBase = mode.id === base && !isCurrent;
+    const budget = budgets ? (mode.budget > 0 ? shareText(mode.budget) : "空仓") : "";
+    const small = [isBase ? "盘前" : "", split && isCurrent && mode.id === "UNKNOWN" ? "分歧时用这一行" : "", budget].filter(Boolean).join(" ");
+    return `<div class="mode-opt${isCurrent ? " is-current" : isBase ? " is-base" : ""}" role="listitem"${isCurrent ? ' aria-current="true"' : ""}>` +
+      `<b>${esc(mode.name)}</b>${small ? `<small>${esc(small)}</small>` : ""}</div>`;
+  }).join("");
+}
+const RAIL_LABEL = "七个模式，实心的是现在的，虚线框是盘前预案";
 
 function playbookRows(plan, shown) {
   const row = modeOf(plan, shown);
@@ -145,42 +178,49 @@ function emptyPage(view, sending) {
     '<p class="wb-cap">合成演练是一份造出来的账本，用来看这一页接上账本以后的样子。里面的数字和证券都是示意。</p></div>';
 }
 
+// Without a plan: the market's mode, as follow() set it today, or else what the
+// cycle reading says. No budgets, nothing to give up.
+function unplannedHero(view, cycle) {
+  const held = view.market;
+  const reading = cycle?.reading;
+  if (!held && !reading) return "";
+  const stage = held?.stage ?? reading?.stage ?? null;
+  let line;
+  if (held) line = `${CLOCK.format(new Date(held.since))} 市场判定是${held.stage}${held.because ? `：${held.because}` : "。"}`;
+  else if (stage) line = `按${cycle.basis === "live" ? "今天到现在" : `${monthDay(cycle.date)} 收盘`}的数看像${stage}。盘中 10:00 起每 3 分钟看一次，连着两次一样才算市场判定。`;
+  else line = "市场现在看不出是哪一段。";
+  const current = held?.mode ?? (stage ? STAGE_TO_MODE[stage] ?? null : null);
+  const modes = Object.entries(MODE_NAMES).map(([id, name]) => ({ id, name }));
+  return `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(stage ?? "看不出")}</h1><p class="mode-say">${esc(line)}没有进化账本，所以没有预算。</p>` +
+    `<div class="mode-rail" role="list" aria-label="${RAIL_LABEL}">${railHtml(modes, { current, split: stage === "分歧", budgets: false })}</div></section>`;
+}
+
 /**
- * The mode page. `preview` is the mode being rehearsed (before the plan is in
- * force, a click on the rail only shows that mode); `quotes` are the signals'
- * prices from GET /api/mode/signals; `sending` fixes everything while a write
- * is on its way.
+ * The mode page. `quotes` are the signals' prices from GET /api/mode/signals;
+ * `cycle` is GET /api/cycle's answer; `sending` fixes everything while a
+ * write is on its way; `confirming` is the first click on 放弃计划.
  */
-export function modePageHtml(view, { preview = null, quotes = [], sending = false, failed = false, cycle = null, cycleFailed = false } = {}) {
+export function modePageHtml(view, { quotes = [], sending = false, failed = false, cycle = null, cycleFailed = false, confirming = false } = {}) {
   if (!view) return failed ? '<p class="wb-warn"><span>模式暂时读不到，工作台的服务可能没在运行。</span></p>' : '<p class="wb-empty">正在读取模式。</p>';
   const stale = failed ? '<p class="wb-warn"><span>模式这次没读到，下面是上一次读到的。</span></p>' : "";
   // What the market looks like today, then where it sits in the cycle: real
   // figures whatever the ledger, drawn above the plan's own parts.
-  const market = `<div class="wb-two cyc-two">${observedHtml(cycle, { failed: cycleFailed })}${cycleHtml(cycle, view)}</div>`;
+  const blocks = `<div class="wb-two cyc-two">${observedHtml(cycle, { failed: cycleFailed })}${cycleHtml(cycle, view)}</div>`;
   const { plan } = view;
-  if (!plan) return stale + market + emptyPage(view, sending);
+  if (!plan) return stale + unplannedHero(view, cycle) + blocks + emptyPage(view, sending);
 
-  const rehearsing = plan.canPreview && preview !== null && preview !== plan.base && Boolean(modeOf(plan, preview));
-  const shown = rehearsing ? preview : plan.current;
-  const givenUp = plan.abandoned && !rehearsing;
-  const fixed = sending || (!plan.canCorrect && !plan.canPreview);
-  const rail = plan.modes.map((mode) => {
-    const current = !givenUp && mode.id === shown;
-    const base = mode.id === plan.base && !current;
-    return `<button type="button" aria-pressed="${current ? "true" : "false"}" class="mode-opt${current ? " is-current" : base ? " is-base" : ""}" data-plan="pick" data-plan-mode="${esc(mode.id)}"${off(fixed || current)}>` +
-      `<b>${esc(mode.name)}</b><small>${base ? "盘前 " : ""}${mode.budget > 0 ? shareText(mode.budget) : "空仓"}</small></button>`;
-  }).join("");
-  const cannot = !plan.canCorrect || sending;
-  const trail = plan.corrections.length ? `今天的纠错：${plan.corrections.map((item) => `${item.clock} ${correctionWords(item)}`).join("，")}` : "";
+  const givenUp = plan.abandoned;
+  const shown = plan.current;
+  const trail = plan.corrections.length ? `今天的变化：${[`盘前预案 ${modeName(plan.base)}`, ...plan.corrections.map((item) => `${item.clock} ${stepWords(item)}`)].join(" → ")}` : "";
   const notes = [
-    trail || (plan.canCorrect ? "点上面任意模式立即切换。" : ""),
+    trail,
     plan.canCorrect ? "" : plan.whyNot,
     plan.damaged > 0 ? `纠错记录里有 ${plan.damaged} 行读不出来，这里按读得出来的算。` : "",
   ].filter(Boolean).map((line) => `<p class="wb-cap">${esc(line)}</p>`).join("");
-  const hero = `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(modeName(shown))}</h1><p class="mode-say">${esc(say(view, shown, rehearsing))}</p>` +
-    `<div class="mode-rail">${rail}</div><div class="mode-acts"><button type="button" class="wb-btn" data-plan="abandon"${off(cannot || plan.abandoned)}>放弃计划</button>` +
-    `<button type="button" class="wb-btn plain" data-plan="restore"${off(cannot || plan.status === "on-plan")}>回到盘前预案</button>` +
-    `${rehearsing ? '<button type="button" class="wb-btn plain" data-plan="end-preview">结束预演</button>' : ""}</div>${notes}</section>`;
+  const rail = railHtml(plan.modes, { current: givenUp ? null : shown, base: plan.base, split: plan.status === "market" && view.market?.stage === "分歧" });
+  const hero = `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(shownName(view))}</h1><p class="mode-say">${esc(say(view))}</p>` +
+    `<div class="mode-rail" role="list" aria-label="${RAIL_LABEL}">${rail}</div>` +
+    `<div class="mode-acts">${abandonControls(plan, { sending, confirming })}</div>${notes}</section>`;
 
   const playbooks = givenUp ? '<p class="wb-empty">计划已放弃，今天不给任何打法预算。</p>' : playbookRows(plan, shown);
   const signals = plan.signals.length
@@ -189,7 +229,7 @@ export function modePageHtml(view, { preview = null, quotes = [], sending = fals
   const changes = plan.changes.length
     ? `<ol class="mode-changes">${plan.changes.map((item) => `<li><time class="n">${esc(monthDay(item.date))}</time><div><b>${esc(item.head)}</b>${esc(item.text)}</div></li>`).join("")}</ol>`
     : '<p class="wb-empty">账本里还没有改动。</p>';
-  return `${stale}${hero}${market}<div class="wb-two"><section><h2>这个模式下做什么</h2>${playbooks}` +
+  return `${stale}${hero}${blocks}<div class="wb-two"><section><h2>这个模式下做什么</h2>${playbooks}` +
     `<h2>${plan.isToday ? "今日信号" : `${esc(monthDay(plan.date))} 的信号`}</h2>${signals}</section>` +
     `<aside><h2>系统最近的变化</h2>${changes}<a class="mode-more" href="#evolution/changes">全部改动和检验<span>在进化页</span></a></aside></div>`;
 }
@@ -202,14 +242,15 @@ export function modePageHtml(view, { preview = null, quotes = [], sending = fals
  * so the other tabs can read again. `timers` is { setTimeout, clearTimeout }.
  */
 export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}, newOpId = () => crypto.randomUUID(), timers = globalThis }) {
-  const state = { view: null, failed: false, open: false, sending: false, preview: null, active: false, quotes: [], cycle: null, cycleFailed: false };
+  const state = { view: null, failed: false, open: false, sending: false, confirming: false, active: false, quotes: [], cycle: null, cycleFailed: false };
   let modeTimer, signalsTimer, cycleTimer;
   // A correction that got no answer keeps its opId, so sending it again cannot record it twice.
   let unanswered = null;
 
   function take(view) {
     state.view = view;
-    if (!view?.plan?.canPreview) state.preview = null;
+    // Nothing left to confirm once the plan cannot be given up.
+    if (!view?.plan?.canCorrect || view.plan.abandoned) state.confirming = false;
   }
   // After a read: a redraw that fails is reported and the reading goes on,
   // or the chip would stop following the mode for good.
@@ -265,13 +306,13 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     cycleTimer = timers.setTimeout(readCycle, wait);
   }
 
-  async function correct(action, to) {
+  // The owner's one correction, sent after the second click.
+  async function abandon() {
     const plan = state.view?.plan;
-    if (!plan?.canCorrect) return;
-    if ((action === "restore" && plan.status === "on-plan") || (action === "abandon" && plan.abandoned)) return;
-    const key = `${action}:${to ?? ""}`;
-    if (unanswered?.key !== key) unanswered = { key, opId: newOpId() };
-    const body = action === "switch" ? { opId: unanswered.opId, action, to } : { opId: unanswered.opId, action };
+    state.confirming = false;
+    if (!plan?.canCorrect || plan.abandoned) return;
+    if (unanswered?.key !== "abandon") unanswered = { key: "abandon", opId: newOpId() };
+    const body = { opId: unanswered.opId, action: "abandon" };
     state.sending = true;
     onChange();
     let answer;
@@ -296,15 +337,12 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     onChange();
     readMode();
   }
-  function pick(id) {
+  // The first click on 放弃计划 asks once more: it cannot be taken back today.
+  function ask() {
     const plan = state.view?.plan;
-    if (!plan || !modeOf(plan, id)) return;
-    if (plan.canCorrect) {
-      if (plan.abandoned || plan.current !== id) correct("switch", id);
-    } else if (plan.canPreview) {
-      state.preview = id === plan.base ? null : id;
-      onChange();
-    }
+    if (!plan?.canCorrect || plan.abandoned) return;
+    state.confirming = true;
+    onChange();
   }
   async function setDrill(on) {
     state.sending = true;
@@ -316,7 +354,7 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     state.sending = false;
     if (answer?.ok && answer.data) {
       take(answer.data);
-      state.preview = null;
+      state.confirming = false;
       state.quotes = [];
       onChange();
       onCorrected();
@@ -345,16 +383,17 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     }
     // A double-click's second click is not a second correction.
     if (event.detail > 1 || state.sending) return;
-    if (action === "pick") pick(el.dataset.planMode);
-    else if (action === "abandon" || action === "restore") correct(action);
-    else if (action === "end-preview") {
-      state.preview = null;
+    if (action === "abandon") ask();
+    else if (action === "abandon-confirm") abandon();
+    else if (action === "abandon-cancel") {
+      state.confirming = false;
       onChange();
     } else if (action === "drill-on" || action === "drill-off") setDrill(action === "drill-on");
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !state.open) return;
+    if (event.key !== "Escape" || !(state.open || state.confirming)) return;
     state.open = false;
+    state.confirming = false;
     onChange();
   });
 
@@ -374,7 +413,7 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
       }
       timers.clearTimeout(signalsTimer);
       timers.clearTimeout(cycleTimer);
-      state.preview = null;
+      state.confirming = false;
     },
   };
 }

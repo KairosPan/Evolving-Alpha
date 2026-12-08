@@ -84,14 +84,14 @@ test("纠错对不对 in a drill: the day that is settled is reconciled, the one
   assert.equal(reconcile.latest.date, "2026-12-01");
   assert.deepEqual([reconcile.latest.plan, Math.round(reconcile.latest.corrected * 1e6) / 1e6, reconcile.latest.uncertain], [0, 0.00204, 0]);
   assert.equal(reconcile.latest.verdict, "better");
-  assert.match(reconcile.latest.text, /照盘前预案（退潮）是 0\.00%，照你的纠错（09:20 退潮改成修复）是 \+0\.20%，这次纠错多赚了 0\.20%。/);
+  assert.match(reconcile.latest.text, /照盘前预案（退潮）是 0\.00%，照盘中纠错（09:20 你切到修复）是 \+0\.20%，这次纠错多赚了 0\.20%。/);
   assert.deepEqual(reconcile.waiting.map((day) => day.date), ["2026-12-03"]);
   assert.deepEqual(reconcile.summary, { corrected: 1, better: 1, same: 0, worse: 0, waiting: 1, incomplete: 0 });
   assert.match(reconcile.note, /不计入系统的评分/);
   // Every corrected day, newest first, as the page lists them.
   assert.deepEqual(reconcile.days.map(({ date, head, text }) => [date, head, text]), [
-    ["2026-12-03", "等结算", "10:30 放弃计划。那天的信号还没结算完。"],
-    ["2026-12-01", "多赚 0.20%", "09:20 退潮改成修复。照预案 0.00%，照纠错 +0.20%。"],
+    ["2026-12-03", "等结算", "10:30 你放弃了计划。那天的信号还没结算完。"],
+    ["2026-12-01", "多赚 0.20%", "09:20 你切到修复。照预案 0.00%，照纠错 +0.20%。"],
   ]);
 });
 
@@ -161,9 +161,11 @@ test("今天 on the owner's ledger: prices from one quote request, the table's c
 
 test("a correction of the owner's is reconciled once its day is scored; until then it waits", async () => {
   const { evolution, builder } = await ownLedger();
-  // 09:20 on 12-07: before the open, so the opening buy goes by the corrected row.
-  const { service, mode, setTime } = make({ evolution, at: "2026-12-07T01:20:00Z" });
-  await mode.correct({ opId: randomUUID(), action: "switch", to: "REPAIR" });
+  // 09:20 on 12-07, written before 2026-12-08 when the owner could still switch:
+  // before the open, so the opening buy goes by the corrected row.
+  const { service, setTime, dataDir } = make({ evolution, at: "2026-12-07T01:20:00Z" });
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(dataDir, "corrections.jsonl"), `${JSON.stringify({ id: randomUUID(), opId: randomUUID(), at: "2026-12-07T01:20:00.000Z", date: "2026-12-07", action: "switch", from: "EXPANSION", to: "REPAIR", base: "EXPANSION", frozenOn: "2026-12-04" })}\n`);
   let { reconcile } = await service.today();
   assert.deepEqual([reconcile.latest, reconcile.waiting.map((day) => day.date)], [null, ["2026-12-07"]]);
   builder.day("2026-12-07", "2026-12-08", {
@@ -210,4 +212,17 @@ test("before the open, today's signals are not held yet; and an open price is on
   const own = make({ evolution, market: stale });
   const row = (await own.service.today()).waiting.find((item) => item.code === "sh600011");
   assert.deepEqual(row.buy, { price: null, how: "今天的开盘价还没拿到" });
+});
+
+test("a switch by the market is named as the market's in 纠错对不对", async () => {
+  const { evolution } = await ownLedger();
+  const { service, mode, setTime } = make({ evolution, at: "2026-12-07T02:42:00Z" });
+  for (const clock of ["10:42", "10:45"]) {
+    setTime(`2026-12-07T${clock}:00+08:00`);
+    await mode.follow({ stage: "退潮", because: "亏钱效应，高标回落。", at: new Date(`2026-12-07T${clock}:00+08:00`) });
+  }
+  setTime("2026-12-07T02:50:00Z");
+  await mode.correct({ opId: randomUUID(), action: "abandon" });
+  const { reconcile } = await service.today();
+  assert.deepEqual(reconcile.waiting, [{ date: "2026-12-07", corrections: ["10:45 市场判定退潮", "10:50 你放弃了计划"] }]);
 });
