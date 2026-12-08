@@ -1,10 +1,10 @@
-// The workbench shell: the five tabs, the top bar (with the mode chip) and
+// The workbench shell: the six tabs, the top bar (with the mode chip) and
 // footer around the page on screen, the route a hash names, the note on the tab
 // not built yet, and putting new markup on screen without disturbing what the
 // owner is doing. app.js builds the pages and wires them to these.
 import { esc } from "./page-io.js";
 
-export const TABS = [["market", "行情"], ["mode", "模式"], ["news", "消息"], ["holdings", "持仓"], ["evolution", "进化"]];
+export const TABS = [["market", "行情"], ["mode", "模式"], ["review", "复盘"], ["news", "消息"], ["holdings", "持仓"], ["evolution", "进化"]];
 
 // Every tab is built; a tab added later shows its note here until it is.
 const PLACEHOLDERS = {};

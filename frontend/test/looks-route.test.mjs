@@ -22,7 +22,7 @@ function fake(answers = []) {
   const calls = [];
   return {
     calls,
-    days: () => ["2026-12-07", "2026-12-04"],
+    days: () => ({ today: "2026-12-07", days: ["2026-12-07", "2026-12-04"] }),
     dayView: (date) => {
       if (date === "2026-02-30") throw new RangeError("日期不对。");
       return { date, items: [] };
@@ -41,7 +41,7 @@ function fake(answers = []) {
 test("the days and a day's looks are plain reads; a bad date is refused; nothing is created", async (t) => {
   const dir = join(mkdtempSync(join(tmpdir(), "looks-route-")), "data");
   const { base } = await start(t, fake(), { store: createStore({ dir }) });
-  assert.deepEqual(await (await fetch(`${base}/api/mode/days`)).json(), { days: ["2026-12-07", "2026-12-04"] });
+  assert.deepEqual(await (await fetch(`${base}/api/mode/days`)).json(), { today: "2026-12-07", days: ["2026-12-07", "2026-12-04"] });
   assert.deepEqual(await (await fetch(`${base}/api/mode/looks/2026-12-07`)).json(), { date: "2026-12-07", items: [] });
   assert.equal((await fetch(`${base}/api/mode/looks/2026-02-30`)).status, 400);
   assert.equal((await fetch(`${base}/api/mode/looks/2026-12-07?x=1`)).status, 400);

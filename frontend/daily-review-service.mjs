@@ -639,6 +639,18 @@ export function createDailyReviewService({
       schedule: time ? { time: timeText(time), timeZone } : null,
     };
   }
+  /**
+   * One day's review for the 复盘 tab: { date, review, live }, `review` the
+   * day's saved one (null when it has none), `live` today's latest look while
+   * the day has no review yet (null otherwise). A date that is not a real day
+   * is refused with a RangeError.
+   */
+  function reviewOf(date) {
+    if (!validDate(date)) throw new RangeError("日期不对。");
+    load();
+    const shown = liveShown();
+    return { date, review: records.has(date) ? structuredClone(records.get(date)) : null, live: shown?.date === date ? shown : null };
+  }
   // What tick() and run() answer when even status() fails (the file cannot be read).
   const unreadable = () => ({ review: null, live: null, pending: { date: null, dueAt: null, message: FAILED, retrying: false }, schedule: null });
   async function settle(work) {
@@ -664,6 +676,7 @@ export function createDailyReviewService({
 
   return {
     status,
+    reviewOf,
     tick,
     // Asked for by hand: reviews the latest completed trading day now, whatever
     // the hour, and looks at today's pool if its session has begun.

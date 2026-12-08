@@ -1,6 +1,8 @@
-// The mode tab's two blocks drawn from GET /api/cycle: 观察到的市场 (the day's
-// figures, as they are) and 周期理解 (where they sit in the book's cycle, with
-// the engine's own mode from the ledger set beside it, read only). Pure: each
+// What a look at the market saw, as the 复盘 tab draws it from a saved look
+// (GET /api/mode/looks/:date): 观察到的市场 (the day's figures, as they are),
+// 周期理解 (where they sit in the book's cycle, with the engine's own mode set
+// beside it when a ledger is read), the auction's block and the day's list of
+// looks. The mode tab uses only the auction's one-line summary. Pure: each
 // function turns the server's answer into HTML.
 import { esc } from "./page-io.js";
 import { modeName } from "./mode-words.js";
@@ -114,6 +116,9 @@ function openedLine(yesterday) {
   parts.push(`高开 ${yesterday.up} 只`, `低开 ${yesterday.down} 只`);
   return parts.join("，");
 }
+
+/** How yesterday's limit-ups opened at an auction look, in one line (the mode tab's before 10:00). */
+export const auctionSummary = (record) => openedLine(record?.auction?.yesterday ?? null);
 
 /** The auction's block: the indices' auction and how yesterday's limit-ups opened. */
 export function auctionHtml(record) {

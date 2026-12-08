@@ -55,6 +55,7 @@ const allowed = new Set([
   "evolution-page.js",
   "mode-page.js",
   "mode-words.js",
+  "review-page.js",
   "news-page.js",
   "cycle-view.js",
   "evolution-views.js",
@@ -499,7 +500,7 @@ export function createWorkbenchServer({
     {
       path: /^\/api\/mode\/days$/,
       methods: {
-        GET: async (req, res) => json(res, 200, { days: marketLooks().days() }),
+        GET: async (req, res) => json(res, 200, marketLooks().days()),
       },
     },
     {
@@ -572,6 +573,22 @@ export function createWorkbenchServer({
       path: /^\/api\/review$/,
       methods: {
         GET: async (req, res) => json(res, 200, reviewService().status()),
+      },
+    },
+    {
+      // One day's review, for the 复盘 tab.
+      path: /^\/api\/review\/(\d{4}-\d{2}-\d{2})$/,
+      methods: {
+        GET: async (req, res, [date]) => {
+          let day;
+          try {
+            day = reviewService().reviewOf(date);
+          } catch (error) {
+            if (error instanceof RangeError) throw badRequest(error.message);
+            throw error;
+          }
+          json(res, 200, day);
+        },
       },
     },
     {
