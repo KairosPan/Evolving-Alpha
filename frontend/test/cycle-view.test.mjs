@@ -175,3 +175,15 @@ test("the list folds a key time's retries into one row and marks a change only w
   assert.match(lookListHtml({ ...day, isToday: false }, { planned: false }), /<h2>12-07 看了 5 次<\/h2>/);
   assert.match(text(lookListHtml({ ...day, isToday: false, items: [] }, { planned: false })), /12-07 没有看盘记录/);
 });
+
+test("周期理解 says the judged name and its reason when the look judged one, with the book's place and 震荡期", () => {
+  const judged = { stage: "回踩", mode: "EXPANSION", because: "赚钱效应，高标回落。之前不在退潮，算主升期里的回踩。" };
+  const words = text(cycleHtml(snapshot(), null, judged));
+  assert.match(words, /按书看，像「 ?回踩 ?」/);
+  assert.match(words, /之前不在退潮，算主升期里的回踩/);
+  assert.match(words, /书里：主升期：最高板断了、没有亏钱效应，是情绪正常换挡 \[P0429\]/);
+  assert.match(words, /书里的震荡期 \[P0280\] 这里分不出来/);
+  const plain = text(cycleHtml(snapshot(), null, null));
+  assert.match(plain, /按书看，像「 ?退潮 ?」/, "no judgment: the reading");
+  assert.match(plain, /书里：退潮期 \[P0372\]/);
+});

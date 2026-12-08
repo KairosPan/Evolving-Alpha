@@ -131,3 +131,10 @@ test("on a day off the tab opens on the last trading day and does not call it �
   const strip = /<div class="wb-seg mode-days"[\s\S]*?<\/div>/.exec(f.page.render())[0];
   assert.doesNotMatch(strip, /今天/);
 });
+
+test("the review's 周期理解 says the look's judgment (回踩), not the bare reading (修复)", () => {
+  const board = { ...DAY.board, judged: { stage: "回踩", mode: "EXPANSION", because: "赚钱效应，高标回落。之前不在退潮，算主升期里的回踩。" } };
+  const words = text(reviewPageHtml({ days: ["2026-12-07"], today: "2026-12-08", selected: "2026-12-07", day: { ...DAY, board }, review: REVIEW }));
+  assert.match(words, /像「 ?回踩 ?」/);
+  assert.match(words, /书里：主升期/);
+});

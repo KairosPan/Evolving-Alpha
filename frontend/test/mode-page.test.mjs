@@ -746,3 +746,36 @@ test("the guidance says it is not advice, says when the looks could not be read,
   assert.doesNotMatch(later, /9:25 竞价：/, "once the market has been looked at, the auction is the 复盘 tab's");
   assert.match(text(modePageHtml(view, { day: DAY, looksFailed: true })), /看盘记录这次没读到，下面是上一次读到的。/);
 });
+
+// 回踩 (design 2026-12-09): the book's 主升期, on the 发酵 row.
+test("回踩: the big name, the book's place under it, the 发酵 row lit with a note, and the playbooks' heading", async () => {
+  const made = service();
+  const html = modePageHtml(await marketTo(made, "回踩", "10:00", "10:00"), { day: dayOf() });
+  assert.match(html, /<h1 class="mode-name">回踩<\/h1>/);
+  assert.match(text(html), /书里：主升期：最高板断了、没有亏钱效应，是情绪正常换挡 \[P0429\]。/);
+  assert.match(html, /aria-current="true"><b>发酵<\/b><small>回踩时用这一行<\/small>/);
+  const base = await service().view();
+  const defs = { playbooks: readPlaybookDefs().playbooks, problem: null };
+  const market = { mode: "EXPANSION", stage: "回踩", because: "理由。", since: lookAt("10:00"), date: "2026-12-07", keyTime: "10:00", carried: false };
+  assert.match(text(modePageHtml({ ...base, market, defs }, { day: dayOf() })), /打法定义里允许在回踩（用「发酵」那一行）做的/);
+});
+
+test("with a plan the market's 回踩 says the 发酵 row; an old 修复 judgment still reads as 修复 with its own place", async () => {
+  const { made } = await drill();
+  const switched = modePageHtml(await marketTo(made, "回踩", "11:20", "11:23"), {});
+  assert.match(switched, /11:23 市场判定切到回踩：亏钱效应，高标回落。预算用引擎「发酵」那一行。/);
+  assert.match(switched, /<b>发酵<\/b><small>回踩时用这一行/);
+  const old = modePageHtml(await marketTo(service(), "修复", "10:00", "10:00"), { day: dayOf() });
+  assert.match(old, /<h1 class="mode-name">修复<\/h1>/);
+  assert.match(text(old), /书里：退潮之后的修复 \[P0165\]，也可能只是退潮中间的反弹 \[P0373\]。/);
+  assert.match(old, /aria-current="true"><b>修复<\/b>/);
+});
+
+test("what to watch says the judged name, falls back to the reading, and says 震荡期 cannot be told", async () => {
+  const { view } = await drill();
+  const judgedBoard = { ...DAY_BOARD, snapshot: watched("修复", lookAt("10:00")), judged: { stage: "回踩", mode: "EXPANSION", because: "x。" } };
+  const words = text(modePageHtml(view, { day: dayOf({ board: judgedBoard }) }));
+  assert.match(words, /10:00 的数，看像回踩/);
+  assert.match(words, /书里的震荡期 \[P0280\] 这里分不出来/);
+  assert.match(text(modePageHtml(view, { day: dayOf({ board: { ...DAY_BOARD, snapshot: watched("修复", lookAt("10:00")) } }) })), /10:00 的数，看像修复/);
+});

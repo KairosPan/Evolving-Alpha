@@ -63,7 +63,7 @@ export function reviewPageHtml({ days = [], selected = null, today = null, day =
   const title = `<h1 class="review-title">${esc(`${day.isToday ? "今天 " : ""}${monthDay(day.date)} 复盘`)}</h1>`;
   const auction = day.auction ? auctionHtml(day.auction) : "";
   const figures = day.board?.snapshot
-    ? `<div class="wb-two cyc-two">${observedHtml(day.board.snapshot)}${cycleHtml(day.board.snapshot, null)}</div>`
+    ? `<div class="wb-two cyc-two">${observedHtml(day.board.snapshot)}${cycleHtml(day.board.snapshot, null, day.board.judged ?? null)}</div>`
     : `<p class="wb-empty">${!day.isToday ? "这一天没有看盘记录。" : day.auction ? "10:00 起到点看盘面。" : "今天还没看过市场。9:25 看竞价，10:00 起到点看。"}</p>`;
   return strip + stale + title + trailHtml(day) + closingReviewHtml(day, review, reviewFailed) + auction + figures + lookListHtml(day, { planned: false });
 }

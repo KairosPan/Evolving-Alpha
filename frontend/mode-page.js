@@ -12,8 +12,12 @@
 import { esc, readJson, writeJson } from "./page-io.js";
 import { auctionSummary } from "./cycle-view.js";
 import {
-  MODE_NAMES, buyRuleText, conditionLines, conditionText, entryRuleText, exitRuleText, modeName, priorityText, reasonText, sellRuleText, shareText, signalNote,
+  MODE_NAMES, SWING_NOTE, bookPlace, buyRuleText, conditionLines, conditionText, entryRuleText, exitRuleText, modeName, priorityText, reasonText, rowOf,
+  sellRuleText, shareText, signalNote, splitStage,
 } from "./mode-words.js";
+
+// Where the big name sits in the book (design 2026-12-09); nothing for a name the book has no place for.
+const bookLine = (stage) => (bookPlace(stage) ? `<p class="wb-cap mode-book">${esc(`书里：${bookPlace(stage)}。`)}</p>` : "");
 
 const MODE_MS = 20000;
 const SIGNALS_MS = 15000;
@@ -121,7 +125,7 @@ function say(view) {
   const then = plan.allObserving ? observing : budgetOf(plan, plan.current) ? `这个模式下${does(plan, plan.current)}。` : "这个模式下系统空仓，今天不再新增。";
   if (plan.status === "market") {
     const stage = market?.stage ?? modeName(plan.current);
-    const split = stage === "分歧" ? "预算用引擎「未知」那一行。" : "";
+    const split = splitStage(stage) ? `预算用引擎「${modeName(rowOf(stage))}」那一行。` : "";
     return `${last.clock} 市场判定切到${stage}${market?.because ? `：${market.because}` : "。"}${split}${then}`;
   }
   if (plan.status === "corrected") return `${last.clock} 你把模式切到了${modeName(plan.current)}。${then}`;
@@ -133,12 +137,13 @@ function say(view) {
 
 // The seven modes as they stand, not to be clicked: the one in force filled,
 // the plan's own outlined, each with its budget (none without a plan).
-function railHtml(modes, { current, base = null, split = false, budgets = true }) {
+// `split` is the judged name when it uses another name's row (分歧, 回踩).
+function railHtml(modes, { current, base = null, split = null, budgets = true }) {
   return modes.map((mode) => {
     const isCurrent = mode.id === current;
     const isBase = mode.id === base && !isCurrent;
     const budget = budgets ? (mode.budget > 0 ? shareText(mode.budget) : "空仓") : "";
-    const small = [isBase ? "盘前" : "", split && isCurrent && mode.id === "UNKNOWN" ? "分歧时用这一行" : "", budget].filter(Boolean).join(" ");
+    const small = [isBase ? "盘前" : "", split && isCurrent ? `${split}时用这一行` : "", budget].filter(Boolean).join(" ");
     return `<div class="mode-opt${isCurrent ? " is-current" : isBase ? " is-base" : ""}" role="listitem"${isCurrent ? ' aria-current="true"' : ""}>` +
       `<b>${esc(mode.name)}</b>${small ? `<small>${esc(small)}</small>` : ""}</div>`;
   }).join("");
@@ -221,9 +226,9 @@ function unplannedHero(view, day) {
   const unknown = view.phase === "unknown";
   const modes = Object.entries(MODE_NAMES).map(([id, name]) => ({ id, name }));
   const hero = (name, line, current, split) =>
-    `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(name)}</h1><p class="mode-say">${esc(line)}没有进化账本，所以没有预算。</p>` +
+    `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(name)}</h1><p class="mode-say">${esc(line)}没有进化账本，所以没有预算。</p>${bookLine(name)}` +
     `<div class="mode-rail" role="list" aria-label="${RAIL_LABEL}">${railHtml(modes, { current, split, budgets: false })}</div></section>`;
-  if (!market) return hero("还没判定", unknown ? "还没有判定过的模式。" : `还没有判定过的模式。${ahead ? "下一个交易日 " : ""}9:25 看竞价，10:00 起到点判。`, null, false);
+  if (!market) return hero("还没判定", unknown ? "还没有判定过的模式。" : `还没有判定过的模式。${ahead ? "下一个交易日 " : ""}9:25 看竞价，10:00 起到点判。`, null, null);
   const name = market.stage ?? modeName(market.mode);
   const when = `${market.keyTime === "15:00" ? "15:00 收盘" : CLOCK.format(new Date(market.since))}`;
   const then = unknown ? "" : closeWaiting(view, day) ? "收盘那次 15:05 看完，才定下一个交易日从哪个模式开始。"
@@ -233,7 +238,7 @@ function unplannedHero(view, day) {
     : ahead
       ? `${when} 判定是${name}${market.because ? `：${market.because}` : "。"}${then}`
       : `${when} 市场判定是${name}${market.because ? `：${market.because}` : "。"}`;
-  return hero(name, line, market.mode, market.stage === "分歧");
+  return hero(name, line, market.mode, splitStage(market.stage) ? market.stage : null);
 }
 
 /** 刷新, with when the market was last looked at, or why it cannot be pressed now. */
@@ -260,12 +265,14 @@ function watchHtml(view, day, { looksFailed = false } = {}) {
   const reading = look?.snapshot?.reading;
   if (!reading) return `<section class="mode-guide">${head}${stale}${auction}<p class="wb-empty">还没有看盘记录，9:25 以后才有可盯的数。</p>${times}${more}</section>`;
   const at = new Date(look.at);
-  const stamp = `${look.date === view.date ? "" : `${monthDay(look.date)} `}${Number.isFinite(at.getTime()) ? CLOCK.format(at) : ""} 的数，${reading.stage ? `看像${reading.stage}` : "看不出是哪一段"}`;
+  // The look's judgment (with the mode in force), else its reading.
+  const seen = look.judged?.stage ?? reading.stage;
+  const stamp = `${look.date === view.date ? "" : `${monthDay(look.date)} `}${Number.isFinite(at.getTime()) ? CLOCK.format(at) : ""} 的数，${seen ? `看像${seen}` : "看不出是哪一段"}`;
   const rows = (reading.signals ?? []).map((signal) =>
     `<li><span>${esc(signal.text)}</span><b class="mode-mark${signal.met === true ? " is-met" : ""}">${MARK[signal.met] ?? MARK.null}</b></li>`).join("");
   const notes = (reading.notes ?? []).map((note) => `<p class="wb-cap">${esc(note)}</p>`).join("");
   return `<section class="mode-guide">${head}${stale}${auction}<p class="wb-cap">${esc(stamp)}</p><ul class="mode-watch">${rows}</ul>` +
-    '<p class="wb-cap">到点时按这几条判：前三条有一条够线算亏钱效应，最高板低于前 4 天算高标回落。</p>' + notes + times + more + "</section>";
+    '<p class="wb-cap">到点时按这几条判：前三条有一条够线算亏钱效应，最高板低于前 4 天算高标回落。</p>' + notes + `<p class="wb-cap">${esc(SWING_NOTE)}</p>` + times + more + "</section>";
 }
 
 // Without a plan: which playbooks the mode allows, each written out from its
@@ -293,7 +300,7 @@ function ruleHtml(playbook) {
 function allowedHtml(view) {
   const { market, defs } = view;
   if (!market?.mode || !defs) return "";
-  const label = market.mode === "UNKNOWN" && market.stage === "分歧" ? "分歧（用「未知」那一行）" : modeName(market.mode);
+  const label = splitStage(market.stage) ? `${market.stage}（用「${modeName(market.mode)}」那一行）` : modeName(market.mode);
   if (defs.problem && !defs.playbooks.length) return `<section class="mode-guide"><h2>这个模式下的打法</h2><p class="wb-cap">${esc(defs.problem)}</p></section>`;
   const allowed = defs.playbooks.filter((playbook) => playbook.modes.includes(market.mode));
   // Some definitions could not be read: what is said is about the ones that could.
@@ -330,8 +337,8 @@ export function modePageHtml(view, { quotes = [], sending = false, failed = fals
     plan.canCorrect ? "" : plan.whyNot,
     plan.damaged > 0 ? `纠错记录里有 ${plan.damaged} 行读不出来，这里按读得出来的算。` : "",
   ].filter(Boolean).map((line) => `<p class="wb-cap">${esc(line)}</p>`).join("");
-  const rail = railHtml(plan.modes, { current: givenUp ? null : shown, base: plan.base, split: plan.status === "market" && view.market?.stage === "分歧" });
-  const hero = `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(shownName(view))}</h1><p class="mode-say">${esc(say(view))}</p>` +
+  const rail = railHtml(plan.modes, { current: givenUp ? null : shown, base: plan.base, split: plan.status === "market" && splitStage(view.market?.stage) ? view.market.stage : null });
+  const hero = `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(shownName(view))}</h1><p class="mode-say">${esc(say(view))}</p>${bookLine(shownName(view))}` +
     `<div class="mode-rail" role="list" aria-label="${RAIL_LABEL}">${rail}</div>` +
     `<div class="mode-acts">${abandonControls(plan, { sending, confirming })}</div>${notes}</section>`;
 
