@@ -11,7 +11,9 @@
 // (GET /api/mode); createModeUI holds the state, reads and writes.
 import { esc, readJson, writeJson } from "./page-io.js";
 import { auctionSummary } from "./cycle-view.js";
-import { MODE_NAMES, conditionText, entryRuleText, exitRuleText, modeName, reasonText, shareText, signalNote } from "./mode-words.js";
+import {
+  MODE_NAMES, buyRuleText, conditionLines, conditionText, entryRuleText, exitRuleText, modeName, priorityText, reasonText, sellRuleText, shareText, signalNote,
+} from "./mode-words.js";
 
 const MODE_MS = 20000;
 const SIGNALS_MS = 15000;
@@ -266,7 +268,28 @@ function watchHtml(view, day, { looksFailed = false } = {}) {
     '<p class="wb-cap">到点时按这几条判：前三条有一条够线算亏钱效应，最高板低于前 4 天算高标回落。</p>' + notes + times + more + "</section>";
 }
 
-// Without a plan: which playbooks the mode allows, by their definitions (playbook-defs.mjs).
+// Without a plan: which playbooks the mode allows, each written out from its
+// definition (playbook-defs.mjs): what it looks for, how the engine buys and
+// sells it, the order among a day's signals, and how it differs from the book.
+const RULES_HEAD = [
+  "信号日是收盘后算出信号的那天，买在它的下一个交易日：指导哪天，信号日就是那天的前一个交易日。",
+  "信号只从沪深主板、不是 ST 的股票里出；条件里的跌停、涨停家数也只数这些（刚上市 5 天内的不算）。",
+];
+const RULES_FOOT = "开盘涨停买不进就不买；开盘跌停卖不掉，就顺延到下一个交易日。均线和离高点按复权收盘价算，含信号日；那些天里停过牌、或上市不满那么多天的票，算不出来就不出信号。";
+const DEFS_CAVEAT = "这是打法定义，不是买卖建议：定义还没检验过；账本建起来以后，新打法先观察、不给预算。";
+
+function ruleHtml(playbook) {
+  const look = conditionLines(playbook.when, playbook.params).map((line) => `<li>${esc(line)}</li>`).join("");
+  const buy = [buyRuleText(playbook.entry), priorityText(playbook.priority)].filter(Boolean).join("。");
+  // The definition's own note, then what it leaves out against the book; either may be missing.
+  const book = [["定义自带", playbook.notes], ["对照原书", playbook.book]].filter(([, words]) => typeof words === "string" && words)
+    .map(([label, words]) => `<p>${label}：${esc(words)}</p>`).join("");
+  return `<div class="mode-rule"><div class="mode-rule-top"><strong>${esc(playbook.title)}</strong>` +
+    `<small>${esc(`定义允许：${playbook.modes.map(modeName).join("、")}`)}</small></div>` +
+    `<dl><dt>看什么</dt><dd><ul>${look}</ul></dd><dt>怎么买</dt><dd>${esc(buy)}</dd><dt>怎么卖</dt><dd>${esc(sellRuleText(playbook.exit))}</dd></dl>` +
+    (book ? `<div class="mode-rule-book"><b>和书里不一样的地方</b>${book}</div>` : "") + "</div>";
+}
+
 function allowedHtml(view) {
   const { market, defs } = view;
   if (!market?.mode || !defs) return "";
@@ -275,14 +298,12 @@ function allowedHtml(view) {
   const allowed = defs.playbooks.filter((playbook) => playbook.modes.includes(market.mode));
   // Some definitions could not be read: what is said is about the ones that could.
   const where = defs.problem ? "读得出来的打法定义里" : "打法定义里";
-  const caveat = (defs.problem ? `<p class="wb-cap">${esc(defs.problem)}</p>` : "") +
-    '<p class="wb-cap">这是打法定义，不是买卖建议：定义还没检验过；账本建起来以后，新打法先观察、不给预算。</p>';
+  const caveat = (defs.problem ? `<p class="wb-cap">${esc(defs.problem)}</p>` : "") + `<p class="wb-cap">${DEFS_CAVEAT}</p>`;
   if (!allowed.length)
     return `<section class="mode-guide"><h2>这个模式下的打法</h2><p>${esc(`${where}没有一个打法允许在${label}做。`)}</p>${caveat}</section>`;
-  // Names and the modes each is allowed in, never the rules' prices: those are the ledger's plan's to show.
-  const rows = allowed.map((playbook) =>
-    `<div class="mode-pb"><div><strong>${esc(playbook.title)}</strong><small>${esc(`定义允许：${playbook.modes.map(modeName).join("、")}`)}</small></div></div>`).join("");
-  return `<section class="mode-guide"><h2>${esc(`${where}允许在${label}做的`)}</h2>${rows}${caveat}</section>`;
+  const head = RULES_HEAD.map((line) => `<p class="wb-cap">${line}</p>`).join("");
+  return `<section class="mode-guide"><h2>${esc(`${where}允许在${label}做的`)}</h2>${head}${allowed.map(ruleHtml).join("")}` +
+    `<p class="wb-cap">${RULES_FOOT}</p>${caveat}</section>`;
 }
 
 /**
