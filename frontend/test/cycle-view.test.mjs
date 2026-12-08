@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cycleHtml, observedHtml } from "../cycle-view.js";
+import { auctionHtml, cycleHtml, lookListHtml, observedHtml } from "../cycle-view.js";
 import { readCycle } from "../cycle-reading.mjs";
 
 const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
@@ -126,4 +126,51 @@ test("from 9:15 to 9:30 the figures say they are the previous day's close", () =
   assert.match(words, /9:30 开盘后才有今天的数。/);
   assert.match(words, /→ 12-07 5 板/);
   assert.doesNotMatch(words, /今天 5 板|到现在/);
+});
+
+// ---- the looks: the auction's block and the day's list ----
+
+const lookAt = (clock) => new Date(`2026-12-07T${clock}:00+08:00`).toISOString();
+const auctionLook = (over = {}) => ({
+  kind: "auction", at: lookAt("09:25"), date: "2026-12-07",
+  auction: {
+    indices: [{ name: "上证指数", changePercent: 0.3, settled: true }, { name: "深证成指", changePercent: -0.52, settled: true }, { name: "创业板指", changePercent: 0.8, settled: true }],
+    yesterday: { date: "2026-12-04", count: 51, quoted: 51, avg: 2.1, up: 30, down: 12, flat: 9, sealed: 5, settled: true },
+    ...over,
+  },
+});
+
+test("the auction block: indices, yesterday's limit-ups' opening, 一字, and what is not settled", () => {
+  const html = auctionHtml(auctionLook());
+  assert.match(text(html), /竞价 12-07 09:25 看的/);
+  assert.match(text(html), /上证指数 \+0\.30% 深证成指 −0\.52% 创业板指 \+0\.80%/);
+  assert.match(text(html), /昨天涨停 51 只，平均高开 \+2\.1%，一字 5 只，高开 30 只，低开 12 只/);
+  assert.doesNotMatch(text(html), /还没定/);
+  const early = text(auctionHtml(auctionLook({ yesterday: { date: "2026-12-04", count: 51, quoted: 49, avg: -0.4, up: 10, down: 30, flat: 9, sealed: null, settled: false } })));
+  assert.match(early, /昨天涨停 51 只，平均低开 −0\.4%，高开 10 只，低开 30 只/);
+  assert.match(early, /竞价中，还没定/);
+  assert.match(early, /2 只没有报价/);
+  assert.match(text(auctionHtml(auctionLook({ yesterday: null }))), /上一交易日的涨停池没取到/);
+});
+
+test("the list folds a key time's retries into one row and marks a change only without a plan", () => {
+  const day = {
+    date: "2026-12-07", isToday: true,
+    items: [
+      { keyTime: "09:25", trigger: "key", kind: "auction", at: lookAt("09:25"), doneAt: lookAt("09:25"), attempts: 1, complete: true, missing: [], auction: auctionLook().auction },
+      { keyTime: "10:00", trigger: "key", kind: "board", at: lookAt("10:00"), doneAt: lookAt("10:00"), attempts: 1, complete: true, missing: [], stage: "退潮", because: "亏钱效应，高标回落。", mode: "RETREAT", changed: true },
+      { keyTime: "11:30", trigger: "key", kind: "board", at: lookAt("11:30"), doneAt: lookAt("11:40"), attempts: 2, complete: true, missing: [], stage: "退潮", because: "亏钱效应，高标回落。", mode: "RETREAT", changed: false },
+      { keyTime: null, trigger: "manual", kind: "board", at: lookAt("13:12"), doneAt: lookAt("13:12"), attempts: 1, complete: true, missing: [], stage: "修复", because: "赚钱效应，高标回落。", mode: "REPAIR", changed: false },
+      { keyTime: "14:30", trigger: "key", kind: "board", at: lookAt("14:30"), doneAt: lookAt("14:50"), attempts: 3, complete: false, missing: ["跌停池"], stage: null, changed: false },
+    ],
+  };
+  const html = text(lookListHtml(day, { planned: false }));
+  assert.match(html, /今天看了 5 次/);
+  assert.match(html, /09:25 竞价 昨天涨停 51 只，平均高开 \+2\.1%/);
+  assert.match(html, /10:00 到点 退潮：亏钱效应，高标回落。 切到退潮/);
+  assert.match(html, /11:30 到点 … 11:40 补齐 退潮：亏钱效应，高标回落。/);
+  assert.match(html, /13:12 你刷新 现在看像修复；模式到 14:30 再定/);
+  assert.match(html, /14:30 到点 没看全：缺跌停池/);
+  assert.doesNotMatch(text(lookListHtml(day, { planned: true })), /切到/);
+  assert.match(text(lookListHtml({ ...day, isToday: false, items: [] }, { planned: false })), /12-07 没有看盘记录/);
 });

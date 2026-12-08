@@ -102,6 +102,65 @@ export function observedHtml(cycle, { failed = false } = {}) {
     `${notes.map((note) => `<p class="wb-cap">${esc(note)}</p>`).join("")}</section>`;
 }
 
+// ---- the looks (GET /api/mode/looks/:date) ----
+
+const YESTERDAY_MISSING = "上一交易日的涨停池没取到";
+// How the previous trading day's limit-ups opened, in one line.
+function openedLine(yesterday) {
+  if (!yesterday) return YESTERDAY_MISSING;
+  const parts = [`昨天涨停 ${yesterday.count} 只`];
+  if (finite(yesterday.avg)) parts.push(`平均${yesterday.avg < 0 ? "低开" : yesterday.avg > 0 ? "高开" : "平开"} ${signed(yesterday.avg)}`);
+  if (finite(yesterday.sealed)) parts.push(`一字 ${yesterday.sealed} 只`);
+  parts.push(`高开 ${yesterday.up} 只`, `低开 ${yesterday.down} 只`);
+  return parts.join("，");
+}
+
+/** The auction's block: the indices' auction and how yesterday's limit-ups opened. */
+export function auctionHtml(record) {
+  const { indices = [], yesterday = null } = record?.auction ?? {};
+  const at = new Date(record?.at);
+  const stamp = `${monthDay(record?.date)} ${Number.isFinite(at.getTime()) ? CLOCK.format(at) : ""} 看的`.trim();
+  const caps = [];
+  if (indices.some((index) => !index.settled) || (yesterday && !yesterday.settled)) caps.push("竞价中，还没定。");
+  if (yesterday && yesterday.quoted < yesterday.count) caps.push(`${yesterday.count - yesterday.quoted} 只没有报价。`);
+  return `<section class="cyc cyc-auction"><header><h2>竞价</h2><span class="wb-cap">${esc(stamp)}</span></header><div class="cyc-rows">` +
+    row("指数", indices.map((index) => `${esc(index.name)} ${change(index.changePercent)}`).join("　")) +
+    row("昨日涨停", esc(openedLine(yesterday))) + "</div>" +
+    caps.map((cap) => `<p class="wb-cap">${esc(cap)}</p>`).join("") + "</section>";
+}
+
+const KEY_BOARD_TIMES = ["10:00", "11:30", "14:30", "15:00"];
+const minutesOf = (clock) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
+// Who took a look, in words.
+const byWhom = (item) => (item.trigger === "manual" ? "你刷新" : item.kind === "auction" ? "竞价" : item.keyTime === "15:00" ? "收盘" : "到点");
+function whatSaid(item, planned) {
+  if (item.kind === "auction") return openedLine(item.auction?.yesterday ?? null);
+  if (!item.complete) return `没看全：缺${(item.missing ?? []).join("、") || "数"}`;
+  if (!item.stage) return "看不出，模式不动";
+  if (item.trigger === "manual") {
+    const at = CLOCK.format(new Date(item.at));
+    const next = KEY_BOARD_TIMES.find((time) => time > at);
+    return `现在看像${item.stage}；${next ? `模式到 ${next} 再定` : "模式到明天再定"}`;
+  }
+  return `${item.stage}：${item.because ?? ""}${item.changed && !planned ? ` 切到${item.stage}` : ""}`;
+}
+
+/** The day's looks, one row each (a key time's retries folded into one). `planned`: a plan is in force, whose own trail says the switches. */
+export function lookListHtml(day, { planned = false } = {}) {
+  const items = day?.items ?? [];
+  const label = day?.isToday ? "今天" : monthDay(day?.date);
+  if (!items.length) return `<section class="look-list"><h2>${esc(label)}看盘</h2><p class="wb-empty">${esc(`${label} 没有看盘记录。`)}</p></section>`;
+  const rows = items.map((item) => {
+    const first = CLOCK.format(new Date(item.at));
+    let when = item.trigger === "key" && item.keyTime ? item.keyTime : first;
+    if (item.trigger === "key" && item.keyTime && minutesOf(first) - minutesOf(item.keyTime) > 10) when += `（${first} 才看）`;
+    const done = CLOCK.format(new Date(item.doneAt));
+    const later = item.complete && item.attempts > 1 && done !== first ? ` … ${done} 补齐` : "";
+    return `<li><time class="n">${esc(when)}</time><span class="look-by">${esc(byWhom(item))}${esc(later)}</span><span>${esc(whatSaid(item, planned))}</span></li>`;
+  }).join("");
+  return `<section class="look-list"><h2>${esc(label)}看了 ${items.length} 次</h2><ol>${rows}</ol></section>`;
+}
+
 // The engine's mode beside the book's reading; `mode` is GET /api/mode's view.
 function engineLine(stage, mode) {
   if (!mode) return "";

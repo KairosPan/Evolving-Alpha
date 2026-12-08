@@ -3,20 +3,23 @@
 // 放弃计划, the owner's one correction), the banner while a drill is on, and
 // the line the holdings tab shows when today gives no budget. The mode is the
 // market's to judge (2026-12-08): the seven modes are shown, not offered.
+// The market itself is shown from the day's looks (GET /api/mode/looks/:date):
+// the workbench looks at the key times, the owner presses 刷新 in between,
+// and any earlier day with looks can be picked.
 // The markup is built by the four pure functions below from the server's view
 // (GET /api/mode); createModeUI holds the state, reads and writes.
 import { esc, readJson, writeJson } from "./page-io.js";
-import { cycleHtml, observedHtml } from "./cycle-view.js";
+import { auctionHtml, cycleHtml, lookListHtml, observedHtml } from "./cycle-view.js";
 import { MODE_NAMES, STAGE_TO_MODE, conditionText, entryRuleText, exitRuleText, modeName, reasonText, shareText, signalNote } from "./mode-words.js";
 
 const MODE_MS = 20000;
 const SIGNALS_MS = 15000;
 const SIGNALS_IDLE_MS = 60000;
-// 观察到的市场 is read every 30 s in the session (its pools change once a minute), every 5 minutes otherwise.
-const CYCLE_MS = 30000;
-const CYCLE_IDLE_MS = 300000;
-// With nothing to show yet, a failed read is tried again soon.
-const CYCLE_RETRY_MS = 15000;
+// Today's looks are read every 20 s while the tab is on screen; every 5 s while a look is under way.
+const LOOKS_MS = 20000;
+const RUNNING_MS = 5000;
+// A refresh may take the server up to 20 s to answer.
+const REFRESH_TIMEOUT_MS = 25000;
 // A bar is full at the largest share a playbook can get (the engine's cap).
 const FULL_SHARE = 0.25;
 const COUNT = ["零", "一", "两", "三", "四", "五", "六", "七", "八", "九"];
@@ -73,7 +76,7 @@ export function chipHtml(view, { open = false, sending = false, failed = false, 
   const { plan, market } = view;
   if (!plan)
     return market
-      ? `<a class="wb-chip" href="#mode"><b>${esc(market.stage ?? modeName(market.mode))}</b><small>市场判定</small></a>`
+      ? `<a class="wb-chip" href="#mode"><b>${esc(market.stage ?? modeName(market.mode))}</b><small>${market.carried ? `沿用 ${esc(monthDay(market.date))}` : "市场判定"}</small></a>`
       : '<a class="wb-chip is-off" href="#mode">没有预案</a>';
   const button = `<button type="button" class="wb-chip${plan.abandoned ? " is-gone" : ""}" data-plan="chip" aria-haspopup="dialog" aria-expanded="${open ? "true" : "false"}">` +
     `<b>${esc(shownName(view))}</b><small>${STATUS[plan.status] ?? ""}</small></button>`;
@@ -118,7 +121,7 @@ function say(view) {
   if (plan.status === "corrected") return `${last.clock} 你把模式切到了${modeName(plan.current)}。${then}`;
   if (last) return `${last.clock} 你回到了盘前预案。${row(plan.base)}`;
   // A drill can be looked at any hour, so it reads as a session under way.
-  if (view.source === "drill" || view.phase === "mid") return `按盘前预案在跑。10:00 起每 3 分钟看一次市场，判出别的模式就切换。${row(plan.base)}`;
+  if (view.source === "drill" || view.phase === "mid") return `按盘前预案在跑。10:00、11:30、14:30 到点看一次市场，判出别的模式就切换。${row(plan.base)}`;
   return `今天一直按盘前预案在跑。${row(plan.base)}`;
 }
 
@@ -178,42 +181,77 @@ function emptyPage(view, sending) {
     '<p class="wb-cap">合成演练是一份造出来的账本，用来看这一页接上账本以后的样子。里面的数字和证券都是示意。</p></div>';
 }
 
-// Without a plan the big name is only ever a judged mode: in the session the
-// market's mode as follow() set it today (until then it says so: the live
-// figures move with every read); before the open and after the close the
-// reading of a day's close, said as that. No budgets, nothing to give up.
-function unplannedHero(view, cycle) {
-  const held = view.market;
-  const reading = cycle?.reading;
+// Without a plan the big name is the market's mode as the looks give it:
+// today's own judgment, or the one carried in from an earlier day, said as
+// that. No budgets, nothing to give up. `market` is GET /api/mode's (today)
+// or a past day's (its close).
+function unplannedHero(market, { past = false } = {}) {
   const modes = Object.entries(MODE_NAMES).map(([id, name]) => ({ id, name }));
   const hero = (name, line, current, split) =>
     `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(name)}</h1><p class="mode-say">${esc(line)}没有进化账本，所以没有预算。</p>` +
     `<div class="mode-rail" role="list" aria-label="${RAIL_LABEL}">${railHtml(modes, { current, split, budgets: false })}</div></section>`;
-  if (held)
-    return hero(held.stage ?? modeName(held.mode), `${CLOCK.format(new Date(held.since))} 市场判定是${held.stage}${held.because ? `：${held.because}` : "。"}`, held.mode, held.stage === "分歧");
-  if (!reading) return "";
-  if (cycle.basis === "close") {
-    const stage = reading.stage;
-    const day = `${monthDay(cycle.date)} 收盘`;
-    const line = (stage ? `按${day}的数看像${stage}。` : `按${day}的数看不出是哪一段。`) + (view.phase === "post" ? "" : "盘中 10:00 起由市场判定，连着两次一样才切换。");
-    return hero(stage ?? "看不出", line, stage ? STAGE_TO_MODE[stage] ?? null : null, stage === "分歧");
-  }
-  return hero("还没判定", "盘中 10:00 起每 3 分钟看一次市场，连着两次一样才算市场判定，切换后至少停 30 分钟。现在的数见下面的周期理解。", null, false);
+  if (!market) return hero("还没判定", past ? "这一天没有判定过的模式。" : "还没有判定过的模式。9:25 看竞价，10:00 起到点判。", null, false);
+  const name = market.stage ?? modeName(market.mode);
+  const when = `${market.keyTime === "15:00" ? "15:00 收盘" : CLOCK.format(new Date(market.since))}`;
+  const line = market.carried
+    ? `沿用 ${monthDay(market.date)} ${when} 的判定：${name}。${past ? "" : "10:00、11:30、14:30 到点再看。"}`
+    : `${when} 市场判定是${name}${market.because ? `：${market.because}` : "。"}`;
+  return hero(name, line, market.mode, market.stage === "分歧");
+}
+
+/** The days to pick, today first ("今天 MM-DD"); the one shown is pressed. */
+export function dayStripHtml(days, selected, today) {
+  if (!days?.length) return "";
+  return `<div class="wb-seg mode-days" role="group" aria-label="看哪一天">${days.map((date) =>
+    `<button type="button" data-plan="day" data-day="${esc(date)}" aria-pressed="${date === selected}">${esc(date === today ? `今天 ${monthDay(date)}` : monthDay(date))}</button>`).join("")}</div>`;
+}
+
+/** 刷新, with when the market was last looked at, or why it cannot be pressed now. */
+export function refreshHtml(day, { refreshing = false } = {}) {
+  const refresh = day?.refresh;
+  if (!refresh) return "";
+  const fixed = !refresh.can || refreshing || refresh.running;
+  const cap = refreshing || refresh.running ? "正在看…" : refresh.can ? (refresh.lastAt ? `上次看 ${CLOCK.format(new Date(refresh.lastAt))}` : "今天还没看过") : refresh.why ?? "";
+  return `<div class="mode-refresh"><button type="button" class="wb-btn" data-plan="refresh"${off(fixed)}>刷新</button>${cap ? `<span class="wb-cap">${esc(cap)}</span>` : ""}</div>`;
+}
+
+// What the market looks like on the day shown: its latest look at the whole
+// market, else (before 10:00) the auction's block and the close the day opened from.
+function marketBlocks(view, day, { looksFailed = false } = {}) {
+  if (!day) return `<p class="wb-empty">${looksFailed ? "市场情况这次没读到，稍后再试。" : "正在读取市场情况。"}</p>`;
+  const stale = looksFailed ? '<p class="wb-warn"><span>市场情况这次没读到，下面是上一次读到的。</span></p>' : "";
+  const two = (snapshot) => `<div class="wb-two cyc-two">${observedHtml(snapshot)}${cycleHtml(snapshot, view)}</div>`;
+  if (day.board?.snapshot) return stale + two(day.board.snapshot);
+  const parts = [];
+  if (day.auction) parts.push(auctionHtml(day.auction));
+  if (day.previous?.snapshot) parts.push(`<p class="wb-cap">${esc(`上一交易日 ${monthDay(day.previous.date)} 收盘的数：`)}</p>${two(day.previous.snapshot)}`);
+  if (!parts.length) parts.push(`<p class="wb-empty">${day.isToday ? "今天还没看过市场。9:25 看竞价，10:00 起到点看。" : "这一天没有看盘记录。"}</p>`);
+  return stale + parts.join("");
+}
+
+// A past day: its record only.
+function pastPage(view, day) {
+  return `<p class="mode-past">${esc(`${monthDay(day.date)} 的记录`)}</p>${unplannedHero(day.market, { past: true })}` +
+    marketBlocks(view, day) + lookListHtml(day, { planned: false });
 }
 
 /**
  * The mode page. `quotes` are the signals' prices from GET /api/mode/signals;
- * `cycle` is GET /api/cycle's answer; `sending` fixes everything while a
- * write is on its way; `confirming` is the first click on 放弃计划.
+ * `day` is the shown day's looks (GET /api/mode/looks/:date), `days` the days
+ * to pick and `selected` the one shown; `sending` fixes everything while a
+ * write is on its way; `confirming` is the first click on 放弃计划;
+ * `refreshing` while 刷新 is on its way.
  */
-export function modePageHtml(view, { quotes = [], sending = false, failed = false, cycle = null, cycleFailed = false, confirming = false } = {}) {
+export function modePageHtml(view, { quotes = [], sending = false, failed = false, confirming = false, day = null, days = [], selected = null, looksFailed = false, refreshing = false } = {}) {
   if (!view) return failed ? '<p class="wb-warn"><span>模式暂时读不到，工作台的服务可能没在运行。</span></p>' : '<p class="wb-empty">正在读取模式。</p>';
   const stale = failed ? '<p class="wb-warn"><span>模式这次没读到，下面是上一次读到的。</span></p>' : "";
-  // What the market looks like today, then where it sits in the cycle: real
-  // figures whatever the ledger, drawn above the plan's own parts.
-  const blocks = `<div class="wb-two cyc-two">${observedHtml(cycle, { failed: cycleFailed })}${cycleHtml(cycle, view)}</div>`;
+  const strip = dayStripHtml(days, selected ?? days[0] ?? null, view.date);
+  if (day && !day.isToday) return strip + stale + pastPage(view, day);
+  // What the market looks like, then where it sits in the cycle, and the
+  // day's looks: real figures whatever the ledger, drawn above the plan's own parts.
+  const blocks = refreshHtml(day, { refreshing }) + marketBlocks(view, day, { looksFailed }) + (day ? lookListHtml(day, { planned: Boolean(view.plan) }) : "");
   const { plan } = view;
-  if (!plan) return stale + unplannedHero(view, cycle) + blocks + emptyPage(view, sending);
+  if (!plan) return strip + stale + unplannedHero(view.market) + blocks + emptyPage(view, sending);
 
   const givenUp = plan.abandoned;
   const shown = plan.current;
@@ -235,7 +273,7 @@ export function modePageHtml(view, { quotes = [], sending = false, failed = fals
   const changes = plan.changes.length
     ? `<ol class="mode-changes">${plan.changes.map((item) => `<li><time class="n">${esc(monthDay(item.date))}</time><div><b>${esc(item.head)}</b>${esc(item.text)}</div></li>`).join("")}</ol>`
     : '<p class="wb-empty">账本里还没有改动。</p>';
-  return `${stale}${hero}${blocks}<div class="wb-two"><section><h2>这个模式下做什么</h2>${playbooks}` +
+  return `${strip}${stale}${hero}${blocks}<div class="wb-two"><section><h2>这个模式下做什么</h2>${playbooks}` +
     `<h2>${plan.isToday ? "今日信号" : `${esc(monthDay(plan.date))} 的信号`}</h2>${signals}</section>` +
     `<aside><h2>系统最近的变化</h2>${changes}<a class="mode-more" href="#evolution/changes">全部改动和检验<span>在进化页</span></a></aside></div>`;
 }
@@ -248,8 +286,9 @@ export function modePageHtml(view, { quotes = [], sending = false, failed = fals
  * so the other tabs can read again. `timers` is { setTimeout, clearTimeout }.
  */
 export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}, newOpId = () => crypto.randomUUID(), timers = globalThis }) {
-  const state = { view: null, failed: false, open: false, sending: false, confirming: false, active: false, quotes: [], cycle: null, cycleFailed: false };
-  let modeTimer, signalsTimer, cycleTimer;
+  const state = { view: null, failed: false, open: false, sending: false, confirming: false, active: false, quotes: [],
+    days: [], selected: null, day: null, looksFailed: false, refreshing: false };
+  let modeTimer, signalsTimer, looksTimer, looksId = 0;
   // A correction that got no answer keeps its opId, so sending it again cannot record it twice.
   let unanswered = null;
 
@@ -294,22 +333,59 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     signalsTimer = timers.setTimeout(readSignals, state.view?.phase === "mid" ? SIGNALS_MS : SIGNALS_IDLE_MS);
   }
 
-  async function readCycle() {
-    timers.clearTimeout(cycleTimer);
-    if (!state.active) return;
+  // The days to pick, read once each time the tab comes on screen.
+  async function readDays() {
     try {
-      const data = await readJson("/api/cycle");
-      if (data && typeof data === "object" && data.reading) {
-        state.cycle = data;
-        state.cycleFailed = false;
+      const data = await readJson("/api/mode/days");
+      if (Array.isArray(data?.days)) state.days = data.days.filter((date) => typeof date === "string");
+    } catch { /* the strip waits for the next visit */ }
+    if (state.active) redraw();
+  }
+  // The shown day's looks: today's again every 20 s (5 s while a look is under way), a past day's once.
+  async function readLooks() {
+    timers.clearTimeout(looksTimer);
+    if (!state.active) return;
+    const date = state.selected ?? state.days[0] ?? state.view?.date;
+    if (!date) return;
+    const id = ++looksId;
+    try {
+      const data = await readJson(`/api/mode/looks/${encodeURIComponent(date)}`);
+      if (id !== looksId) return;
+      if (data && typeof data === "object" && data.date === date) {
+        state.day = data;
+        state.looksFailed = false;
       }
     } catch {
-      state.cycleFailed = true; // the last answer stays
+      if (id !== looksId) return;
+      state.looksFailed = true; // the last answer stays
     }
     if (!state.active) return;
     redraw();
-    const wait = !state.cycle && state.cycleFailed ? CYCLE_RETRY_MS : state.cycle?.phase === "mid" ? CYCLE_MS : CYCLE_IDLE_MS;
-    cycleTimer = timers.setTimeout(readCycle, wait);
+    if (state.day?.isToday !== false) looksTimer = timers.setTimeout(readLooks, state.day?.refresh?.running ? RUNNING_MS : LOOKS_MS);
+  }
+  function pick(date) {
+    if (!date || date === (state.selected ?? state.days[0])) return;
+    state.selected = date;
+    state.day = null;
+    state.looksFailed = false;
+    onChange();
+    readLooks();
+  }
+  // 刷新: a look now. What it got is read with the day; a refusal is said aloud.
+  async function refresh() {
+    if (state.refreshing || !state.day?.refresh?.can) return;
+    state.refreshing = true;
+    onChange();
+    let answer = null;
+    try {
+      answer = await writeJson("POST", "/api/mode/looks", {}, { getToken, timeoutMs: REFRESH_TIMEOUT_MS });
+    } catch { /* said below */ }
+    state.refreshing = false;
+    if (!answer) toast("没连上工作台，这次没有刷新。");
+    else if (!answer.ok) toast(answer.message ?? "这次没有刷新。");
+    else if (answer.data?.status === "nothing" && answer.data.message) toast(answer.data.message);
+    onChange();
+    readLooks();
   }
 
   // The owner's one correction, sent after the second click.
@@ -399,6 +475,8 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
       state.confirming = false;
       onChange();
     } else if (action === "drill-on" || action === "drill-off") setDrill(action === "drill-on");
+    else if (action === "day") pick(el.dataset.day);
+    else if (action === "refresh") refresh();
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !(state.open || state.confirming)) return;
@@ -418,11 +496,12 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
       state.active = active;
       if (active) {
         readSignals();
-        readCycle();
+        readDays().then(readLooks);
         return;
       }
       timers.clearTimeout(signalsTimer);
-      timers.clearTimeout(cycleTimer);
+      timers.clearTimeout(looksTimer);
+      looksId++;
       state.confirming = false;
     },
   };
