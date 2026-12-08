@@ -218,7 +218,7 @@ export function createWorkbenchServer({
   const marketLooks = () =>
     (looks ??= createMarketLooks({
       store: workbenchStore(), cycle: cycleService(), market, fetchUpPool: gatedUpPool,
-      judge: (record) => modeService().judge(record), now, getPhase,
+      judge: (record) => modeService().judge(record), current: (date) => modeService().modeNow(date), now, getPhase,
     }));
   // Reads the ledger the mode tab reads (the drill's while one is on).
   const evolutionService = () =>

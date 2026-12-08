@@ -297,6 +297,17 @@ export function createModeService({
 
   const view = async () => present(await read());
 
+  /**
+   * The mode in force on a day, which a look judges with (market-looks.mjs):
+   * the plan's on its own day once in force (null once given up), else the
+   * market's as the looks give it.
+   */
+  async function modeNow(date) {
+    const s = await read();
+    if (s.plan && s.plan.date === date && s.isToday && s.status !== "preview") return s.current;
+    return lookedOf(date)?.mode ?? null;
+  }
+
   async function apply({ opId, action, to }) {
     const s = await read();
     const existing = (s.allRecords ?? readCorrections().records).find((record) => record.opId === opId);
@@ -552,7 +563,7 @@ export function createModeService({
   }
 
   return {
-    view, correct, judge, setDrill, signals, boardSignals, driftAlert, touchesFor, watchOnce, startWatch, stopWatch, ledgerSource,
+    view, modeNow, correct, judge, setDrill, signals, boardSignals, driftAlert, touchesFor, watchOnce, startWatch, stopWatch, ledgerSource,
     close() {
       stopWatch();
       endDrill();

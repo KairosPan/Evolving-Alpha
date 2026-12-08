@@ -247,3 +247,43 @@ test("today's close look: waiting until it is done, missed after 17:05; none on 
   made.setTime(bj("2026-12-05", "10:00:00"));
   assert.equal(made.service.dayView("2026-12-05").close, null);
 });
+
+// A look judges with the mode in force (design 2026-12-09).
+const earning = () => ({
+  snapshot: { date: "2026-12-07", notes: [], limitUp: { count: 50, maxHeight: 4 }, reading: { stage: "修复", effect: "赚钱", because: "赚钱效应，高标回落。" } },
+  complete: true, missing: [], members: null,
+});
+const fridayJudged = (mode, stage) => ({ ...fridayRecord(), judged: { stage, mode, because: "x。" } });
+
+test("a 修复 reading after a 退潮 close is 修复; after a 发酵 close it is 回踩 on the 发酵 row", async () => {
+  const after = async (mode, stage) => {
+    const made = make({ looks: [earning()] });
+    appendLook(made.store, fridayJudged(mode, stage));
+    await made.service.tick();
+    return readLooks(made.store, "2026-12-07").records.find((r) => r.kind === "board").judged;
+  };
+  assert.deepEqual(await after("RETREAT", "退潮"), { stage: "修复", mode: "REPAIR", because: "赚钱效应，高标回落。前面是退潮或修复，算修复。" });
+  assert.deepEqual(await after("EXPANSION", "发酵"), { stage: "回踩", mode: "EXPANSION", because: "赚钱效应，高标回落。之前不在退潮，算主升期里的回踩。" });
+});
+
+test("the mode in force comes from `current` when given; one that fails is taken as none", async () => {
+  const asked = [];
+  const made = make({ looks: [earning()], current: async (date) => { asked.push(date); return "RETREAT"; } });
+  appendLook(made.store, fridayJudged("EXPANSION", "发酵"));
+  await made.service.tick();
+  assert.equal(readLooks(made.store, "2026-12-07").records.find((r) => r.kind === "board").judged.stage, "修复");
+  assert.deepEqual(asked, ["2026-12-07"]);
+  const failing = make({ looks: [earning()], current: async () => { throw new Error("no"); } });
+  fridayDone(failing.store);
+  await failing.service.tick();
+  assert.equal(readLooks(failing.store, "2026-12-07").records.find((r) => r.kind === "board").judged.stage, "回踩");
+});
+
+test("a manual look judges the same way and is still not handed to the mode", async () => {
+  const made = make({ at: bj("2026-12-07", "13:12:00"), looks: [earning()] });
+  appendLook(made.store, fridayJudged("RETREAT", "退潮"));
+  await made.service.refresh();
+  const manual = readLooks(made.store, "2026-12-07").records.find((r) => r.trigger === "manual");
+  assert.equal(manual.judged.stage, "修复");
+  assert.equal(made.calls.judge.length, 0);
+});
