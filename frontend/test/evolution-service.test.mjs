@@ -110,7 +110,7 @@ test("改动 in a drill: the weekly report's comparisons in plain words, the mon
   assert.deepEqual(changes.versions.slice(0, 2).map((version) => version.text), ["撤回：连板股首阴次日反包", "采纳：连板股首阴次日反包"]);
   assert.equal(changes.versions.at(-1).text, "账本建立");
   const s01 = changes.library.find((playbook) => playbook.id === S01);
-  assert.deepEqual([s01.title, s01.statusText, s01.entryText, s01.exitText, s01.modes], ["核心分歧后的日线修复", "在做", "开盘买，不高于信号日收盘 +5%", "最多持有 2 天，止损 −5%", ["修复", "发酵"]]);
+  assert.deepEqual([s01.title, s01.statusText, s01.entryText, s01.exitText, s01.modes], ["核心分歧后的日线修复", "在做", "开盘买，不高于信号日收盘 +5%", "最多持有 2 天，收盘止损 −5%", ["修复", "发酵"]]);
   assert.deepEqual(s01.passages[0], { id: "P0243", text: "分化弱分歧" });
   assert.deepEqual(changes.ledger.days.slice(-2), ["2026-12-03", "2026-12-04"]);
   assert.deepEqual(changes.ledger.reports, [{ isoWeek: "2026-W49", date: "2026-12-04", verified: true }]);

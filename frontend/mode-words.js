@@ -54,11 +54,11 @@ export function entryRuleText(entry) {
   return "";
 }
 
-/** A playbook definition's exit rule. */
+/** A playbook definition's exit rule, short. The stop is read at a close, so it says 收盘止损. */
 export function exitRuleText({ maxHoldDays, stopLossPct, takeProfitPct }) {
   return [
     `最多持有 ${maxHoldDays} 天`,
-    finite(stopLossPct) ? `止损 ${signed(stopLossPct * 100, 2)}%` : "",
+    finite(stopLossPct) ? `收盘止损 ${signed(stopLossPct * 100, 2)}%` : "",
     finite(takeProfitPct) ? `止盈 ${signed(takeProfitPct * 100, 2)}%` : "",
   ].filter(Boolean).join("，");
 }

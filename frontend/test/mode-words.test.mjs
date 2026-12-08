@@ -38,9 +38,9 @@ test("a playbook's buying rule in plain words", () => {
 });
 
 test("a playbook's selling rule in plain words", () => {
-  assert.equal(exitRuleText({ maxHoldDays: 2, stopLossPct: -0.05, takeProfitPct: null }), "最多持有 2 天，止损 −5%");
+  assert.equal(exitRuleText({ maxHoldDays: 2, stopLossPct: -0.05, takeProfitPct: null }), "最多持有 2 天，收盘止损 −5%");
   assert.equal(exitRuleText({ maxHoldDays: 1, stopLossPct: null, takeProfitPct: null }), "最多持有 1 天");
-  assert.equal(exitRuleText({ maxHoldDays: 5, stopLossPct: -0.07, takeProfitPct: 0.1 }), "最多持有 5 天，止损 −7%，止盈 +10%");
+  assert.equal(exitRuleText({ maxHoldDays: 5, stopLossPct: -0.07, takeProfitPct: 0.1 }), "最多持有 5 天，收盘止损 −7%，止盈 +10%");
 });
 
 test("why a playbook has no budget in a mode", () => {

@@ -113,7 +113,7 @@ test("the mode page on the plan: the big name, one sentence, the rail, the playb
   // Shown, not offered: nothing on the rail can be clicked.
   assert.doesNotMatch(html.slice(html.indexOf('class="mode-rail"'), html.indexOf('class="mode-acts"')), /<button|data-plan=/);
   // Each playbook: its rules and its share, or why it is not done.
-  assert.match(html, /<strong>核心分歧后的日线修复<\/strong><small>开盘买，不高于信号日收盘 \+5%；最多持有 2 天，止损 −5%<\/small>/);
+  assert.match(html, /<strong>核心分歧后的日线修复<\/strong><small>开盘买，不高于信号日收盘 \+5%；最多持有 2 天，收盘止损 −5%<\/small>/);
   assert.match(html, /<span style="width: 88\.0%"><\/span><\/div><div class="n">22%<\/div>/);
   assert.match(html, /<strong>人气股上影线次日反包<\/strong><small>证据不够，暂时停用<\/small><\/div><div><\/div><div class="mode-off">停用<\/div>/);
   // The signals, each against its own condition.
