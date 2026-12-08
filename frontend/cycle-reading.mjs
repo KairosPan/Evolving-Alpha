@@ -31,7 +31,7 @@ const signed = (value) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs
  * not obtained is null.
  * @returns {{ stage: string|null, effect: "赚钱"|"亏钱"|null, because: string,
  * signals: Array<{ id, text, met: boolean|null, ref, borrowed }>,
- * notes: string[], missing: string[] }}
+ * notes: string[], missing: string[], highLow }} (highLow from readHighLow)
  */
 export function readCycle(obs) {
   const missing = [];
@@ -94,5 +94,47 @@ export function readCycle(obs) {
   if (stage === "退潮") notes.push(`板高降到 ${CYCLE_LINES.high} 板以下才算退潮结束 [P0034]。`);
   if (stage === "发酵" || stage === "高潮") notes.push(`${CYCLE_LINES.ladder} 板以上、形成梯队才算龙头接力打开 [P0237]。`);
   const because = stage === null ? "" : `${effect}效应，${falling ? "高标回落" : `高标没回落，最高 ${height} 板`}。`;
-  return { stage, effect, because, signals, notes, missing };
+  return { stage, effect, because, signals, notes, missing, highLow: readHighLow(obs?.highLow) };
+}
+
+// 高低切: money leaving the high boards for the low ones. 高位 are the
+// previous day's stocks at 3 boards or more; 低位 the day's first boards,
+// counted by industry. The high losing (on average not red, or any of them
+// limit-down) while the low cluster (an industry with 3 first boards or more)
+// is 高低切 [P0662 资金高低切，从低位新题材走出新龙头; P0297]. When a losing high
+// stock's own industry is one of the clusters, it is 高低切 inside one theme
+// [P0349 同题材内高低切换]. Industries only: a concept across industries is not seen.
+export const HIGH_LOW_LINES = Object.freeze({ highStreak: 3, cluster: 3 });
+
+const avgOf = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * @param {{ high: Array<{ industry, change: number|null, limitDown: boolean|null }>|null,
+ *   firstBoards: Array<{ industry, count, isNew: boolean|null }>|null }} highLow
+ * @returns {{ status: "switching"|"none"|"unknown", text: string,
+ *   where: Array<{ industry, count, isNew }>, within: string[], refs: string[] }}
+ */
+export function readHighLow(highLow) {
+  const unknown = (text) => ({ status: "unknown", text, where: [], within: [], refs: [] });
+  const high = highLow?.high;
+  const boards = highLow?.firstBoards;
+  if (!Array.isArray(high)) return unknown("前一交易日的涨停池没取到，看不了高低切。");
+  if (!high.length) return unknown(`昨天没有 ${HIGH_LOW_LINES.highStreak} 板以上的，看不了高低切。`);
+  if (!Array.isArray(boards)) return unknown("今天的涨停池没取到，看不了高低切。");
+  const changes = high.map((stock) => stock.change).filter(finite);
+  const anyDown = high.some((stock) => stock.limitDown === true);
+  const losing = anyDown || (changes.length ? avgOf(changes) <= 0 : null);
+  if (losing === null) return unknown("高位今天的涨跌没取到，看不了高低切。");
+  if (!losing) return { status: "none", text: "高位还在涨，没看到高低切。", where: [], within: [], refs: [] };
+  const where = boards.filter((item) => item.count >= HIGH_LOW_LINES.cluster)
+    .sort((a, b) => Number(b.isNew === true) - Number(a.isNew === true) || b.count - a.count || byText(a.industry, b.industry));
+  if (!where.length)
+    return { status: "none", text: `低位首板没扎堆（没有哪个行业满 ${HIGH_LOW_LINES.cluster} 家），没看到高低切。`, where: [], within: [], refs: [] };
+  const clustered = new Set(where.map((item) => item.industry));
+  const weak = (stock) => stock.limitDown === true || (finite(stock.change) && stock.change <= 0);
+  const within = [...new Set(high.filter((stock) => weak(stock) && clustered.has(stock.industry)).map((stock) => stock.industry))];
+  const places = where.map((item) => `${item.industry}${item.isNew === true ? "（新）" : ""}`).join("、");
+  const text = `在高低切：高位在亏，低位首板扎堆在 ${places}。` + (within.length ? `题材内高低切：${within.join("、")}。` : "");
+  return { status: "switching", text, where, within, refs: within.length ? ["P0662", "P0297", "P0349"] : ["P0662", "P0297"] };
 }

@@ -197,3 +197,101 @@ test("while Eastmoney is cooling the snapshot says until when", async () => {
   const open = await setup({ gate: { coolingUntil: () => null } }).service.snapshot();
   assert.ok(!open.notes.some((note) => /东方财富没回应/.test(note)));
 });
+
+// ---- the day the figures are for, and what 高低切 needs ----
+
+const AUCTION = Date.parse("2026-12-08T09:21:00+08:00");
+function auctionSetup({ kept = false } = {}) {
+  let clock = kept ? Date.parse("2026-12-08T09:10:00+08:00") : AUCTION;
+  const calls = { down: 0, broken: 0, yesterday: 0, up: [], strongest: 0 };
+  const service = createCycleService({
+    now: () => new Date(clock),
+    strongest: { snapshot: async () => { calls.strongest++; return structuredClone(todaySnap()); } },
+    market: { quotes: async () => ({ quotes: [] }) },
+    fetchPoolImpl: async (kind, day) => {
+      calls[kind]++;
+      assert.equal(day, "20261207");
+      return kind === "yesterday" ? { total: 1, quoteDate: "2026-12-07", stocks: [{ symbol: "sz000001", changePercent: 2, streak: 2 }] } : { total: 42, quoteDate: "2026-12-07", symbols: [] };
+    },
+    fetchUpPoolImpl: async (day) => {
+      calls.up.push(day);
+      const pools = { "20261207": pastPool(51, [4, 3, 1]), "20261204": pastPool(37, [7, 1]), "20261203": pastPool(40, [6]), "20261202": pastPool(45, [5]), "20261201": pastPool(30, [4]) };
+      if (!pools[day]) throw new Error("none");
+      return structuredClone(pools[day]);
+    },
+  });
+  return { service, calls, toAuction: () => { clock = AUCTION; } };
+}
+
+test("from 9:15 to 9:30 the figures are the previous day's close, and the three pools are not asked", async () => {
+  const { service, calls } = auctionSetup();
+  await service.snapshot();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const snap = await service.snapshot();
+  assert.equal(snap.date, "2026-12-07");
+  assert.equal(snap.basis, "close");
+  assert.equal(snap.waitingOpen, true);
+  assert.equal(snap.limitUp.count, 51);
+  assert.equal(snap.limitUp.maxHeight, 4);
+  assert.deepEqual([calls.down, calls.broken, calls.yesterday], [0, 0, 0]);
+  assert.equal(snap.limitDown, null);
+  assert.ok(snap.notes.includes("9:30 开盘后才有今天的数。"));
+  assert.deepEqual(snap.history.map((day) => day.maxHeight), [7, 6, 5, 4]);
+  assert.equal(snap.turnover, null);
+  assert.ok(snap.indices.every((index) => index.changePercent === null));
+});
+
+test("from 9:15 to 9:30 what was kept for the same day before 9:15 is used", async () => {
+  const { service, calls, toAuction } = auctionSetup({ kept: true });
+  const before = await service.snapshot();
+  assert.equal(before.date, "2026-12-07");
+  assert.equal(before.basis, "close");
+  assert.equal(before.waitingOpen, false);
+  assert.equal(calls.down, 1);
+  toAuction();
+  const snap = await service.snapshot();
+  assert.deepEqual(snap.limitDown, { count: 42 });
+  assert.equal(calls.down, 1, "nothing asked again for the same day");
+  assert.ok(!snap.notes.includes("9:30 开盘后才有今天的数。"));
+});
+
+test("高低切 figures: the previous day's 3-board stocks today, and today's first boards by industry", async () => {
+  const previous = { total: 5, received: 5, truncated: false, quoteDate: "2026-12-07", stocks: [
+    { symbol: "sh600001", name: "甲", streak: 4, industry: "电网设备" },
+    { symbol: "sz000011", name: "乙", streak: 3, industry: "IT服务" },
+    { symbol: "sz000012", name: "丙", streak: 3, industry: "汽车零部件" },
+    { symbol: "sz000013", name: "丁", streak: 2, industry: "IT服务" },
+    { symbol: "sz000014", name: "戊", streak: 1, industry: "电网设备" },
+  ] };
+  const { service } = setup({
+    past: { "20261204": previous },
+    pools: {
+      down: { total: 42, quoteDate: "2026-12-07", symbols: ["sz000011"] },
+      yesterday: { total: 5, quoteDate: "2026-12-07", stocks: [
+        { symbol: "sh600001", changePercent: 10, streak: 4 }, { symbol: "sz000011", changePercent: -10, streak: 3 }, { symbol: "sz000012", changePercent: -3, streak: 3 },
+      ] },
+    },
+  });
+  await service.snapshot();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const { highLow } = await service.snapshot();
+  assert.deepEqual(highLow.high, [
+    { symbol: "sh600001", name: "甲", streak: 4, industry: "电网设备", change: 10, sealed: true, limitDown: false },
+    { symbol: "sz000011", name: "乙", streak: 3, industry: "IT服务", change: -10, sealed: false, limitDown: true },
+    { symbol: "sz000012", name: "丙", streak: 3, industry: "汽车零部件", change: -3, sealed: false, limitDown: false },
+  ]);
+  assert.deepEqual(highLow.firstBoards, [
+    { industry: "IT服务", count: 1, isNew: false },
+    { industry: "其他", count: 1, isNew: true },
+    { industry: "通信", count: 1, isNew: true },
+  ]);
+});
+
+test("高低切 figures are null when the previous day's pool or today's is missing", async () => {
+  const { service } = setup({ past: { "20261204": new Error("no answer") } });
+  const { highLow } = await service.snapshot();
+  assert.equal(highLow.high, null);
+  assert.equal(highLow.firstBoards.length, 3);
+  const none = await setup({ snap: { state: "unavailable", date: null, groups: [] } }).service.snapshot();
+  assert.equal(none.highLow.firstBoards, null);
+});

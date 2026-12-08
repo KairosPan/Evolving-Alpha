@@ -92,3 +92,38 @@ test("names from the source are escaped", () => {
   const html = observedHtml(snapshot({ limitUp: { count: 1, maxHeight: 1, ladder: [], top: [{ industry: "<img src=x>", count: 1, leader: "<b>x</b>", leaderStreak: 1 }] }, notes: ["<script>"] }));
   assert.doesNotMatch(html, /<img|<b>x|<script/);
 });
+
+// ---- 高低切 and the minutes before the open ----
+
+const HIGH_LOW = {
+  high: [
+    { symbol: "sh600001", name: "甲", streak: 5, industry: "电网设备", change: -9.9, sealed: false, limitDown: true },
+    { symbol: "sz000011", name: "乙", streak: 3, industry: "IT服务", change: 1.5, sealed: true, limitDown: false },
+  ],
+  firstBoards: [{ industry: "通信", count: 5, isNew: true }, { industry: "电网设备", count: 3, isNew: false }, { industry: "汽车零部件", count: 1, isNew: true }],
+};
+
+test("高低切 shows where the money left and where it went", () => {
+  const cycle = snapshot({ highLow: HIGH_LOW });
+  const observed = text(observedHtml(cycle));
+  assert.match(observed, /高低切 高位（昨天 3 板以上 2 只：甲、乙）今天平均 −4\.2% ?，1 只还封着，1 只跌停；低位首板扎堆：通信 5 家（新）、电网设备 3 家/);
+  const reading = text(cycleHtml(cycle, null));
+  assert.match(reading, /高低切 在高低切：高位在亏，低位首板扎堆在 通信（新）、电网设备。题材内高低切：电网设备。 \[P0662\] \[P0297\] \[P0349\]/);
+  assert.match(reading, /按行业分，跨行业的概念（比如量子科技）认不出/);
+});
+
+test("高低切 says plainly when it cannot be read or is not happening", () => {
+  assert.match(text(observedHtml(snapshot({ highLow: { high: [], firstBoards: [] } }))), /高低切 昨天没有 3 板以上的；今天没有首板/);
+  assert.match(text(observedHtml(snapshot({ highLow: { high: null, firstBoards: null } }))), /高低切 前一交易日的涨停池没取到；今天的涨停池没取到/);
+  const scattered = { ...HIGH_LOW, firstBoards: [{ industry: "通信", count: 2, isNew: true }] };
+  assert.match(text(observedHtml(snapshot({ highLow: scattered }))), /低位首板没扎堆（最多的 通信 2 家）/);
+  assert.match(text(cycleHtml(snapshot({ highLow: scattered }), null)), /低位首板没扎堆/);
+});
+
+test("from 9:15 to 9:30 the figures say they are the previous day's close", () => {
+  const words = text(observedHtml(snapshot({ phase: "mid", waitingOpen: true, basis: "close", date: "2026-12-07", notes: ["9:30 开盘后才有今天的数。"] })));
+  assert.match(words, /观察到的市场 上一交易日 12-07 收盘/);
+  assert.match(words, /9:30 开盘后才有今天的数。/);
+  assert.match(words, /→ 12-07 5 板/);
+  assert.doesNotMatch(words, /今天 5 板|到现在/);
+});

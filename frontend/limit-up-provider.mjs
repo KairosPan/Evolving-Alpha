@@ -126,10 +126,25 @@ function poolData(payload) {
 }
 const totalOf = (data) => (Number.isSafeInteger(data.tc) && data.tc >= 0 ? data.tc : data.pool.length);
 
-/** A pool whose count is all that is read: { total, quoteDate } (quoteDate as in parseLimitUpPool). */
+// The quotable codes of a pool's rows, each once, in the pool's order.
+function symbolsOf(rows) {
+  const symbols = [];
+  for (const item of rows) {
+    if (!isObject(item) || typeof item.c !== "string") continue;
+    const market = item.m === 1 ? "sh" : item.m === 0 ? "sz" : null;
+    const symbol = `${market}${item.c}`;
+    if (market && SYMBOL_RE.test(symbol) && !symbols.includes(symbol)) symbols.push(symbol);
+  }
+  return symbols;
+}
+
+/**
+ * A pool read for its count and its codes: { total, quoteDate, symbols }
+ * (quoteDate as in parseLimitUpPool; symbols the quotable codes).
+ */
 export function parseCountPool(payload) {
   const data = poolData(payload);
-  return data ? { total: totalOf(data), quoteDate: quoteDateOf(data.qdate) } : { total: 0, quoteDate: null };
+  return data ? { total: totalOf(data), quoteDate: quoteDateOf(data.qdate), symbols: symbolsOf(data.pool) } : { total: 0, quoteDate: null, symbols: [] };
 }
 
 /**

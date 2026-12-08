@@ -1508,6 +1508,15 @@ details:not(.panel details) > summary {
   display: block;
   font-size: 12px;
 }
+.cyc-hl {
+  margin: 16px 0 4px;
+  font-size: 16px;
+  line-height: 1.65;
+}
+.cyc-hl > b {
+  margin-right: 8px;
+  font-weight: 600;
+}
 .cyc-engine {
   margin: 16px 0 6px;
   padding: 12px 16px;

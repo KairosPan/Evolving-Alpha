@@ -82,3 +82,49 @@ test("the borrowed lines are still the engine's", async () => {
   assert.equal(CYCLE_LINES.climax, rules.climax.limitUpMin);
   assert.equal(CYCLE_LINES.climaxHeight, rules.climax.heightMin);
 });
+
+// ---- 高低切 ----
+import { HIGH_LOW_LINES, readHighLow } from "../cycle-reading.mjs";
+
+const high = (over = []) => over.length ? over : [
+  { symbol: "sh600001", name: "甲", streak: 5, industry: "电网设备", change: -9.9, sealed: false, limitDown: true },
+  { symbol: "sz000011", name: "乙", streak: 3, industry: "IT服务", change: -2, sealed: false, limitDown: false },
+];
+const boards = [
+  { industry: "电网设备", count: 3, isNew: false },
+  { industry: "通信", count: 5, isNew: true },
+  { industry: "汽车零部件", count: 2, isNew: true },
+];
+
+test("高低切: the high losing and the low clustering, new directions first", () => {
+  const read = readHighLow({ high: high(), firstBoards: boards });
+  assert.equal(read.status, "switching");
+  assert.deepEqual(read.where.map((item) => item.industry), ["通信", "电网设备"]);
+  assert.match(read.text, /在高低切：高位在亏，低位首板扎堆在 通信（新）、电网设备/);
+  // 甲 is 电网设备, and 电网设备 also has a cluster of first boards today.
+  assert.deepEqual(read.within, ["电网设备"]);
+  assert.match(read.text, /题材内高低切：电网设备/);
+  assert.deepEqual(read.refs, ["P0662", "P0297", "P0349"]);
+  assert.deepEqual(HIGH_LOW_LINES, { highStreak: 3, cluster: 3 });
+});
+
+test("高低切: none when the high still gains, or no industry has three first boards", () => {
+  const gaining = readHighLow({ high: [{ symbol: "sh600001", name: "甲", streak: 5, industry: "电网设备", change: 4, sealed: true, limitDown: false }], firstBoards: boards });
+  assert.equal(gaining.status, "none");
+  assert.match(gaining.text, /高位还在涨，没看到高低切/);
+  const scattered = readHighLow({ high: high(), firstBoards: [{ industry: "通信", count: 2, isNew: true }] });
+  assert.equal(scattered.status, "none");
+  assert.match(scattered.text, /低位首板没扎堆/);
+  assert.deepEqual(readHighLow({ high: high(), firstBoards: [{ industry: "通信", count: 4, isNew: true }] }).within, []);
+});
+
+test("高低切: what cannot be read says why", () => {
+  assert.match(readHighLow({ high: [], firstBoards: boards }).text, /昨天没有 3 板以上的，看不了高低切/);
+  assert.equal(readHighLow({ high: null, firstBoards: boards }).status, "unknown");
+  assert.match(readHighLow({ high: null, firstBoards: boards }).text, /前一交易日的涨停池没取到/);
+  assert.match(readHighLow({ high: high(), firstBoards: null }).text, /今天的涨停池没取到/);
+  const unpriced = high().map((item) => ({ ...item, change: null, limitDown: null }));
+  assert.match(readHighLow({ high: unpriced, firstBoards: boards }).text, /高位今天的涨跌没取到/);
+  assert.equal(readCycle({ highLow: { high: high(), firstBoards: boards } }).highLow.status, "switching");
+  assert.equal(readCycle({}).highLow.status, "unknown");
+});

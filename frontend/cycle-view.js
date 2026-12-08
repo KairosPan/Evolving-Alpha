@@ -19,11 +19,12 @@ const row = (label, body) => `<div class="cyc-row"><span>${esc(label)}</span><di
 
 // What day and moment the figures are for.
 function when(cycle) {
+  if (cycle.waitingOpen) return `上一交易日 ${monthDay(cycle.date)} 收盘`;
   if (cycle.phase === "mid") {
     const at = new Date(cycle.servedAt);
     return Number.isFinite(at.getTime()) ? `盘中 ${CLOCK.format(at)}` : "盘中";
   }
-  if (cycle.phase === "pre") return `上一交易日 ${monthDay(cycle.date)} 收盘`;
+  if (cycle.phase === "pre" || cycle.waitingOpen) return `上一交易日 ${monthDay(cycle.date)} 收盘`;
   if (cycle.phase === "post") return `${monthDay(cycle.date)} 收盘`;
   return "";
 }
@@ -42,6 +43,33 @@ function trillion(cny) {
 }
 
 /** 观察到的市场. `failed`: the last read got no answer. */
+// The 高低切 row: who the high are and how they did, where the first boards cluster.
+function highLowRow(highLow) {
+  const high = highLow?.high, boards = highLow?.firstBoards;
+  let left;
+  if (!Array.isArray(high)) left = "前一交易日的涨停池没取到";
+  else if (!high.length) left = "昨天没有 3 板以上的";
+  else {
+    const changes = high.map((stock) => stock.change).filter(finite);
+    const names = high.slice(0, 4).map((stock) => stock.name || stock.symbol).join("、") + (high.length > 4 ? "等" : "");
+    const avg = changes.length ? `今天平均 <span class="n${tone(changes.reduce((a, b) => a + b, 0) / changes.length)}">${esc(signed(changes.reduce((a, b) => a + b, 0) / changes.length))}</span>` : "今天涨跌没取到";
+    const sealed = high.some((stock) => stock.sealed === null) ? "" : `，${high.filter((stock) => stock.sealed).length} 只还封着`;
+    const down = high.some((stock) => stock.limitDown === null) ? "" : `，${high.filter((stock) => stock.limitDown).length} 只跌停`;
+    left = `高位（昨天 3 板以上 ${high.length} 只：${esc(names)}）${avg}${sealed}${down}`;
+  }
+  let right;
+  if (!Array.isArray(boards)) right = "今天的涨停池没取到";
+  else if (!boards.length) right = "今天没有首板";
+  else {
+    const clusters = boards.filter((item) => item.count >= 3)
+      .sort((a, b) => Number(b.isNew === true) - Number(a.isNew === true) || b.count - a.count);
+    right = clusters.length
+      ? `低位首板扎堆：${esc(clusters.map((item) => `${item.industry} ${item.count} 家${item.isNew === true ? "（新）" : ""}`).join("、"))}`
+      : `低位首板没扎堆（最多的 ${esc(boards[0].industry)} ${boards[0].count} 家）`;
+  }
+  return row("高低切", `${left}；${right}`);
+}
+
 export function observedHtml(cycle, { failed = false } = {}) {
   const head = (label) => `<header><h2>观察到的市场</h2>${label ? `<span class="wb-cap">${esc(label)}</span>` : ""}</header>`;
   if (!cycle) return `<section class="cyc">${head("")}<p class="wb-empty">${failed ? "市场情况这次没读到，15 秒后再试。" : "正在读取市场情况。"}</p></section>`;
@@ -57,12 +85,13 @@ export function observedHtml(cycle, { failed = false } = {}) {
   lines.push(row("昨日涨停今天", yesterday ? followed(yesterday) : MISSING));
   if (yesterday) lines.push(row("昨日连板今天", followed(yesterday.ladder)));
   if (cycle.indices?.length) lines.push(row("指数", cycle.indices.map((index) => `${esc(index.name)} ${change(index.changePercent)}`).join("　")));
-  lines.push(row("两市成交", finite(cycle.turnover) ? `${esc(trillion(cycle.turnover))}（${cycle.phase === "mid" ? "到现在" : "全天"}）` : MISSING));
+  lines.push(row("两市成交", finite(cycle.turnover) ? `${esc(trillion(cycle.turnover))}（${(cycle.basis ?? (cycle.phase === "mid" ? "live" : "close")) === "live" ? "到现在" : "全天"}）` : MISSING));
   if (limitUp?.top.length)
     lines.push(row("最强", esc(limitUp.top.map((group) => `${group.industry} ${group.count} 家${group.leader ? `（领涨 ${group.leader} ${group.leaderStreak} 板）` : ""}`).join("，"))));
+  if (cycle.highLow) lines.push(highLowRow(cycle.highLow));
   if (cycle.history?.length) {
     const days = [...cycle.history].reverse().map((day) => `${monthDay(day.date)} ${day.missing ? "缺" : `${day.maxHeight} 板`}`);
-    if (limitUp) days.push(`${cycle.phase === "pre" ? monthDay(cycle.date) : "今天"} ${limitUp.maxHeight} 板`);
+    if (limitUp) days.push(`${cycle.phase === "pre" || cycle.waitingOpen ? monthDay(cycle.date) : "今天"} ${limitUp.maxHeight} 板`);
     lines.push(row("近 5 日最高板", esc(days.join(" → "))));
   }
   lines.push(row("全市场涨跌家数", "没有来源"));
@@ -95,9 +124,14 @@ export function cycleHtml(cycle, mode) {
   const rows = signals.map((signal) =>
     `<div class="cyc-sig${signal.met === true ? " is-met" : ""}"><div>${esc(signal.text)}</div>` +
     `<div class="cyc-mark">${MARK[signal.met]}</div><div class="cyc-ref">[${esc(signal.ref)}]${signal.borrowed ? " <small>线借引擎</small>" : ""}</div></div>`).join("");
+  const highLow = cycle.reading.highLow;
+  const highLowLine = highLow
+    ? `<p class="cyc-hl"><b>高低切</b> ${esc(highLow.text)}${highLow.refs.length ? ` <span class="cyc-ref">${highLow.refs.map((ref) => `[${esc(ref)}]`).join(" ")}</span>` : ""}</p>` +
+      '<p class="wb-cap">高低切按行业分，跨行业的概念（比如量子科技）认不出。</p>'
+    : "";
   const engine = engineLine(stage, mode);
   return `<section class="cyc"><h2>周期理解</h2>${verdict}<div class="cyc-sigs">${rows}</div>` +
-    notes.map((note) => `<p class="wb-cap">${esc(note)}</p>`).join("") +
+    notes.map((note) => `<p class="wb-cap">${esc(note)}</p>`).join("") + highLowLine +
     (engine ? `<p class="cyc-engine">${esc(engine)}</p>` : "") +
     '<p class="wb-cap">按《轮回》第二章：先看赚钱还是亏钱效应，再看连板高度 [P0020]。旧核止跌、新核反核、活口这些要人看，这里不判 [P0041]。只描述市场，不是买卖建议。</p></section>';
 }
