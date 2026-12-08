@@ -25,7 +25,22 @@ function discard(body) {
  * thrown by `fetchImpl` itself (e.g. a network TypeError) passes through
  * unchanged. Bad settings are a TypeError before any request.
  */
-export async function fetchBoundedJson(url, { fetchImpl = fetch, timeoutMs = 7000, maxBytes, headers = {}, label } = {}) {
+export async function fetchBoundedJson(url, options = {}) {
+  let text;
+  try { text = await fetchBoundedText(url, options); }
+  catch (cause) {
+    if (cause?.code === "PROVIDER_FORMAT") throw error("PROVIDER_FORMAT", `${options.label}响应不是有效的 JSON。`);
+    throw cause;
+  }
+  try { return JSON.parse(text); }
+  catch { throw error("PROVIDER_FORMAT", `${options.label}响应不是有效的 JSON。`); }
+}
+
+/**
+ * The same exchange as fetchBoundedJson, for a page that is not JSON: resolves
+ * to the body decoded as UTF-8. PROVIDER_FORMAT here means not UTF-8.
+ */
+export async function fetchBoundedText(url, { fetchImpl = fetch, timeoutMs = 7000, maxBytes, headers = {}, label } = {}) {
   if (typeof fetchImpl !== "function" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000 ||
       !Number.isSafeInteger(maxBytes) || maxBytes < 1)
     throw new TypeError(`${label}请求设置无效。`);
@@ -78,8 +93,8 @@ export async function fetchBoundedJson(url, { fetchImpl = fetch, timeoutMs = 700
       if (bytes.byteLength > maxBytes) throw tooLarge();
     }
     if (controller.signal.aborted) throw timeoutError;
-    try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
-    catch { throw error("PROVIDER_FORMAT", `${label}响应不是有效的 JSON。`); }
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+    catch { throw error("PROVIDER_FORMAT", `${label}响应不是有效的 UTF-8 文本。`); }
   };
   try { return await Promise.race([request(), timeout]); }
   finally { clearTimeout(timer); controller.signal.removeEventListener("abort", cancelReader); }

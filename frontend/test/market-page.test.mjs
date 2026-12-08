@@ -393,7 +393,7 @@ test("the right column: leader's daily candles, follower split and list, news la
   assert.match(html, /机器人里跟着走的[\s\S]*class="breadth-bar" role="img" aria-label="样本 3 只：1 涨 2 跌"><span class="up" style="width: 33\.3%"><\/span><span class="down" style="width: 66\.7%"><\/span>/);
   // Followers by change, highest first.
   assert.match(html, /三花智控<\/div><span class="n up">\+0\.6%[\s\S]*中大力德<\/div><span class="n down">−1\.9%[\s\S]*五洲新春/);
-  assert.match(html, /这个题材的消息在第三段接上。/);
+  assert.match(html, /<h2>机器人的消息<\/h2><p class="wb-cap">消息还没接上。<\/p>/);
   // The daily bars are kept for 300 seconds.
   f.click("refresh"); await settle();
   assert.equal(f.calls.filter((c) => c.url.startsWith("/api/market/history")).length, 1);

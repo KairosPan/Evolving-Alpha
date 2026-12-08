@@ -20,6 +20,7 @@ import { createMarketBoardService } from "./market-board-service.mjs";
 import { createModeService } from "./mode-service.mjs";
 import { createEvolutionLedger } from "./evolution-ledger.mjs";
 import { createEvolutionService } from "./evolution-service.mjs";
+import { createNewsService } from "./news-service.mjs";
 import { getWorkbenchPhase } from "./market-calendar.mjs";
 import { LedgerError } from "./trades-ledger.mjs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -56,6 +57,7 @@ const allowed = new Set([
   "evolution-page.js",
   "mode-page.js",
   "mode-words.js",
+  "news-page.js",
   "cycle-view.js",
   "evolution-views.js",
   "market-defaults.js",
@@ -113,6 +115,8 @@ export function createWorkbenchServer({
   mode,
   // The evolution tab's 今天 and 改动 (evolution-service.mjs).
   evolutionPages,
+  // The news tab (news-service.mjs).
+  news,
   // Where the owner's evolution ledger is: { store, namespace }, or null for
   // none. Left out, the environment says (LUNHUI_EVOLUTION_STORE).
   evolution,
@@ -216,6 +220,72 @@ export function createWorkbenchServer({
       watchlist: watchlistService(),
       mode: modeService(),
     }));
+  // Who the news tab follows: the holdings, the watchlist and today's real
+  // signals by code (their announcements are asked for by code), and every
+  // theme's name and member names as words a flash may mention. Each part that
+  // cannot be read is left out; names missing are asked of the quotes.
+  const sixDigitSymbol = /^(sh|sz)\d{6}$/;
+  async function trackedForNews() {
+    const bySymbol = new Map();
+    const words = new Set();
+    const themes = [];
+    const add = (symbol, name, why) => {
+      if (typeof symbol !== "string" || !sixDigitSymbol.test(symbol)) return;
+      const entry = bySymbol.get(symbol) ?? { symbol, name: null, why: [] };
+      if (!entry.name && typeof name === "string" && name.trim() && name !== symbol) entry.name = name.trim();
+      if (!entry.why.includes(why)) entry.why.push(why);
+      bySymbol.set(symbol, entry);
+    };
+    try {
+      for (const position of (await holdingsService().view()).positions ?? []) add(position.symbol, position.name, "持仓");
+    } catch { /* the holdings are left out */ }
+    try {
+      for (const symbol of (await watchlistService().list()).symbols) add(symbol, null, "自选");
+    } catch { /* the watchlist is left out */ }
+    try {
+      const today = await modeService().signals();
+      // A drill's signals are made up: nothing is asked about them.
+      if (today.quoteState !== "drill") for (const signal of today.signals) add(signal.code, signal.name, "信号");
+    } catch { /* the signals are left out */ }
+    try {
+      for (const theme of themesService().list()) {
+        words.add(theme.name);
+        themes.push(theme.name);
+        for (const member of [...(theme.cores ?? []), ...(theme.followers ?? [])])
+          if (typeof member?.name === "string" && member.name.length >= 2) words.add(member.name);
+      }
+    } catch { /* the themes are left out */ }
+    const unnamed = [...bySymbol.values()].filter((entry) => !entry.name).map((entry) => entry.symbol);
+    if (unnamed.length) {
+      const names = await createNameResolver(market)(unnamed);
+      for (const symbol of unnamed) bySymbol.get(symbol).name = names.get(symbol) ?? null;
+    }
+    return { symbols: [...bySymbol.values()], words: [...words], themes };
+  }
+  const newsService = () =>
+    (news ??= createNewsService({
+      cache: cacheStore(),
+      store: workbenchStore(),
+      tracked: trackedForNews,
+      now,
+      getPhase,
+    }));
+  // A holding's reminders, with the 注意 announcements the news tab has already read.
+  async function holdingsWithNews() {
+    const view = await holdingsService().view();
+    if (!Array.isArray(view?.positions) || !view.positions.length) return view;
+    let notes;
+    try {
+      notes = newsService().attentionFor(view.positions.map((position) => position.symbol));
+    } catch {
+      return view;
+    }
+    return {
+      ...view,
+      positions: view.positions.map((position) =>
+        notes.has(position.symbol) ? { ...position, reminders: [...(position.reminders ?? []), ...notes.get(position.symbol)] } : position),
+    };
+  }
   // One token per server (the process runs one): the analysis routes take it
   // in X-Analysis-Token, the workbench writes in X-Workbench-Token.
   const requestToken = randomBytes(32).toString("hex");
@@ -324,7 +394,7 @@ export function createWorkbenchServer({
     {
       path: /^\/api\/holdings$/,
       methods: {
-        GET: async (req, res) => json(res, 200, await holdingsService().view()),
+        GET: async (req, res) => json(res, 200, await holdingsWithNews()),
       },
     },
     {
@@ -351,6 +421,12 @@ export function createWorkbenchServer({
             throw badRequest("撤销只需要带操作标识。");
           json(res, 201, holdingsService().voidRecord(id, { opId: input.opId }));
         },
+      },
+    },
+    {
+      path: /^\/api\/news$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, await newsService().view()),
       },
     },
     {
