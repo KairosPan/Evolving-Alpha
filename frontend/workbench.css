@@ -854,6 +854,98 @@ details:not(.panel details) > summary {
   text-decoration: underline;
 }
 
+/* ---------- News page ----------
+   <ol class="news-tl"><li class="is-flag"><time class="n">09:40</time><div>
+     <div class="src"><b>东方财富公告</b>华映科技 <span class="flag">注意：异常波动</span></div>
+     <strong><a href="…">…</a></strong><p>…</p></div></li></ol>
+   .compact is the market tab's few entries of a theme. */
+.news-fresh {
+  margin-top: 6px;
+}
+.news-tl {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.news-tl li {
+  display: grid;
+  grid-template-columns: 3.6em minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px 0;
+}
+.news-tl li + li {
+  border-top: 1px solid var(--line);
+}
+.news-tl time {
+  color: var(--ink2);
+  font-family: var(--din);
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.news-tl .src {
+  color: var(--ink2);
+  font-size: 13px;
+}
+.news-tl .src b {
+  margin-right: 8px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.news-tl strong {
+  display: block;
+  margin: 1px 0;
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.news-tl strong a {
+  color: inherit;
+  text-decoration: none;
+}
+.news-tl strong a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.news-tl p {
+  margin: 0;
+  color: var(--ink2);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.news-tl .flag {
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.news-tl time small {
+  display: block;
+  color: var(--ink3);
+  font-size: 12px;
+}
+.news-tl.compact li {
+  grid-template-columns: 3.2em minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 0;
+}
+.news-tl.compact time {
+  font-size: 15px;
+}
+.news-tl.compact strong {
+  font-size: 15px;
+}
+.news-side .wb-kv > :first-child {
+  flex: none;
+  white-space: nowrap;
+}
+.news-side .wb-kv > span {
+  overflow-wrap: anywhere;
+}
+.news-side .bad {
+  color: var(--warn);
+}
+
 /* ---------- Holdings page ----------
    <div class="hd-head"><div></div><div>数量</div><div>现价</div><div>浮动盈亏</div><div>提醒</div></div>
    <div class="hd-row"><div><strong>…</strong><small>自己买的</small><span class="wb-flag">…</span></div>

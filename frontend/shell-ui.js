@@ -6,9 +6,8 @@ import { esc } from "./page-io.js";
 
 export const TABS = [["market", "行情"], ["mode", "模式"], ["news", "消息"], ["holdings", "持仓"], ["evolution", "进化"]];
 
-const PLACEHOLDERS = {
-  news: "消息栏还没接上，在第三段接入。",
-};
+// Every tab is built; a tab added later shows its note here until it is.
+const PLACEHOLDERS = {};
 
 // "#evolution/ai" is { tab: "evolution", sub: "ai" }. A hash that names no tab
 // (empty, or the old shell's #overview and #watchlist) is the market tab.
@@ -21,8 +20,10 @@ export function routeFromHash(hash) {
 // The phase label and the clock are text. The rest is markup its owner built:
 // chipHtml the mode chip (mode-page.js), noticeHtml a line across every tab
 // (the drill's banner), pageHtml the page.
-export function renderShell({ tab, phaseLabel, clock, pageHtml, theme, chipHtml = "", noticeHtml = "" }) {
-  const nav = TABS.map(([id, label]) => `<a href="#${id}"${id === tab ? ' aria-current="page"' : ""}>${label}</a>`).join("");
+// `badges` puts a number after a tab's name (the news tab's new 注意 count); 0 shows none.
+export function renderShell({ tab, phaseLabel, clock, pageHtml, theme, chipHtml = "", noticeHtml = "", badges = {} }) {
+  const badge = (id) => (Number.isSafeInteger(badges[id]) && badges[id] > 0 ? `<span class="wb-badge" aria-label="${badges[id]} 条新的注意">${badges[id] > 99 ? "99+" : badges[id]}</span>` : "");
+  const nav = TABS.map(([id, label]) => `<a href="#${id}"${id === tab ? ' aria-current="page"' : ""}>${label}${badge(id)}</a>`).join("");
   return `<div class="wb-page"><header class="wb-top"><div class="wb-logo">轮回</div><nav class="wb-nav" aria-label="一级栏">${nav}</nav>` +
     `<span class="wb-phase">${esc(phaseLabel)}</span> <b class="wb-clock">${esc(clock)}</b> ${chipHtml}</header>` +
     `${noticeHtml}<main>${pageHtml}</main>` +

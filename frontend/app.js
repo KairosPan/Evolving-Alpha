@@ -9,6 +9,7 @@ import { createEvolutionPage } from "./evolution-page.js";
 import { createHoldingsPage } from "./holdings-page.js";
 import { createMarketPage } from "./market-page.js";
 import { createModeUI } from "./mode-page.js";
+import { createNewsPage } from "./news-page.js";
 import { esc, readJson } from "./page-io.js";
 import { placeholderPage, renderInto, renderShell, routeFromHash } from "./shell-ui.js";
 import { createThemeEditor } from "./theme-editor.js";
@@ -61,13 +62,16 @@ const getToken = () => state.token;
 // ---- the pages, each made once: their document listeners are never removed ----
 
 const themeEditor = createThemeEditor({ openModal, closeModal, toast, getToken, onSaved: () => marketPage.refresh() });
-const marketPage = createMarketPage({ onChange: render, toast, openModal, closeModal, getToken, editTheme: themeEditor.open });
+// The news page reads on every tab (the number on its tab name), so its
+// onChange draws the whole shell too; the market tab shows a theme's entries from it.
+const newsPage = createNewsPage({ onChange: render });
+const marketPage = createMarketPage({ onChange: render, toast, openModal, closeModal, getToken, editTheme: themeEditor.open, themeNews: (theme) => newsPage.themeNews(theme) });
 const holdingsPage = createHoldingsPage({ onChange: render, toast, getToken });
 // The analysis gets the indices and the first four watched codes, never the holdings.
 const evolutionPage = createEvolutionPage({ onChange: render, toast, getSymbols: () => [...INDICES, ...marketPage.getWatch().slice(0, 4)] });
 // A correction changes what the market board says of each signal: it is read again at once.
 const modeUI = createModeUI({ onChange: render, toast, getToken, onCorrected: () => marketPage.refresh() });
-const pages = { market: marketPage, mode: modeUI, holdings: holdingsPage, evolution: evolutionPage };
+const pages = { market: marketPage, mode: modeUI, news: newsPage, holdings: holdingsPage, evolution: evolutionPage };
 
 function pageHtml({ tab, sub }) {
   if (tab === "evolution") return evolutionPage.render(sub);
@@ -78,7 +82,7 @@ function pageHtml({ tab, sub }) {
 function render() {
   renderInto(app, renderShell({
     tab: state.route.tab, phaseLabel: state.phase, clock: CLOCK.format(new Date()), pageHtml: pageHtml(state.route), theme: state.theme,
-    chipHtml: modeUI.chip(), noticeHtml: modeUI.banner(),
+    chipHtml: modeUI.chip(), noticeHtml: modeUI.banner(), badges: { news: newsPage.badge() },
   }));
 }
 function activate({ tab, sub }) {
@@ -140,6 +144,7 @@ await readSession(); // the token is in hand before any page reads or writes
 // It needs the token: moving an old browser list up is a write.
 marketPage.loadWatch();
 modeUI.start(); // the chip follows the mode on every tab
+newsPage.start(); // the number on the news tab follows the 注意 entries on every tab
 state.started = true;
 activate(state.route);
 render();

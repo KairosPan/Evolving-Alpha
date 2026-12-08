@@ -46,10 +46,16 @@ test("routes", () => {
   assert.deepEqual(routeFromHash(undefined), { tab: "market", sub: null });
 });
 
-test("the tab not built yet says when it arrives", () => {
-  assert.match(placeholderPage("news"), /消息栏还没接上，在第三段接入。/);
-  assert.match(placeholderPage("news"), /^<p class="wb-empty">/);
-  for (const tab of ["market", "mode", "holdings", "evolution", "constructor"]) assert.equal(placeholderPage(tab), "");
+test("every tab is built: no placeholder is left", () => {
+  for (const tab of ["market", "mode", "news", "holdings", "evolution", "constructor"]) assert.equal(placeholderPage(tab), "");
+});
+
+test("a badge after a tab name, only for a positive count", () => {
+  const html = (badges) => renderShell({ tab: "market", phaseLabel: "盘中", clock: "10:00", pageHtml: "", theme: "light", badges });
+  assert.match(html({ news: 3 }), /<a href="#news">消息<span class="wb-badge" aria-label="3 条新的注意">3<\/span><\/a>/);
+  assert.match(html({ news: 120 }), />99\+<\/span>/);
+  assert.doesNotMatch(html({ news: 0 }), /wb-badge/);
+  assert.doesNotMatch(html({}), /wb-badge/);
 });
 
 // ---- renderInto ----

@@ -106,6 +106,8 @@ export function createMarketPage({
   storage = globalThis.localStorage,
   coreSectorUI = createCoreSectorUI({ onChange }),
   editTheme = () => {},
+  // The markup of a theme's entries from the news tab, or null to say the tab is not there.
+  themeNews = null,
 }) {
   const state = {
     active: false, view: "mine", paused: false, offline: globalThis.navigator?.onLine === false,
@@ -394,7 +396,7 @@ export function createMarketPage({
     const followers = [...theme.followers].sort(byChange).map((item) =>
       `<div class="wb-kv"><div>${esc(isText(item.name) ? item.name : item.symbol)}</div><span class="n${tone(item.changePercent) ? ` ${tone(item.changePercent)}` : ""}">${pct(item.changePercent)}</span></div>`).join("");
     return `<aside>${leaderPart}<h2>${esc(theme.name)}里跟着走的</h2>${bar}${followers || '<p class="wb-empty">这个题材的样本暂时没有涨跌数据。</p>'}` +
-      `<h2>${esc(theme.name)}的消息</h2><p class="wb-cap">这个题材的消息在第三段接上。</p></aside>`;
+      `<h2>${esc(theme.name)}的消息</h2>${themeNews ? themeNews(theme) : '<p class="wb-cap">消息还没接上。</p>'}</aside>`;
   }
   function freshness() {
     const board = state.board;
