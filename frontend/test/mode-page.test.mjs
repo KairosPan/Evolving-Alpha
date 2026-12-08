@@ -8,6 +8,8 @@ import { createLedgerBuilder } from "../evolution-drill.mjs";
 import { createModeService } from "../mode-service.mjs";
 import { chipHtml, createModeUI, drillBannerHtml, holdingsNoteHtml, modePageHtml } from "../mode-page.js";
 import { createStore } from "../workbench-store.mjs";
+import { appendLook } from "../look-log.mjs";
+import { STAGE_TO_MODE } from "../mode-words.js";
 
 const fresh = () => mkdtempSync(join(tmpdir(), "wb-mode-page-"));
 const S01 = "S01-D-core-repair", R06 = "R06-D-old-dragon-platform";
@@ -16,19 +18,27 @@ const TABLE = { [S01]: { REPAIR: 0.22, EXPANSION: 0.25 }, [R06]: { IGNITION: 0.1
 const op = (input) => ({ opId: randomUUID(), ...input });
 const settle = async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setImmediate(resolve)); };
 const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-// The market switching the mode: two looks in a row in the session (Monday 2026-12-07, Beijing).
+// The market judging the mode: a complete key look in the session (Monday 2026-12-07, Beijing),
+// written to the look file (what a day without a plan is read from) and handed to the service.
 const at = (clock) => new Date(`2026-12-07T${clock}:00+08:00`);
+let looks = 0;
 async function marketTo(made, stage, from = "10:42", next = "10:45") {
-  await made.follow({ stage, because: "亏钱效应，高标回落。", at: at(from) });
-  await made.follow({ stage, because: "亏钱效应，高标回落。", at: at(next) });
+  made.setTime(at(next).toISOString());
+  const look = {
+    v: 1, id: `look-${++looks}`, date: "2026-12-07", at: at(next).toISOString(), kind: "board", trigger: "key", keyTime: "10:00", attempt: 1,
+    complete: true, missing: [], notes: [], auction: null, snapshot: null, judged: { stage, mode: STAGE_TO_MODE[stage], because: "亏钱效应，高标回落。" }, members: null,
+  };
+  appendLook(made.store, look);
+  await made.judge(look);
   return made.view();
 }
 
 // The views are the real service's, so the page is tested against what it will get.
 function service({ at = MID, evolution = null } = {}) {
   let time = at;
-  const made = createModeService({ store: createStore({ dir: join(fresh(), "data") }), evolution, now: () => new Date(time), market: { quotes: async () => ({ cache: { state: "unavailable" }, quotes: [] }) }, drillRoot: () => join(fresh(), "drill") });
-  return Object.assign(made, { setTime: (next) => { time = next; } });
+  const store = createStore({ dir: join(fresh(), "data") });
+  const made = createModeService({ store, evolution, now: () => new Date(time), market: { quotes: async () => ({ cache: { state: "unavailable" }, quotes: [] }) }, drillRoot: () => join(fresh(), "drill") });
+  return Object.assign(made, { store, setTime: (next) => { time = next; } });
 }
 async function ledger(script = {}) {
   const dir = join(fresh(), "store");
@@ -599,13 +609,12 @@ test("without a ledger the big name is only ever a judged mode: in the session i
   const before = modePageHtml(await service({ at: PRE }).view(), { cycle: cycleAt({ phase: "pre", basis: "close", date: "2026-12-04" }) });
   assert.match(before, /<h1 class="mode-name">退潮<\/h1>/);
   assert.match(before, /按12-04 收盘的数看像退潮。盘中 10:00 起由市场判定，连着两次一样才切换。/);
-  // After the close, the day's close reading, even when the market switched today.
+  // After the close the day's last judgment stays: it is in the day's file.
   const made = service();
   await marketTo(made, "修复");
   made.setTime(POST);
   const after = await made.view();
-  assert.equal(after.market, null);
+  assert.equal(after.market.mode, "REPAIR");
   const closed = modePageHtml(after, { cycle: cycleAt({ phase: "post", basis: "close", date: "2026-12-07" }) });
-  assert.match(closed, /<h1 class="mode-name">退潮<\/h1>/);
-  assert.match(closed, /按12-07 收盘的数看像退潮。没有进化账本/);
+  assert.match(closed, /<h1 class="mode-name">修复<\/h1>/);
 });
