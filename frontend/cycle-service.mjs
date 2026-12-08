@@ -199,10 +199,10 @@ export function createCycleService({
   }
 
   // The data day's limit-ups through the strongest service (the day is today's quote day).
-  async function readToday(date, notes) {
+  async function readToday(date, notes, options) {
     let snap;
     try {
-      snap = await strongest.snapshot();
+      snap = await (options ? strongest.snapshot(options) : strongest.snapshot());
     } catch {
       snap = null;
     }
@@ -268,7 +268,15 @@ export function createCycleService({
     return { indices, turnover: amounts.every(finite) ? amounts.reduce((sum, amount) => sum + amount, 0) : null };
   }
 
-  async function snapshot() {
+  // Whether pool `kind` holds the day's own figure read at or after `since`.
+  function freshPool(kind, date, since) {
+    const kept = pools.get(kind);
+    return Boolean(kept && kept.date === date && !kept.notYet && kept.value && kept.at.getTime() >= since);
+  }
+
+  // `fresh` ({ maxAgeMs }) is a look: every figure read within maxAgeMs,
+  // the past days waited for, and whether it got them all.
+  async function observe(fresh) {
     const time = now();
     const notes = [];
     let phase = "unknown", day = null;
@@ -285,22 +293,35 @@ export function createCycleService({
     try {
       if (!day) {
         notes.push(NO_CALENDAR);
-        return { ...empty, reading: readCycle(empty) };
+        throw new Error(NO_CALENDAR);
       }
       const { date, waitingOpen } = day;
       // Before the open the index quotes are today's auction, not the data day's close.
       const quotesRead = waitingOpen ? Promise.resolve({ indices: INDICES.map(([symbol, name]) => ({ symbol, name, changePercent: null })), turnover: null }) : readQuotes();
-      let today = waitingOpen ? null : await readToday(date, notes);
+      let today = waitingOpen ? null : await readToday(date, notes, fresh ? { maxAgeMs: fresh.maxAgeMs } : undefined);
       const keys = today && { keys: new Set(membersOfGroups(today.groups).map((member) => `${member.symbol}:${member.streak}`)), total: today.total };
       const windowMs = phase === "mid" ? openTtlMs : closedTtlMs;
       // A new window at 9:15 too: the same data day then needs its own pool read by date.
       const windowFor = `${date}:${waitingOpen}`;
-      if (!inFlight && (requestedFor !== windowFor || time.getTime() - requestedAt >= windowMs)) {
-        requestedAt = time.getTime();
-        requestedFor = windowFor;
-        inFlight = refresh(day, keys).finally(() => { inFlight = null; });
+      const since = time.getTime() - (fresh?.maxAgeMs ?? 0);
+      if (fresh) {
+        await inFlight;
+        const stale = Object.keys(POOL_NAMES).filter((kind) => !freshPool(kind, date, since));
+        if (waitingOpen) await askDay(date, () => false);
+        else await Promise.all(stale.map((kind) => askPool(kind, date)));
+        const guard = waitingOpen ? () => false : keys ? (pool) => sameAsToday(pool, keys) : null;
+        if (guard) {
+          await pastInFlight;
+          await askPast(previousTradingDates(date, PAST_DAYS), guard);
+        }
+      } else {
+        if (!inFlight && (requestedFor !== windowFor || time.getTime() - requestedAt >= windowMs)) {
+          requestedAt = time.getTime();
+          requestedFor = windowFor;
+          inFlight = refresh(day, keys).finally(() => { inFlight = null; });
+        }
+        await inFlight;
       }
-      await inFlight;
       if (waitingOpen) today = readKept(date, notes);
       const quotes = await quotesRead;
       const cooling = gate?.coolingUntil?.();
@@ -330,10 +351,34 @@ export function createCycleService({
         history,
         highLow: highLowOf({ previous: dayPools.get(pastDays[0]), members: today && membersOfGroups(today.groups), yesterdayPool, downPool: down }),
       };
-      return { ...observed, reading: readCycle(observed) };
+      const answer = { ...observed, reading: readCycle(observed) };
+      if (!fresh) return answer;
+      const missing = [];
+      const upFresh = Boolean(today?.receivedAt) && Date.parse(today.receivedAt) >= since;
+      if (!upFresh) missing.push("涨停池");
+      for (const kind of Object.keys(POOL_NAMES)) if (!freshPool(kind, date, since)) missing.push(POOL_NAMES[kind]);
+      if (!quotes.indices.every((index) => finite(index.changePercent))) missing.push("指数");
+      if (history.length < PAST_DAYS || history.some((item) => item.missing)) missing.push("前几天的最高板");
+      const members = upFresh ? membersOfGroups(today.groups).map(({ symbol, name, streak, industry }) => ({ symbol, name: name ?? null, streak, industry })) : null;
+      return { snapshot: answer, complete: missing.length === 0, missing, members };
     } catch {
-      return { ...empty, reading: readCycle(empty) };
+      const answer = { ...empty, reading: readCycle(empty) };
+      return fresh ? { snapshot: answer, complete: false, missing: ["涨停池", ...Object.values(POOL_NAMES), "指数", "前几天的最高板"], members: null } : answer;
     }
   }
-  return { snapshot };
+  const snapshot = () => observe(null);
+  /**
+   * A look (market-looks.mjs): like snapshot(), but every figure is read
+   * within `maxAgeMs` (asked again when older), the past days are waited for,
+   * and the answer says whether it got them all: { snapshot, complete,
+   * missing: names of what is not fresh, members: the data day's limit-up
+   * stocks when that pool is fresh, else null }.
+   */
+  const look = ({ maxAgeMs = 60_000 } = {}) => observe({ maxAgeMs });
+  /** The end of the Eastmoney cool-down in force, or null. */
+  const coolingUntil = () => {
+    const until = gate?.coolingUntil?.();
+    return until instanceof Date ? until : null;
+  };
+  return { snapshot, look, coolingUntil };
 }

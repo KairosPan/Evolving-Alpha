@@ -25,14 +25,14 @@ const quote = (symbol, changePercent, amountCny, quality = "current") => ({ symb
 
 function setup({ pools = {}, past = {}, snap = todaySnap(), quotes, gate } = {}) {
   let clock = MID;
-  const calls = { down: 0, broken: 0, yesterday: 0, up: [] };
+  const calls = { down: 0, broken: 0, yesterday: 0, up: [], strongest: [] };
   const state = { pools: { down: { total: 42, quoteDate: "2026-12-07" }, broken: { total: 23, quoteDate: "2026-12-07" },
     yesterday: { total: 4, quoteDate: "2026-12-07", stocks: [{ symbol: "sz000001", changePercent: 3, streak: 1 }, { symbol: "sz000002", changePercent: -1, streak: 2 }, { symbol: "sz000003", changePercent: 2, streak: 3 }, { symbol: "sz000004", changePercent: null, streak: 1 }] },
     ...pools }, snap, past: { "20261204": pastPool(37, [7, 2, 1]), "20261203": pastPool(40, [6, 1]), "20261202": pastPool(45, [5]), "20261201": pastPool(30, [4]), ...past } };
   const service = createCycleService({
     now: () => new Date(clock),
     gate,
-    strongest: { snapshot: async () => structuredClone(state.snap) },
+    strongest: { snapshot: async (options) => { calls.strongest.push(options); return structuredClone(state.snap); } },
     market: { quotes: async () => quotes ?? ({ cache: { state: "fresh" }, quotes: [quote("sh000001", -0.5, 7.3e11), quote("sz399001", -0.95, 8.4e11), quote("sz399006", -2.25, 3.8e11)] }) },
     fetchPoolImpl: async (kind, ymd) => {
       calls[kind]++;
@@ -318,4 +318,62 @@ test("the snapshot says when its newest data was read, and a stale read does not
   // A fresh limit-up pool moves it.
   state.snap = todaySnap({ receivedAt: "2026-12-07T02:33:01.000Z" });
   assert.equal((await service.snapshot()).dataAt, "2026-12-07T02:33:01.000Z");
+});
+
+// ---- a look: fresh figures, and whether it got them all ----
+
+test("a look asks every pool once, waits for the past days, and says it got everything", async () => {
+  const { service, calls } = setup();
+  const { snapshot, complete, missing, members } = await service.look();
+  assert.equal(complete, true);
+  assert.deepEqual(missing, []);
+  assert.deepEqual([calls.down, calls.broken, calls.yesterday], [1, 1, 1]);
+  assert.deepEqual(calls.strongest, [{ maxAgeMs: 60000 }]);
+  assert.equal(snapshot.reading.stage, "退潮");
+  assert.ok(snapshot.history.every((day) => !day.missing), "the past days are in this look, not the next");
+  assert.equal(members.length, 7);
+  assert.deepEqual(members[0], { symbol: "sz000001", name: "格尔软件", streak: 3, industry: "IT服务" });
+});
+
+test("a look within a minute of the last asks nothing again", async () => {
+  const { service, calls, tick } = setup();
+  await service.look();
+  tick(30_000);
+  await service.look();
+  assert.equal(calls.down, 1);
+  tick(31_000);
+  await service.look();
+  assert.equal(calls.down, 2);
+});
+
+test("a pool that failed this time leaves the look incomplete though an older figure is shown", async () => {
+  const { service, state, tick } = setup();
+  await service.look();
+  tick(180_000);
+  state.snap = todaySnap({ receivedAt: new Date(MID + 180_000).toISOString() });
+  state.pools.down = new Error("no answer");
+  const look = await service.look();
+  assert.equal(look.complete, false);
+  assert.deepEqual(look.missing, ["跌停池"]);
+  assert.deepEqual(look.snapshot.limitDown, { count: 42 });
+  assert.ok(look.snapshot.notes.some((note) => /跌停池这次没取到，用的是/.test(note)), look.snapshot.notes.join(" | "));
+  // The limit-up pool not read again is as stale as any other.
+  tick(61_000);
+  state.pools.down = { total: 40, quoteDate: "2026-12-07" };
+  const again = await service.look();
+  assert.deepEqual(again.missing, ["涨停池"]);
+  assert.equal(again.members, null);
+});
+
+test("a look says when a past day is missing", async () => {
+  const { service } = setup({ past: { "20261203": new Error("none") } });
+  const look = await service.look();
+  assert.equal(look.complete, false);
+  assert.deepEqual(look.missing, ["前几天的最高板"]);
+});
+
+test("coolingUntil is the gate's", () => {
+  const until = new Date("2026-12-07T02:40:00Z");
+  assert.equal(setup({ gate: { coolingUntil: () => until } }).service.coolingUntil(), until);
+  assert.equal(setup().service.coolingUntil(), null);
 });
