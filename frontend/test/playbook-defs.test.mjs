@@ -53,6 +53,8 @@ test("the notes against the book cover the repo's playbooks, cite the book, and 
     assert.doesNotMatch(note, /%/, `${id} carries no percent of the rules`);
   }
   assert.ok(Object.isFrozen(BOOK_NOTES));
+  // As the approved design words it, so the line after "对照原书：" has no second colon.
+  assert.ok(BOOK_NOTES["S01-D-core-repair"].startsWith("书里这是主升期大分歧时的做法，分歧当天低吸、拿先手博次日修复（P0264、P0273）"));
 });
 
 test("a definition that is not one is left out; a file that cannot be read gives none and says why", () => {
