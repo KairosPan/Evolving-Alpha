@@ -274,7 +274,7 @@ const PUSH = {
 };
 
 test("cleanPush: keeps what the extension makes, drops the rest, never follows a foreign link", () => {
-  const entries = cleanPush(PUSH);
+  const entries = cleanPush(PUSH, { now: new Date("2026-12-08T03:00:00Z") });
   assert.equal(entries.length, 3);
   assert.deepEqual(entries[0], {
     id: "kol:tgbf:105873687", kind: "kol", source: "淘股吧·行者9966", time: "2026-12-08 10:59",
@@ -288,7 +288,7 @@ test("cleanPush: keeps what the extension makes, drops the rest, never follows a
 });
 
 test("ingest: entries matched against the tracked, marked 注意, and the source row follows deliveries", async () => {
-  const { service, clock } = serviceWith({ fetchers: { flash: async () => [], tgb: async () => [] } });
+  const { service, clock } = serviceWith({ at: "2026-12-08T03:30:00Z", fetchers: { flash: async () => [], tgb: async () => [] } });
   assert.deepEqual(await service.ingest(PUSH), { received: 4, kept: 3 });
   const view = await service.view();
   const mine = view.items.find((item) => item.id === "kol:tgbf:105873687");
@@ -326,7 +326,7 @@ test("POST /api/news/inbox: its own key, an extension or no origin, and nothing 
     ingest: async (input) => { seen.push(input); return { received: 1, kept: 1 }; },
     inboxKey: () => "k".repeat(64),
   };
-  const base = await startServer(t, { news });
+  const base = await startServer(t, { news, newsExtensionIds: ["a".repeat(32)] });
   const send = (headers, body = JSON.stringify(PUSH)) =>
     fetch(`${base}/api/news/inbox`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body });
   assert.equal((await send({ "X-News-Key": "k".repeat(64) })).status, 200);
@@ -352,7 +352,7 @@ test("POST /api/news/inbox-key gives the key to the page", async (t) => {
 
 test("POST /api/news/inbox/pair hands the key to an extension and to nothing else", async (t) => {
   const news = { view: async () => ({}), attentionFor: () => new Map(), inboxKey: () => "k".repeat(64), keyMatches: () => false };
-  const base = await startServer(t, { news });
+  const base = await startServer(t, { news, newsExtensionIds: ["b".repeat(32)] });
   const pair = (headers = {}) => fetch(`${base}/api/news/inbox/pair`, { method: "POST", headers });
   const ok = await pair({ Origin: `chrome-extension://${"b".repeat(32)}` });
   assert.equal(ok.status, 200);
@@ -375,7 +375,7 @@ test("the 我的关注 row tells an extension that never came from one that was 
 test("Chrome's pre-flight check: yes to an extension, no to anything else", async (t) => {
   const knocks = [];
   const news = { view: async () => ({}), attentionFor: () => new Map(), inboxKey: () => "k".repeat(64), keyMatches: () => false, knock: (...args) => knocks.push(args) };
-  const base = await startServer(t, { news });
+  const base = await startServer(t, { news, newsExtensionIds: ["c".repeat(32)] });
   const extension = `chrome-extension://${"c".repeat(32)}`;
   const yes = await fetch(`${base}/api/news/inbox`, { method: "OPTIONS", headers: { Origin: extension, "Access-Control-Request-Method": "POST" } });
   assert.equal(yes.status, 204);
@@ -435,7 +435,7 @@ test("settings: the owner's short names are added to the defaults; a bad table i
 });
 
 test("entries already kept are matched again with today's names and short names", async () => {
-  const { service } = serviceWith({ fetchers: { flash: async () => [], tgb: async () => [] } });
+  const { service } = serviceWith({ at: "2026-12-09T03:30:00Z", fetchers: { flash: async () => [], tgb: async () => [] } });
   // Sent in before: names nothing tracked in full.
   await service.ingest({ v: 1, source: "tgb-follow", items: [
     { id: "105850001", author: "万战寻道", time: "2026-12-09 11:06:00", action: "reply", text: "上次华映盘中直线跳水跌停", thread: "回归日大修复", path: "/a/2xmD4EqOESs/105850001#105850001" },
@@ -470,4 +470,56 @@ test("a flash kept under an older, looser match goes when it is fetched again an
   assert.ok((await service.view()).items.some((item) => item.id === "flash:9"));
   clock.time = new Date(clock.time.getTime() + 2 * 60 * 1000);
   assert.ok(!(await service.view()).items.some((item) => item.id === "flash:9"));
+});
+
+// ---- what the security review asked for (2026-12-09) ----
+
+test("only this repo's extension is answered: another extension gets no key, no pre-flight yes, no inbox", async (t) => {
+  const knocks = [];
+  const news = { view: async () => ({}), attentionFor: () => new Map(), inboxKey: () => "k".repeat(64),
+    keyMatches: (given) => given === "k".repeat(64), ingest: async () => ({ received: 0, kept: 0 }), knock: (...args) => knocks.push(args) };
+  const base = await startServer(t, { news, newsExtensionIds: ["d".repeat(32)] });
+  const other = `chrome-extension://${"e".repeat(32)}`;
+  const pair = await fetch(`${base}/api/news/inbox/pair`, { method: "POST", headers: { Origin: other } });
+  assert.equal(pair.status, 403);
+  assert.equal(pair.headers.get("access-control-allow-origin"), null);
+  const pre = await fetch(`${base}/api/news/inbox`, { method: "OPTIONS", headers: { Origin: other } });
+  assert.equal(pre.status, 403);
+  const send = await fetch(`${base}/api/news/inbox`, { method: "POST", headers: { Origin: other, "Content-Type": "application/json", "X-News-Key": "k".repeat(64) }, body: "{}" });
+  assert.equal(send.status, 403, "even with the right key");
+  assert.deepEqual(knocks.map(([, said]) => said), [`被拒：来源是 ${other}`, "预检被拒：不是本仓库的扩展。", "被拒：不是本仓库的扩展。"]);
+  const ours = await fetch(`${base}/api/news/inbox/pair`, { method: "POST", headers: { Origin: `chrome-extension://${"d".repeat(32)}` } });
+  assert.equal(ours.status, 200);
+});
+
+test("the repo's extension id is the one Chrome gives the folder", async () => {
+  const { unpackedExtensionId } = await import("../server.mjs");
+  assert.equal(unpackedExtensionId("/Users/pan/Desktop/self-evolve/evolving-alpha/frontend/extension/tgb-follow"), "knddlmfapgpgfejckhjgfahlenicjjkd");
+});
+
+test("a pushed post timed in the future or more than a week back is not taken", () => {
+  const now = new Date("2026-12-09T03:00:00Z"); // 11:00 Beijing
+  const item = (id, time) => ({ id, author: "行者9966", time, action: "reply", text: "说了一句", path: `/a/2vZr67fd2Pj/${id}` });
+  const kept = cleanPush({ v: 1, source: "tgb-follow", items: [
+    item("1000001", "2026-12-09 11:05:00"), // five minutes ahead: a clock a little off
+    item("1000002", "2026-12-09 11:30:00"), // half an hour ahead
+    item("1000003", "2099-01-01 09:30:00"),
+    item("1000004", "2026-12-01 10:00:00"), // eight days back
+    item("1000005", "2026-12-03 10:00:00"),
+  ] }, { now });
+  assert.deepEqual(kept.map((entry) => entry.id), ["kol:tgbf:1000001", "kol:tgbf:1000005"]);
+});
+
+test("pushed posts are kept apart: they never crowd announcements out of the store", async () => {
+  const { service, cache } = serviceWith({ at: "2026-12-09T03:00:00Z", fetchers: { flash: async () => [], tgb: async () => [] } });
+  await service.view(); // the announcements are read and kept
+  let n = 0;
+  for (let round = 0; round < 3; round++) {
+    const items = [];
+    for (let i = 0; i < 60; i++, n++) items.push({ id: String(2000000 + n), author: "万战寻道", time: `2026-12-0${8 + (n % 2)} 10:${String(n % 60).padStart(2, "0")}:00`, action: "reply", text: `第 ${n} 条`, path: `/a/2xmD4EqOESs/${2000000 + n}` });
+    await service.ingest({ v: 1, source: "tgb-follow", items });
+  }
+  const stored = cache.files["news.json"].items;
+  assert.equal(stored.filter((item) => item.pushed).length, 150);
+  assert.equal(stored.filter((item) => item.kind === "announcement").length, 2, "both announcements are still there");
 });

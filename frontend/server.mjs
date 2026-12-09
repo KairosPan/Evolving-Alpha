@@ -24,9 +24,21 @@ import { createEvolutionService } from "./evolution-service.mjs";
 import { createNewsService } from "./news-service.mjs";
 import { getWorkbenchPhase } from "./market-calendar.mjs";
 import { LedgerError } from "./trades-ledger.mjs";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 const root = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * The id Chrome gives an extension loaded unpacked from `folder` (one with no
+ * "key" in its manifest): the first 32 hex digits of the SHA-256 of the
+ * folder's absolute path, written with the letters a to p.
+ */
+export function unpackedExtensionId(folder) {
+  return createHash("sha256").update(folder).digest("hex").slice(0, 32)
+    .replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
+}
+// The news extension of this repo, as the owner loads it (see extension/tgb-follow/README.md).
+const NEWS_EXTENSION_FOLDER = resolve(root, "extension", "tgb-follow");
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // Workbench API methods that never write; every other method needs the write guard.
 const READ_METHODS = new Set(["GET", "HEAD"]);
@@ -123,6 +135,13 @@ export function createWorkbenchServer({
   // server listens and stops when it closes. Off unless asked for, so a server
   // built in a test never reviews on its own.
   autoReview = false,
+  // The extensions the news inbox answers: this repo's own (its id comes from
+  // the folder it is loaded from), plus any listed in LUNHUI_NEWS_EXTENSION_IDS
+  // (comma-separated) for a copy loaded from somewhere else.
+  newsExtensionIds = [
+    unpackedExtensionId(NEWS_EXTENSION_FOLDER),
+    ...String(process.env.LUNHUI_NEWS_EXTENSION_IDS ?? "").split(",").map((id) => id.trim()).filter((id) => /^[a-p]{32}$/.test(id)),
+  ],
   // Whether the mode service watches today's resting orders with the server
   // (a quote look a minute in the session, for 纠错对不对). Off unless asked for.
   watchSignals = false,
@@ -725,25 +744,26 @@ export function createWorkbenchServer({
       // The news inbox: what the owner's browser extension sends in (posts
       // from Taoguba's 我的关注 page). It is not a page write, so it does not
       // take the page's token: it takes its own key (X-News-Key), comes from
-      // an extension or no origin at all, and can only add news entries.
-      // The extension asks for the key itself the first time it runs, so the
-      // owner never copies it. Only an extension can send a chrome-extension
-      // origin (a web page cannot), and a program on this machine could read
-      // the key file anyway: the key keeps web pages out, not local programs.
-      // Chrome may check with the workbench before an extension's request
-      // (CORS, and its local-network check): an extension is answered yes,
-      // anything else no. Either way the knock is noted.
-      const EXTENSION_ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
+      // this repo's extension or no origin at all, and can only add news
+      // entries. The extension asks for the key itself the first time it
+      // runs, so the owner never copies it; only this repo's extension is
+      // given it. No web page or other extension can send that origin. A
+      // program on this machine could read the key file anyway: the key keeps
+      // pages and other extensions out, not local programs.
+      // Chrome may check with the workbench before the extension's request
+      // (CORS, and its local-network check): this repo's extension is answered
+      // yes, anything else no. Either way the knock is noted.
+      const ourExtension = (origin) => newsExtensionIds.some((id) => origin === `chrome-extension://${id}`);
       if (pathname === "/api/news/inbox" || pathname === "/api/news/inbox/pair") {
         const origin = String(req.headers.origin ?? "");
         const what = pathname.endsWith("/pair") ? "pair" : "send";
-        if (EXTENSION_ORIGIN.test(origin)) {
+        if (ourExtension(origin)) {
           res.setHeader("Access-Control-Allow-Origin", origin);
           res.setHeader("Vary", "Origin");
         }
         if (req.method === "OPTIONS") {
-          if (!EXTENSION_ORIGIN.test(origin)) {
-            newsService().knock?.(what, "预检被拒：不是扩展。");
+          if (!ourExtension(origin)) {
+            newsService().knock?.(what, origin.startsWith("chrome-extension://") ? "预检被拒：不是本仓库的扩展。" : "预检被拒：不是扩展。");
             res.writeHead(403);
             res.end();
             return;
@@ -766,9 +786,9 @@ export function createWorkbenchServer({
           return;
         }
         if (url.search) throw badRequest("这个接口不带查询参数。");
-        if (!/^chrome-extension:\/\/[a-p]{32}$/.test(req.headers.origin ?? "")) {
-          newsService().knock?.("pair", `被拒：来源是 ${String(req.headers.origin ?? "空").slice(0, 40)}`);
-          json(res, 403, { error: { code: "REQUEST_REJECTED", message: "只有浏览器扩展能这样取口令。" } });
+        if (!ourExtension(String(req.headers.origin ?? ""))) {
+          newsService().knock?.("pair", `被拒：来源是 ${String(req.headers.origin ?? "空").slice(0, 60)}`);
+          json(res, 403, { error: { code: "REQUEST_REJECTED", message: "只有本仓库的扩展能这样取口令（frontend/extension/tgb-follow）。" } });
           return;
         }
         newsService().knock?.("pair", "给了口令。");
@@ -783,9 +803,11 @@ export function createWorkbenchServer({
         }
         if (url.search) throw badRequest("这个接口不带查询参数。");
         const origin = req.headers.origin;
-        if ((origin && !/^chrome-extension:\/\/[a-p]{32}$/.test(origin)) || !newsService().keyMatches(req.headers["x-news-key"])) {
-          newsService().knock?.("send", origin && !/^chrome-extension:/.test(origin) ? "被拒：不是扩展发来的。" : "被拒：口令不对。");
-          json(res, 403, { error: { code: "REQUEST_REJECTED", message: "口令不对，或者不是扩展发来的。" } });
+        if ((origin && !ourExtension(origin)) || !newsService().keyMatches(req.headers["x-news-key"])) {
+          newsService().knock?.("send", origin && !ourExtension(origin)
+            ? (String(origin).startsWith("chrome-extension://") ? "被拒：不是本仓库的扩展。" : "被拒：不是扩展发来的。")
+            : "被拒：口令不对。");
+          json(res, 403, { error: { code: "REQUEST_REJECTED", message: "口令不对，或者不是本仓库的扩展发来的。" } });
           return;
         }
         let input;

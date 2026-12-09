@@ -10,7 +10,7 @@
 // and today's signals by code, the themes by name.
 import {
   DEFAULT_ATTENTION_WORDS, DEFAULT_KOLS, XUEQIU_REASON,
-  cleanText, fetchAnnouncements, fetchFeedAuthor, fetchFlash, fetchTgbAuthor, kolWay, minuteOf, tgbBlogUrl,
+  beijingMinute, cleanText, fetchAnnouncements, fetchFeedAuthor, fetchFlash, fetchTgbAuthor, kolWay, minuteOf, tgbBlogUrl,
 } from "./news-sources.mjs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
@@ -212,6 +212,13 @@ const attentionOf = (item, attentionWords) => {
 const INBOX_FILE = "news-inbox.json";
 const PUSH_SOURCE = "push:tgb-follow";
 export const PUSH_MAX_ITEMS = 60;
+// What the store keeps of pushed posts, apart from everything else: the
+// newest this many, none older than this many days. Pushed posts can never
+// crowd announcements or flashes out of the store.
+const PUSH_KEEP = 150;
+const PUSH_KEEP_DAYS = 7;
+// A pushed post timed more than this far ahead of now is not taken.
+const PUSH_AHEAD_MS = 10 * MINUTE;
 // The extension reloads the page every five minutes in the session: two
 // deliveries missed and a bit is when its row says it has gone quiet.
 const PUSH_STALE_MS = 12 * MINUTE;
@@ -220,11 +227,14 @@ const TGB_PATH_RE = /^\/a\/[0-9A-Za-z]{6,20}(?:\/\d{1,12})?(?:#\d{1,12})?$/;
 /**
  * The extension's delivery to entries. It must be { v: 1, source:
  * "tgb-follow", items } with at most PUSH_MAX_ITEMS items; an item that is not
- * what the extension makes is left out, never repaired. Only a line of text
- * (at most 200 characters), the author, the time and a Taoguba link are kept:
- * what a post says is data to show, never something to act on.
+ * what the extension makes is left out, never repaired, and so is one timed
+ * more than ten minutes after `now` or more than seven days before it. Only a
+ * line of text (at most 200 characters), the author, the time and a Taoguba
+ * link are kept: what a post says is data to show, never something to act on.
  */
-export function cleanPush(payload) {
+export function cleanPush(payload, { now = new Date() } = {}) {
+  const latest = beijingMinute(new Date(now.getTime() + PUSH_AHEAD_MS));
+  const earliest = beijingMinute(new Date(now.getTime() - PUSH_KEEP_DAYS * 24 * 60 * MINUTE));
   if (!isObject(payload) || payload.v !== 1 || payload.source !== "tgb-follow" ||
       !Array.isArray(payload.items) || payload.items.length > PUSH_MAX_ITEMS)
     throw new RangeError(`送来的内容不对：要 { v: 1, source: "tgb-follow", items }，一次最多 ${PUSH_MAX_ITEMS} 条。`);
@@ -236,6 +246,7 @@ export function cleanPush(payload) {
     const time = minuteOf(raw.time);
     const text = cleanText(raw.text, 200);
     if (!/^[0-9A-Za-z]{4,24}$/.test(id) || !author || !time || !text) continue;
+    if (time > latest || time < earliest) continue;
     const path = typeof raw.path === "string" && TGB_PATH_RE.test(raw.path) ? raw.path : null;
     const thread = cleanText(raw.thread, 60);
     const post = raw.action === "post";
@@ -322,9 +333,13 @@ export function createNewsService({
   function save() {
     const s = loaded();
     const cutoff = new Date(now().getTime() - KEEP_DAYS * 24 * 60 * MINUTE).toISOString().slice(0, 10);
-    // A KOL post stays however old: an author may post once a month, and the
-    // blog page lists only the newest few anyway.
-    s.items = s.items.filter((item) => item.kind === "kol" || item.time.slice(0, 10) >= cutoff).sort(byTimeDesc).slice(0, MAX_ITEMS);
+    // A KOL's blog post stays however old: an author may post once a month, and
+    // the blog page lists only the newest few anyway. Pushed posts are kept
+    // apart: a week at most, the newest PUSH_KEEP, never at the others' cost.
+    const pushCutoff = beijingMinute(new Date(now().getTime() - PUSH_KEEP_DAYS * 24 * 60 * MINUTE));
+    const pushed = s.items.filter((item) => item.pushed && item.time >= pushCutoff).sort(byTimeDesc).slice(0, PUSH_KEEP);
+    const rest = s.items.filter((item) => !item.pushed && (item.kind === "kol" || item.time.slice(0, 10) >= cutoff)).sort(byTimeDesc).slice(0, MAX_ITEMS);
+    s.items = [...rest, ...pushed].sort(byTimeDesc);
     try {
       cache.writeJson(FILE, { v: 1, items: s.items, sources: s.sources });
     } catch {
@@ -532,7 +547,7 @@ export function createNewsService({
    * extension's shape is a RangeError.
    */
   async function ingest(payload) {
-    const entries = cleanPush(payload);
+    const entries = cleanPush(payload, { now: now() });
     const who = await currentTracked();
     const match = buildMatcher(who, readSettings(store).aliases);
     merge(entries.map((entry) => ({ ...entry, ...match(entry.title) })));
