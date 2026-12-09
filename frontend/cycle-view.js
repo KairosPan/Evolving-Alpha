@@ -72,11 +72,11 @@ function highLowRow(highLow) {
   return row("高低切", `${left}；${right}`);
 }
 
-export function observedHtml(cycle, { failed = false } = {}) {
+export function observedHtml(cycle, { failed = false, tiles: withTiles = true } = {}) {
   const head = (label) => `<header><h2>观察到的市场</h2>${label ? `<span class="wb-cap">${esc(label)}</span>` : ""}</header>`;
   if (!cycle) return `<section class="cyc">${head("")}<p class="wb-empty">${failed ? "市场情况这次没读到，15 秒后再试。" : "正在读取市场情况。"}</p></section>`;
   const { limitUp, limitDown, broken, yesterday } = cycle;
-  const tiles = `<div class="wb-tiles cyc-tiles">` +
+  const tiles = !withTiles ? "" : `<div class="wb-tiles cyc-tiles">` +
     tile("涨停", limitUp ? `${limitUp.count} 家` : MISSING) +
     tile("跌停", limitDown ? `${limitDown.count} 家` : MISSING) +
     tile("炸板", broken ? `${broken.count} 家` : MISSING, broken && finite(broken.rate) ? `炸板率 ${pct(broken.rate)}` : "") +
@@ -182,8 +182,10 @@ function engineLine(stage, mode) {
  * 周期理解, from the server's reading; `mode` (GET /api/mode) for the
  * comparison; `judged` the look's judgment with the mode in force
  * (cycle-reading.mjs judgeStage), said instead of the bare reading when there is one.
+ * `fold`: the verdict, its reason and the book's place stay in view, the
+ * signals and every note behind 看依据 (the 复盘 tab); `open`: drawn opened.
  */
-export function cycleHtml(cycle, mode, judged = null) {
+export function cycleHtml(cycle, mode, judged = null, { fold = false, open = false } = {}) {
   if (!cycle?.reading) return '<section class="cyc"><h2>周期理解</h2><p class="wb-empty">正在读取。</p></section>';
   const { signals, notes, missing } = cycle.reading;
   const stage = judged?.stage ?? cycle.reading.stage;
@@ -202,9 +204,10 @@ export function cycleHtml(cycle, mode, judged = null) {
       '<p class="wb-cap">高低切按行业分，跨行业的概念（比如量子科技）认不出。</p>'
     : "";
   const engine = engineLine(stage, mode);
-  return `<section class="cyc"><h2>周期理解</h2>${verdict}<div class="cyc-sigs">${rows}</div>` +
+  const why = `<div class="cyc-sigs">${rows}</div>` +
     notes.map((note) => `<p class="wb-cap">${esc(note)}</p>`).join("") + highLowLine +
     (engine ? `<p class="cyc-engine">${esc(engine)}</p>` : "") +
     `<p class="wb-cap">${esc(SWING_NOTE)}</p>` +
-    '<p class="wb-cap">按《轮回》第二章：先看赚钱还是亏钱效应，再看连板高度 [P0020]。旧核止跌、新核反核、活口这些要人看，这里不判 [P0041]。只描述市场，不是买卖建议。</p></section>';
+    '<p class="wb-cap">按《轮回》第二章：先看赚钱还是亏钱效应，再看连板高度 [P0020]。旧核止跌、新核反核、活口这些要人看，这里不判 [P0041]。只描述市场，不是买卖建议。</p>';
+  return `<section class="cyc"><h2>周期理解</h2>${verdict}${fold ? `<details class="cyc-why" data-fold="why"${open ? " open" : ""}><summary>看依据</summary>${why}</details>` : why}</section>`;
 }

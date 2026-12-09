@@ -4,13 +4,13 @@ import { TABS, placeholderPage, renderInto, renderShell, routeFromHash } from ".
 
 const shell = (options = {}) => renderShell({ tab: "holdings", phaseLabel: "盘中", clock: "10:42", pageHtml: "<p>页</p>", theme: "light", ...options });
 
-test("six tabs in the agreed order (复盘 after 模式, 2026-12-08), the current one marked", () => {
+test("six tabs in the agreed order (复盘 before 模式, 2026-12-09), the current one marked", () => {
   const html = shell();
-  assert.match(html, /href="#market"[^>]*>行情[\s\S]*href="#mode"[^>]*>模式[\s\S]*href="#review"[^>]*>复盘[\s\S]*href="#news"[^>]*>消息[\s\S]*href="#holdings"[^>]*aria-current="page"[^>]*>持仓[\s\S]*href="#evolution"[^>]*>进化/);
+  assert.match(html, /href="#market"[^>]*>行情[\s\S]*href="#review"[^>]*>复盘[\s\S]*href="#mode"[^>]*>模式[\s\S]*href="#news"[^>]*>消息[\s\S]*href="#holdings"[^>]*aria-current="page"[^>]*>持仓[\s\S]*href="#evolution"[^>]*>进化/);
   assert.equal((html.match(/aria-current="page"/g) || []).length, 1);
   assert.match(html, /wb-phase[^>]*>盘中[\s\S]*wb-clock[^>]*>10:42[\s\S]*<p>页<\/p>[\s\S]*data-action="theme"[^>]*>深色/);
   assert.doesNotMatch(html, /模拟研究|sidebar|data-mode|模式未接入/);
-  assert.deepEqual(TABS, [["market", "行情"], ["mode", "模式"], ["review", "复盘"], ["news", "消息"], ["holdings", "持仓"], ["evolution", "进化"]]);
+  assert.deepEqual(TABS, [["market", "行情"], ["review", "复盘"], ["mode", "模式"], ["news", "消息"], ["holdings", "持仓"], ["evolution", "进化"]]);
 });
 
 test("the shell has the markup the stylesheet expects: logo, labelled nav, page in <main>, footer", () => {

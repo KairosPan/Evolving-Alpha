@@ -19,6 +19,9 @@ const TABLE = { [S01]: { REPAIR: 0.22, EXPANSION: 0.25 }, [R06]: { IGNITION: 0.1
 const op = (input) => ({ opId: randomUUID(), ...input });
 const settle = async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setImmediate(resolve)); };
 const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+const part = (html, re) => re.exec(html)?.[0] ?? "";
+// The key times in the big card, each with its state: "is-done", "is-next" or "".
+const steps = (html) => [...(/<ol class="mode-steps">([\s\S]*?)<\/ol>/.exec(html)?.[1] ?? "").matchAll(/<li(?: class="(is-done|is-next)")?[^>]*>([^<]*)<\/li>/g)].map((m) => [m[2], m[1] ?? ""]);
 // The market judging the mode: a complete key look in the session (Monday 2026-12-07, Beijing),
 // written to the look file (what a day without a plan is read from) and handed to the service.
 const at = (clock) => new Date(`2026-12-07T${clock}:00+08:00`);
@@ -200,15 +203,15 @@ test("when every playbook is still in observation the page says so in words, not
 
 test("without a plan the page says what is missing and how to get it, and offers the drill", async () => {
   const none = modePageHtml(await service().view(), {});
-  assert.match(none, /进化账本还没有建立，所以这里没有真实的模式和预算。/);
-  assert.match(none, /还没有指定进化账本的位置（环境变量 LUNHUI_EVOLUTION_STORE）。/);
-  assert.match(none, /docs\/evolution-runbook\.md/);
-  assert.match(none, /<button type="button" class="wb-btn" data-plan="drill-on">看合成演练<\/button>/);
+  assert.match(none, /<div class="mode-none-row"><p>账本还没建：模式按看盘判定，没有预算。<\/p><button type="button" class="wb-btn" data-plan="drill-on">看合成演练<\/button><\/div>/);
+  const how = /<details class="mode-build" data-fold="build"><summary>怎么建账本<\/summary>[\s\S]*?<\/details>/.exec(none)?.[0] ?? "";
+  assert.match(how, /还没有指定进化账本的位置（环境变量 LUNHUI_EVOLUTION_STORE）。/, "why, folded");
+  assert.match(how, /docs\/evolution-runbook\.md/, "how to build it, folded");
   const dir = join(fresh(), "store");
   (await createLedgerBuilder({ dir })).genesis("2026-12-04");
   const behind = modePageHtml(await service({ evolution: { store: dir, namespace: "main" } }).view(), {});
-  assert.match(behind, /账本刚建立（12-04），还没有冻结过预算表。/);
-  assert.doesNotMatch(behind, /进化账本还没有建立/);
+  assert.match(behind, /<div class="mode-none-row"><p>账本刚建立（12-04），还没有冻结过预算表。[^<]*<\/p><button/);
+  assert.doesNotMatch(behind, /账本还没建|怎么建账本/);
   assert.match(behind, /data-plan="drill-on"/);
   assert.equal(modePageHtml(null, {}), '<p class="wb-empty">正在读取模式。</p>');
   assert.match(modePageHtml(null, { failed: true }), /模式暂时读不到/);
@@ -306,6 +309,8 @@ function fixture(t, handler, options = {}) {
     key: async (name) => { for (const fn of on("keydown")) fn({ key: name }); await settle(); },
     renders: () => renders,
     runTimers: async () => { const due = [...pending.values()]; pending.clear(); for (const { fn } of due) fn(); await settle(); },
+    // A <details> opened or closed by the user; `inside`: one of the mode page's.
+    toggle: (fold, open, inside = true) => { for (const fn of on("toggle")) fn({ target: { open, dataset: { fold }, matches: (selector) => selector === "[data-fold]", closest: (selector) => (inside && selector === ".mode-guide, .mode-none" ? {} : null) } }); },
   };
 }
 
@@ -469,7 +474,7 @@ test("the drill is switched on from the empty page and off from the banner", asy
   assert.equal(f.corrected.length, 1, "the other tabs follow a drill too");
   await f.click({ plan: "drill-off" });
   assert.equal(f.ui.banner(), "");
-  assert.match(f.ui.render(), /进化账本还没有建立/);
+  assert.match(f.ui.render(), /账本还没建/);
 });
 
 test("a drill that cannot be made is said aloud", async (t) => {
@@ -598,7 +603,8 @@ test("without a ledger the big name is the looks' mode: judged today, carried fr
   assert.match(text(waiting), /还没有判定过的模式。9:25 看竞价，10:00 起到点判。/);
   const judged = modePageHtml(await marketTo(service(), "退潮", "10:00", "10:00"), { day: DAY });
   assert.match(judged, /<h1 class="mode-name">退潮<\/h1>/);
-  assert.match(text(judged), /10:00 市场判定是退潮：亏钱效应，高标回落。没有进化账本/);
+  assert.match(text(judged), /10:00 市场判定是退潮：亏钱效应，高标回落。/);
+  assert.doesNotMatch(part(judged, /<section class="mode-hero"[\s\S]*?<\/section>/), /没有进化账本|没有预算/, "the big card says the market's mode, not the ledger's state");
   assert.match(judged, /aria-current="true"><b>退潮<\/b>/);
   const carried = { ...none, market: { mode: "REPAIR", stage: "修复", because: "赚钱效应，高标回落。", since: PREVIOUS.at, date: "2026-12-04", keyTime: "15:00", carried: true } };
   const html = modePageHtml(carried, { day: dayOf() });
@@ -637,7 +643,10 @@ test("the mode tab looks forward: the day it guides, what to watch from the late
   assert.match(words, /10:00 的数/);
   assert.match(words, /跌停 6 家，满 20 家算亏钱效应 没够/);
   assert.match(words, /今天最高 3 板，前 4 天最高 5 板，低于前几天算高标回落 够线/);
-  assert.match(words, /今天还要看：11:30 → 14:30 → 15:05 收盘/);
+  assert.deepEqual(steps(html), [["9:25 竞价", "is-done"], ["10:00", "is-done"], ["11:30", "is-next"], ["14:30", ""], ["15:05 收盘", ""]]);
+  assert.match(part(html, /<section class="mode-hero"[\s\S]*?<\/section>/), /<div class="mode-times"><span>今天到点看<\/span><ol class="mode-steps">/, "the key times in the big card");
+  assert.match(html, /<header><h2>盘中盯这几条<\/h2><span class="wb-cap">10:00 的数，看像修复<\/span><\/header>/);
+  assert.match(html, /<details class="mode-how" data-fold="how"><summary>到点怎么判<\/summary><p class="wb-cap">到点时按这几条判/);
   assert.match(html, /href="#review"/);
   assert.doesNotMatch(html, /data-plan="day"|data-review=|看了 \d+ 次|观察到的市场|周期理解/);
   assert.ok(html.indexOf("盘中盯这几条") < html.indexOf("这个模式下做什么"), "the plan's own parts stay, under the guidance");
@@ -648,12 +657,12 @@ test("after the close it guides the next trading day; before 10:00 it reads the 
   const after = text(modePageHtml(closed, { day: dayOf({ board: { ...DAY_BOARD, snapshot: watched("修复", lookAt("15:05")) } }) }));
   assert.match(after, /下一个交易日 12-08 盘前/);
   assert.match(after, /开盘以后盯这几条/);
-  assert.match(after, /下一个交易日：9:25 竞价 → 10:00 → 11:30 → 14:30 → 15:05 收盘/);
+  assert.match(after, /下一个交易日到点看 9:25 竞价 10:00 11:30 14:30 15:05 收盘/);
   const early = await service({ at: PRE }).view();
   const before = text(modePageHtml(early, { day: dayOf({ previous: { ...PREVIOUS, snapshot: watched("退潮", lookAt("15:05", "2026-12-04"), "2026-12-04") } }) }));
   assert.match(before, /今天 12-07 盘前/);
   assert.match(before, /12-04 15:05 的数/);
-  assert.match(before, /今天还要看：9:25 竞价 → 10:00 → 11:30 → 14:30 → 15:05 收盘/);
+  assert.match(before, /今天到点看 9:25 竞价 10:00 11:30 14:30 15:05 收盘/);
   assert.match(before, /板高降到 4 板以下才算退潮结束/);
   assert.match(text(modePageHtml(early, { day: dayOf() })), /还没有看盘记录，9:25 以后才有可盯的数/);
 });
@@ -674,11 +683,17 @@ test("without a ledger the guidance writes out each playbook the mode allows, fr
   const defs = { playbooks: [byId("S01-D-core-repair"), { ...byId("R06-D-old-dragon-platform"), modes: ["IGNITION"] }, plain], problem: null };
   const base = await service().view();
   const market = (mode, stage) => ({ mode, stage, because: "理由。", since: lookAt("10:00"), date: "2026-12-07", keyTime: "10:00", carried: false });
-  const repair = text(modePageHtml({ ...base, market: market("REPAIR", "修复"), defs }, { day: dayOf() }));
-  assert.match(repair, /打法定义里允许在修复做的/);
+  const repairHtml = modePageHtml({ ...base, market: market("REPAIR", "修复"), defs }, { day: dayOf() });
+  const repair = text(repairHtml);
+  assert.match(repairHtml, /<details class="mode-rule" data-fold="rule:S01-D-core-repair"><summary><strong>核心分歧后的日线修复<\/strong><small>允许：修复、发酵<\/small><\/summary>/);
+  const notes = part(repairHtml, /<details class="mode-rule-notes" data-fold="notes"><summary>定义怎么读<\/summary>[\s\S]*?<\/details>/);
+  assert.match(notes, /信号日是收盘后算出信号的那天/);
+  assert.match(notes, /开盘涨停买不进就不买/);
+  assert.match(repairHtml, /<\/details><p class="wb-cap">这是打法定义，不是买卖建议/, "the caveat stays in view, after the folds");
+  assert.match(repair, /修复时允许的打法（2 个） 不是买卖建议/);
   assert.match(repair, /信号日是收盘后算出信号的那天，买在它的下一个交易日：指导哪天，信号日就是那天的前一个交易日。/);
   assert.match(repair, /信号只从沪深主板、不是 ST 的股票里出；条件里的跌停、涨停家数也只数这些（刚上市 5 天内的不算）。/);
-  assert.match(repair, /核心分歧后的日线修复 定义允许：修复、发酵/);
+  assert.match(repair, /核心分歧后的日线修复 允许：修复、发酵/);
   assert.match(repair, /看什么 信号日之前 10 个交易日里，最高连板 3 板及以上 信号日前一天跌 5% 及以上，或者前一天炸板 信号日涨 2% 及以上/);
   assert.match(repair, /怎么买 开盘买；开盘价加上滑点后高于信号日收盘 \+5% 就不买。同一天信号多时，按信号日之前 10 个交易日里的最高连板从高到低排/);
   assert.match(repair, /怎么卖 最晚买入后第 2 个交易日开盘卖；哪天收盘跌到买入价 −5% 及以下（买入当天也算），下一个交易日开盘卖/);
@@ -710,7 +725,7 @@ test("the playbooks' words from the definitions are escaped, and a partly read f
   assert.doesNotMatch(html, /<b>坏<\/b>|<i>/);
   const problem = "有 1 条打法定义读不出来，下面只列读得出来的。";
   const partly = text(modePageHtml({ ...base, market, defs: { playbooks: [s01], problem } }, { day: dayOf() }));
-  assert.match(partly, /读得出来的打法定义里允许在修复做的/);
+  assert.match(partly, /读得出来的定义里，修复时允许的打法（1 个）/);
   assert.match(partly, /看什么 信号日之前 10 个交易日里/);
   assert.match(partly, new RegExp(problem));
 });
@@ -720,11 +735,13 @@ test("between 15:00 and the close look the next day's start is not settled yet",
   const market = { mode: "REPAIR", stage: "修复", because: "赚钱效应，高标回落。", since: lookAt("14:30"), date: "2026-12-07", keyTime: "14:30", carried: false };
   const waiting = text(modePageHtml({ ...base, market }, { day: dayOf({ close: "waiting" }) }));
   assert.match(waiting, /14:30 判定是修复：赚钱效应，高标回落。收盘那次 15:05 看完，才定下一个交易日从哪个模式开始。/);
-  assert.match(waiting, /今天还要看：15:05 收盘/);
+  assert.match(waiting, /今天到点看 9:25 竞价 10:00 11:30 14:30 15:05 收盘/);
+  assert.deepEqual(steps(modePageHtml({ ...base, market }, { day: dayOf({ close: "waiting" }) })).map(([, state]) => state), ["is-done", "is-done", "is-done", "is-done", "is-next"]);
   assert.doesNotMatch(waiting, /下一个交易日开盘按它看/);
   const done = text(modePageHtml({ ...base, market: { ...market, since: lookAt("15:05"), keyTime: "15:00" } }, { day: dayOf({ close: "done" }) }));
   assert.match(done, /15:00 收盘 判定是修复：赚钱效应，高标回落。下一个交易日开盘按它看。/);
-  assert.match(done, /下一个交易日：9:25 竞价/);
+  assert.match(done, /下一个交易日到点看 9:25 竞价/);
+  assert.deepEqual(steps(modePageHtml({ ...base, market: { ...market, since: lookAt("15:05"), keyTime: "15:00" } }, { day: dayOf({ close: "done" }) })).map(([, state]) => state), ["", "", "", "", ""], "tomorrow: none passed, none next");
 });
 
 test("without a calendar the tab says so instead of naming a day or the key times", async () => {
@@ -757,7 +774,7 @@ test("回踩: the big name, the book's place under it, the 发酵 row lit with a
   const base = await service().view();
   const defs = { playbooks: readPlaybookDefs().playbooks, problem: null };
   const market = { mode: "EXPANSION", stage: "回踩", because: "理由。", since: lookAt("10:00"), date: "2026-12-07", keyTime: "10:00", carried: false };
-  assert.match(text(modePageHtml({ ...base, market, defs }, { day: dayOf() })), /打法定义里允许在回踩（用「发酵」那一行）做的/);
+  assert.match(text(modePageHtml({ ...base, market, defs }, { day: dayOf() })), /回踩（用「发酵」那一行）时允许的打法（4 个）/);
 });
 
 test("with a plan the market's 回踩 says the 发酵 row; an old 修复 judgment still reads as 修复 with its own place", async () => {
@@ -779,3 +796,43 @@ test("what to watch says the judged name, falls back to the reading, and says �
   assert.match(words, /书里的震荡期 \[P0280\] 这里分不出来/);
   assert.match(text(modePageHtml(view, { day: dayOf({ board: { ...DAY_BOARD, snapshot: watched("修复", lookAt("10:00")) } }) })), /10:00 的数，看像修复/);
 });
+
+test("the day it guides and 刷新 share the top line, above the big card", async () => {
+  const { view } = await drill();
+  const html = modePageHtml(view, { day: DAY });
+  assert.match(html, /^<div class="mode-top"><p class="mode-for">今天 12-07 盘中<\/p><div class="mode-refresh"><button type="button" class="wb-btn" data-plan="refresh">刷新<\/button>/);
+  assert.ok(html.indexOf('class="mode-top"') < html.indexOf('class="mode-hero"'));
+  assert.equal(html.match(/data-plan="refresh"/g).length, 1, "刷新 once");
+  assert.match(modePageHtml(await service().view(), {}), /^<div class="mode-top"><p class="mode-for">今天 12-07 盘中<\/p><\/div><section class="mode-hero"/, "no looks read yet, no 刷新");
+});
+
+test("before the session no key time has passed and 9:25 is next; at 10:00 sharp the 10:00 look counts as passed", async () => {
+  const early = await service({ at: PRE }).view();
+  assert.deepEqual(steps(modePageHtml(early, { day: dayOf() })), [["9:25 竞价", "is-next"], ["10:00", ""], ["11:30", ""], ["14:30", ""], ["15:05 收盘", ""]]);
+  const sharp = await service({ at: lookAt("10:00") }).view();
+  assert.deepEqual(steps(modePageHtml(sharp, { day: dayOf() })).map(([, state]) => state), ["is-done", "is-done", "is-next", "", ""]);
+  assert.match(modePageHtml(sharp, { day: dayOf() }), /<li class="is-next" aria-current="step">11:30<\/li>/);
+});
+
+test("a fold opened on the mode tab stays open through redraws, until it is closed", async (t) => {
+  const base = await service().view();
+  const view = { ...base, market: { mode: "REPAIR", stage: "修复", because: "理由。", since: lookAt("10:00"), date: "2026-12-07", keyTime: "10:00", carried: false },
+    defs: { playbooks: readPlaybookDefs().playbooks, problem: null } };
+  const f = fixture(t, async (url) => (url === "/api/mode" ? view : url === "/api/mode/days" ? { days: ["2026-12-07"] } : url.startsWith("/api/mode/looks/") ? DAY : { signals: [] }));
+  f.ui.start();
+  await settle();
+  f.ui.setActive(true);
+  await settle();
+  assert.match(f.ui.render(), /data-fold="rule:S01-D-core-repair"><summary>/, "closed at first");
+  f.toggle("rule:S01-D-core-repair", true);
+  f.toggle("how", true);
+  await f.runTimers();
+  const again = f.ui.render();
+  assert.match(again, /data-fold="rule:S01-D-core-repair" open><summary>/);
+  assert.match(again, /data-fold="how" open><summary>/);
+  f.toggle("how", false);
+  f.toggle("build", true, false); // not the mode page's
+  assert.match(f.ui.render(), /data-fold="how"><summary>/);
+  assert.match(f.ui.render(), /data-fold="build"><summary>/);
+});
+

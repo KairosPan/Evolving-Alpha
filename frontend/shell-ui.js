@@ -4,7 +4,7 @@
 // owner is doing. app.js builds the pages and wires them to these.
 import { esc } from "./page-io.js";
 
-export const TABS = [["market", "行情"], ["mode", "模式"], ["review", "复盘"], ["news", "消息"], ["holdings", "持仓"], ["evolution", "进化"]];
+export const TABS = [["market", "行情"], ["review", "复盘"], ["mode", "模式"], ["news", "消息"], ["holdings", "持仓"], ["evolution", "进化"]];
 
 // Every tab is built; a tab added later shows its note here until it is.
 const PLACEHOLDERS = {};

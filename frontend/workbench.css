@@ -1165,6 +1165,7 @@ details:not(.panel details) > summary {
   padding: 30px 40px;
   border-radius: 28px;
   background: var(--band);
+  container-type: inline-size;
 }
 .mode-name {
   margin: 0 0 12px;
@@ -1179,15 +1180,15 @@ details:not(.panel details) > summary {
   font-size: 20px;
   line-height: 1.65;
 }
+/* The seven modes in one row of equal cells; four a row only on a phone-narrow card. */
 .mode-rail {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 8px;
 }
 .mode-opt {
-  flex: 1 1 110px;
   min-height: 44px;
-  padding: 12px 14px 11px;
+  padding: 12px 12px 11px;
   border: 1.5px solid transparent;
   border-radius: 16px;
   background: var(--bg);
@@ -1214,6 +1215,20 @@ details:not(.panel details) > summary {
 .mode-opt.is-base {
   border-style: dashed;
   border-color: var(--ink);
+}
+/* After the cell rules, so a narrow card's sizes win over them. */
+@container (max-width: 520px) {
+  .mode-opt {
+    padding-inline: 6px;
+  }
+  .mode-opt b {
+    font-size: 16px;
+  }
+}
+@container (max-width: 400px) {
+  .mode-rail {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 .mode-pb,
 .mode-sig {
@@ -1326,33 +1341,105 @@ details:not(.panel details) > summary {
 .look-by {
   color: var(--ink3);
 }
-/* The mode tab's guidance, and the 复盘 tab (2026-12-08). */
+/* The mode tab (2026-12-09): the day guided and 刷新 on one line, the key times in the big card,
+   what to watch and the playbooks below it, each with its details folded.
+   <div class="mode-top"><p class="mode-for">今天 12-09 盘前</p><div class="mode-refresh">…</div></div>
+   <div class="mode-times"><span>今天到点看</span><ol class="mode-steps"><li class="is-done">9:25 竞价</li><li class="is-next" aria-current="step">10:00</li>…</ol></div>
+   <section class="mode-guide"><header><h2>…</h2><span class="wb-cap">…</span></header>…
+     <details class="mode-how" data-fold="how"><summary>到点怎么判</summary>…</details></section>
+   <details class="mode-rule" data-fold="rule:…"><summary><strong>…</strong><small>允许：…</small></summary><dl>…</dl></details>
+   <div class="mode-none"><div class="mode-none-row"><p>…</p><button>看合成演练</button></div><details class="mode-build">…</details></div> */
 .mode-for {
   margin: 0 0 8px;
   color: var(--ink2);
   font-weight: 600;
 }
-.mode-guide {
-  margin: 20px 0;
+.mode-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  min-height: 44px;
 }
-/* Without a ledger: each playbook the mode allows, written out from its definition. */
-.mode-rule {
-  padding: 14px 0;
-  border-top: 1px solid var(--line);
+.mode-top > .mode-for,
+.mode-top > .mode-refresh {
+  margin: 0;
 }
-.mode-rule-top {
+/* 书里 sits under the sentence it explains, apart from the rail below it. */
+.mode-hero .mode-book {
+  margin: -18px 0 18px;
+}
+.mode-times {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 20px;
+  font-size: 15px;
+}
+.mode-times > span {
+  color: var(--ink2);
+}
+.mode-steps {
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 4px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.mode-rule-top strong {
+.mode-steps li:not(:last-child)::after {
+  content: "—";
+  margin: 0 10px;
+  color: var(--ink3);
+  font-weight: 400;
+}
+.mode-steps .is-done {
+  color: var(--ink3);
+}
+.mode-steps .is-next {
+  color: var(--accent);
+  font-weight: 700;
+}
+.mode-guide {
+  margin: 32px 0;
+}
+.mode-guide > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.mode-guide > header > h2,
+.mode-guide > header > .wb-cap {
+  margin: 0;
+}
+:is(.mode-how, .mode-rule-notes, .mode-build) > summary {
+  color: var(--ink2);
+  font-size: 15px;
+}
+/* Without a ledger: each playbook the mode allows, one row to open, written out from its definition. */
+.mode-rule {
+  border-top: 1px solid var(--line);
+}
+.mode-rule > summary {
+  padding: 12px 0;
+}
+.mode-rule > summary strong {
   font-weight: 600;
 }
-.mode-rule-top small {
+.mode-rule > summary small {
+  margin-left: 12px;
   color: var(--ink2);
   font-size: 13px;
+  font-weight: 400;
+}
+.mode-rule[open] {
+  padding-bottom: 14px;
+}
+.mode-rule-notes {
+  border-top: 1px solid var(--line);
 }
 .mode-rule dl {
   display: grid;
@@ -1396,11 +1483,15 @@ details:not(.panel details) > summary {
   border-top: 1px solid var(--line);
 }
 .mode-mark {
+  justify-self: end;
+  padding: 0 10px;
+  border-radius: 999px;
   color: var(--ink3);
   font-weight: 500;
 }
-/* 够线 is not always bad news (涨停满 60 家 is a 够线 too): bold, not a warning colour. */
+/* 够线 is not always bad news (涨停满 60 家 is a 够线 too): bold on the band, not a warning colour. */
 .mode-mark.is-met {
+  background: var(--band);
   color: var(--ink);
   font-weight: 600;
 }
@@ -1410,8 +1501,289 @@ details:not(.panel details) > summary {
 .review-trail {
   color: var(--ink2);
 }
-.review-day {
-  margin: 16px 0;
+
+/* ---------- Review tab (复盘) ----------
+   <section class="rv-hero"><div class="rv-top"><h1 class="review-title">12-08 复盘</h1><div class="rv-mode"><span>收盘</span><b>修复</b></div></div>
+     <p class="rv-when">收盘复盘 20:30 定稿</p><div class="wb-tiles rv-tiles"><div><span>涨停</span><b class="n">108 家</b></div>…</div>
+     <p class="wb-cap">12-08 收盘的数</p><p class="rv-say">加了 1 个题材：…</p><p class="review-trail">模式：…</p></section>
+   <div class="wb-two rv-two"><section class="rv-lines"><h2>主线</h2>
+       <article class="rv-line"><div class="rv-line-head"><b>通用设备</b><span>涨停 11 家</span><span class="rv-tag is-added">已加进名单</span></div>
+         <p class="rv-lead">领涨 <b>夏厦精密</b> 2 板</p><div class="rv-chips"><span>泰嘉股份</span>…</div><p class="wb-cap">…</p></article></section>
+     <div><section class="rv-ladder"><h2>连板梯队</h2><div class="rv-step"><span class="n">4 板</span><div class="rv-chips">…</div></div></section>
+       <section class="rv-themes"><h2>名单里的题材</h2><div class="rv-theme [is-quiet]"><b>羊字辈</b><span>10 只里涨停 4 只</span><div class="rv-chips">…</div></div></section></div></div>
+   <div class="rv-rest"><section class="cyc">… <details class="cyc-why"><summary>看依据</summary>…</details></section>
+     <details class="rv-fold"><summary>盘面细节</summary>…</details>…</div>
+   Only the summary is loud: the day's mode in big type and its four figures. The rest is rows and hairlines. */
+.rv-hero {
+  margin-top: 10px;
+  padding: 28px 40px 24px;
+  border-radius: 28px;
+  background: var(--band);
+  container-type: inline-size;
+}
+.rv-top {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+.rv-hero .review-title {
+  margin: 0;
+  font-size: clamp(30px, 5vw, 40px);
+  font-weight: 700;
+  line-height: 1.15;
+}
+.rv-mode {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.rv-mode span {
+  color: var(--ink2);
+  font-size: 15px;
+}
+.rv-mode b {
+  font-size: clamp(36px, 7vw, 56px);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.06em;
+}
+.rv-when {
+  margin-top: 6px;
+  color: var(--ink2);
+  font-size: 15px;
+}
+.rv-when.is-warn {
+  color: var(--warn);
+}
+/* One row however many figures there are (two before the first look, four after),
+   two by two when the card is narrow: never three and one, never half a row empty. */
+.rv-tiles {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-top: 18px;
+}
+.rv-tiles > * {
+  padding: 14px 16px 12px;
+  background: var(--bg);
+}
+@container (max-width: 480px) {
+  .rv-tiles {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.rv-tiles b {
+  font-size: 30px;
+}
+.rv-tiles + .wb-cap {
+  margin-top: 8px;
+}
+.rv-say {
+  max-width: 34em;
+  margin-top: 18px;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.rv-hero .review-trail {
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.rv-two {
+  margin-top: 36px;
+}
+.rv-cut {
+  margin-top: 28px;
+}
+.rv-cut + .rv-two {
+  margin-top: 20px;
+}
+.rv-caveat {
+  margin-top: 24px;
+  padding: 0 24px;
+}
+.rv-two h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+}
+.rv-themes {
+  margin-top: 38px;
+}
+.rv-line {
+  padding: 16px 0 14px;
+  border-top: 1px solid var(--line);
+}
+.rv-line-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.rv-line-head > b {
+  font-size: 19px;
+  font-weight: 600;
+}
+.rv-line-head > span:not(.rv-tag) {
+  color: var(--ink2);
+  font-size: 15px;
+}
+.rv-tag {
+  margin-left: auto;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--band);
+  color: var(--ink2);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.rv-tag.is-added {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.rv-tag.is-left {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.rv-tag.is-wait {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--field);
+}
+.rv-lead {
+  margin-top: 6px;
+  font-size: 16px;
+}
+.rv-lead b {
+  font-weight: 600;
+}
+.rv-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-top: 10px;
+}
+.rv-chips > span {
+  padding: 3px 10px;
+  border-radius: 10px;
+  background: var(--band);
+  font-size: 14px;
+  line-height: 1.6;
+}
+/* A streak beside a name: the market's red, darkened a little to read on --band. */
+.rv-chips small {
+  margin-left: 2px;
+  color: color-mix(in srgb, var(--up) 90%, var(--ink));
+  font-size: 12px;
+  font-weight: 600;
+}
+.rv-line .wb-cap {
+  margin-top: 8px;
+}
+.rv-none {
+  padding: 14px 0 0;
+  border-top: 1px solid var(--line);
+  font-size: 16px;
+}
+.rv-step {
+  display: grid;
+  grid-template-columns: 3.4em minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.rv-step > .n {
+  font-family: var(--din);
+  font-size: 18px;
+  font-weight: 700;
+}
+.rv-step .rv-chips {
+  margin-top: 0;
+}
+.rv-theme {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.rv-theme > b {
+  font-weight: 600;
+}
+.rv-theme > span {
+  color: var(--ink2);
+  font-size: 14px;
+}
+.rv-theme .rv-chips {
+  flex-basis: 100%;
+  margin-top: 2px;
+}
+.rv-theme.is-quiet,
+.rv-theme.is-quiet > span {
+  color: var(--ink3);
+}
+.rv-theme.is-quiet > b {
+  font-weight: 500;
+}
+
+.rv-rest {
+  margin-top: 44px;
+  padding: 0 24px;
+}
+.rv-rest > .cyc {
+  margin-bottom: 28px;
+}
+.rv-rest > .cyc > h2 {
+  font-size: 18px;
+  font-weight: 600;
+}
+.cyc-why {
+  margin-top: 4px;
+}
+.cyc-why > summary {
+  color: var(--ink2);
+  font-size: 15px;
+}
+.rv-fold {
+  border-top: 1px solid var(--line);
+}
+.rv-fold > summary {
+  font-size: 16px;
+}
+.rv-fold > :last-child {
+  margin-bottom: 20px;
+}
+.rv-fold :is(h1, h2) {
+  font-size: 17px;
+  font-weight: 600;
+}
+.rv-fold .look-list > h2 {
+  margin: 4px 0 6px;
+}
+@media (max-width: 760px) {
+  .rv-rest,
+  .rv-caveat {
+    padding: 0;
+  }
+}
+@media (max-width: 640px) {
+  .rv-hero {
+    padding: 22px 18px 20px;
+  }
+  .rv-tiles b {
+    font-size: 26px;
+  }
+  .rv-say {
+    font-size: 17px;
+  }
 }
 .mode-more {
   display: flex;
@@ -1427,8 +1799,16 @@ details:not(.panel details) > summary {
   color: var(--ink2);
 }
 .mode-none {
-  max-width: 44em;
-  padding: 0 24px;
+  margin-top: 8px;
+}
+.mode-none-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 16px 0 6px;
+  border-top: 1px solid var(--line);
 }
 @media (max-width: 640px) {
   .mode-hero {

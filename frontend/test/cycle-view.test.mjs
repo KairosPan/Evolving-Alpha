@@ -187,3 +187,27 @@ test("周期理解 says the judged name and its reason when the look judged one,
   assert.match(plain, /按书看，像「 ?退潮 ?」/, "no judgment: the reading");
   assert.match(plain, /书里：退潮期 \[P0372\]/);
 });
+
+test("观察到的市场 without its four tiles keeps every row; without the option nothing changes", () => {
+  const plain = observedHtml(snapshot());
+  const bare = observedHtml(snapshot(), { tiles: false });
+  assert.equal(observedHtml(snapshot(), {}), plain);
+  assert.match(plain, /wb-tiles/);
+  assert.doesNotMatch(bare, /wb-tiles/);
+  assert.match(text(bare), /观察到的市场 盘中 10:32/);
+  assert.match(text(bare), /连板梯队 5 板 1 只，3 板 2 只/);
+  assert.match(text(bare), /全市场涨跌家数 没有来源/);
+});
+
+test("周期理解 folded: the verdict, its reason and the book's place stay out, the reasons go under 看依据", () => {
+  const plain = cycleHtml(snapshot(), null);
+  const folded = cycleHtml(snapshot(), null, null, { fold: true });
+  assert.equal(cycleHtml(snapshot(), null, null, {}), plain, "without the option nothing changes");
+  assert.doesNotMatch(plain, /cyc-why/);
+  const fold = folded.indexOf('<details class="cyc-why"');
+  assert.ok(fold > 0, "a fold");
+  assert.match(folded, /<details class="cyc-why" data-fold="why"><summary>看依据<\/summary>/);
+  assert.match(cycleHtml(snapshot(), null, null, { fold: true, open: true }), /<details class="cyc-why" data-fold="why" open><summary>看依据<\/summary>/);
+  for (const shown of ["按书看", "亏钱效应，高标回落", "书里："]) assert.ok(folded.indexOf(shown) >= 0 && folded.indexOf(shown) < fold, `${shown} before the fold`);
+  for (const inside of ["[P0259]", "板高降到 4 板以下才算退潮结束", "旧核止跌", "不是买卖建议"]) assert.ok(folded.indexOf(inside) > fold, `${inside} inside the fold`);
+});

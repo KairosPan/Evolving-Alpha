@@ -51,3 +51,17 @@ test("the kept modules still have their rules", async () => {
   for (const kept of [".analysis-panel", ".cycle-review-panel", ".core-sector-panel", ".panel", ".data-table", "--green:var(--accent)"])
     assert.ok(css.replace(/\s/g, "").includes(kept.replace(/\s/g, "")), kept);
 });
+
+test("the review's figures share one row whatever their number; two by two only on a narrow card", async () => {
+  const css = await read("workbench.css");
+  const tiles = rule(css, ".rv-tiles");
+  assert.ok(tiles?.includes("grid-auto-flow:column") && tiles.includes("grid-auto-columns:minmax(0,1fr)"), tiles);
+  assert.ok(!tiles.includes("grid-template-columns"), "no fixed four columns, which leave a row half empty with two figures");
+  assert.match(css.replace(/\s/g, ""), /@container\(max-width:480px\)\{\.rv-tiles\{grid-auto-flow:row;grid-template-columns:repeat\(2,minmax\(0,1fr\)\);\}\}/);
+});
+
+test("a wrapped line of key times never starts with a dash: the dash trails each step but the last", async () => {
+  const css = (await read("workbench.css")).replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.ok(!css.includes(".mode-steps li + li::before"), "a leading dash starts the next line when the steps wrap");
+  assert.match(rule(css, ".mode-steps li:not(:last-child)::after") ?? "", /content:"—"/);
+});

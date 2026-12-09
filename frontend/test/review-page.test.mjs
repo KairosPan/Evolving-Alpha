@@ -20,29 +20,123 @@ const DAY = {
   auction: null, previous: null, refresh: { can: false, why: null, running: false, lastAt: null }, damaged: 0,
 };
 const REVIEW = { date: "2026-12-07", review: { date: "2026-12-07", headline: "主线：通用设备", text: "涨停 108 家，最高 4 连板。" }, live: null };
+const stock = (symbol, name, streak = 1) => ({ symbol, name, streak });
+// A closing review as the service stores it (daily-review-service.mjs), cut down.
+const FULL = {
+  v: 1, date: "2026-12-07", reviewedAt: "2026-12-07T12:30:05.000Z", total: 108, received: 108, truncated: false, topStreak: 4,
+  headline: "加了 1 个题材：通用设备；房地产开、半导体 没放下",
+  lines: [
+    { industry: "通用设备", limitUpCount: 11, leader: stock("sz001306", "夏厦精密", 2), members: [stock("sz001306", "夏厦精密", 2), stock("sz002843", "泰嘉股份"), stock("sz002131", "利欧股份")], outcome: "added", themeId: "auto-20261207-01", themeName: "通用设备" },
+    { industry: "汽车零部", limitUpCount: 8, leader: stock("sh603040", "新坐标", 2), members: [stock("sh603040", "新坐标", 2), stock("sz000678", "襄阳轴承")], outcome: "listed", themeId: "yang", themeName: "羊字辈", shared: ["襄阳轴承"] },
+    { industry: "房地产开", limitUpCount: 7, leader: stock("sz000668", "荣丰控股"), members: [stock("sz000668", "荣丰控股")], outcome: "refused", reason: "所有题材合起来最多 64 只股票和板块指数（几个题材共用的只算一次），这样保存会有 68 个。" },
+    { industry: "半导体", limitUpCount: 6, leader: stock("sh603316", "诚邦股份"), members: [stock("sh603316", "诚邦股份")], outcome: "held" },
+  ],
+  strongest: [],
+  themes: [
+    { id: "yang", name: "羊字辈", size: 10, limitUps: [stock("sz002696", "百洋股份"), stock("sz000678", "襄阳轴承")] },
+    { id: "robotics", name: "机器人", size: 8, limitUps: [] },
+  ],
+  ladder: [stock("sz002268", "电科网安", 4), stock("sz002855", "捷荣技术", 3), stock("sh603038", "华立股份", 3), stock("sz001306", "夏厦精密", 2)],
+  text: "2026-12-07 收盘复盘\n\n原文第一行。",
+};
+const REVIEW_FULL = { date: "2026-12-07", review: FULL, live: null };
+const page = (over = {}) => reviewPageHtml({ days: ["2026-12-08", "2026-12-07"], today: "2026-12-08", selected: "2026-12-07", day: DAY, review: REVIEW_FULL, ...over });
+const part = (html, re) => re.exec(html)?.[0] ?? "";
+const TODAY = { ...DAY, date: "2026-12-08", isToday: true, items: [], board: null, market: null, opening: null };
 
-test("a day's review: how the mode went, the closing review, the market's figures, and every look", () => {
-  const html = reviewPageHtml({ days: ["2026-12-08", "2026-12-07"], today: "2026-12-08", selected: "2026-12-07", day: DAY, review: REVIEW });
+test("a day's review reads top to bottom: the summary, the lines beside the ladder and the list, the cycle, then what is folded", () => {
+  const html = page();
   assert.deepEqual([...html.matchAll(/data-review="day" data-day="([^"]+)" aria-pressed="(true|false)">([^<]+)</g)].map((m) => [m[1], m[2], m[3]]),
     [["2026-12-08", "false", "今天 12-08"], ["2026-12-07", "true", "12-07"]]);
-  const words = text(html);
-  assert.match(words, /12-07 复盘/);
-  assert.match(words, /模式：开盘沿用 12-04 收盘 退潮 → 10:00 退潮 → 14:30 修复 → 15:00 收盘 修复/);
-  assert.match(words, /收盘复盘 主线：通用设备 涨停 108 家，最高 4 连板。/);
-  const order = ["收盘复盘", "观察到的市场", "周期理解", "12-07 看了 3 次"].map((word) => html.indexOf(word));
+  const order = ["12-07 复盘", "主线", "连板梯队", "名单里的题材", "周期理解", "盘面细节", "竞价和看盘记录（3 次）", "复盘原文"].map((word) => html.indexOf(word));
+  assert.ok(order.every((index) => index >= 0), JSON.stringify(order));
   assert.deepEqual([...order].sort((a, b) => a - b), order, "in this order");
-  assert.ok(order.every((index) => index >= 0));
+  const hero = text(part(html, /<section class="rv-hero">[\s\S]*?<\/section>/));
+  assert.match(hero, /^12-07 复盘 收盘 修复 收盘复盘 20:30 定稿/);
+  assert.match(hero, /涨停 51 家 跌停 6 家 炸板率 17% 最高 3 板 12-07 收盘的数/);
+  assert.match(hero, /加了 1 个题材：通用设备；房地产开、半导体 没放下/);
+  assert.match(hero, /模式：开盘沿用 12-04 收盘 退潮 → 10:00 退潮 → 14:30 修复 → 15:00 收盘 修复/);
+  assert.match(html, /<div class="wb-two rv-two"><section class="rv-lines">/);
+  assert.match(html, /<div class="rv-rest"><section class="cyc">[\s\S]*<\/details><\/div>$/, "the cycle and the folds sit in one column under the two");
+  for (const [key, summary] of [["figures", "盘面细节"], ["looks", "竞价和看盘记录（3 次）"], ["text", "复盘原文"]])
+    assert.match(html, new RegExp(`<details class="rv-fold" data-fold="${key}"><summary>${summary}</summary>`), "closed until opened");
+  const figures = part(html, /<details class="rv-fold" data-fold="figures"><summary>盘面细节<\/summary>[\s\S]*?<\/details>/);
+  assert.match(text(figures), /观察到的市场 12-07 收盘/);
+  assert.doesNotMatch(figures, /wb-tiles/, "the summary has the four figures");
+  assert.match(text(part(html, /<details class="rv-fold" data-fold="looks"><summary>竞价和看盘记录[\s\S]*?<\/details>/)), /12-07 看了 3 次/);
+  assert.match(text(part(html, /<details class="rv-fold" data-fold="text"><summary>复盘原文<\/summary>[\s\S]*?<\/details>/)), /原文第一行。/);
+  assert.match(html, /<details class="cyc-why" data-fold="why"><summary>看依据<\/summary>/);
   assert.doesNotMatch(html, /data-plan=/, "nothing here is the mode tab's");
 });
 
+test("each main line is a block: its tag, its leader once, the rest as names, and why it was left out", () => {
+  const lines = [...page().matchAll(/<article class="rv-line">([\s\S]*?)<\/article>/g)].map((m) => m[1]);
+  assert.equal(lines.length, 4);
+  assert.equal(text(lines[0]), "通用设备 涨停 11 家 已加进名单 领涨 夏厦精密 2 板 泰嘉股份 利欧股份");
+  assert.match(lines[0], /class="rv-tag is-added"/);
+  assert.equal(text(lines[1]), "汽车零部 涨停 8 家 已在名单：羊字辈 领涨 新坐标 2 板 襄阳轴承 题材里已有 襄阳轴承。");
+  assert.match(lines[1], /class="rv-tag is-listed"/);
+  assert.equal(text(lines[2]), "房地产开 涨停 7 家 没放下 领涨 荣丰控股 首板 所有题材合起来最多 64 只股票和板块指数（几个题材共用的只算一次），这样保存会有 68 个。");
+  assert.match(lines[2], /class="rv-tag is-left"/);
+  assert.equal(text(lines[3]), "半导体 涨停 6 家 没放下 领涨 诚邦股份 首板 前面已经放不下，这个没有再试。");
+});
+
+test("in the session a line waits for the next look, or for the review once closed; a full day says so", () => {
+  const lines = [{ ...FULL.lines[0], outcome: "waiting" }, { ...FULL.lines[1], outcome: "capped" }];
+  const live = (closed) => ({ date: "2026-12-08", review: null, live: { ...FULL, date: "2026-12-08", lines, live: true, at: at("10:31", "2026-12-08"), closed } });
+  const open = text(page({ selected: "2026-12-08", day: TODAY, review: live(false) }));
+  assert.match(open, /通用设备 涨停 11 家 等下一次检查/);
+  assert.match(open, /汽车零部 涨停 8 家 今天加满了/);
+  assert.match(text(page({ selected: "2026-12-08", day: TODAY, review: live(true) })), /通用设备 涨停 11 家 等收盘复盘时加/);
+});
+
+test("the ladder goes by height, and the list's themes say which of theirs boarded", () => {
+  const html = page();
+  assert.equal(text(part(html, /<section class="rv-ladder">[\s\S]*?<\/section>/)), "连板梯队 4 板 电科网安 3 板 捷荣技术 华立股份 2 板 夏厦精密");
+  const themes = part(html, /<section class="rv-themes">[\s\S]*?<\/section>/);
+  assert.match(text(themes), /^名单里的题材 羊字辈 10 只里涨停 2 只 百洋股份 襄阳轴承 机器人 8 只里没有涨停$/);
+  assert.match(themes, /<div class="rv-theme is-quiet"><b>机器人<\/b>/);
+  const flat = page({ review: { ...REVIEW_FULL, review: { ...FULL, ladder: [] } } });
+  assert.equal(text(part(flat, /<section class="rv-ladder">[\s\S]*?<\/section>/)), "连板梯队 没有连板");
+});
+
+test("a day without a main line says so and names the industries with the most limit-ups", () => {
+  const quiet = { ...FULL, headline: "没有新主线", lines: [],
+    strongest: [{ industry: "IT服务Ⅱ", limitUpCount: 3, leader: stock("sz000555", "神州信息", 2) }, { industry: "计算机设", limitUpCount: 3, leader: stock("sz002268", "电科网安", 1) }] };
+  const lines = text(part(page({ review: { ...REVIEW_FULL, review: quiet } }), /<section class="rv-lines">[\s\S]*?<\/section>/));
+  assert.equal(lines, "主线 没有够线的主线。 涨停最多的：IT服务Ⅱ 3 家（领涨 神州信息 2 板）、计算机设 3 家（领涨 电科网安 首板）");
+});
+
+test("a record without the structure falls back to its text, shown open", () => {
+  const html = page({ review: REVIEW });
+  assert.match(text(part(html, /<section class="rv-hero">[\s\S]*?<\/section>/)), /主线：通用设备/);
+  assert.doesNotMatch(html, /rv-line|rv-ladder|rv-themes|<summary>复盘原文/);
+  assert.match(html, /<p class="day-review-text">涨停 108 家，最高 4 连板。<\/p>/);
+});
+
+test("the summary's figures come from the review when the day has no look", () => {
+  const hero = text(part(page({ day: { ...DAY, board: null, items: [], opening: null } }), /<section class="rv-hero">[\s\S]*?<\/section>/));
+  assert.match(hero, /涨停 108 家 最高 4 板 复盘时的数/);
+  assert.doesNotMatch(hero, /跌停|炸板/);
+  assert.doesNotMatch(hero, /收盘 修复/, "no look, no mode");
+});
+
+test("names from the source are escaped", () => {
+  const evil = { ...FULL, headline: "<script>x</script>",
+    lines: [{ ...FULL.lines[0], industry: "<img src=x>", leader: stock("sz001306", "<b>龙</b>", 2), members: [stock("sz001306", "<b>龙</b>", 2), stock("sz002843", "<i>跟</i>")] }],
+    themes: [{ id: "x", name: "<u>题</u>", size: 2, limitUps: [stock("sz002696", "<s>股</s>")] }], ladder: [stock("sz002268", "<q>高</q>", 4)] };
+  const html = page({ review: { ...REVIEW_FULL, review: evil } });
+  for (const raw of ["<img src=x>", "<b>龙</b>", "<i>跟</i>", "<u>题</u>", "<s>股</s>", "<q>高</q>", "<script>"]) assert.ok(!html.includes(raw), raw);
+  assert.match(html, /&lt;img src=x&gt;/);
+});
+
 test("today in the session: the live look stands in for the review, and a day without looks says so", () => {
-  const today = { ...DAY, date: "2026-12-08", isToday: true, items: [], board: null, market: null, opening: null };
   const live = { date: "2026-12-08", review: null, live: { date: "2026-12-08", at: at("13:12", "2026-12-08"), headline: "盘中主线：半导体", text: "…" } };
-  const words = text(reviewPageHtml({ days: ["2026-12-08"], today: "2026-12-08", selected: "2026-12-08", day: today, review: live }));
+  const words = text(reviewPageHtml({ days: ["2026-12-08"], today: "2026-12-08", selected: "2026-12-08", day: TODAY, review: live }));
   assert.match(words, /今天 12-08 复盘/);
   assert.match(words, /盘中 13:12 盘中主线：半导体/);
   assert.match(words, /今天还没看过市场/);
-  assert.match(text(reviewPageHtml({ days: [], day: { ...today, isToday: false, date: "2026-12-05" }, review: { date: "2026-12-05", review: null, live: null } })), /这一天没有收盘复盘/);
+  assert.match(text(reviewPageHtml({ days: [], day: { ...TODAY, isToday: false, date: "2026-12-05" }, review: { date: "2026-12-05", review: null, live: null } })), /这一天没有收盘复盘/);
   assert.match(text(reviewPageHtml({ days: [] })), /正在读取复盘/);
 });
 
@@ -64,7 +158,9 @@ function fixture(t, handler) {
   const timers = { setTimeout: (fn, ms) => { pending.set(++key, { fn, ms }); return key; }, clearTimeout: (id) => pending.delete(id) };
   const page = createReviewPage({ onChange: () => { renders += 1; }, timers });
   const click = async (dataset) => { for (const fn of listeners.get("click") ?? []) fn({ target: { closest: (selector) => (selector === "[data-review]" ? { dataset } : null) }, detail: 1 }); await settle(); };
-  return { page, calls, pending, click, renders: () => renders };
+  // A <details> opened or closed by the user; `inside`: it is one of this page's.
+  const toggle = (fold, open, inside = true) => { for (const fn of listeners.get("toggle") ?? []) fn({ target: { open, dataset: { fold }, matches: (selector) => selector === "[data-fold]", closest: (selector) => (inside && selector === ".rv-rest" ? {} : null) } }); };
+  return { page, calls, pending, click, toggle, renders: () => renders };
 }
 
 test("on screen it reads the days, then the shown day's looks and review; a click reads another day; off screen it stops", async (t) => {
@@ -137,4 +233,46 @@ test("the review's 周期理解 says the look's judgment (回踩), not the bare 
   const words = text(reviewPageHtml({ days: ["2026-12-07"], today: "2026-12-08", selected: "2026-12-07", day: { ...DAY, board }, review: REVIEW }));
   assert.match(words, /像「 ?回踩 ?」/);
   assert.match(words, /书里：主升期/);
+});
+
+test("a fold drawn open is said open; the others stay closed", () => {
+  const html = page({ open: ["figures", "why"] });
+  assert.match(html, /<details class="rv-fold" data-fold="figures" open><summary>盘面细节<\/summary>/);
+  assert.match(html, /<details class="cyc-why" data-fold="why" open><summary>看依据<\/summary>/);
+  assert.match(html, /<details class="rv-fold" data-fold="looks"><summary>/);
+  assert.match(html, /<details class="rv-fold" data-fold="text"><summary>/);
+});
+
+test("on screen a fold the user opens stays open through today's rereads, until they close it", async (t) => {
+  const f = fixture(t, (url) => (url === "/api/mode/days" ? { today: "2026-12-07", days: ["2026-12-07"] }
+    : url.startsWith("/api/mode/looks/") ? { ...DAY, isToday: true } : REVIEW_FULL));
+  f.page.setActive(true);
+  await settle();
+  assert.match(f.page.render(), /data-fold="figures"><summary>/, "closed at first");
+  f.toggle("figures", true);
+  f.toggle("why", true);
+  for (const { fn } of [...f.pending.values()]) fn(); // the 20 s reread
+  f.pending.clear();
+  await settle();
+  const again = f.page.render();
+  assert.match(again, /data-fold="figures" open>/);
+  assert.match(again, /data-fold="why" open>/);
+  f.toggle("figures", false);
+  f.toggle("looks", true, false); // not this page's
+  assert.match(f.page.render(), /data-fold="figures"><summary>/);
+  assert.match(f.page.render(), /data-fold="looks"><summary>/);
+});
+
+
+test("a pool too long to read whole is said before the lines; what the lines are and are not stays in view", () => {
+  const cut = page({ review: { ...REVIEW_FULL, review: { ...FULL, truncated: true, received: 100, total: 130 } } });
+  const said = cut.indexOf("涨停的太多，这里只看了前 100 只。");
+  assert.ok(said > 0 && said < cut.indexOf('<div class="wb-two rv-two">'), "said before the lines");
+  assert.doesNotMatch(page(), /涨停的太多/, "not when the pool was read whole");
+  const html = page();
+  const caveat = part(html, /<p class="wb-cap rv-caveat">[\s\S]*?<\/p>/);
+  assert.equal(text(caveat), "这段复盘只看了涨停池：分组是行情源给的行业，不是概念题材；消息面没有查，催化要另外核对。只描述行情，不是买卖建议。");
+  const at = html.indexOf(caveat);
+  assert.ok(at > html.indexOf('<div class="wb-two rv-two">') && at < html.indexOf('<div class="rv-rest">'), "right under the lines");
+  assert.doesNotMatch(page({ review: REVIEW }), /rv-caveat/, "a text shown open says it itself");
 });

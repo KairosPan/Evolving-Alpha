@@ -27,45 +27,180 @@ export function dayStripHtml(days, selected, today) {
     `<button type="button" data-review="day" data-day="${esc(date)}" aria-pressed="${date === selected}">${esc(date === today ? `今天 ${monthDay(date)}` : monthDay(date))}</button>`).join("")}</div>`;
 }
 
+const finite = (value) => typeof value === "number" && Number.isFinite(value);
+const list = (value) => (Array.isArray(value) ? value : []);
+const pct = (ratio) => `${Math.round(ratio * 100)}%`;
+const chinaDate = (iso) => {
+  const time = new Date(iso).getTime();
+  return Number.isFinite(time) ? new Date(time + 8 * 3_600_000).toISOString().slice(0, 10) : null;
+};
+const boards = (streak) => (finite(streak) && streak > 1 ? `${streak} 板` : "首板");
+const nameOf = (stock) => stock?.name || stock?.symbol || "";
+const judgedName = (judged) => judged.stage ?? modeName(judged.mode);
+const keyLooks = (day) => list(day.items).filter((item) => item.trigger === "key" && item.kind === "board" && item.complete && item.mode);
+
 // How the market's mode went through the day: where it opened, each key look's judgment.
-function trailHtml(day) {
-  const name = (judged) => judged.stage ?? modeName(judged.mode);
+function trailText(day) {
   const steps = [];
-  if (day.opening) steps.push(`开盘沿用 ${monthDay(day.opening.date)} ${day.opening.keyTime === "15:00" ? "收盘" : clockOf(day.opening.at)} ${name(day.opening)}`);
-  for (const item of day.items ?? [])
-    if (item.trigger === "key" && item.kind === "board" && item.complete && item.mode)
-      steps.push(`${item.keyTime === "15:00" ? "15:00 收盘" : item.keyTime} ${name(item)}`);
-  const line = steps.length ? `模式：${steps.join(" → ")}` : "这一天没有判定过的模式。";
-  return `<p class="review-trail">${esc(line)}</p>`;
+  if (day.opening) steps.push(`开盘沿用 ${monthDay(day.opening.date)} ${day.opening.keyTime === "15:00" ? "收盘" : clockOf(day.opening.at)} ${judgedName(day.opening)}`);
+  for (const item of keyLooks(day)) steps.push(`${item.keyTime === "15:00" ? "15:00 收盘" : item.keyTime} ${judgedName(item)}`);
+  return steps.length ? `模式：${steps.join(" → ")}` : "这一天没有判定过的模式。";
 }
 
-// The closing review of the day (自动复盘), or today's latest look at the pool until the close's.
-function closingReviewHtml(day, review, failed) {
-  const head = "<h2>收盘复盘</h2>";
-  if (failed && !review) return `<section class="review-day">${head}<p class="wb-warn"><span>收盘复盘这次没读到，稍后再试。</span></p></section>`;
-  const saved = review?.review, live = review?.live;
-  if (saved && isText(saved.headline))
-    return `<section class="review-day">${head}<p><b>${esc(saved.headline)}</b></p>${isText(saved.text) ? `<p class="day-review-text">${esc(saved.text)}</p>` : ""}</section>`;
-  if (live && isText(live.headline))
-    return `<section class="review-day">${head}<p><b>${esc(`${live.closed === true ? "收盘" : "盘中"} ${clockOf(live.at)} ${live.headline}`)}</b></p>${isText(live.text) ? `<p class="day-review-text">${esc(live.text)}</p>` : ""}</section>`;
-  return `<section class="review-day">${head}<p class="wb-empty">${day.isToday ? "今天的收盘复盘要等晚上定稿。" : "这一天没有收盘复盘。"}</p></section>`;
+// The day's last word on the mode: its latest key look, else the mode it opened with.
+function lastMode(day) {
+  const last = keyLooks(day).at(-1);
+  if (last) return { label: last.keyTime === "15:00" ? "收盘" : last.keyTime, name: judgedName(last) };
+  return day.opening ? { label: "开盘沿用", name: judgedName(day.opening) } : null;
 }
+
+// The review laid out (the closing one, else today's live look at the pool) and the line saying when it is from.
+function shownReview(day, review, failed) {
+  if (failed && !review) return { record: null, when: "收盘复盘这次没读到，稍后再试。", warn: true };
+  const saved = review?.review, live = review?.live;
+  if (saved && isText(saved.headline)) {
+    const on = chinaDate(saved.reviewedAt);
+    const at = on ? `${on !== saved.date ? `${monthDay(on)} ` : ""}${clockOf(saved.reviewedAt)} 定稿` : "";
+    return { record: saved, when: `收盘复盘${at ? ` ${at}` : ""}`, say: saved.headline };
+  }
+  if (live && isText(live.headline))
+    return { record: live, when: `${live.closed === true ? "收盘" : "盘中"} ${clockOf(live.at)}`, say: live.headline };
+  return { record: null, when: day.isToday ? "今天的收盘复盘要等晚上定稿。" : "这一天没有收盘复盘。" };
+}
+
+// The summary's four figures: the day's latest look, else the review's own count and height.
+function figuresHtml(day, record) {
+  const tiles = [];
+  let from = "";
+  const snap = day.board?.snapshot;
+  if (snap?.limitUp || snap?.limitDown || snap?.broken) {
+    const { limitUp, limitDown, broken } = snap;
+    if (limitUp) tiles.push(["涨停", `${limitUp.count} 家`]);
+    if (limitDown) tiles.push(["跌停", `${limitDown.count} 家`]);
+    if (broken && finite(broken.rate)) tiles.push(["炸板率", pct(broken.rate)]);
+    if (limitUp) tiles.push(["最高", `${limitUp.maxHeight} 板`]);
+    from = snap.waitingOpen || snap.phase === "pre" ? `上一交易日 ${monthDay(snap.date)} 收盘的数`
+      : snap.phase === "mid" ? `盘中 ${clockOf(snap.servedAt)} 的数` : `${monthDay(snap.date)} 收盘的数`;
+  } else if (record && finite(record.total)) {
+    tiles.push(["涨停", `${record.total} 家`]);
+    if (finite(record.topStreak)) tiles.push(["最高", `${record.topStreak} 板`]);
+    from = record.live ? `${record.closed === true ? "收盘" : "盘中"} ${clockOf(record.at)} 的数` : "复盘时的数";
+  }
+  if (!tiles.length) return "";
+  return `<div class="wb-tiles rv-tiles">${tiles.map(([label, value]) => `<div><span>${esc(label)}</span><b class="n">${esc(value)}</b></div>`).join("")}</div>` +
+    `<p class="wb-cap">${esc(from)}</p>`;
+}
+
+function heroHtml(day, shown) {
+  const mode = lastMode(day);
+  const top = `<div class="rv-top"><h1 class="review-title">${esc(`${day.isToday ? "今天 " : ""}${monthDay(day.date)} 复盘`)}</h1>` +
+    (mode ? `<div class="rv-mode"><span>${esc(mode.label)}</span><b>${esc(mode.name)}</b></div>` : "") + "</div>";
+  return `<section class="rv-hero">${top}<p class="rv-when${shown.warn ? " is-warn" : ""}">${esc(shown.when)}</p>` +
+    figuresHtml(day, shown.record) +
+    (isText(shown.say) ? `<p class="rv-say">${esc(shown.say)}</p>` : "") +
+    `<p class="review-trail">${esc(trailText(day))}</p></section>`;
+}
+
+// A stock as a name block, its streak beside it when it has one.
+const chip = (stock) => `<span>${esc(nameOf(stock))}${finite(stock?.streak) && stock.streak > 1 ? ` <small>${esc(stock.streak)} 板</small>` : ""}</span>`;
+
+// What the list got of a main line, as a tag; `closed`: a live look at the closed market.
+function tagOf(line, closed) {
+  if (line.outcome === "added") return ["is-added", "已加进名单"];
+  if (line.outcome === "listed") return ["is-listed", `已在名单：${line.themeName ?? ""}`];
+  if (line.outcome === "refused" || line.outcome === "held") return ["is-left", "没放下"];
+  if (line.outcome === "capped") return ["is-left", "今天加满了"];
+  if (line.outcome === "waiting") return ["is-wait", closed ? "等收盘复盘时加" : "等下一次检查"];
+  return null;
+}
+function noteOf(line) {
+  if (line.outcome === "listed" && list(line.shared).length) return `题材里已有 ${line.shared.join("、")}。`;
+  if (line.outcome === "refused" && isText(line.reason)) return line.reason;
+  if (line.outcome === "held") return "前面已经放不下，这个没有再试。";
+  return "";
+}
+function lineHtml(line, closed) {
+  const tag = tagOf(line, closed);
+  const rest = list(line.members).filter((member) => member?.symbol !== line.leader?.symbol);
+  const note = noteOf(line);
+  return `<article class="rv-line"><div class="rv-line-head"><b>${esc(line.industry)}</b><span>${esc(`涨停 ${line.limitUpCount} 家`)}</span>` +
+    (tag ? `<span class="rv-tag ${tag[0]}">${esc(tag[1])}</span>` : "") + "</div>" +
+    (line.leader ? `<p class="rv-lead">领涨 <b>${esc(nameOf(line.leader))}</b> ${esc(boards(line.leader.streak))}</p>` : "") +
+    (rest.length ? `<div class="rv-chips">${rest.map(chip).join("")}</div>` : "") +
+    (note ? `<p class="wb-cap">${esc(note)}</p>` : "") + "</article>";
+}
+const strongText = (group) => `${group.industry} ${group.limitUpCount} 家${group.leader ? `（领涨 ${nameOf(group.leader)} ${boards(group.leader.streak)}）` : ""}`;
+function linesHtml(record) {
+  const lines = list(record.lines);
+  const strongest = list(record.strongest).slice(0, 3);
+  const body = lines.length ? lines.map((line) => lineHtml(line, record.closed === true)).join("")
+    : '<p class="rv-none">没有够线的主线。</p>' + (strongest.length ? `<p class="wb-cap">${esc(`涨停最多的：${strongest.map(strongText).join("、")}`)}</p>` : "");
+  return `<section class="rv-lines"><h2>主线</h2>${body}</section>`;
+}
+
+// The streaks of the day, highest first, one row a height.
+function ladderHtml(ladder) {
+  const byHeight = new Map();
+  for (const stock of list(ladder)) if (finite(stock?.streak)) byHeight.set(stock.streak, [...(byHeight.get(stock.streak) ?? []), stock]);
+  const steps = [...byHeight].sort((a, b) => b[0] - a[0]);
+  const body = steps.length
+    ? steps.map(([height, stocks]) => `<div class="rv-step"><span class="n">${esc(height)} 板</span><div class="rv-chips">${stocks.map((stock) => `<span>${esc(nameOf(stock))}</span>`).join("")}</div></div>`).join("")
+    : '<p class="wb-empty">没有连板</p>';
+  return `<section class="rv-ladder"><h2>连板梯队</h2>${body}</section>`;
+}
+
+// Each theme on the list and which of its stocks hit the limit; one with none is quiet.
+function themesHtml(themes) {
+  const rows = list(themes).map((theme) => {
+    const ups = list(theme.limitUps);
+    return ups.length
+      ? `<div class="rv-theme"><b>${esc(theme.name)}</b><span>${esc(`${theme.size} 只里涨停 ${ups.length} 只`)}</span><div class="rv-chips">${ups.map(chip).join("")}</div></div>`
+      : `<div class="rv-theme is-quiet"><b>${esc(theme.name)}</b><span>${esc(`${theme.size} 只里没有涨停`)}</span></div>`;
+  });
+  return `<section class="rv-themes"><h2>名单里的题材</h2>${rows.join("") || '<p class="wb-empty">名单里没有题材。</p>'}</section>`;
+}
+
+// A folded part, drawn open when the user left it open (`opened`, the keys of the open ones).
+// What the review rests on, as the service words it at the end of its text (daily-review-service.mjs NOTE).
+const CAVEAT = "这段复盘只看了涨停池：分组是行情源给的行业，不是概念题材；消息面没有查，催化要另外核对。只描述行情，不是买卖建议。";
+
+const fold = (key, summary, body, opened) =>
+  `<details class="rv-fold" data-fold="${key}"${opened.has(key) ? " open" : ""}><summary>${esc(summary)}</summary>${body}</details>`;
 
 /**
  * The 复盘 page. `days` and `selected` pick the day; `today` labels today's
  * button; `day` is the day's looks (GET /api/mode/looks/:date), `review` its
- * review (GET /api/review/:date).
+ * review (GET /api/review/:date). From the top: the day in brief, its main
+ * lines beside the ladder and the list's themes, the cycle's reading, then
+ * folded away the market's figures, the looks and the review's own text.
+ * `open`: the folds the user left open ("why", "figures", "looks", "text").
  */
-export function reviewPageHtml({ days = [], selected = null, today = null, day = null, review = null, failed = false, reviewFailed = false } = {}) {
+export function reviewPageHtml({ days = [], selected = null, today = null, day = null, review = null, failed = false, reviewFailed = false, open = [] } = {}) {
   const strip = dayStripHtml(days, selected ?? days[0] ?? null, today);
   if (!day) return `${strip}<p class="wb-empty">${failed ? "复盘这次没读到，稍后再试。" : "正在读取复盘。"}</p>`;
   const stale = failed ? '<p class="wb-warn"><span>复盘这次没读到，下面是上一次读到的。</span></p>' : "";
-  const title = `<h1 class="review-title">${esc(`${day.isToday ? "今天 " : ""}${monthDay(day.date)} 复盘`)}</h1>`;
-  const auction = day.auction ? auctionHtml(day.auction) : "";
-  const figures = day.board?.snapshot
-    ? `<div class="wb-two cyc-two">${observedHtml(day.board.snapshot)}${cycleHtml(day.board.snapshot, null, day.board.judged ?? null)}</div>`
+  const shown = shownReview(day, review, reviewFailed);
+  const record = shown.record;
+  const structured = Array.isArray(record?.lines);
+  // A pool longer than one page was read in part: everything laid out below counts only that part.
+  const cut = structured && record.truncated === true
+    ? `<p class="wb-warn rv-cut"><span>${esc(`涨停的太多，这里只看了前 ${record.received} 只。`)}</span></p>` : "";
+  const middle = structured
+    ? `${cut}<div class="wb-two rv-two">${linesHtml(record)}<div>${ladderHtml(record.ladder)}${themesHtml(record.themes)}</div></div>` +
+      `<p class="wb-cap rv-caveat">${esc(CAVEAT)}</p>`
+    : isText(record?.text) ? `<p class="day-review-text">${esc(record.text)}</p>` : "";
+  const opened = new Set(open);
+  const snap = day.board?.snapshot;
+  // Before the first look of the board, the auction is all there is of the day: it stays open.
+  const auctionOpen = day.auction && !snap ? auctionHtml(day.auction) : "";
+  const cycle = snap
+    ? cycleHtml(snap, null, day.board.judged ?? null, { fold: true, open: opened.has("why") })
     : `<p class="wb-empty">${!day.isToday ? "这一天没有看盘记录。" : day.auction ? "10:00 起到点看盘面。" : "今天还没看过市场。9:25 看竞价，10:00 起到点看。"}</p>`;
-  return strip + stale + title + trailHtml(day) + closingReviewHtml(day, review, reviewFailed) + auction + figures + lookListHtml(day, { planned: false });
+  const items = list(day.items);
+  const folds = (snap ? fold("figures", "盘面细节", observedHtml(snap, { tiles: false }), opened) : "") +
+    (items.length ? fold("looks", `竞价和看盘记录（${items.length} 次）`, (day.auction && snap ? auctionHtml(day.auction) : "") + lookListHtml(day, { planned: false }), opened) : "") +
+    (structured && isText(record.text) ? fold("text", "复盘原文", `<p class="day-review-text">${esc(record.text)}</p>`, opened) : "");
+  return strip + stale + heroHtml(day, shown) + middle + `<div class="rv-rest">${auctionOpen}${cycle}${folds}</div>`;
 }
 
 /**
@@ -74,7 +209,8 @@ export function reviewPageHtml({ days = [], selected = null, today = null, day =
  * a click on a day reads that day. `timers` is { setTimeout, clearTimeout }.
  */
 export function createReviewPage({ onChange, timers = globalThis }) {
-  const state = { active: false, today: null, days: [], selected: null, day: null, review: null, failed: false, reviewFailed: false };
+  // `open`: the folds the user opened, kept open when the page is drawn again (today's every 20 s).
+  const state = { active: false, today: null, days: [], selected: null, day: null, review: null, failed: false, reviewFailed: false, open: new Set() };
   let timer, readId = 0;
   const shownDate = () => state.selected ?? state.days[0] ?? null;
 
@@ -150,8 +286,16 @@ export function createReviewPage({ onChange, timers = globalThis }) {
     readDay();
   });
 
+  // <details> toggles do not bubble, so this listens while capturing; only this page's folds count.
+  document.addEventListener("toggle", (event) => {
+    const el = event.target;
+    if (!el?.matches?.("[data-fold]") || !el.closest?.(".rv-rest")) return;
+    if (el.open) state.open.add(el.dataset.fold);
+    else state.open.delete(el.dataset.fold);
+  }, true);
+
   return {
-    render: () => reviewPageHtml(state),
+    render: () => reviewPageHtml({ ...state, open: [...state.open] }),
     setActive(active) {
       if (state.active === active) return;
       state.active = active;

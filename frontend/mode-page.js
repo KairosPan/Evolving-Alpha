@@ -19,6 +19,11 @@ import {
 // Where the big name sits in the book (design 2026-12-09); nothing for a name the book has no place for.
 const bookLine = (stage) => (bookPlace(stage) ? `<p class="wb-cap mode-book">${esc(`书里：${bookPlace(stage)}。`)}</p>` : "");
 
+// A folded part (design 2026-12-09), drawn open when the user left it open; `folds` holds the
+// keys of the open ones. `summary` is markup, escaped by the caller.
+const foldHtml = (key, cls, summary, body, folds) =>
+  `<details class="${cls}" data-fold="${esc(key)}"${folds.has(key) ? " open" : ""}><summary>${summary}</summary>${body}</details>`;
+
 const MODE_MS = 20000;
 const SIGNALS_MS = 15000;
 const SIGNALS_IDLE_MS = 60000;
@@ -37,7 +42,7 @@ const STATUS = { preview: "盘前预案", "on-plan": "按预案", market: "市�
 const CONFIRM = "确认放弃？今天不能撤回";
 const CLOCK = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const OFF_LABEL = { paused: "停用", observing: "观察" };
-const NOT_BUILT = "进化账本还没有建立，所以这里没有真实的模式和预算。";
+const NOT_BUILT = "账本还没建：模式按看盘判定，没有预算。";
 const HOW_TO_BUILD =
   "账本要先给尺子签字，再在命令行跑 init，之后每个交易日收盘后跑一次 daily；步骤在 packages/README.md 的 E3 一节和 docs/evolution-runbook.md。" +
   "建好以后，启动工作台时把环境变量 LUNHUI_EVOLUTION_STORE 指到账本所在的目录。";
@@ -183,12 +188,14 @@ function signalRows(plan, shown, givenUp, quotes) {
   }).join("");
 }
 
-function emptyPage(view, sending) {
+function emptyPage(view, sending, folds) {
   const { problem } = view;
   const notBuilt = problem?.code === "NO_STORE" || problem?.code === "NO_LEDGER";
   const reason = esc(problem?.message ?? "现在没有预案。");
-  return `<div class="mode-none">${notBuilt ? `<p class="wb-empty">${NOT_BUILT}</p><p class="wb-cap">${reason}</p><p class="wb-cap">${HOW_TO_BUILD}</p>` : `<p class="wb-empty">${reason}</p>`}` +
-    `<p><button type="button" class="wb-btn" data-plan="drill-on"${off(sending)}>看合成演练</button></p>` +
+  // Without a ledger the page says so in one line; why, and how to build one, are folded.
+  const how = notBuilt ? foldHtml("build", "mode-build", "怎么建账本", `<p class="wb-cap">${reason}</p><p class="wb-cap">${HOW_TO_BUILD}</p>`, folds) : "";
+  return `<div class="mode-none"><div class="mode-none-row"><p>${notBuilt ? NOT_BUILT : reason}</p>` +
+    `<button type="button" class="wb-btn" data-plan="drill-on"${off(sending)}>看合成演练</button></div>${how}` +
     '<p class="wb-cap">合成演练是一份造出来的账本，用来看这一页接上账本以后的样子。里面的数字和证券都是示意。</p></div>';
 }
 
@@ -204,16 +211,20 @@ const isAhead = (view) => view.phase !== "pre" && view.phase !== "mid";
 // Whether today's close look (15:05, retried to 17:05) is still to come after 15:00.
 const closeWaiting = (view, day) => view.phase === "post" && day?.close === "waiting";
 
-// The key times still to come for the day guided. In the session the close
-// (15:05) is always still to come: the session ends at 15:00.
-function keyTimesLine(view, day) {
-  const all = KEY_STEPS.map(([, label]) => label).join(" → ");
-  if (view.phase === "unknown") return "交易日历缺失，工作台不会到点看盘。";
-  if (view.phase === "pre") return `今天还要看：${all}`;
-  if (closeWaiting(view, day)) return `今天还要看：${KEY_STEPS.at(-1)[1]}`;
-  if (isAhead(view)) return `下一个交易日：${all}`;
-  const now = CLOCK.format(new Date(view.servedAt));
-  return `今天还要看：${KEY_STEPS.filter(([time]) => time > now).map(([, label]) => label).join(" → ")}`;
+// The key times of the day guided, as steps in the big card: today's passed
+// ones dimmed and the next one marked; after the close the next trading day's,
+// none passed and none next. In the session the close (15:05) is always still
+// to come: the session ends at 15:00.
+function timesHtml(view, day) {
+  if (view.phase === "unknown") return '<p class="wb-cap mode-times">交易日历缺失，工作台不会到点看盘。</p>';
+  const waiting = closeWaiting(view, day);
+  const ahead = isAhead(view) && !waiting;
+  const now = view.phase === "mid" ? CLOCK.format(new Date(view.servedAt)) : null;
+  const passed = (time) => !ahead && (waiting ? time !== KEY_STEPS.at(-1)[0] : now !== null && time <= now);
+  const next = ahead ? null : KEY_STEPS.find(([time]) => !passed(time))?.[0] ?? null;
+  const items = KEY_STEPS.map(([time, label]) => (passed(time) ? `<li class="is-done">${esc(label)}</li>`
+    : time === next ? `<li class="is-next" aria-current="step">${esc(label)}</li>` : `<li>${esc(label)}</li>`)).join("");
+  return `<div class="mode-times"><span>${ahead ? "下一个交易日到点看" : "今天到点看"}</span><ol class="mode-steps">${items}</ol></div>`;
 }
 
 // Without a plan the big name is the market's mode as the looks give it:
@@ -226,8 +237,8 @@ function unplannedHero(view, day) {
   const unknown = view.phase === "unknown";
   const modes = Object.entries(MODE_NAMES).map(([id, name]) => ({ id, name }));
   const hero = (name, line, current, split) =>
-    `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(name)}</h1><p class="mode-say">${esc(line)}没有进化账本，所以没有预算。</p>${bookLine(name)}` +
-    `<div class="mode-rail" role="list" aria-label="${RAIL_LABEL}">${railHtml(modes, { current, split, budgets: false })}</div></section>`;
+    `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(name)}</h1><p class="mode-say">${esc(line)}</p>${bookLine(name)}` +
+    `<div class="mode-rail" role="list" aria-label="${RAIL_LABEL}">${railHtml(modes, { current, split, budgets: false })}</div>${timesHtml(view, day)}</section>`;
   if (!market) return hero("还没判定", unknown ? "还没有判定过的模式。" : `还没有判定过的模式。${ahead ? "下一个交易日 " : ""}9:25 看竞价，10:00 起到点判。`, null, null);
   const name = market.stage ?? modeName(market.mode);
   const when = `${market.keyTime === "15:00" ? "15:00 收盘" : CLOCK.format(new Date(market.since))}`;
@@ -252,18 +263,18 @@ export function refreshHtml(day, { refreshing = false } = {}) {
 
 // What to watch: the latest look's checks, which the key looks judge by
 // (today's, else the close the day opened from), and the key times to come.
-function watchHtml(view, day, { looksFailed = false } = {}) {
-  const head = `<h2>${view.phase === "mid" ? "盘中盯这几条" : "开盘以后盯这几条"}</h2>`;
-  const times = `<p class="wb-cap mode-times">${esc(keyTimesLine(view, day))}</p>`;
+function watchHtml(view, day, { looksFailed = false, folds = new Set() } = {}) {
+  const title = `<h2>${view.phase === "mid" ? "盘中盯这几条" : "开盘以后盯这几条"}</h2>`;
+  const head = `<header>${title}</header>`;
   const more = '<a class="mode-more" href="#review">每次看盘的数和判断<span>在复盘栏</span></a>' +
     '<p class="wb-cap">只描述市场和你的打法定义，不是买卖建议。</p>';
-  if (!day) return `<section class="mode-guide">${head}<p class="wb-empty">${looksFailed ? "看盘记录这次没读到，稍后再试。" : "正在读取看盘记录。"}</p>${times}</section>`;
+  if (!day) return `<section class="mode-guide">${head}<p class="wb-empty">${looksFailed ? "看盘记录这次没读到，稍后再试。" : "正在读取看盘记录。"}</p></section>`;
   const stale = looksFailed ? '<p class="wb-warn"><span>看盘记录这次没读到，下面是上一次读到的。</span></p>' : "";
   // From 9:25 until the first look at the whole market, the auction is the day's only fresh figure.
   const auction = day.auction && !day.board ? `<p class="mode-auction">${esc(`9:25 竞价：${auctionSummary(day.auction)}`)}</p>` : "";
   const look = day.board ?? day.previous ?? null;
   const reading = look?.snapshot?.reading;
-  if (!reading) return `<section class="mode-guide">${head}${stale}${auction}<p class="wb-empty">还没有看盘记录，9:25 以后才有可盯的数。</p>${times}${more}</section>`;
+  if (!reading) return `<section class="mode-guide">${head}${stale}${auction}<p class="wb-empty">还没有看盘记录，9:25 以后才有可盯的数。</p>${more}</section>`;
   const at = new Date(look.at);
   // The look's judgment (with the mode in force), else its reading.
   const seen = look.judged?.stage ?? reading.stage;
@@ -271,8 +282,10 @@ function watchHtml(view, day, { looksFailed = false } = {}) {
   const rows = (reading.signals ?? []).map((signal) =>
     `<li><span>${esc(signal.text)}</span><b class="mode-mark${signal.met === true ? " is-met" : ""}">${MARK[signal.met] ?? MARK.null}</b></li>`).join("");
   const notes = (reading.notes ?? []).map((note) => `<p class="wb-cap">${esc(note)}</p>`).join("");
-  return `<section class="mode-guide">${head}${stale}${auction}<p class="wb-cap">${esc(stamp)}</p><ul class="mode-watch">${rows}</ul>` +
-    '<p class="wb-cap">到点时按这几条判：前三条有一条够线算亏钱效应，最高板低于前 4 天算高标回落。</p>' + notes + `<p class="wb-cap">${esc(SWING_NOTE)}</p>` + times + more + "</section>";
+  const how = foldHtml("how", "mode-how", "到点怎么判",
+    '<p class="wb-cap">到点时按这几条判：前三条有一条够线算亏钱效应，最高板低于前 4 天算高标回落。</p>' + notes + `<p class="wb-cap">${esc(SWING_NOTE)}</p>`, folds);
+  return `<section class="mode-guide"><header>${title}<span class="wb-cap">${esc(stamp)}</span></header>${stale}${auction}<ul class="mode-watch">${rows}</ul>` +
+    how + more + "</section>";
 }
 
 // Without a plan: which playbooks the mode allows, each written out from its
@@ -285,19 +298,19 @@ const RULES_HEAD = [
 const RULES_FOOT = "开盘涨停买不进就不买；开盘跌停卖不掉，就顺延到下一个交易日。均线和离高点按复权收盘价算，含信号日；那些天里停过牌、或上市不满那么多天的票，算不出来就不出信号。";
 const DEFS_CAVEAT = "这是打法定义，不是买卖建议：定义还没检验过；账本建起来以后，新打法先观察、不给预算。";
 
-function ruleHtml(playbook) {
+function ruleHtml(playbook, folds) {
   const look = conditionLines(playbook.when, playbook.params).map((line) => `<li>${esc(line)}</li>`).join("");
   const buy = [buyRuleText(playbook.entry), priorityText(playbook.priority)].filter(Boolean).join("。");
   // The definition's own note, then what it leaves out against the book; either may be missing.
   const book = [["定义自带", playbook.notes], ["对照原书", playbook.book]].filter(([, words]) => typeof words === "string" && words)
     .map(([label, words]) => `<p>${label}：${esc(words)}</p>`).join("");
-  return `<div class="mode-rule"><div class="mode-rule-top"><strong>${esc(playbook.title)}</strong>` +
-    `<small>${esc(`定义允许：${playbook.modes.map(modeName).join("、")}`)}</small></div>` +
+  return foldHtml(`rule:${playbook.id}`, "mode-rule",
+    `<strong>${esc(playbook.title)}</strong><small>${esc(`允许：${playbook.modes.map(modeName).join("、")}`)}</small>`,
     `<dl><dt>看什么</dt><dd><ul>${look}</ul></dd><dt>怎么买</dt><dd>${esc(buy)}</dd><dt>怎么卖</dt><dd>${esc(sellRuleText(playbook.exit))}</dd></dl>` +
-    (book ? `<div class="mode-rule-book"><b>和书里不一样的地方</b>${book}</div>` : "") + "</div>";
+    (book ? `<div class="mode-rule-book"><b>和书里不一样的地方</b>${book}</div>` : ""), folds);
 }
 
-function allowedHtml(view) {
+function allowedHtml(view, folds) {
   const { market, defs } = view;
   if (!market?.mode || !defs) return "";
   const label = splitStage(market.stage) ? `${market.stage}（用「${modeName(market.mode)}」那一行）` : modeName(market.mode);
@@ -308,9 +321,12 @@ function allowedHtml(view) {
   const caveat = (defs.problem ? `<p class="wb-cap">${esc(defs.problem)}</p>` : "") + `<p class="wb-cap">${DEFS_CAVEAT}</p>`;
   if (!allowed.length)
     return `<section class="mode-guide"><h2>这个模式下的打法</h2><p>${esc(`${where}没有一个打法允许在${label}做。`)}</p>${caveat}</section>`;
-  const head = RULES_HEAD.map((line) => `<p class="wb-cap">${line}</p>`).join("");
-  return `<section class="mode-guide"><h2>${esc(`${where}允许在${label}做的`)}</h2>${head}${allowed.map(ruleHtml).join("")}` +
-    `<p class="wb-cap">${RULES_FOOT}</p>${caveat}</section>`;
+  // Each playbook one row to open; how to read the definitions folded after them; the caveat in view.
+  const title = `${defs.problem ? "读得出来的定义里，" : ""}${label}时允许的打法（${allowed.length} 个）`;
+  const notes = foldHtml("notes", "mode-rule-notes", "定义怎么读",
+    RULES_HEAD.map((line) => `<p class="wb-cap">${line}</p>`).join("") + `<p class="wb-cap">${RULES_FOOT}</p>`, folds);
+  return `<section class="mode-guide"><header><h2>${esc(title)}</h2><span class="wb-cap">不是买卖建议</span></header>` +
+    `${allowed.map((playbook) => ruleHtml(playbook, folds)).join("")}${notes}${caveat}</section>`;
 }
 
 /**
@@ -320,14 +336,16 @@ function allowedHtml(view) {
  * way; `confirming` is the first click on 放弃计划; `refreshing` while 刷新
  * is on its way.
  */
-export function modePageHtml(view, { quotes = [], sending = false, failed = false, confirming = false, day = null, looksFailed = false, refreshing = false } = {}) {
+export function modePageHtml(view, { quotes = [], sending = false, failed = false, confirming = false, day = null, looksFailed = false, refreshing = false, folds = [] } = {}) {
   if (!view) return failed ? '<p class="wb-warn"><span>模式暂时读不到，工作台的服务可能没在运行。</span></p>' : '<p class="wb-empty">正在读取模式。</p>';
   const stale = failed ? '<p class="wb-warn"><span>模式这次没读到，下面是上一次读到的。</span></p>' : "";
-  const head = `<p class="mode-for">${esc(guidedDay(view))}</p>`;
-  // What to watch and when, above the plan's own parts.
-  const guide = refreshHtml(day, { refreshing }) + watchHtml(view, day, { looksFailed });
+  const opened = new Set(folds);
+  // The day guided and 刷新 on one line, above the big card.
+  const head = `<div class="mode-top"><p class="mode-for">${esc(guidedDay(view))}</p>${refreshHtml(day, { refreshing })}</div>`;
+  // What to watch, above the plan's own parts.
+  const guide = watchHtml(view, day, { looksFailed, folds: opened });
   const { plan } = view;
-  if (!plan) return stale + head + unplannedHero(view, day) + guide + allowedHtml(view) + emptyPage(view, sending);
+  if (!plan) return stale + head + unplannedHero(view, day) + guide + allowedHtml(view, opened) + emptyPage(view, sending, opened);
 
   const givenUp = plan.abandoned;
   const shown = plan.current;
@@ -339,7 +357,7 @@ export function modePageHtml(view, { quotes = [], sending = false, failed = fals
   ].filter(Boolean).map((line) => `<p class="wb-cap">${esc(line)}</p>`).join("");
   const rail = railHtml(plan.modes, { current: givenUp ? null : shown, base: plan.base, split: plan.status === "market" && splitStage(view.market?.stage) ? view.market.stage : null });
   const hero = `<section class="mode-hero" aria-live="polite"><h1 class="mode-name">${esc(shownName(view))}</h1><p class="mode-say">${esc(say(view))}</p>${bookLine(shownName(view))}` +
-    `<div class="mode-rail" role="list" aria-label="${RAIL_LABEL}">${rail}</div>` +
+    `<div class="mode-rail" role="list" aria-label="${RAIL_LABEL}">${rail}</div>${timesHtml(view, day)}` +
     `<div class="mode-acts">${abandonControls(plan, { sending, confirming })}</div>${notes}</section>`;
 
   const playbooks = givenUp ? '<p class="wb-empty">计划已放弃，今天不给任何打法预算。</p>' : playbookRows(plan, shown);
@@ -362,8 +380,9 @@ export function modePageHtml(view, { quotes = [], sending = false, failed = fals
  * so the other tabs can read again. `timers` is { setTimeout, clearTimeout }.
  */
 export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}, newOpId = () => crypto.randomUUID(), timers = globalThis }) {
+  // `folds`: the page's folds the user opened, kept open when it is drawn again (every few seconds).
   const state = { view: null, failed: false, open: false, sending: false, confirming: false, active: false, quotes: [],
-    day: null, looksFailed: false, refreshing: false };
+    day: null, looksFailed: false, refreshing: false, folds: new Set() };
   let modeTimer, signalsTimer, looksTimer, looksId = 0;
   // A correction that got no answer keeps its opId, so sending it again cannot record it twice.
   let unanswered = null;
@@ -539,6 +558,14 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     } else if (action === "drill-on" || action === "drill-off") setDrill(action === "drill-on");
     else if (action === "refresh") refresh();
   });
+  // <details> toggles do not bubble, so this listens while capturing; only the mode page's folds count.
+  document.addEventListener("toggle", (event) => {
+    const el = event.target;
+    if (!el?.matches?.("[data-fold]") || !el.closest?.(".mode-guide, .mode-none")) return;
+    if (el.open) state.folds.add(el.dataset.fold);
+    else state.folds.delete(el.dataset.fold);
+  }, true);
+
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !(state.open || state.confirming)) return;
     state.open = false;
@@ -551,7 +578,7 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     chip: () => chipHtml(state.view, state),
     banner: () => drillBannerHtml(state.view),
     holdingsNote: () => holdingsNoteHtml(state.view),
-    render: () => modePageHtml(state.view, state),
+    render: () => modePageHtml(state.view, { ...state, folds: [...state.folds] }),
     setActive(active) {
       if (state.active === active) return;
       state.active = active;
