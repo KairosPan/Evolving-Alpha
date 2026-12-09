@@ -10,8 +10,9 @@
 // and today's signals by code, the themes by name.
 import {
   DEFAULT_ATTENTION_WORDS, DEFAULT_KOLS, XUEQIU_REASON,
-  cleanText, fetchAnnouncements, fetchFeedAuthor, fetchFlash, fetchTgbAuthor, kolWay, tgbBlogUrl,
+  cleanText, fetchAnnouncements, fetchFeedAuthor, fetchFlash, fetchTgbAuthor, kolWay, minuteOf, tgbBlogUrl,
 } from "./news-sources.mjs";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 
 const FILE = "news.json";
 const SETTINGS_FILE = "news-sources.json";
@@ -43,7 +44,7 @@ const isText = (value) => typeof value === "string" && value.trim() !== "";
  * used and `problem` says why.
  */
 export function readSettings(store) {
-  const defaults = { kols: DEFAULT_KOLS, attentionWords: DEFAULT_ATTENTION_WORDS, problem: null };
+  const defaults = { kols: DEFAULT_KOLS, attentionWords: DEFAULT_ATTENTION_WORDS, aliases: DEFAULT_ALIASES, problem: null };
   let saved;
   try {
     saved = store?.readJson(SETTINGS_FILE, null) ?? null;
@@ -53,7 +54,7 @@ export function readSettings(store) {
   if (saved === null) return defaults;
   const bad = { ...defaults, problem: `${SETTINGS_FILE} 的内容不对，用的是默认来源。` };
   if (!isObject(saved) || saved.v !== 1) return bad;
-  let kols = DEFAULT_KOLS, attentionWords = DEFAULT_ATTENTION_WORDS;
+  let kols = DEFAULT_KOLS, attentionWords = DEFAULT_ATTENTION_WORDS, aliases = DEFAULT_ALIASES;
   if (saved.kols !== undefined) {
     if (!Array.isArray(saved.kols) || saved.kols.length > MAX_KOLS) return bad;
     kols = [];
@@ -73,24 +74,187 @@ export function readSettings(store) {
         saved.attentionWords.some((word) => !isText(word) || word.length > 10)) return bad;
     attentionWords = saved.attentionWords.map((word) => word.trim());
   }
-  return { kols, attentionWords, problem: null };
+  // The owner's own short names: { "常山北明": ["常山"] }, added to the defaults.
+  if (saved.aliases !== undefined) {
+    if (!isObject(saved.aliases) || Object.keys(saved.aliases).length > MAX_ALIAS_NAMES) return bad;
+    const own = {};
+    for (const [name, list] of Object.entries(saved.aliases)) {
+      if (!isText(name) || name.length > 12 || !Array.isArray(list) || !list.length || list.length > 5 ||
+          list.some((alias) => !isText(alias) || alias.trim().length < 2 || alias.length > 8)) return bad;
+      own[name.trim()] = list.map((alias) => alias.trim());
+    }
+    aliases = { ...DEFAULT_ALIASES };
+    for (const [name, list] of Object.entries(own)) aliases[name] = [...new Set([...(aliases[name] ?? []), ...list])];
+  }
+  return { kols, attentionWords, aliases, problem: null };
 }
 
 // The words of a flash that tie it to the tracked: { about, words }.
-export function matchFlash(text, tracked) {
-  const about = [];
-  const words = new Set();
-  for (const { symbol, name } of tracked.symbols)
-    if (isText(name) && name.length >= 2 && text.includes(name)) {
-      about.push({ symbol, name });
-      words.add(name);
-    }
-  for (const word of tracked.words) if (isText(word) && word.length >= 2 && text.includes(word)) words.add(word);
-  return { about, words: [...words] };
+// ---- short names (简称) ----
+
+// Short names no rule below can make, as traders write them. The owner adds
+// more in news-sources.json ("aliases").
+export const DEFAULT_ALIASES = Object.freeze({ "常山北明": ["常山"], "华胜天成": ["华胜"] });
+const MAX_ALIAS_NAMES = 300;
+// A generic word at the end of a company name: "九阳股份" is said "九阳".
+const SUFFIXES = ["股份", "科技", "信息", "电子", "软件", "数码", "集团", "控股", "实业", "发展", "技术", "智能",
+  "电气", "电器", "新材", "医药", "药业", "生物", "网络", "通信", "光电", "能源", "新能", "环境", "装备", "制造",
+  "精密", "机械", "材料", "电力", "传媒", "文化", "化工", "汽车", "重工", "矿业", "轴承", "照明", "证券", "银行"];
+// A place at the start: "深圳华强" is said "华强".
+const PREFIXES = ["深圳", "上海", "北京", "广东", "广州", "江苏", "浙江", "四川", "山东", "湖南", "湖北", "福建",
+  "安徽", "河南", "河北", "天津", "重庆", "杭州", "南京", "厦门", "宁波", "西安", "成都", "武汉", "苏州", "大连", "青岛"];
+// Everyday words a rule may leave behind; alone they name no stock.
+const COMMON = new Set(["中国", "东方", "国际", "发展", "光明", "平安", "长城", "中华", "华夏", "第一", "新华", "人民",
+  "安全", "健康", "未来", "成长", "中信", "招商", "太平", "长江", "金融", "证券", "银行", "科技", "电子", "智能",
+  "信息", "航天", "通用", "设备", "电影", "城市", "创意", "高新", "阳光", "黄金", "机器", "传媒", "照明", "文化"]);
+
+// Other listed companies whose names hold a short name: in "长虹美菱涨停",
+// 长虹 is not 四川长虹. Text that is one of these is skipped when a short name
+// is looked for. Known ones only; a missing one means at worst a wrong 提到.
+const COLLISIONS = Object.freeze({
+  "长虹": ["长虹美菱", "长虹华意", "长虹能源"],
+  "常山": ["常山药业"],
+  "华强": ["华强科技"],
+  "华丰": ["华丰股份"],
+  "荣泰": ["荣泰健康"],
+  "欧普": ["欧普康视"],
+  "卧龙": ["卧龙电驱", "卧龙地产"],
+  "航发": ["航发动力", "航发控制"],
+  "皖通": ["皖通高速"],
+  "百洋": ["百洋医药"],
+  "奥普": ["奥普家居", "奥普科技"],
+});
+
+/** The short names a rule makes of `name` (not `name` itself). */
+export function shortNames(name) {
+  const out = new Set();
+  const base = String(name).replace(/[ＡＢAB]$/u, "").replace(/[ⅠⅡⅢⅣ]+$/u, "");
+  if (base !== name && base.length >= 2) out.add(base);
+  for (const part of base.split(/[·\/]/)) if (part !== base && part.length >= 2) out.add(part);
+  for (const suffix of SUFFIXES) if (base.endsWith(suffix) && base.length - suffix.length >= 2) out.add(base.slice(0, -suffix.length));
+  for (const prefix of PREFIXES) if (base.startsWith(prefix) && base.length - prefix.length >= 2) out.add(base.slice(prefix.length));
+  return [...out].filter((alias) => !COMMON.has(alias));
 }
 
-const attentionOf = (item, attentionWords) =>
-  item.kind === "announcement" ? attentionWords.filter((word) => item.title.includes(word)) : [];
+/**
+ * A matcher for the tracked stocks and words: text → { about: [{ symbol,
+ * name }], words: [full names] }. Full names always count, and so do the
+ * owner's table and the defaults (`extra`). With `short`, so do the short names
+ * a rule makes: for traders' posts, not for news flashes, which write full
+ * names. A short name two of the names share (神州: 神州数码 and 神州信息) is
+ * dropped, and one inside another company's name (长虹美菱) does not count.
+ */
+export function buildMatcher(tracked, extra = DEFAULT_ALIASES, { short = true } = {}) {
+  const owners = new Map(); // what is written → the full names it stands for
+  const add = (written, name) => {
+    if (!owners.has(written)) owners.set(written, new Set());
+    owners.get(written).add(name);
+  };
+  const symbolsOf = new Map();
+  for (const { symbol, name } of tracked.symbols ?? [])
+    if (isText(name) && name.length >= 2) symbolsOf.set(name, [...(symbolsOf.get(name) ?? []), { symbol, name }]);
+  const names = new Set([...symbolsOf.keys(), ...(tracked.words ?? []).filter((word) => isText(word) && word.length >= 2)]);
+  for (const name of names) {
+    add(name, name);
+    if (short) for (const alias of shortNames(name)) add(alias, name);
+    for (const alias of extra?.[name] ?? []) add(alias, name);
+  }
+  const table = [];
+  for (const [written, set] of owners) {
+    if (set.has(written)) table.push([written, [written]]);
+    else if (set.size === 1) table.push([written, [...set]]);
+  }
+  return (text) => {
+    const about = [];
+    const words = new Set();
+    const said = String(text ?? "");
+    for (const [written, full] of table) {
+      if (!said.includes(written)) continue;
+      // A short name that is only there as part of another company's name.
+      if (!full.includes(written) && !(COLLISIONS[written] ?? []).reduce((rest, other) => rest.split(other).join(" "), said).includes(written)) continue;
+      for (const name of full) {
+        words.add(name);
+        for (const stock of symbolsOf.get(name) ?? []) if (!about.some((item) => item.symbol === stock.symbol)) about.push(stock);
+      }
+    }
+    return { about, words: [...words] };
+  };
+}
+
+/** One text against the tracked, full and short names: { about, words }. */
+export function matchFlash(text, tracked, extra = DEFAULT_ALIASES, options) {
+  return buildMatcher(tracked, extra, options)(text);
+}
+
+// An entry's matches again, with the tracked as they are now: what it named
+// when it came stays, what it names under today's names and short names is added.
+// A post sent in by the extension is matched on its own words, not on the
+// title of the thread it replied in.
+function rematch(item, matchers) {
+  if (item.kind !== "flash" && !(item.kind === "kol" && item.pushed)) return item;
+  const found = item.pushed ? matchers.post(item.title) : matchers.flash(`${item.title} ${item.summary ?? ""}`);
+  const about = [...(item.about ?? [])];
+  for (const stock of found.about) if (!about.some((known) => known.symbol === stock.symbol)) about.push(stock);
+  const words = [...new Set([...(item.words ?? []), ...found.words])];
+  return { ...item, about, words };
+}
+
+// What puts 注意 on an entry: an announcement's title with one of the words, or
+// a post sent in by the extension that names a tracked stock or a theme.
+const attentionOf = (item, attentionWords) => {
+  if (item.kind === "announcement") return attentionWords.filter((word) => item.title.includes(word));
+  if (item.kind === "kol" && item.pushed && Array.isArray(item.words)) return item.words.filter(isText);
+  return [];
+};
+
+// ---- what the browser extension sends in (frontend/extension/) ----
+
+const INBOX_FILE = "news-inbox.json";
+const PUSH_SOURCE = "push:tgb-follow";
+export const PUSH_MAX_ITEMS = 60;
+// The extension reloads the page every five minutes in the session: two
+// deliveries missed and a bit is when its row says it has gone quiet.
+const PUSH_STALE_MS = 12 * MINUTE;
+const TGB_PATH_RE = /^\/a\/[0-9A-Za-z]{6,20}(?:\/\d{1,12})?(?:#\d{1,12})?$/;
+
+/**
+ * The extension's delivery to entries. It must be { v: 1, source:
+ * "tgb-follow", items } with at most PUSH_MAX_ITEMS items; an item that is not
+ * what the extension makes is left out, never repaired. Only a line of text
+ * (at most 200 characters), the author, the time and a Taoguba link are kept:
+ * what a post says is data to show, never something to act on.
+ */
+export function cleanPush(payload) {
+  if (!isObject(payload) || payload.v !== 1 || payload.source !== "tgb-follow" ||
+      !Array.isArray(payload.items) || payload.items.length > PUSH_MAX_ITEMS)
+    throw new RangeError(`送来的内容不对：要 { v: 1, source: "tgb-follow", items }，一次最多 ${PUSH_MAX_ITEMS} 条。`);
+  const entries = [];
+  for (const raw of payload.items) {
+    if (!isObject(raw)) continue;
+    const id = String(raw.id ?? "");
+    const author = cleanText(raw.author, 20);
+    const time = minuteOf(raw.time);
+    const text = cleanText(raw.text, 200);
+    if (!/^[0-9A-Za-z]{4,24}$/.test(id) || !author || !time || !text) continue;
+    const path = typeof raw.path === "string" && TGB_PATH_RE.test(raw.path) ? raw.path : null;
+    const thread = cleanText(raw.thread, 60);
+    const post = raw.action === "post";
+    entries.push({
+      id: `kol:tgbf:${id}`,
+      kind: "kol",
+      source: `淘股吧·${author}`,
+      time,
+      title: text,
+      summary: post ? cleanText(raw.summary, 140) : thread ? `回复在《${thread}》` : "",
+      url: path ? `https://www.tgb.cn${path}` : null,
+      about: [],
+      author,
+      platform: "淘股吧",
+      pushed: true,
+    });
+  }
+  return entries;
+}
 
 const byTimeDesc = (a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : a.id < b.id ? 1 : -1);
 
@@ -214,12 +378,17 @@ export function createNewsService({
     const jobs = [];
     const codes = who.symbols.map((item) => item.symbol);
     if (codes.length) jobs.push(refresh("announcements", "announcements", () => read.announcements(codes)));
+    const match = buildMatcher(who, settings.aliases, { short: false });
     jobs.push(refresh("flash", "flash", async () => {
       const kept = [];
+      const notNow = new Set();
       for (const entry of await read.flash()) {
-        const { about, words } = matchFlash(entry.text ?? `${entry.title} ${entry.summary}`, who);
+        const { about, words } = match(entry.text ?? `${entry.title} ${entry.summary}`);
         if (words.length) kept.push({ ...entry, about, words });
+        else notNow.add(entry.id);
       }
+      // A flash kept earlier under a looser match that no longer holds goes.
+      if (notNow.size) loaded().items = loaded().items.filter((item) => !notNow.has(item.id));
       return kept;
     }));
     const known = (id) => loaded().items.some((item) => item.id === id);
@@ -244,6 +413,39 @@ export function createNewsService({
     };
   }
 
+  // The last time anything knocked at the inbox, kept in memory only: what it
+  // asked for ("pair" or "send"), and what it was told. It is what the row
+  // says when nothing has been delivered, so a stuck extension can be told
+  // from one that never came.
+  let lastKnock = null;
+  function knock(what, result) {
+    lastKnock = { at: now().toISOString(), what, result: cleanText(String(result ?? ""), 60) };
+  }
+  const clockOf = (iso) => new Date(new Date(iso).getTime() + 8 * 3600 * 1000).toISOString().slice(11, 16);
+
+  // The extension's row: when it last delivered, and in the session, whether it has gone quiet.
+  function pushRow() {
+    const label = "淘股吧·我的关注";
+    const record = loaded().sources[PUSH_SOURCE];
+    const base = { id: PUSH_SOURCE, label, kind: "kol", homeUrl: "https://www.tgb.cn/user/getMoreListAction" };
+    if (!record?.lastOk) {
+      const heard = lastKnock
+        ? `${clockOf(lastKnock.at)} 有扩展来过（${lastKnock.what === "pair" ? "要口令" : "送条目"}），${lastKnock.result}`
+        : "工作台这次启动以来没有扩展来过：看看扩展是不是从 frontend/extension/tgb-follow 装的、改完有没有重新加载。";
+      return { ...base, status: lastKnock ? "failed" : "idle", lastOk: null, lastTry: lastKnock?.at ?? null,
+        reason: `还没收到。${heard}` };
+    }
+    let phase = "post";
+    try {
+      phase = getPhase(now())?.phase;
+    } catch { /* outside the session */ }
+    const quiet = now().getTime() - Date.parse(record.lastOk);
+    if (phase === "mid" && quiet > PUSH_STALE_MS)
+      return { ...base, status: "failed", lastOk: record.lastOk, lastTry: record.lastOk,
+        reason: `${Math.floor(quiet / MINUTE)} 分钟没收到。看看 Chrome 里"我的关注"那页还开着、还登录着。` };
+    return { ...base, status: "ok", lastOk: record.lastOk, lastTry: record.lastOk, reason: null, note: "Chrome 扩展送来的，盘中每 5 分钟一次" };
+  }
+
   function sourcesOf(settings, who) {
     const rows = [
       who.symbols.length
@@ -260,8 +462,9 @@ export function createNewsService({
           reason: kol.platform === "雪球" ? XUEQIU_REASON : "没有订阅地址，拉不到。", homeUrl });
         continue;
       }
-      rows.push(sourceRow(`kol:${kol.id}`, label, "kol", { homeUrl, note: way === "tgb" ? "只有主帖；楼里的回复和直播动态要登录" : null }));
+      rows.push(sourceRow(`kol:${kol.id}`, label, "kol", { homeUrl, note: way === "tgb" ? "公开主帖" : null }));
     }
+    rows.push(pushRow());
     return rows;
   }
 
@@ -276,7 +479,9 @@ export function createNewsService({
     let timer;
     await Promise.race([running, new Promise((resolve) => { timer = setTimeout(resolve, VIEW_WAIT_MS); })]);
     clearTimeout(timer);
+    const matchers = { flash: buildMatcher(who, settings.aliases, { short: false }), post: buildMatcher(who, settings.aliases) };
     const items = loaded().items.slice().sort(byTimeDesc).slice(0, VIEW_ITEMS)
+      .map((item) => rematch(item, matchers))
       .map((item) => ({ ...item, attention: attentionOf(item, settings.attentionWords) }));
     return {
       servedAt: now().toISOString(),
@@ -295,20 +500,69 @@ export function createNewsService({
   function attentionFor(symbols) {
     const settings = readSettings(store);
     const since = new Date(now().getTime() - REMINDER_DAYS * 24 * 60 * MINUTE).toISOString().slice(0, 10);
+    // A KOL's mention is news for a day or two, not ten.
+    const kolSince = new Date(now().getTime() - 2 * 24 * 60 * MINUTE).toISOString().slice(0, 10);
     const wanted = new Set(symbols);
     const out = new Map();
-    for (const item of loaded().items.slice().sort(byTimeDesc)) {
+    const note = (symbol, reminder) => {
+      if (!out.has(symbol)) out.set(symbol, []);
+      out.get(symbol).push(reminder);
+    };
+    const matchers = { flash: buildMatcher(trackedValue, settings.aliases, { short: false }), post: buildMatcher(trackedValue, settings.aliases) };
+    for (const stored of loaded().items.slice().sort(byTimeDesc)) {
+      const item = rematch(stored, matchers);
+      if (item.kind === "kol" && item.pushed && item.time.slice(0, 10) >= kolSince) {
+        for (const { symbol } of item.about ?? [])
+          if (wanted.has(symbol)) note(symbol, { kind: "news", text: `${item.author ?? "KOL"} 提到：${item.title}`, url: item.url });
+        continue;
+      }
       if (item.kind !== "announcement" || item.time.slice(0, 10) < since) continue;
       const words = attentionOf(item, settings.attentionWords);
       if (!words.length) continue;
-      for (const { symbol } of item.about ?? []) {
-        if (!wanted.has(symbol)) continue;
-        if (!out.has(symbol)) out.set(symbol, []);
-        out.get(symbol).push({ kind: "news", text: `公告注意（${words.join("、")}）：${item.title}`, url: item.url });
-      }
+      for (const { symbol } of item.about ?? [])
+        if (wanted.has(symbol)) note(symbol, { kind: "news", text: `公告注意（${words.join("、")}）：${item.title}`, url: item.url });
     }
     return out;
   }
 
-  return { view, attentionFor };
+  /**
+   * Takes a delivery from the extension: each entry is matched against the
+   * tracked stocks and themes (what it names is its 注意) and kept like any
+   * other. Resolves to { received, kept }; a delivery that is not the
+   * extension's shape is a RangeError.
+   */
+  async function ingest(payload) {
+    const entries = cleanPush(payload);
+    const who = await currentTracked();
+    const match = buildMatcher(who, readSettings(store).aliases);
+    merge(entries.map((entry) => ({ ...entry, ...match(entry.title) })));
+    const at = now().toISOString();
+    loaded().sources[PUSH_SOURCE] = { lastTry: at, lastOk: at, reason: null, count: entries.length };
+    save();
+    return { received: payload.items.length, kept: entries.length };
+  }
+
+  // The key the extension sends with each delivery, kept in the data directory
+  // (news-inbox.json). It opens the inbox and nothing else.
+  function readKey() {
+    const saved = store?.readJson(INBOX_FILE, null);
+    return isObject(saved) && saved.v === 1 && /^[0-9a-f]{64}$/.test(saved.key ?? "") ? saved.key : null;
+  }
+  /** The key, made the first time it is asked for. */
+  function inboxKey() {
+    const key = readKey();
+    if (key) return key;
+    const made = randomBytes(32).toString("hex");
+    store.writeJson(INBOX_FILE, { v: 1, key: made });
+    return made;
+  }
+  /** Whether `given` is the key; false while there is none. */
+  function keyMatches(given) {
+    const key = readKey();
+    if (!key || typeof given !== "string") return false;
+    const a = Buffer.from(given), b = Buffer.from(key);
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  return { view, attentionFor, ingest, inboxKey, keyMatches, knock };
 }

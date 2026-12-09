@@ -5,7 +5,7 @@
 // functions below from the server's view (GET /api/news); createNewsPage
 // holds the state and the reads. The tab name carries the number of new 注意
 // announcements since the tab was last open.
-import { esc, readJson } from "./page-io.js";
+import { esc, readJson, writeJson } from "./page-io.js";
 
 const NEWS = "/api/news";
 // While the tab is open the page asks every minute (the server reads each
@@ -65,8 +65,10 @@ export function agoText(iso, now = new Date()) {
 export function itemHtml(item, today) {
   const about = list(item.about).map((stock) => stock?.name || stock?.symbol).filter(isText);
   const words = list(item.words).filter((word) => !about.includes(word));
-  const tags = [...about, ...words].slice(0, 4).join("、");
-  const flag = list(item.attention).length ? ` <span class="flag">注意：${esc(item.attention.join("、"))}</span>` : "";
+  // A KOL's 提到 label already names what it matched: the tags are not said twice.
+  const tags = item.kind === "kol" && list(item.attention).length ? "" : [...about, ...words].slice(0, 4).join("、");
+  // An announcement's 注意 is its words; a KOL's is what it names that is tracked.
+  const flag = list(item.attention).length ? ` <span class="flag">${item.kind === "kol" ? "提到" : "注意"}：${esc(item.attention.join("、"))}</span>` : "";
   const url = safeUrl(item.url);
   const title = url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(item.title)}</a>` : esc(item.title);
   const year = otherYear(item.time, today);
@@ -91,8 +93,22 @@ export function sourceText(row, now = new Date()) {
   return row.reason ?? "没有接上。";
 }
 
+/**
+ * The extension's part of the side column: the key, shown only when asked for
+ * (`key`), and where the extension is. `keyState` is "loading" or "failed" while
+ * asking for it goes that way.
+ */
+export function extensionHtml({ key = null, keyState = null } = {}) {
+  const value = key
+    ? `<span class="n">${esc(key)}</span>`
+    : `<span><button type="button" class="wb-btn plain" data-news="key"${keyState === "loading" ? " disabled" : ""}>显示口令</button>${keyState === "failed" ? " 没拿到，再点一次。" : ""}</span>`;
+  return `<h2>Chrome 扩展</h2><div class="wb-kv"><div>口令</div>${value}</div>` +
+    '<p class="wb-cap">扩展会自己向工作台要口令，不用复制；这里只是让你看得到。口令只能往消息栏送条目，别的什么也做不了。' +
+    '扩展在仓库的 frontend/extension/tgb-follow，用 Chrome 的"加载已解压的扩展程序"装上，再开着淘股吧"我的关注"页。</p>';
+}
+
 /** The side column: who is tracked, and every source's state. */
-export function asideHtml(view, now = new Date()) {
+export function asideHtml(view, now = new Date(), extension = {}) {
   const symbols = list(view?.tracked?.symbols);
   const count = (why) => symbols.filter((item) => list(item.why).includes(why)).length;
   const names = (why) => symbols.filter((item) => list(item.why).includes(why)).map((item) => item.name || item.symbol).join("、");
@@ -101,7 +117,8 @@ export function asideHtml(view, now = new Date()) {
     return `<div class="wb-kv"><div>${why === "信号" ? "今天的信号股" : why}</div><span${n ? ` title="${esc(names(why))}"` : ""}>${n ? `${n} 只` : "没有"}</span></div>`;
   }).join("");
   const themes = list(view?.tracked?.themes);
-  const kols = list(view?.sources).filter((row) => row.kind === "kol");
+  // Accounts, not ways of reading them: the extension's row is not one.
+  const kols = list(view?.sources).filter((row) => row.kind === "kol" && !String(row.id).startsWith("push:"));
   const byPlatform = new Map();
   for (const row of kols) {
     const platform = String(row.label).split("·")[0];
@@ -119,7 +136,8 @@ export function asideHtml(view, now = new Date()) {
     `<div class="wb-kv"><div>题材关键词</div><span>${themes.length ? esc(themes.join("、")) : "没有"}</span></div>` +
     `<div class="wb-kv"><div>KOL 账号</div><span>${esc([...byPlatform].map(([platform, n]) => `${platform} ${n}`).join("，") || "没有")}</span></div>${failed}` +
     `<h2>来源状态</h2>${sources}${problem}` +
-    '<p class="wb-cap">公告和快讯只看标题和一两句；KOL 只存标题、开头和链接。改订阅在数据目录的 news-sources.json。</p></aside>';
+    '<p class="wb-cap">公告和快讯只看标题和一两句；KOL 只存标题、开头和链接，说的话只给你看，工作台不照着做任何事。改订阅在数据目录的 news-sources.json。</p>' +
+    `${extensionHtml(extension)}</aside>`;
 }
 
 /** The newest 注意 time in the view, or "" when there is none. */
@@ -146,8 +164,8 @@ export function themeNewsHtml(view, theme, today, max = 5) {
   return `<ol class="news-tl compact">${items.map((item) => itemHtml(item, today)).join("")}</ol>`;
 }
 
-export function createNewsPage({ onChange, timers = globalThis, storage = globalThis.localStorage }) {
-  const state = { active: false, view: null, failed: false, loading: false, filter: "all", seen: readSeen() };
+export function createNewsPage({ onChange, getToken, timers = globalThis, storage = globalThis.localStorage }) {
+  const state = { active: false, view: null, failed: false, loading: false, filter: "all", seen: readSeen(), key: null, keyState: null };
   let timer, readId = 0, reading = null;
   const changed = () => onChange();
 
@@ -208,7 +226,7 @@ export function createNewsPage({ onChange, timers = globalThis, storage = global
     const body = view ? timelineHtml(view, state.filter, today())
       : `<p class="wb-empty">${state.failed ? "消息服务没有回应，稍后会再试。" : "正在读消息…"}</p>`;
     return `<div class="wb-two wide"><section><header><h1>有没有该知道的事</h1><div class="wb-seg" role="group" aria-label="看哪类消息">${seg}</div></header>` +
-      `${fresh}${body}</section>${view ? asideHtml(view) : ""}</div>`;
+      `${fresh}${body}</section>${view ? asideHtml(view, new Date(), { key: state.key, keyState: state.keyState }) : ""}</div>`;
   }
 
   globalThis.document?.addEventListener("click", (event) => {
@@ -219,7 +237,21 @@ export function createNewsPage({ onChange, timers = globalThis, storage = global
       changed();
     }
     if (button.dataset.news === "refresh") poll();
+    if (button.dataset.news === "key" && state.keyState !== "loading") showKey();
   });
+  // Asks the server for the extension's key (made the first time), to show it for copying.
+  async function showKey() {
+    state.keyState = "loading";
+    changed();
+    let answer = null;
+    try {
+      answer = await writeJson("POST", "/api/news/inbox-key", undefined, { getToken });
+    } catch { /* no answer: said below */ }
+    const key = answer?.ok && typeof answer.data?.key === "string" && /^[0-9a-f]{64}$/.test(answer.data.key) ? answer.data.key : null;
+    state.key = key;
+    state.keyState = key ? null : "failed";
+    changed();
+  }
   globalThis.document?.addEventListener("visibilitychange", () => {
     if (!globalThis.document.hidden && state.active) poll();
     else schedule();

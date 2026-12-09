@@ -30,15 +30,17 @@ const TGB_POST_RE = /^[0-9A-Za-z]{6,20}$/;
 export const DEFAULT_ATTENTION_WORDS = Object.freeze(["减持", "澄清", "异常波动", "问询", "关注函", "立案", "处罚", "解禁", "退市风险"]);
 
 /**
- * The KOLs the owner asked for (2026-12-08). A Taoguba author is read from
+ * The KOLs the owner asked for (2026-12-08, 万战寻道 2026-12-09). A Taoguba author is read from
  * their blog page; a Xueqiu author needs a feed address, which none has yet.
  */
 export const DEFAULT_KOLS = Object.freeze([
   { id: "tgb-2814133", platform: "淘股吧", name: "行者9966", tgbUserId: "2814133" },
   { id: "tgb-822301", platform: "淘股吧", name: "红姑", tgbUserId: "822301" },
-  // Xueqiu's own search, so the link holds whatever the author's account number is.
-  { id: "xq-duanyongping", platform: "雪球", name: "段永平", homeUrl: "https://xueqiu.com/k?q=%E6%AE%B5%E6%B0%B8%E5%B9%B3" },
-  { id: "xq-danbin", platform: "雪球", name: "但斌", homeUrl: "https://xueqiu.com/k?q=%E4%BD%86%E6%96%8C" },
+  // Added 2026-12-09 at the owner's word.
+  { id: "tgb-7435219", platform: "淘股吧", name: "万战寻道", tgbUserId: "7435219" },
+  // Profiles checked in a signed-in browser on 2026-12-08: 段永平 posts as 大道无形我有型.
+  { id: "xq-duanyongping", platform: "雪球", name: "段永平", homeUrl: "https://xueqiu.com/u/1247347556" },
+  { id: "xq-danbin", platform: "雪球", name: "但斌", homeUrl: "https://xueqiu.com/u/1102105103" },
 ].map(Object.freeze));
 
 export const XUEQIU_REASON = "雪球有反爬验证，工作台不直接抓；有这位的订阅地址（RSS）填进来就能接上。";
@@ -54,20 +56,109 @@ export function cleanText(value, max) {
 }
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
-// HTML or XML text to plain text: CDATA kept, tags dropped, entities decoded.
+// The most markup plainText reads; what follows is dropped.
+const PLAIN_MAX = 20000;
+// A part of a page (an item, a list entry) is cut to this before any pattern runs on it.
+const BLOCK_MAX = 20000;
+
+/**
+ * HTML or XML text to plain text: CDATA kept, tags dropped (script and style
+ * with what they hold), entities decoded. One pass from left to right with
+ * indexOf, so markup from the sources cannot make it slow: no pattern here
+ * scans the rest of the text again from each "<". A "<" with no ">" after it
+ * is text, and so is everything after it.
+ */
 export function plainText(markup) {
-  return String(markup ?? "")
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ")
-    .replace(/<br\s*\/?>|<\/p>/gi, " ")
-    .replace(/<[^>]*>/g, "")
-    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, name) => {
+  const text = String(markup ?? "").slice(0, PLAIN_MAX);
+  const lower = text.toLowerCase();
+  let out = "", i = 0;
+  while (i < text.length) {
+    const lt = text.indexOf("<", i);
+    if (lt < 0) {
+      out += text.slice(i);
+      break;
+    }
+    out += text.slice(i, lt);
+    if (text.startsWith("<![CDATA[", lt)) {
+      const end = text.indexOf("]]>", lt + 9);
+      out += text.slice(lt + 9, end < 0 ? text.length : end);
+      i = end < 0 ? text.length : end + 3;
+      continue;
+    }
+    const gt = text.indexOf(">", lt + 1);
+    if (gt < 0) {
+      out += text.slice(lt);
+      break;
+    }
+    const name = (/^\/?([a-z0-9]+)/.exec(lower.slice(lt + 1, Math.min(gt, lt + 12))) ?? [])[1] ?? "";
+    const closing = text[lt + 1] === "/";
+    i = gt + 1;
+    if (!closing && (name === "script" || name === "style")) {
+      // Everything up to the closing tag goes; an unclosed one takes the rest.
+      const end = lower.indexOf(`</${name}`, i);
+      const close = end < 0 ? -1 : text.indexOf(">", end);
+      i = close < 0 ? text.length : close + 1;
+      out += " ";
+    } else if (name === "br" || (closing && name === "p")) out += " ";
+  }
+  return out.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{1,8});/gi, (whole, name) => {
       if (name[0] === "#") {
         const code = name[1] === "x" || name[1] === "X" ? parseInt(name.slice(2), 16) : Number(name.slice(1));
         return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : " ";
       }
-      return ENTITIES[name.toLowerCase()] ?? whole;
-    });
+    return ENTITIES[name.toLowerCase()] ?? whole;
+  });
+}
+
+// The text between `<name ...>` and `</name>` in `block`, found with indexOf; "" when there is none.
+function tagText(block, lower, tagName) {
+  const name = tagName.toLowerCase();
+  let at = 0;
+  while (at < lower.length) {
+    const open = lower.indexOf(`<${name}`, at);
+    if (open < 0) return "";
+    const next = lower[open + name.length + 1];
+    // <link> is not <linkx>: the name ends at a space, "/" or ">".
+    if (next === ">" || next === "/" || /\s/.test(next ?? "")) {
+      const gt = lower.indexOf(">", open);
+      if (gt < 0) return "";
+      if (lower[gt - 1] === "/") return "";
+      const end = lower.indexOf(`</${name}>`, gt + 1);
+      return block.slice(gt + 1, end < 0 ? block.length : end);
+    }
+    at = open + 1;
+  }
+  return "";
+}
+// The value of attribute `attr` on the first `<name ...>` in `block`; "" when there is none.
+function tagAttribute(block, lower, name, attr) {
+  const open = lower.indexOf(`<${name}`);
+  if (open < 0) return "";
+  const gt = lower.indexOf(">", open);
+  const tag = block.slice(open, gt < 0 ? Math.min(block.length, open + 2000) : gt);
+  const at = tag.toLowerCase().indexOf(`${attr}="`);
+  if (at < 0) return "";
+  const end = tag.indexOf('"', at + attr.length + 2);
+  return end < 0 ? "" : tag.slice(at + attr.length + 2, end);
+}
+// Every `<name ...>...</name>` part of `text`, at most `max`, each cut to BLOCK_MAX, found with indexOf.
+function blocksOf(text, lower, name, max) {
+  const blocks = [];
+  let at = 0;
+  while (blocks.length < max) {
+    const open = lower.indexOf(`<${name}`, at);
+    if (open < 0) break;
+    const next = lower[open + name.length + 1];
+    if (!(next === ">" || /\s/.test(next ?? ""))) {
+      at = open + 1;
+      continue;
+    }
+    const end = lower.indexOf(`</${name}>`, open);
+    if (end < 0) break;
+    blocks.push(text.slice(open, Math.min(end, open + BLOCK_MAX)));
+    at = end + name.length + 3;
+  }
+  return blocks;
 }
 
 // "2026-11-27 17:35:56:428" or "2026-12-08 09:54:45" to "2026-11-27 17:35"; null when it is neither.
@@ -163,7 +254,7 @@ export function parseFlash(data) {
   const entries = [];
   for (const raw of list) {
     if (!isObject(raw) || !Number.isSafeInteger(raw.id)) continue;
-    const text = cleanText(plainText(raw.rich_text), 600);
+    const text = cleanText(plainText(typeof raw.rich_text === "string" ? raw.rich_text.slice(0, 2000) : ""), 600);
     const time = minuteOf(raw.create_time);
     if (!text || !time) continue;
     const headed = /^【([^】]{2,80})】\s*(.*)$/.exec(text);
@@ -197,16 +288,21 @@ export async function fetchFlash({ fetchImpl } = {}) {
 
 // ---- KOL ----
 
-/** A Taoguba blog page to its main posts: { postId, title, date }, newest first, at most `max`. */
+/** A Taoguba blog page to its main posts: { postId, title, date } ("YYYY-MM-DD", or with " HH:MM" when the blog shows it), newest first, at most `max`. */
 export function parseTgbBlog(html, max = 8) {
   const text = String(html ?? "");
   if (!/class="article_tittle"/.test(text)) throw formatError("淘股吧博客");
   const posts = [];
-  for (const block of text.split('class="article_tittle"').slice(1)) {
+  // Each entry is a few hundred characters: it is cut to 3000 and at most 60 are read,
+  // so the patterns below never run over a long stretch of the page.
+  for (const whole of text.split('class="article_tittle"').slice(1, 61)) {
+    const block = whole.slice(0, 3000);
     const link = /<a href="\/a\/([0-9A-Za-z]+)" title="([^"]*)"/.exec(block);
-    const date = /class="tittle_fbshijian[^"]*">\s*(\d{4}-\d{2}-\d{2})\s*</.exec(block);
+    // A date, or (on some blogs) a date and a time: "2026-12-08 19:30".
+    const date = /class="tittle_fbshijian[^"]*">\s*(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)\s*</.exec(block);
     if (!link || !date || !TGB_POST_RE.test(link[1])) continue;
-    const title = cleanText(plainText(link[2]), TITLE_MAX);
+    // Some titles are escaped twice ("&amp;nbsp;"): the space left over is a space.
+    const title = cleanText(plainText(link[2]).replace(/&nbsp;/gi, " "), TITLE_MAX);
     if (title && !posts.some((post) => post.postId === link[1])) posts.push({ postId: link[1], title, date: date[1] });
   }
   return posts.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).slice(0, max);
@@ -214,8 +310,16 @@ export function parseTgbBlog(html, max = 8) {
 
 /** The opening words of a Taoguba post page (its first floor); "" when the page has none. */
 export function parseTgbSummary(html) {
-  const match = /id="first"[^>]*>([\s\S]*?)<\/div>\s*<\/div>|id="first"[^>]*>([\s\S]{0,6000})/.exec(String(html ?? ""));
-  return match ? cleanText(plainText(match[1] ?? match[2]), SUMMARY_MAX) : "";
+  const text = String(html ?? "");
+  const at = text.indexOf('id="first"');
+  const gt = at < 0 ? -1 : text.indexOf(">", at);
+  if (gt < 0) return "";
+  // The opening words are all that is kept: the first 8000 characters of the
+  // floor, up to its first closing div, are plenty.
+  const floor = text.slice(gt + 1, gt + 1 + 8000);
+  const end = floor.indexOf("</div>");
+  return cleanText(plainText(end < 0 ? floor : floor.slice(0, end)), SUMMARY_MAX) ||
+    cleanText(plainText(floor), SUMMARY_MAX);
 }
 
 export const tgbPostUrl = (postId) => `${TGB}/a/${postId}`;
@@ -255,13 +359,16 @@ export async function fetchTgbAuthor(kol, { fetchImpl, known = () => false, newS
 /** An RSS 2.0 or Atom document to { key, title, summary, url, time } items. */
 export function parseFeed(xml) {
   const text = String(xml ?? "");
-  const blocks = text.match(/<item\b[\s\S]*?<\/item>/gi) ?? text.match(/<entry\b[\s\S]*?<\/entry>/gi);
-  if (!blocks && !/<(rss|feed)\b/i.test(text)) throw formatError("订阅源");
-  const field = (block, name) => (new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`, "i").exec(block) ?? [])[1] ?? "";
+  const lower = text.toLowerCase();
+  let blocks = blocksOf(text, lower, "item", 50);
+  if (!blocks.length) blocks = blocksOf(text, lower, "entry", 50);
+  if (!blocks.length && !/<(rss|feed)[\s>]/.test(lower.slice(0, 4000))) throw formatError("订阅源");
   const items = [];
-  for (const block of blocks ?? []) {
+  for (const block of blocks) {
+    const low = block.toLowerCase();
+    const field = (_, name) => tagText(block, low, name);
     const title = cleanText(plainText(field(block, "title")), TITLE_MAX);
-    const url = httpsUrl(plainText(field(block, "link")).trim()) ?? httpsUrl((/<link\b[^>]*href="([^"]+)"/i.exec(block) ?? [])[1]);
+    const url = httpsUrl(plainText(field(block, "link")).trim()) ?? httpsUrl(plainText(tagAttribute(block, low, "link", "href")));
     const when = plainText(field(block, "pubDate") || field(block, "updated") || field(block, "published")).trim();
     const time = when ? beijingMinute(new Date(when)) : null;
     // A description is often HTML escaped once more inside the XML.

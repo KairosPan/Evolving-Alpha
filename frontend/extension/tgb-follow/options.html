@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>轮回工作台：淘股吧关注</title>
+  <style>
+    body { width: 340px; margin: 18px; font: 15px/1.6 -apple-system, "PingFang SC", sans-serif; color: #12151a; }
+    h1 { margin: 0 0 6px; font-size: 17px; }
+    p { margin: 6px 0; color: #5b6472; font-size: 13px; }
+    label { display: block; margin-top: 12px; font-size: 14px; }
+    input { box-sizing: border-box; width: 100%; margin-top: 4px; padding: 8px 10px; border: 1px solid #e6e9ef; border-radius: 10px; font: inherit; }
+    button { margin-top: 14px; padding: 8px 18px; border: 0; border-radius: 999px; background: #2748e0; color: #fff; font: inherit; cursor: pointer; }
+    #last { margin-top: 14px; padding: 10px 12px; border-radius: 12px; background: #f1f3f8; color: #12151a; }
+  </style>
+</head>
+<body>
+  <h1>淘股吧关注 → 工作台</h1>
+  <p>在 Chrome 里开着淘股吧"我的关注"页，盘中每 5 分钟刷新一次，把你关注的人的跟帖和新帖送到本机工作台。</p>
+  <p>口令会自己从工作台拿，不用填。</p>
+  <label>工作台端口<input id="port" inputmode="numeric" value="4174"></label>
+  <button id="save" type="button">保存</button>
+  <div id="last">还没送过。</div>
+  <script src="options.js"></script>
+</body>
+</html>

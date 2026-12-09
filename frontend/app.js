@@ -65,7 +65,7 @@ const getToken = () => state.token;
 const themeEditor = createThemeEditor({ openModal, closeModal, toast, getToken, onSaved: () => marketPage.refresh() });
 // The news page reads on every tab (the number on its tab name), so its
 // onChange draws the whole shell too; the market tab shows a theme's entries from it.
-const newsPage = createNewsPage({ onChange: render });
+const newsPage = createNewsPage({ onChange: render, getToken });
 const marketPage = createMarketPage({ onChange: render, toast, openModal, closeModal, getToken, editTheme: themeEditor.open, themeNews: (theme) => newsPage.themeNews(theme) });
 const holdingsPage = createHoldingsPage({ onChange: render, toast, getToken });
 // The analysis gets the indices and the first four watched codes, never the holdings.

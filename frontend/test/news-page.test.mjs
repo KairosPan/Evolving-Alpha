@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agoText, asideHtml, createNewsPage, itemHtml, sourceText, themeNewsHtml, timeText, timelineHtml, unseenCount } from "../news-page.js";
+import { agoText, asideHtml, createNewsPage, extensionHtml, itemHtml, sourceText, themeNewsHtml, timeText, timelineHtml, unseenCount } from "../news-page.js";
 
 const settle = async () => { for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve)); };
 
@@ -92,7 +92,7 @@ function fixture(t, answer = () => VIEW, seen = null) {
     for (const [name, original] of Object.entries(originals)) original ? Object.defineProperty(globalThis, name, original) : delete globalThis[name];
   });
   let changes = 0;
-  const page = createNewsPage({ onChange: () => changes++, timers, storage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) } });
+  const page = createNewsPage({ onChange: () => changes++, getToken: () => "tok", timers, storage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) } });
   const click = (dataset) => {
     const button = { dataset };
     for (const fn of listeners.get("click") ?? []) fn({ target: { closest: () => button } });
@@ -134,4 +134,36 @@ test("the page: a failed read keeps what was shown and says so", async (t) => {
   const html = f.page.render();
   assert.match(html, /这次没读到，显示的是上一次的/);
   assert.match(html, /华映科技:关于股票交易异常波动的公告/);
+});
+
+test("a KOL entry names what it mentions; the side offers the extension's key", () => {
+  const kol = itemHtml({ id: "kol:tgbf:1", kind: "kol", source: "淘股吧·行者9966", time: "2026-12-08 10:59", title: "华映科技要看量子科技",
+    summary: "回复在《回首天涯》", url: "https://www.tgb.cn/a/2vZr67fd2Pj/1#1", about: [{ symbol: "sz000536", name: "华映科技" }], attention: ["华映科技", "量子科技"] }, "2026-12-08");
+  assert.match(kol, /<span class="flag">提到：华映科技、量子科技<\/span>/);
+  assert.match(extensionHtml(), /<button type="button" class="wb-btn plain" data-news="key">显示口令<\/button>/);
+  assert.match(extensionHtml({ key: "a".repeat(64) }), new RegExp(`<span class="n">${"a".repeat(64)}</span>`));
+  assert.match(extensionHtml({ keyState: "failed" }), /没拿到，再点一次。/);
+  // The extension's row is a way of reading, not an account.
+  const view = { ...VIEW, sources: [...VIEW.sources, { id: "push:tgb-follow", label: "淘股吧·我的关注", kind: "kol", status: "idle", reason: "还没收到。" }] };
+  assert.match(asideHtml(view, NOW), /KOL 账号<\/div><span>淘股吧 1，雪球 1<\/span>/);
+});
+
+test("the page: 显示口令 asks the server once and shows the key", async (t) => {
+  const key = "b".repeat(64);
+  const f = fixture(t, () => VIEW);
+  const writes = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (url === "/api/news/inbox-key") {
+      writes.push(options);
+      return { ok: true, status: 200, json: async () => ({ key }) };
+    }
+    return original(url, options);
+  };
+  f.page.setActive(true); await settle();
+  f.click({ news: "key" }); await settle();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].method, "POST");
+  assert.equal(writes[0].headers["X-Workbench-Token"], "tok");
+  assert.match(f.page.render(), new RegExp(`<span class="n">${key}</span>`));
 });

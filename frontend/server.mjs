@@ -325,7 +325,7 @@ export function createWorkbenchServer({
     });
     res.end(JSON.stringify(data));
   };
-  const body = async (req) => {
+  const body = async (req, limit = 4096) => {
     if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] || ""))
       throw Object.assign(new Error("请求需要 JSON 格式。"), {
         httpStatus: 415,
@@ -337,7 +337,7 @@ export function createWorkbenchServer({
     let size = 0;
     for await (const chunk of req) {
       size += chunk.length;
-      if (size > 4096)
+      if (size > limit)
         throw Object.assign(new Error("请求内容过大。"), {
           httpStatus: 413,
           code: "INVALID_REQUEST",
@@ -439,6 +439,20 @@ export function createWorkbenchServer({
       path: /^\/api\/news$/,
       methods: {
         GET: async (req, res) => json(res, 200, await newsService().view()),
+      },
+    },
+    {
+      // The key the browser extension needs, for the owner to copy into it.
+      // Made the first time it is asked for, so asking is a write.
+      path: /^\/api\/news\/inbox-key$/,
+      methods: {
+        POST: async (req, res) => {
+          if (await hasBody(req)) {
+            res.setHeader("Connection", "close");
+            throw badRequest("要口令不用带内容。");
+          }
+          json(res, 200, { key: newsService().inboxKey() });
+        },
       },
     },
     {
@@ -706,6 +720,88 @@ export function createWorkbenchServer({
         json(res, 404, {
           error: { code: "NOT_FOUND", message: "没有找到该分析接口。" },
         });
+        return;
+      }
+      // The news inbox: what the owner's browser extension sends in (posts
+      // from Taoguba's 我的关注 page). It is not a page write, so it does not
+      // take the page's token: it takes its own key (X-News-Key), comes from
+      // an extension or no origin at all, and can only add news entries.
+      // The extension asks for the key itself the first time it runs, so the
+      // owner never copies it. Only an extension can send a chrome-extension
+      // origin (a web page cannot), and a program on this machine could read
+      // the key file anyway: the key keeps web pages out, not local programs.
+      // Chrome may check with the workbench before an extension's request
+      // (CORS, and its local-network check): an extension is answered yes,
+      // anything else no. Either way the knock is noted.
+      const EXTENSION_ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
+      if (pathname === "/api/news/inbox" || pathname === "/api/news/inbox/pair") {
+        const origin = String(req.headers.origin ?? "");
+        const what = pathname.endsWith("/pair") ? "pair" : "send";
+        if (EXTENSION_ORIGIN.test(origin)) {
+          res.setHeader("Access-Control-Allow-Origin", origin);
+          res.setHeader("Vary", "Origin");
+        }
+        if (req.method === "OPTIONS") {
+          if (!EXTENSION_ORIGIN.test(origin)) {
+            newsService().knock?.(what, "预检被拒：不是扩展。");
+            res.writeHead(403);
+            res.end();
+            return;
+          }
+          newsService().knock?.(what, "预检通过，等正式请求。");
+          res.writeHead(204, {
+            "Access-Control-Allow-Methods": "POST",
+            "Access-Control-Allow-Headers": "Content-Type, X-News-Key",
+            "Access-Control-Allow-Private-Network": "true",
+            "Access-Control-Max-Age": "600",
+          });
+          res.end();
+          return;
+        }
+      }
+      if (pathname === "/api/news/inbox/pair") {
+        if (req.method !== "POST") {
+          res.writeHead(405, { Allow: "POST" });
+          res.end();
+          return;
+        }
+        if (url.search) throw badRequest("这个接口不带查询参数。");
+        if (!/^chrome-extension:\/\/[a-p]{32}$/.test(req.headers.origin ?? "")) {
+          newsService().knock?.("pair", `被拒：来源是 ${String(req.headers.origin ?? "空").slice(0, 40)}`);
+          json(res, 403, { error: { code: "REQUEST_REJECTED", message: "只有浏览器扩展能这样取口令。" } });
+          return;
+        }
+        newsService().knock?.("pair", "给了口令。");
+        json(res, 200, { key: newsService().inboxKey() });
+        return;
+      }
+      if (pathname === "/api/news/inbox") {
+        if (req.method !== "POST") {
+          res.writeHead(405, { Allow: "POST" });
+          res.end();
+          return;
+        }
+        if (url.search) throw badRequest("这个接口不带查询参数。");
+        const origin = req.headers.origin;
+        if ((origin && !/^chrome-extension:\/\/[a-p]{32}$/.test(origin)) || !newsService().keyMatches(req.headers["x-news-key"])) {
+          newsService().knock?.("send", origin && !/^chrome-extension:/.test(origin) ? "被拒：不是扩展发来的。" : "被拒：口令不对。");
+          json(res, 403, { error: { code: "REQUEST_REJECTED", message: "口令不对，或者不是扩展发来的。" } });
+          return;
+        }
+        let input;
+        try {
+          input = await body(req, 64 * 1024);
+        } catch (error) {
+          if (error.httpStatus === 413) res.setHeader("Connection", "close");
+          throw error;
+        }
+        try {
+          json(res, 200, await newsService().ingest(input));
+        } catch (error) {
+          newsService().knock?.("send", `被拒：${error instanceof RangeError ? "内容不对" : "工作台出错"}。`);
+          if (error instanceof RangeError) throw badRequest(error.message);
+          throw error;
+        }
         return;
       }
       const route = findApiRoute(pathname);
