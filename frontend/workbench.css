@@ -1733,6 +1733,24 @@ details:not(.panel details) > summary {
 .rv-theme.is-quiet > b {
   font-weight: 500;
 }
+/* 删 on a theme, and 已不在名单 once it is off the list: at the row's right end. */
+.rv-del,
+.rv-gone {
+  margin-left: auto;
+}
+.rv-del {
+  min-height: 30px;
+  padding: 2px 12px;
+  font-size: 14px;
+}
+.rv-del:disabled {
+  border-color: var(--ink3);
+  color: var(--ink3);
+}
+.rv-gone {
+  color: var(--ink3);
+  font-size: 14px;
+}
 
 .rv-rest {
   margin-top: 44px;

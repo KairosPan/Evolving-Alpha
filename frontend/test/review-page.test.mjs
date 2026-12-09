@@ -169,15 +169,15 @@ test("on screen it reads the days, then the shown day's looks and review; a clic
     : { date: url.slice(-10), review: null, live: null }));
   f.page.setActive(true);
   await settle();
-  assert.deepEqual(f.calls, ["/api/mode/days", "/api/mode/looks/2026-12-08", "/api/review/2026-12-08"]);
+  assert.deepEqual(f.calls, ["/api/mode/days", "/api/mode/looks/2026-12-08", "/api/review/2026-12-08", "/api/themes"]);
   assert.deepEqual([...f.pending.values()].map((timer) => timer.ms), [20000], "today is read again in 20 s");
   await f.click({ review: "day", day: "2026-12-07" });
-  assert.deepEqual(f.calls.slice(3), ["/api/mode/looks/2026-12-07", "/api/review/2026-12-07"]);
+  assert.deepEqual(f.calls.slice(4), ["/api/mode/looks/2026-12-07", "/api/review/2026-12-07", "/api/themes"]);
   assert.match(text(f.page.render()), /12-07 复盘/);
   assert.equal(f.pending.size, 0, "a past day is read once");
   f.page.setActive(false);
   await f.click({ review: "day", day: "2026-12-08" });
-  assert.equal(f.calls.length, 5, "nothing is read off screen");
+  assert.equal(f.calls.length, 7, "nothing is read off screen");
 });
 
 test("on a day off the strip starts from the last trading day, and 今天 marks only today", () => {
@@ -223,7 +223,7 @@ test("on a day off the tab opens on the last trading day and does not call it �
     : url.startsWith("/api/mode/looks/") ? { ...DAY, date: "2026-12-04" } : { date: "2026-12-04", review: null, live: null }));
   f.page.setActive(true);
   await settle();
-  assert.deepEqual(f.calls.slice(1), ["/api/mode/looks/2026-12-04", "/api/review/2026-12-04"]);
+  assert.deepEqual(f.calls.slice(1), ["/api/mode/looks/2026-12-04", "/api/review/2026-12-04", "/api/themes"]);
   const strip = /<div class="wb-seg mode-days"[\s\S]*?<\/div>/.exec(f.page.render())[0];
   assert.doesNotMatch(strip, /今天/);
 });
@@ -275,4 +275,141 @@ test("a pool too long to read whole is said before the lines; what the lines are
   const at = html.indexOf(caveat);
   assert.ok(at > html.indexOf('<div class="wb-two rv-two">') && at < html.indexOf('<div class="rv-rest">'), "right under the lines");
   assert.doesNotMatch(page({ review: REVIEW }), /rv-caveat/, "a text shown open says it itself");
+});
+
+// 复盘 can take a theme off the list: each one in 名单里的题材, and a main line's theme the review added.
+const themesOf = (html) => part(html, /<section class="rv-themes">[\s\S]*?<\/section>/);
+const linesOf = (html) => [...html.matchAll(/<article class="rv-line">([\s\S]*?)<\/article>/g)].map((m) => m[1]);
+
+test("名单里的题材: a theme still on the list has 删, one gone says 已不在名单, an armed one asks once more", () => {
+  const themes = themesOf(page({ themeIds: ["yang"] }));
+  assert.match(themes, /<button type="button" class="wb-pill rv-del" data-review="delete-theme" data-theme-id="yang" aria-label="从名单删掉羊字辈">删<\/button>/);
+  assert.match(text(themes), /^名单里的题材 羊字辈 10 只里涨停 2 只 删 百洋股份 襄阳轴承 机器人 8 只里没有涨停 已不在名单$/);
+  assert.doesNotMatch(themes, /data-theme-id="robotics"/);
+  const armed = themesOf(page({ themeIds: ["yang", "robotics"], armed: "yang" }));
+  assert.match(armed, /data-theme-id="yang" aria-label="确定从名单删掉羊字辈？再点一次">确定删掉？再点一次<\/button>/);
+  assert.match(armed, /data-theme-id="robotics" aria-label="从名单删掉机器人">删<\/button>/, "only the armed one asks");
+  assert.match(themesOf(page({ themeIds: ["yang"], deleting: "yang" })), /data-theme-id="yang" aria-label="从名单删掉羊字辈" disabled>正在删…<\/button>/);
+  assert.doesNotMatch(themesOf(page()), /<button|已不在名单/, "nothing to delete while the list is not known");
+});
+
+test("a main line the review added to the list can be deleted from there; the other lines cannot", () => {
+  const on = linesOf(page({ themeIds: ["auto-20261207-01", "yang"] }));
+  assert.match(on[0], /<span class="rv-tag is-added">已加进名单<\/span><button type="button" class="wb-pill rv-del" data-review="delete-theme" data-theme-id="auto-20261207-01" aria-label="从名单删掉通用设备">删<\/button><\/div>/);
+  assert.ok(on.slice(1).every((line) => !/<button|已不在名单/.test(line)), "已在名单 and the lines left out have none");
+  const gone = linesOf(page({ themeIds: ["yang"] }));
+  assert.equal(text(gone[0]), "通用设备 涨停 11 家 已加进名单 已不在名单 领涨 夏厦精密 2 板 泰嘉股份 利欧股份");
+});
+
+test("a theme's id and name are escaped in its 删", () => {
+  const review = { ...FULL, themes: [{ id: "a\"b", name: "<u>题</u>", size: 2, limitUps: [] }] };
+  const themes = themesOf(page({ review: { ...REVIEW_FULL, review }, themeIds: ["a\"b"] }));
+  assert.match(themes, /data-theme-id="a&quot;b" aria-label="从名单删掉&lt;u&gt;题&lt;\/u&gt;">删</);
+});
+
+// The page on screen with the list read and a delete answered by `answer` ({ status, body }, or a promise of one; a throw is no answer).
+function deleteFixture(t, { ids = ["yang", "robotics"], answer = () => ({ status: 204 }) } = {}) {
+  const listeners = new Map(), calls = [], toasts = [];
+  let changed = 0;
+  const original = Object.getOwnPropertyDescriptor(globalThis, "document"), fetchOriginal = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+  Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: { addEventListener: (type, fn) => listeners.set(type, [...(listeners.get(type) ?? []), fn]) } });
+  Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: async (url, options = {}) => {
+    const method = options.method ?? "GET";
+    calls.push([method, url, options.headers?.["X-Workbench-Token"] ?? null, options.body ?? null]);
+    const reply = method === "DELETE" ? await answer(url)
+      : { body: url === "/api/mode/days" ? { today: "2026-12-08", days: ["2026-12-08", "2026-12-07"] }
+        : url === "/api/themes" ? { themes: ids.map((id) => ({ id, name: id })) }
+        : url.startsWith("/api/mode/looks/") ? { ...DAY, date: url.slice(-10) } : { ...REVIEW_FULL, date: url.slice(-10) } };
+    const status = reply?.status ?? 200;
+    return { ok: status < 400, status, json: async () => { if (reply?.body === undefined) throw new SyntaxError("no body"); return structuredClone(reply.body); } };
+  } });
+  t.after(() => {
+    original ? Object.defineProperty(globalThis, "document", original) : delete globalThis.document;
+    fetchOriginal ? Object.defineProperty(globalThis, "fetch", fetchOriginal) : delete globalThis.fetch;
+  });
+  const timers = { setTimeout: () => 0, clearTimeout: () => {} };
+  const page = createReviewPage({ onChange: () => {}, timers, getToken: () => "tok", toast: (words) => toasts.push(words), onThemesChanged: () => { changed += 1; } });
+  // A click on an element with these data-review attributes (null: somewhere else); `detail` 2 is a double-click's second.
+  const click = async (dataset, detail = 1) => {
+    for (const fn of listeners.get("click") ?? []) fn({ target: { closest: (selector) => (selector === "[data-review]" && dataset ? { dataset } : null) }, detail });
+    await settle();
+  };
+  const open = async () => {
+    page.setActive(true);
+    await settle();
+    await click({ review: "day", day: "2026-12-07" });
+  };
+  return { page, calls, toasts, click, open, changed: () => changed };
+}
+const del = (themeId) => ({ review: "delete-theme", themeId });
+
+test("删 asks once more, then sends DELETE with the token and no body; the theme then reads 已不在名单 and the market is told", async (t) => {
+  const f = deleteFixture(t);
+  await f.open();
+  assert.match(themesOf(f.page.render()), /data-theme-id="yang"[^>]*>删</);
+  await f.click(del("yang"));
+  assert.match(themesOf(f.page.render()), /data-theme-id="yang"[^>]*>确定删掉？再点一次</);
+  assert.ok(!f.calls.some(([method]) => method === "DELETE"), "the first click only asks");
+  await f.click(del("yang"));
+  assert.deepEqual(f.calls.filter(([method]) => method === "DELETE"), [["DELETE", "/api/themes/yang", "tok", null]]);
+  assert.deepEqual(f.toasts, ["题材已删掉。"]);
+  assert.equal(f.changed(), 1);
+  const themes = themesOf(f.page.render());
+  assert.match(text(themes), /羊字辈 10 只里涨停 2 只 已不在名单/);
+  assert.doesNotMatch(themes, /data-theme-id="yang"/);
+  assert.match(themes, /data-theme-id="robotics"[^>]*>删</, "the others stay");
+});
+
+test("a double-click's second click does not confirm; a click elsewhere, or on another day, disarms", async (t) => {
+  const f = deleteFixture(t);
+  await f.open();
+  await f.click(del("yang"));
+  await f.click(del("yang"), 2);
+  assert.ok(!f.calls.some(([method]) => method === "DELETE"));
+  assert.match(themesOf(f.page.render()), />确定删掉？再点一次</, "still asking");
+  await f.click(null);
+  assert.doesNotMatch(f.page.render(), /确定删掉/);
+  await f.click(del("yang"));
+  await f.click(del("robotics"));
+  assert.ok(!f.calls.some(([method]) => method === "DELETE"), "another theme's 删 asks for that one");
+  assert.match(themesOf(f.page.render()), /data-theme-id="robotics"[^>]*>确定删掉？再点一次</);
+  assert.doesNotMatch(themesOf(f.page.render()), /data-theme-id="yang"[^>]*>确定删掉/);
+  await f.click({ review: "day", day: "2026-12-08" });
+  assert.doesNotMatch(f.page.render(), /确定删掉/);
+});
+
+test("a theme already gone counts as deleted; a refusal or no answer is said and the theme stays", async (t) => {
+  let reply = { status: 404, body: { error: { code: "NOT_FOUND", message: "没有这个题材，刷新页面后再试。" } } };
+  const f = deleteFixture(t, { answer: () => { if (reply === "offline") throw new TypeError("Failed to fetch"); return reply; } });
+  await f.open();
+  await f.click(del("yang"));
+  await f.click(del("yang"));
+  assert.deepEqual(f.toasts, ["题材已删掉。"]);
+  assert.match(text(themesOf(f.page.render())), /羊字辈 10 只里涨停 2 只 已不在名单/);
+  reply = { status: 403, body: { error: { code: "REQUEST_REJECTED", message: "请求校验失败，请刷新本机工作台后重试。" } } };
+  await f.click(del("robotics"));
+  await f.click(del("robotics"));
+  assert.equal(f.toasts.at(-1), "请求校验失败，请刷新本机工作台后重试。");
+  assert.match(themesOf(f.page.render()), /data-theme-id="robotics"[^>]*>删</);
+  reply = "offline";
+  await f.click(del("robotics"));
+  await f.click(del("robotics"));
+  assert.equal(f.toasts.at(-1), "没删掉，网络不通。稍后再试。");
+  assert.match(themesOf(f.page.render()), /data-theme-id="robotics"[^>]*>删</);
+  assert.equal(f.changed(), 1, "only the real delete tells the market");
+});
+
+test("while a delete is out its 删 reads 正在删… and further clicks send nothing", async (t) => {
+  let release;
+  const f = deleteFixture(t, { answer: () => new Promise((resolve) => { release = () => resolve({ status: 204 }); }) });
+  await f.open();
+  await f.click(del("yang"));
+  await f.click(del("yang"));
+  assert.match(themesOf(f.page.render()), /data-theme-id="yang"[^>]*disabled>正在删…</);
+  await f.click(del("robotics"));
+  await f.click(del("robotics"));
+  assert.equal(f.calls.filter(([method]) => method === "DELETE").length, 1);
+  release();
+  await settle();
+  assert.match(text(themesOf(f.page.render())), /羊字辈 10 只里涨停 2 只 已不在名单/);
 });

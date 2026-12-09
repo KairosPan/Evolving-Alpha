@@ -2,11 +2,12 @@
 // then every day with looks): how the market's mode went through the day, the
 // closing review (自动复盘), the auction, the market's figures and their
 // reading from the day's latest look, and every look the workbench took. It
-// only reads: GET /api/mode/days, /api/mode/looks/:date and /api/review/:date.
+// reads GET /api/mode/days, /api/mode/looks/:date, /api/review/:date and
+// /api/themes; its one write takes a theme off the list (DELETE /api/themes/:id).
 // The mode tab looks forward; everything that looks back is here.
 import { auctionHtml, cycleHtml, lookListHtml, observedHtml } from "./cycle-view.js";
 import { modeName } from "./mode-words.js";
-import { esc, readJson } from "./page-io.js";
+import { esc, readJson, writeJson } from "./page-io.js";
 
 // Today's looks and review are read again every 20 s while the tab is on screen;
 // a read that failed is tried again in 15 s.
@@ -101,6 +102,27 @@ function heroHtml(day, shown) {
     `<p class="review-trail">${esc(trailText(day))}</p></section>`;
 }
 
+// Taking a theme off the list from here: 删, then once more to confirm.
+const DELETE_LABEL = "删";
+const CONFIRM_LABEL = "确定删掉？再点一次";
+const DELETING = "正在删…";
+const GONE = "已不在名单";
+const DELETED = "题材已删掉。";
+const DELETE_NO_ANSWER = "没删掉，网络不通。稍后再试。";
+const NOT_DELETED = "没删掉，稍后再试。";
+
+// A theme's 删, or 已不在名单 once it is off the list. `list`: { themeIds } the
+// ids on the list now (null while not known: then nothing is offered),
+// `armed` the one asking once more, `deleting` the one being deleted.
+function themeControl(id, name, list) {
+  if (!isText(id) || !Array.isArray(list.themeIds)) return "";
+  if (!list.themeIds.includes(id)) return `<span class="rv-gone">${GONE}</span>`;
+  const deleting = list.deleting === id, armed = !deleting && list.armed === id;
+  const label = armed ? `确定从名单删掉${name}？再点一次` : `从名单删掉${name}`;
+  return `<button type="button" class="wb-pill rv-del" data-review="delete-theme" data-theme-id="${esc(id)}" aria-label="${esc(label)}"${deleting ? " disabled" : ""}>` +
+    `${deleting ? DELETING : armed ? CONFIRM_LABEL : DELETE_LABEL}</button>`;
+}
+
 // A stock as a name block, its streak beside it when it has one.
 const chip = (stock) => `<span>${esc(nameOf(stock))}${finite(stock?.streak) && stock.streak > 1 ? ` <small>${esc(stock.streak)} 板</small>` : ""}</span>`;
 
@@ -119,21 +141,23 @@ function noteOf(line) {
   if (line.outcome === "held") return "前面已经放不下，这个没有再试。";
   return "";
 }
-function lineHtml(line, closed) {
+// A line whose theme the review added can take it off the list again.
+function lineHtml(line, closed, themeList) {
   const tag = tagOf(line, closed);
   const rest = list(line.members).filter((member) => member?.symbol !== line.leader?.symbol);
   const note = noteOf(line);
   return `<article class="rv-line"><div class="rv-line-head"><b>${esc(line.industry)}</b><span>${esc(`涨停 ${line.limitUpCount} 家`)}</span>` +
-    (tag ? `<span class="rv-tag ${tag[0]}">${esc(tag[1])}</span>` : "") + "</div>" +
+    (tag ? `<span class="rv-tag ${tag[0]}">${esc(tag[1])}</span>` : "") +
+    (line.outcome === "added" ? themeControl(line.themeId, line.themeName ?? line.industry, themeList) : "") + "</div>" +
     (line.leader ? `<p class="rv-lead">领涨 <b>${esc(nameOf(line.leader))}</b> ${esc(boards(line.leader.streak))}</p>` : "") +
     (rest.length ? `<div class="rv-chips">${rest.map(chip).join("")}</div>` : "") +
     (note ? `<p class="wb-cap">${esc(note)}</p>` : "") + "</article>";
 }
 const strongText = (group) => `${group.industry} ${group.limitUpCount} 家${group.leader ? `（领涨 ${nameOf(group.leader)} ${boards(group.leader.streak)}）` : ""}`;
-function linesHtml(record) {
+function linesHtml(record, themeList) {
   const lines = list(record.lines);
   const strongest = list(record.strongest).slice(0, 3);
-  const body = lines.length ? lines.map((line) => lineHtml(line, record.closed === true)).join("")
+  const body = lines.length ? lines.map((line) => lineHtml(line, record.closed === true, themeList)).join("")
     : '<p class="rv-none">没有够线的主线。</p>' + (strongest.length ? `<p class="wb-cap">${esc(`涨停最多的：${strongest.map(strongText).join("、")}`)}</p>` : "");
   return `<section class="rv-lines"><h2>主线</h2>${body}</section>`;
 }
@@ -149,13 +173,15 @@ function ladderHtml(ladder) {
   return `<section class="rv-ladder"><h2>连板梯队</h2>${body}</section>`;
 }
 
-// Each theme on the list and which of its stocks hit the limit; one with none is quiet.
-function themesHtml(themes) {
+// Each theme on the list that day and which of its stocks hit the limit; one
+// with none is quiet. Each still on the list now can be taken off it.
+function themesHtml(themes, themeList) {
   const rows = list(themes).map((theme) => {
     const ups = list(theme.limitUps);
+    const control = themeControl(theme.id, theme.name, themeList);
     return ups.length
-      ? `<div class="rv-theme"><b>${esc(theme.name)}</b><span>${esc(`${theme.size} 只里涨停 ${ups.length} 只`)}</span><div class="rv-chips">${ups.map(chip).join("")}</div></div>`
-      : `<div class="rv-theme is-quiet"><b>${esc(theme.name)}</b><span>${esc(`${theme.size} 只里没有涨停`)}</span></div>`;
+      ? `<div class="rv-theme"><b>${esc(theme.name)}</b><span>${esc(`${theme.size} 只里涨停 ${ups.length} 只`)}</span>${control}<div class="rv-chips">${ups.map(chip).join("")}</div></div>`
+      : `<div class="rv-theme is-quiet"><b>${esc(theme.name)}</b><span>${esc(`${theme.size} 只里没有涨停`)}</span>${control}</div>`;
   });
   return `<section class="rv-themes"><h2>名单里的题材</h2>${rows.join("") || '<p class="wb-empty">名单里没有题材。</p>'}</section>`;
 }
@@ -174,19 +200,22 @@ const fold = (key, summary, body, opened) =>
  * lines beside the ladder and the list's themes, the cycle's reading, then
  * folded away the market's figures, the looks and the review's own text.
  * `open`: the folds the user left open ("why", "figures", "looks", "text").
+ * `themeIds`: the ids on the theme list now (null while not known), `armed`
+ * the theme whose 删 asks once more, `deleting` the one being deleted.
  */
-export function reviewPageHtml({ days = [], selected = null, today = null, day = null, review = null, failed = false, reviewFailed = false, open = [] } = {}) {
+export function reviewPageHtml({ days = [], selected = null, today = null, day = null, review = null, failed = false, reviewFailed = false, open = [], themeIds = null, armed = null, deleting = null } = {}) {
   const strip = dayStripHtml(days, selected ?? days[0] ?? null, today);
   if (!day) return `${strip}<p class="wb-empty">${failed ? "复盘这次没读到，稍后再试。" : "正在读取复盘。"}</p>`;
   const stale = failed ? '<p class="wb-warn"><span>复盘这次没读到，下面是上一次读到的。</span></p>' : "";
   const shown = shownReview(day, review, reviewFailed);
   const record = shown.record;
+  const themeList = { themeIds, armed, deleting };
   const structured = Array.isArray(record?.lines);
   // A pool longer than one page was read in part: everything laid out below counts only that part.
   const cut = structured && record.truncated === true
     ? `<p class="wb-warn rv-cut"><span>${esc(`涨停的太多，这里只看了前 ${record.received} 只。`)}</span></p>` : "";
   const middle = structured
-    ? `${cut}<div class="wb-two rv-two">${linesHtml(record)}<div>${ladderHtml(record.ladder)}${themesHtml(record.themes)}</div></div>` +
+    ? `${cut}<div class="wb-two rv-two">${linesHtml(record, themeList)}<div>${ladderHtml(record.ladder)}${themesHtml(record.themes, themeList)}</div></div>` +
       `<p class="wb-cap rv-caveat">${esc(CAVEAT)}</p>`
     : isText(record?.text) ? `<p class="day-review-text">${esc(record.text)}</p>` : "";
   const opened = new Set(open);
@@ -205,12 +234,16 @@ export function reviewPageHtml({ days = [], selected = null, today = null, day =
 
 /**
  * The state behind the 复盘 tab. setActive(true) reads the days, then the
- * shown day's looks and review (today's again every 20 s, a past day's once);
- * a click on a day reads that day. `timers` is { setTimeout, clearTimeout }.
+ * shown day's looks and review (today's again every 20 s, a past day's once)
+ * with the theme list as it is now; a click on a day reads that day. A
+ * theme's 删 asks once more, then deletes it with the session token
+ * (`getToken`), says so through `toast` and tells `onThemesChanged`.
+ * `timers` is { setTimeout, clearTimeout }.
  */
-export function createReviewPage({ onChange, timers = globalThis }) {
+export function createReviewPage({ onChange, timers = globalThis, getToken, toast = () => {}, onThemesChanged = () => {} }) {
   // `open`: the folds the user opened, kept open when the page is drawn again (today's every 20 s).
-  const state = { active: false, today: null, days: [], selected: null, day: null, review: null, failed: false, reviewFailed: false, open: new Set() };
+  // `themeIds`: the ids on the list now, null until read; `armed`/`deleting`: a theme's 删 in progress.
+  const state = { active: false, today: null, days: [], selected: null, day: null, review: null, failed: false, reviewFailed: false, open: new Set(), themeIds: null, armed: null, deleting: null };
   let timer, readId = 0;
   const shownDate = () => state.selected ?? state.days[0] ?? null;
 
@@ -247,11 +280,15 @@ export function createReviewPage({ onChange, timers = globalThis }) {
     if (!state.active || !date) return;
     const id = ++readId;
     try {
-      const [day, review] = await Promise.all([
+      const [day, review, themes] = await Promise.all([
         readJson(`/api/mode/looks/${encodeURIComponent(date)}`),
         readJson(`/api/review/${encodeURIComponent(date)}`).catch(() => undefined),
+        readJson("/api/themes").catch(() => undefined),
       ]);
       if (id !== readId) return;
+      // A list that could not be read keeps the last one read.
+      if (themes !== undefined)
+        state.themeIds = Array.isArray(themes?.themes) ? themes.themes.map((theme) => theme?.id).filter(isText) : null;
       if (day?.date === date) {
         state.day = day;
         // A review that could not be read keeps the last one of the same day, and says so.
@@ -272,9 +309,48 @@ export function createReviewPage({ onChange, timers = globalThis }) {
     else if (state.day?.isToday) timer = timers.setTimeout(readDay, TODAY_MS);
   }
 
+  // The first click on a theme's 删 only asks; the next single click deletes:
+  // the second click of a double-click is not a confirmation. A theme already
+  // gone counts as deleted. While a delete is out, its 删 does nothing.
+  async function removeTheme(themeId, again) {
+    if (!isText(themeId) || state.deleting) return;
+    if (state.armed !== themeId) {
+      state.armed = themeId;
+      onChange();
+      return;
+    }
+    if (again) return;
+    state.armed = null;
+    state.deleting = themeId;
+    onChange();
+    let result = null;
+    try {
+      result = await writeJson("DELETE", `/api/themes/${encodeURIComponent(themeId)}`, undefined, { getToken });
+    } catch {
+      // No answer, or a token that could not be read.
+    }
+    state.deleting = null;
+    if (result && (result.ok || result.status === 404)) {
+      if (state.themeIds) state.themeIds = state.themeIds.filter((id) => id !== themeId);
+      toast(DELETED);
+      onThemesChanged();
+    } else toast(result ? result.message ?? NOT_DELETED : DELETE_NO_ANSWER);
+    onChange();
+  }
+
   document.addEventListener("click", (event) => {
+    if (!state.active) return;
     const el = event.target?.closest?.("[data-review]");
-    if (!el || !state.active || el.dataset.review !== "day") return;
+    if (el?.dataset.review === "delete-theme") {
+      removeTheme(el.dataset.themeId, event.detail > 1);
+      return;
+    }
+    // Any other click puts an armed 删 back.
+    if (state.armed) {
+      state.armed = null;
+      onChange();
+    }
+    if (el?.dataset.review !== "day") return;
     const date = el.dataset.day;
     if (!date || date === shownDate()) return;
     state.selected = date;

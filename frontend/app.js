@@ -73,7 +73,7 @@ const evolutionPage = createEvolutionPage({ onChange: render, toast, getSymbols:
 // A correction changes what the market board says of each signal: it is read again at once.
 const modeUI = createModeUI({ onChange: render, toast, getToken, onCorrected: () => marketPage.refresh() });
 // The 复盘 tab: what happened, day by day (the mode tab looks forward).
-const reviewPage = createReviewPage({ onChange: render });
+const reviewPage = createReviewPage({ onChange: render, getToken, toast, onThemesChanged: () => marketPage.refresh() });
 const pages = { market: marketPage, mode: modeUI, review: reviewPage, news: newsPage, holdings: holdingsPage, evolution: evolutionPage };
 
 function pageHtml({ tab, sub }) {
