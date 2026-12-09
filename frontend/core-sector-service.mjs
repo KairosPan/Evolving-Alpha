@@ -47,14 +47,20 @@ const SECTOR_STOCK_RE = /^(?:sh60\d{4}|sh688\d{3}|sz00\d{4}|sz30\d{4})$/;
 /** Stock codes the board fetches daily bars for: sh60, sh688, sz00, sz30. */
 export const isSectorStockSymbol = (symbol) =>
   typeof symbol === "string" && SECTOR_STOCK_RE.test(symbol);
-/** Daily-bar series one snapshot may need: distinct stocks plus distinct sector indices. */
-export const MAX_SECTOR_RESOURCES = 64;
+/** Themes one snapshot may show. */
+export const MAX_SECTOR_GROUPS = 16;
+/**
+ * Daily-bar series one snapshot may need: distinct stocks plus distinct sector
+ * indices. Each is read once a trading day, at most 40 an hour (the daily-bar
+ * gate), so a full list takes some three hours after the close to be read.
+ */
+export const MAX_SECTOR_RESOURCES = 128;
 
 // Checks a group list and copies it, with the daily-bar resources it needs,
 // in the order they are read: every theme's index and leaders, then the
 // followers. When one window cannot take them all, the followers wait.
 function universeOf(groups, { allowEmpty = false } = {}) {
-  if (!Array.isArray(groups) || (!groups.length && !allowEmpty) || groups.length > 8)
+  if (!Array.isArray(groups) || (!groups.length && !allowEmpty) || groups.length > MAX_SECTOR_GROUPS)
     throw new RangeError("Invalid core-sector groups");
   const universe = structuredClone(groups);
   const resources = new Map();

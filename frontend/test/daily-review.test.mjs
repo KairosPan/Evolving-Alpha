@@ -205,7 +205,7 @@ test("when every line is already listed the headline says there is no new one", 
 });
 
 test("a full list: nothing is removed or trimmed, the reason is the list's own, and no later line is tried", async (t) => {
-  const seed = Array.from({ length: 8 }, (_, i) => theme(`t${i}`, `题材${i}`, [[`sz00200${i}`, `龙${i}`]]));
+  const seed = Array.from({ length: 16 }, (_, i) => theme(`t${i}`, `题材${i}`, [[`sz0020${String(i).padStart(2, "0")}`, `龙${i}`]]));
   const stocks = [
     ...["sz000555", "sz002195", "sz003005"].map((code, i) => stock(code, `甲${i}`, 3 - i, "IT服务Ⅱ", 93000 + i)),
     ...["sz000417", "sh600280", "sh603708"].map((code, i) => stock(code, `乙${i}`, i === 0 ? 3 : 1, "一般零售", 94000 + i)),
@@ -214,22 +214,22 @@ test("a full list: nothing is removed or trimmed, the reason is the list's own, 
   const { review, pending } = await service.tick();
   assert.equal(pending, null, "the day is reviewed even though nothing could be added");
   assert.deepEqual(review.lines.map((l) => [l.industry, l.outcome, l.reason ?? null]), [
-    ["IT服务Ⅱ", "refused", "题材最多 8 个，先删掉一个再加。"],
+    ["IT服务Ⅱ", "refused", "题材最多 16 个，先删掉一个再加。"],
     ["一般零售", "held", null],
   ]);
   assert.equal(review.headline, "有新主线没加进去：IT服务Ⅱ、一般零售");
-  assert.ok(review.text.includes("名单里没有，但没加进去：题材最多 8 个，先删掉一个再加。"));
+  assert.ok(review.text.includes("名单里没有，但没加进去：题材最多 16 个，先删掉一个再加。"));
   assert.ok(review.text.includes("名单里没有；前面已经放不下，这个没有再试。"));
   assert.deepEqual(themes.list(), seed);
   assert.equal(existsSync(join(dir, "themes.json")), false);
 });
 
 test("too many daily-bar series: the line is left out whole, and a smaller line after it is not squeezed in", async (t) => {
-  // 4 × 13 + 11 = 63 series; the first new line needs 6 more, the second only 1.
-  const seed = [...Array.from({ length: 4 }, (_, i) => theme(`big${i}`, `大${i}`, [filler(1, i * 20)[0]], filler(12, i * 20 + 1))),
-    theme("mid", "中", [filler(1, 100)[0]], filler(10, 101))];
+  // 9 × 13 + 10 = 127 series; the first new line needs 6 more, the second only 1.
+  const seed = [...Array.from({ length: 9 }, (_, i) => theme(`big${i}`, `大${i}`, [filler(1, i * 20)[0]], filler(12, i * 20 + 1))),
+    theme("mid", "中", [filler(1, 300)[0]], filler(9, 301))];
   const stocks = [
-    ...filler(6, 200).map(([code, name], i) => stock(code, name, 1, "通用设备", 93000 + i)),
+    ...filler(6, 400).map(([code, name], i) => stock(code, name, 1, "通用设备", 93000 + i)),
     stock("sz000555", "神州信息", 4, "IT服务Ⅱ", 92500), stock("sz000158", "不占位一", 1, "IT服务Ⅱ", 93500), stock("sz000066", "不占位二", 1, "IT服务Ⅱ", 94000),
   ];
   let tried = 0;
@@ -238,7 +238,7 @@ test("too many daily-bar series: the line is left out whole, and a smaller line 
   themes.upsert = (input) => (tried++, upsert(input));
   const { review } = await service.tick();
   assert.deepEqual(review.lines.map((l) => [l.industry, l.outcome]), [["通用设备", "refused"], ["IT服务Ⅱ", "held"]]);
-  assert.match(review.lines[0].reason, /最多 64 只股票和板块指数.*会有 69 个/);
+  assert.match(review.lines[0].reason, /最多 128 只股票和板块指数.*会有 133 个/);
   assert.deepEqual(themes.list(), seed);
   assert.equal(tried, 0, "the list is asked whether there is room before anything is saved");
 });
@@ -739,15 +739,15 @@ test("the same pool read twice is one look, and what yesterday's last look found
 });
 
 test("in a session a line the list cannot take is said so at once, and at most two themes are added in the day", async (t) => {
-  // Eight themes already: the first look says there is no room, in the list's own words, and does not promise to add.
-  const eight = Array.from({ length: 8 }, (_, i) => theme(`t${i}`, `题材${i}`, [[`sz00200${i}`, `龙${i}`]]));
-  const full = await session(t, { stocks: NEW_LINE, seed: eight });
+  // Sixteen themes already: the first look says there is no room, in the list's own words, and does not promise to add.
+  const sixteen = Array.from({ length: 16 }, (_, i) => theme(`t${i}`, `题材${i}`, [[`sz0020${String(i).padStart(2, "0")}`, `龙${i}`]]));
+  const full = await session(t, { stocks: NEW_LINE, seed: sixteen });
   const refused = await full.service.tick();
-  assert.deepEqual(refused.live.lines.map((l) => [l.outcome, l.reason]), [["refused", "题材最多 8 个，先删掉一个再加。"]]);
+  assert.deepEqual(refused.live.lines.map((l) => [l.outcome, l.reason]), [["refused", "题材最多 16 个，先删掉一个再加。"]]);
   assert.equal(refused.live.headline, "有新主线没加进去：IT服务Ⅱ");
   full.minutes(3);
   assert.deepEqual((await full.service.tick()).live.lines.map((l) => l.outcome), ["refused"]);
-  assert.deepEqual(full.themes.list(), eight);
+  assert.deepEqual(full.themes.list(), sixteen);
 
   const three = ["甲", "乙", "丙"].flatMap((industry, g) => filler(5 + (2 - g), g * 20).map(([code, name], i) => stock(code, name, 1, industry, 93000 + i)));
   const many = await session(t, { stocks: three });

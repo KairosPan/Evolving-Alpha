@@ -5,11 +5,11 @@
 // Codes and the total size follow the sector service's own limits, so every
 // list kept here is one the sector board can show.
 import { CORE_GROUPS } from "./core-sector-config.mjs";
-import { isSectorStockSymbol, MAX_SECTOR_RESOURCES } from "./core-sector-service.mjs";
+import { isSectorStockSymbol, MAX_SECTOR_GROUPS, MAX_SECTOR_RESOURCES } from "./core-sector-service.mjs";
 
 const FILE = "themes.json";
 const MISSING = Symbol("missing");
-const MAX_THEMES = 8;
+const MAX_THEMES = MAX_SECTOR_GROUPS;
 const MAX_CORES = 4;
 const MAX_FOLLOWERS = 12;
 const MAX_NAME = 12;

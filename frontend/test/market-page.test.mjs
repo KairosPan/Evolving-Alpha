@@ -240,11 +240,11 @@ test("the follow request: leader as the core, the rest of the group as followers
 });
 
 test("a refused follow shows the server's reason and stays on the strongest view", async (t) => {
-  const f = fixture(t, routes({ board: BOARD, strongest: STRONGEST, saveTheme: httpError(400, { error: { code: "INVALID_REQUEST", message: "题材最多 8 个，先删掉一个再加。" } }) }));
+  const f = fixture(t, routes({ board: BOARD, strongest: STRONGEST, saveTheme: httpError(400, { error: { code: "INVALID_REQUEST", message: "题材最多 16 个，先删掉一个再加。" } }) }));
   f.page.setActive(true); await settle();
   f.click("view", { view: "top" }); await settle();
   f.click("follow", { industry: "IT服务" }); await settle();
-  assert.deepEqual(f.toasts, ["题材最多 8 个，先删掉一个再加。"]);
+  assert.deepEqual(f.toasts, ["题材最多 16 个，先删掉一个再加。"]);
   assert.match(f.page.render(), /data-view="top" aria-pressed="true"/);
   assert.equal(f.calls.filter((c) => c.url === "/api/market/board").length, 1);
 });

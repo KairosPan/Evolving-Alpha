@@ -133,12 +133,13 @@ test("list() hands out copies: changing one changes neither the seed nor the nex
   assert.equal(themes.list().at(-1).name, "题材");
 });
 
-test("limits: 8 themes, 1 to 4 leaders, up to 12 followers, 12-character names, 32-character ids, no code twice in a theme", async (t) => {
+test("limits: 16 themes, 1 to 4 leaders, up to 12 followers, 12-character names, 32-character ids, no code twice in a theme", async (t) => {
   const { themes } = await serviceIn(t);
-  for (const id of ["a", "b", "c", "d"]) await themes.upsert(valid({ id }));
-  assert.equal(themes.list().length, 8);
-  await assert.rejects(() => themes.upsert(valid({ id: "e" })), RangeError);
-  assert.equal(themes.list().length, 8);
+  // The four seed themes and twelve more.
+  for (const id of ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]) await themes.upsert(valid({ id }));
+  assert.equal(themes.list().length, 16);
+  await assert.rejects(() => themes.upsert(valid({ id: "m" })), RangeError);
+  assert.equal(themes.list().length, 16);
   await themes.upsert(valid({ id: "a", name: "改名" })); // replacing one is not adding one
   themes.remove("d");
 
@@ -154,7 +155,7 @@ test("limits: 8 themes, 1 to 4 leaders, up to 12 followers, 12-character names, 
     { cores: [{ symbol: "sz002724" }], followers: [{ symbol: "sh600261" }] }, // codes other themes also use
     { cores: [{ symbol: "sh688836" }, { symbol: "sz300750" }, { symbol: "sh600000" }, { symbol: "sz000001" }] },
   ];
-  // Seven themes now; each accepted one is added and taken out again.
+  // Fifteen themes now; each accepted one is added and taken out again.
   for (const change of accepted) {
     const saved = await themes.upsert(valid({ id: "d", ...change }));
     assert.equal(saved.id, change.id ?? "d", JSON.stringify(change));
@@ -192,30 +193,48 @@ test("every seed theme keeps the rules, and the whole seed fits the sector board
 
 test("all themes together stay within the sector board's limit on stocks and indices; shared ones count once", async (t) => {
   const { file, themes } = await serviceIn(t, { seed: [] });
-  // Three themes of 16 stocks and an index each (51), then 12 stocks and an index: exactly 64.
+  // Seven themes of 16 stocks and an index each (119), then 8 stocks and an index: exactly 128.
   const full = (id, start, index, followers = 12) =>
     valid({ id, index: { symbol: index }, cores: freshCodes(4, start), followers: freshCodes(followers, start + 4) });
-  await themes.upsert(full("a", 0, "BK0001"));
-  await themes.upsert(full("b", 16, "BK0002"));
-  await themes.upsert(full("c", 32, "BK0003"));
-  assert.equal(MAX_SECTOR_RESOURCES, 64);
-  await themes.upsert(full("d", 48, "BK0004", 8));
-  assert.equal(themes.list().length, 4);
+  for (const [i, id] of ["a", "b", "c", "d", "e", "f", "g"].entries()) await themes.upsert(full(id, i * 16, `BK000${i + 1}`));
+  assert.equal(MAX_SECTOR_RESOURCES, 128);
+  await themes.upsert(full("h", 112, "BK0008", 4));
+  assert.equal(themes.list().length, 8);
   const atCap = readFileSync(file, "utf8");
 
   for (const over of [
-    valid({ id: "e", cores: freshCodes(1, 100) }), // one new stock
-    valid({ id: "e", index: { symbol: "BK0009" }, cores: freshCodes(1, 0) }), // one new index
-    full("d", 48, "BK0004", 9), // a replaced theme that grows
+    valid({ id: "i", cores: freshCodes(1, 500) }), // one new stock
+    valid({ id: "i", index: { symbol: "BK0009" }, cores: freshCodes(1, 0) }), // one new index
+    full("h", 112, "BK0008", 5), // a replaced theme that grows
   ]) {
     const error = await themes.upsert(over).then(() => null, (refusal) => refusal);
     assert.ok(error instanceof RangeError, JSON.stringify(over));
-    assert.match(error.message, /最多 64 只/);
+    assert.match(error.message, /最多 128 只.*会有 129 个/);
     assert.equal(readFileSync(file, "utf8"), atCap);
   }
   // Codes and an index other themes already use add nothing.
-  await themes.upsert(valid({ id: "e", index: { symbol: "BK0001" }, cores: freshCodes(4, 0), followers: freshCodes(12, 16) }));
-  assert.equal(themes.list().length, 5);
+  await themes.upsert(valid({ id: "i", index: { symbol: "BK0001" }, cores: freshCodes(4, 0), followers: freshCodes(12, 16) }));
+  assert.equal(themes.list().length, 9);
+  assert.doesNotThrow(() => createCoreSectorService({ groups: themes.list() }));
+});
+
+test("the list holds 16 themes; a 17th is refused with how to make room, and deleting one makes room again", async (t) => {
+  const { file, themes } = await serviceIn(t, { seed: [] });
+  for (let i = 0; i < 16; i++) await themes.upsert(valid({ id: `t${i}`, cores: codes(1, i) }));
+  assert.equal(themes.list().length, 16);
+  assert.doesNotThrow(() => createCoreSectorService({ groups: themes.list() }));
+  const atCap = readFileSync(file, "utf8");
+  const error = await themes.upsert(valid({ id: "t16", cores: codes(1, 16) })).then(() => null, (refusal) => refusal);
+  assert.ok(error instanceof RangeError);
+  assert.equal(error.message, "题材最多 16 个，先删掉一个再加。");
+  assert.equal(readFileSync(file, "utf8"), atCap);
+  // A theme already on the list can still be changed in place.
+  await themes.upsert(valid({ id: "t3", name: "改过", cores: codes(1, 3) }));
+  assert.equal(themes.list()[3].name, "改过");
+  themes.remove("t0");
+  await themes.upsert(valid({ id: "t16", cores: codes(1, 16) }));
+  assert.deepEqual(themes.list().map((theme) => theme.id).slice(-2), ["t15", "t16"]);
+  assert.equal(themes.list().length, 16);
 });
 
 test("editing a theme keeps the saved names, roles and index name of what it still has; only new codes are looked up", async (t) => {
@@ -395,12 +414,12 @@ test("a damaged or wrong-shape themes.json is reported, never swapped for the se
     { v: 1, themes: [{ ...stored, index: { symbol: "BK1090", name: "机器人概念" } }] },
     { v: 1, themes: [{ ...stored, extra: 1 }] },
     { v: 1, themes: [stored, stored] },
-    { v: 1, themes: Array.from({ length: 9 }, (_, i) => ({ ...stored, id: `t${i}` })) },
+    { v: 1, themes: Array.from({ length: 17 }, (_, i) => ({ ...stored, id: `t${i}` })) },
     { v: 1, themes: [{ ...stored, cores: [{ symbol: "sh689009", name: "九号公司", role: "龙头" }] }] },
-    // Five themes of 16 different stocks: 80, over the sector board's 64.
+    // Nine themes of 16 different stocks: 144, over the sector board's 128.
     {
       v: 1,
-      themes: Array.from({ length: 5 }, (_, i) => ({
+      themes: Array.from({ length: 9 }, (_, i) => ({
         ...stored,
         id: `t${i}`,
         index: null,

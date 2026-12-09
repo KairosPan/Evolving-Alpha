@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { barCacheIn, createCoreSectorService } from "../core-sector-service.mjs";
+import { barCacheIn, createCoreSectorService, MAX_SECTOR_GROUPS, MAX_SECTOR_RESOURCES } from "../core-sector-service.mjs";
 import { CORE_GROUPS } from "../core-sector-config.mjs";
 import { createStore } from "../workbench-store.mjs";
 
@@ -520,4 +520,18 @@ test("a groups function that returns no groups gives a fresh empty snapshot with
   assert.equal(data.receivedAt, "2026-11-09T02:00:00.000Z");
   assert.equal(data.servedAt, data.receivedAt);
   assert.throws(() => fixture({ groups: [] }), RangeError);
+});
+
+test("the board takes up to 16 themes and 128 series; one theme or one series more is refused", () => {
+  assert.deepEqual([MAX_SECTOR_GROUPS, MAX_SECTOR_RESOURCES], [16, 128]);
+  const stock = (n) => ({ symbol: `sz00${1000 + n}`, name: `股${n}` });
+  const theme = (i, stocks) => ({ id: `t${i}`, name: `题材${i}`, index: null, cores: stocks.slice(0, 1), followers: stocks.slice(1) });
+  // 16 themes of 8 different stocks: 128 series.
+  const sixteen = Array.from({ length: 16 }, (_, i) => theme(i, Array.from({ length: 8 }, (_, j) => stock(i * 8 + j))));
+  assert.doesNotThrow(() => createCoreSectorService({ groups: sixteen }));
+  // A 17th theme of a stock already in the list adds no series, and is still one theme too many.
+  assert.throws(() => createCoreSectorService({ groups: [...sixteen, theme(16, [stock(0)])] }), /Invalid core-sector groups/);
+  const over = structuredClone(sixteen);
+  over[15].followers.push(stock(500));
+  assert.throws(() => createCoreSectorService({ groups: over }), /too large/);
 });
