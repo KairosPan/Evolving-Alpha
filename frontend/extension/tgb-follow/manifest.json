@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "轮回工作台：淘股吧关注",
-  "version": "0.1.0",
-  "description": "把淘股吧\"我的关注\"页上你关注的人的跟帖和新帖，送到本机的轮回工作台（127.0.0.1）。只读这一页，不点赞、不回帖、不存账号。",
+  "name": "轮回工作台：淘股吧和雪球关注",
+  "version": "0.3.0",
+  "description": "把淘股吧\"我的关注\"页上你关注的人的跟帖和新帖、你开着的雪球作者主页上的帖子，送到本机的轮回工作台（127.0.0.1）。只读这些页，不点赞、不回帖、不存账号。",
   "permissions": ["storage"],
   "host_permissions": ["http://127.0.0.1/*"],
   "background": { "service_worker": "background.js" },
@@ -11,8 +11,13 @@
       "matches": ["https://www.tgb.cn/user/getMoreListAction*"],
       "js": ["feed.js", "content.js"],
       "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://xueqiu.com/u/*", "https://www.xueqiu.com/u/*"],
+      "js": ["xueqiu.js", "xueqiu-content.js"],
+      "run_at": "document_idle"
     }
   ],
   "options_page": "options.html",
-  "action": { "default_title": "轮回工作台：淘股吧关注", "default_popup": "options.html" }
+  "action": { "default_title": "轮回工作台：淘股吧和雪球关注", "default_popup": "options.html" }
 }

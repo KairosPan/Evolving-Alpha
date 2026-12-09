@@ -223,22 +223,70 @@ const PUSH_AHEAD_MS = 10 * MINUTE;
 // deliveries missed and a bit is when its row says it has gone quiet.
 const PUSH_STALE_MS = 12 * MINUTE;
 const TGB_PATH_RE = /^\/a\/[0-9A-Za-z]{6,20}(?:\/\d{1,12})?(?:#\d{1,12})?$/;
+// A Xueqiu author's profile page reloads itself every half hour while it is
+// open in the owner's Chrome: two deliveries missed and a bit is when the
+// author's row says it has gone quiet.
+const XUEQIU_STALE_MS = 75 * MINUTE;
+const XUEQIU_HOME_RE = /^https:\/\/(?:www\.)?xueqiu\.com\/u\/(\d{1,12})\/?$/;
+const XUEQIU_PATH_RE = /^\/(\d{1,12})\/(\d{1,12})$/;
+
+/** A Xueqiu author's number, from the profile address in `homeUrl`; null when it has none. */
+export function xueqiuUid(kol) {
+  return kol?.platform === "雪球" ? (XUEQIU_HOME_RE.exec(String(kol?.homeUrl ?? "")) ?? [])[1] ?? null : null;
+}
 
 /**
- * The extension's delivery to entries. It must be { v: 1, source:
- * "tgb-follow", items } with at most PUSH_MAX_ITEMS items; an item that is not
+ * The extension's delivery to entries. It must be { v: 1, source, items } with
+ * source "tgb-follow" (Taoguba's 我的关注 page) or "xueqiu-follow" (a Xueqiu
+ * author's profile page) and at most PUSH_MAX_ITEMS items; an item that is not
  * what the extension makes is left out, never repaired, and so is one timed
  * more than ten minutes after `now` or more than seven days before it. Only a
- * line of text (at most 200 characters), the author, the time and a Taoguba
- * link are kept: what a post says is data to show, never something to act on.
+ * line of text (at most 200 characters), the author, the time and a link to
+ * that site are kept: what a post says is data to show, never something to
+ * act on. A Xueqiu post is kept only when its author is one of `kols` (by the
+ * number in their profile address), under the name the owner gave them.
  */
-export function cleanPush(payload, { now = new Date() } = {}) {
+export function cleanPush(payload, options) {
+  return readPush(payload, options).entries;
+}
+
+// cleanPush, and with it the ids of the Xueqiu authors whose page the delivery came from (`heard`).
+function readPush(payload, { now = new Date(), kols = DEFAULT_KOLS } = {}) {
   const latest = beijingMinute(new Date(now.getTime() + PUSH_AHEAD_MS));
   const earliest = beijingMinute(new Date(now.getTime() - PUSH_KEEP_DAYS * 24 * 60 * MINUTE));
-  if (!isObject(payload) || payload.v !== 1 || payload.source !== "tgb-follow" ||
+  if (!isObject(payload) || payload.v !== 1 || !(payload.source === "tgb-follow" || payload.source === "xueqiu-follow") ||
       !Array.isArray(payload.items) || payload.items.length > PUSH_MAX_ITEMS)
-    throw new RangeError(`送来的内容不对：要 { v: 1, source: "tgb-follow", items }，一次最多 ${PUSH_MAX_ITEMS} 条。`);
+    throw new RangeError(`送来的内容不对：要 { v: 1, source: "tgb-follow" 或 "xueqiu-follow", items }，一次最多 ${PUSH_MAX_ITEMS} 条。`);
   const entries = [];
+  if (payload.source === "xueqiu-follow") {
+    const byUid = new Map(kols.map((kol) => [xueqiuUid(kol), kol]).filter(([uid]) => uid));
+    const heard = new Set();
+    for (const raw of payload.items) {
+      if (!isObject(raw)) continue;
+      const path = XUEQIU_PATH_RE.exec(typeof raw.path === "string" ? raw.path : "");
+      const kol = path ? byUid.get(path[1]) : null;
+      const time = minuteOf(raw.time);
+      const text = cleanText(raw.text, 200);
+      // The post's number and its author's come from the link, and must be what the item says they are.
+      if (!kol || String(raw.id ?? "") !== path[2] || String(raw.uid ?? "") !== path[1] || !time || !text) continue;
+      heard.add(kol.id);
+      if (time > latest || time < earliest) continue;
+      entries.push({
+        id: `kol:xq:${path[2]}`,
+        kind: "kol",
+        source: `雪球·${kol.name}`,
+        time,
+        title: text,
+        summary: cleanText(raw.summary, 140),
+        url: `https://xueqiu.com${path[0]}`,
+        about: [],
+        author: kol.name,
+        platform: "雪球",
+        pushed: true,
+      });
+    }
+    return { entries, heard: [...heard] };
+  }
   for (const raw of payload.items) {
     if (!isObject(raw)) continue;
     const id = String(raw.id ?? "");
@@ -264,7 +312,7 @@ export function cleanPush(payload, { now = new Date() } = {}) {
       pushed: true,
     });
   }
-  return entries;
+  return { entries, heard: [] };
 }
 
 const byTimeDesc = (a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : a.id < b.id ? 1 : -1);
@@ -292,6 +340,9 @@ export function createNewsService({
   fetchers = {},
   now = () => new Date(),
   getPhase = () => ({ phase: "post" }),
+  // () => the backup Chrome's state (xueqiu-chrome.mjs: { status, at, lastOk,
+  // count, reason }), or null when the workbench runs without it.
+  xueqiuChrome = () => null,
 }) {
   const read = {
     announcements: fetchers.announcements ?? fetchAnnouncements,
@@ -337,7 +388,13 @@ export function createNewsService({
     // the blog page lists only the newest few anyway. Pushed posts are kept
     // apart: a week at most, the newest PUSH_KEEP, never at the others' cost.
     const pushCutoff = beijingMinute(new Date(now().getTime() - PUSH_KEEP_DAYS * 24 * 60 * MINUTE));
-    const pushed = s.items.filter((item) => item.pushed && item.time >= pushCutoff).sort(byTimeDesc).slice(0, PUSH_KEEP);
+    // The newest PUSH_KEEP of each site: a busy 我的关注 page never crowds the Xueqiu authors out.
+    const perSite = new Map();
+    const pushed = s.items.filter((item) => item.pushed && item.time >= pushCutoff).sort(byTimeDesc).filter((item) => {
+      const n = (perSite.get(item.platform) ?? 0) + 1;
+      perSite.set(item.platform, n);
+      return n <= PUSH_KEEP;
+    });
     const rest = s.items.filter((item) => !item.pushed && (item.kind === "kol" || item.time.slice(0, 10) >= cutoff)).sort(byTimeDesc).slice(0, MAX_ITEMS);
     s.items = [...rest, ...pushed].sort(byTimeDesc);
     try {
@@ -461,6 +518,36 @@ export function createNewsService({
     return { ...base, status: "ok", lastOk: record.lastOk, lastTry: record.lastOk, reason: null, note: "Chrome 扩展送来的，盘中每 5 分钟一次" };
   }
 
+  // A Xueqiu author's row: the workbench never asks Xueqiu for anything, so the
+  // row says when the extension last sent this author's page, at any hour.
+  function xueqiuRow(kol, label) {
+    const record = loaded().sources[`kol:${kol.id}`];
+    const base = { id: `kol:${kol.id}`, label, kind: "kol", homeUrl: kol.homeUrl };
+    if (!record?.pushed || !record.lastOk)
+      return { ...base, status: "off", lastOk: null, lastTry: null,
+        reason: "还没收到。工作台自己不抓雪球（有反爬验证）：在装了扩展的 Chrome 里登录雪球，开着这位的主页，扩展就会把页面上的帖子送来。" };
+    const quiet = now().getTime() - Date.parse(record.lastOk);
+    if (quiet > XUEQIU_STALE_MS) {
+      const minutes = Math.floor(quiet / MINUTE);
+      return { ...base, status: "failed", lastOk: record.lastOk, lastTry: record.lastOk,
+        reason: `${minutes >= 120 ? `${Math.floor(minutes / 60)} 小时` : `${minutes} 分钟`}没收到。看看 Chrome 里这位的雪球主页还开着。` };
+    }
+    return { ...base, status: "ok", lastOk: record.lastOk, lastTry: record.lastOk, reason: null,
+      note: record.via === "chrome"
+        ? "备用 Chrome 读的（调试端口），每 30 分钟一次"
+        : "Chrome 扩展从你开着的主页读的，开着时每 30 分钟一次" };
+  }
+
+  // The backup Chrome's row (xueqiu-chrome.mjs), when the workbench runs with it.
+  function xueqiuChromeRow() {
+    const state = xueqiuChrome();
+    if (!state) return null;
+    const base = { id: "xueqiu-chrome", label: "雪球·备用 Chrome", kind: "kol", homeUrl: null, lastTry: state.at, lastOk: state.lastOk };
+    if (state.status === "ok") return { ...base, status: "ok", reason: null, note: `从调试端口读的，每 30 分钟一次，上次留下 ${state.count} 条` };
+    if (state.status === "failed") return { ...base, status: "failed", reason: `那个 Chrome 开着，但没读成：${state.reason}` };
+    return { ...base, status: "off", reason: "没开。要用就运行 frontend/scripts/xueqiu-chrome.sh，在弹出来的那个 Chrome 里登录一次雪球，之后让它开着。" };
+  }
+
   function sourcesOf(settings, who) {
     const rows = [
       who.symbols.length
@@ -472,6 +559,10 @@ export function createNewsService({
       const label = `${kol.platform}·${kol.name}`;
       const way = kolWay(kol);
       const homeUrl = kol.homeUrl ?? (way === "tgb" ? tgbBlogUrl(kol.tgbUserId) : null);
+      if (!way && xueqiuUid(kol)) {
+        rows.push(xueqiuRow(kol, label));
+        continue;
+      }
       if (!way) {
         rows.push({ id: `kol:${kol.id}`, label, kind: "kol", status: "off", lastOk: null, lastTry: null,
           reason: kol.platform === "雪球" ? XUEQIU_REASON : "没有订阅地址，拉不到。", homeUrl });
@@ -480,6 +571,8 @@ export function createNewsService({
       rows.push(sourceRow(`kol:${kol.id}`, label, "kol", { homeUrl, note: way === "tgb" ? "公开主帖" : null }));
     }
     rows.push(pushRow());
+    const backup = xueqiuChromeRow();
+    if (backup) rows.push(backup);
     return rows;
   }
 
@@ -544,17 +637,22 @@ export function createNewsService({
    * Takes a delivery from the extension: each entry is matched against the
    * tracked stocks and themes (what it names is its 注意) and kept like any
    * other. Resolves to { received, kept }; a delivery that is not the
-   * extension's shape is a RangeError.
+   * extension's shape is a RangeError. A Xueqiu delivery also says whether the
+   * page it came from is an author the workbench follows (`tracked`), and is
+   * noted on that author's own row, not on 我的关注's.
    */
-  async function ingest(payload) {
-    const entries = cleanPush(payload, { now: now() });
+  async function ingest(payload, { via = "extension" } = {}) {
+    const settings = readSettings(store);
+    const { entries, heard } = readPush(payload, { now: now(), kols: settings.kols });
     const who = await currentTracked();
-    const match = buildMatcher(who, readSettings(store).aliases);
+    const match = buildMatcher(who, settings.aliases);
     merge(entries.map((entry) => ({ ...entry, ...match(entry.title) })));
     const at = now().toISOString();
-    loaded().sources[PUSH_SOURCE] = { lastTry: at, lastOk: at, reason: null, count: entries.length };
+    const xueqiu = payload.source === "xueqiu-follow";
+    if (xueqiu) for (const id of heard) loaded().sources[`kol:${id}`] = { lastTry: at, lastOk: at, reason: null, count: entries.length, pushed: true, via: via === "chrome" ? "chrome" : "extension" };
+    else loaded().sources[PUSH_SOURCE] = { lastTry: at, lastOk: at, reason: null, count: entries.length };
     save();
-    return { received: payload.items.length, kept: entries.length };
+    return { received: payload.items.length, kept: entries.length, ...(xueqiu ? { tracked: heard.length > 0 } : {}) };
   }
 
   // The key the extension sends with each delivery, kept in the data directory

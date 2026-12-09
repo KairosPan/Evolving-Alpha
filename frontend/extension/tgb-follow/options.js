@@ -23,7 +23,7 @@ document.getElementById("save").addEventListener("click", async () => {
   // A new port may be a different workbench: its key is fetched again.
   await chrome.storage.local.set({ port });
   await chrome.storage.local.remove("key");
-  last.textContent = "存好了。刷新淘股吧\"我的关注\"页就会送。";
+  last.textContent = "存好了。刷新淘股吧\"我的关注\"页或雪球作者的主页就会送。";
 });
 
 chrome.storage.onChanged.addListener((changes) => {

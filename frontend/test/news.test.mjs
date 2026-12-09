@@ -3,7 +3,7 @@ import { test } from "node:test";
 import {
   parseAnnouncements, parseFeed, parseFlash, parseTgbBlog, parseTgbSummary, fetchTgbAuthor, kolWay, minuteOf, plainText,
 } from "../news-sources.mjs";
-import { buildMatcher, cleanPush, createNewsService, matchFlash, readSettings, shortNames } from "../news-service.mjs";
+import { buildMatcher, cleanPush, createNewsService, matchFlash, readSettings, shortNames, xueqiuUid } from "../news-service.mjs";
 
 // ---- the parsers ----
 
@@ -127,13 +127,13 @@ test("flash matching: tracked names and theme words", () => {
 
 // ---- the service ----
 
-function serviceWith({ fetchers = {}, at = "2026-12-08T02:00:00Z", phase = "mid", files = {} } = {}) {
+function serviceWith({ fetchers = {}, at = "2026-12-08T02:00:00Z", phase = "mid", files = {}, xueqiuChrome } = {}) {
   const clock = { time: new Date(at) };
   const cache = storeOf();
   const store = storeOf(files);
   const calls = { announcements: 0, flash: 0, tgb: 0 };
   const service = createNewsService({
-    cache, store, now: () => clock.time, getPhase: () => ({ phase }),
+    cache, store, now: () => clock.time, getPhase: () => ({ phase }), xueqiuChrome,
     tracked: async () => ({ symbols: [{ symbol: "sz000536", name: "华映科技", why: ["持仓"] }], words: ["量子科技"] }),
     fetchers: {
       announcements: async (codes) => { calls.announcements++; assert.deepEqual(codes, ["sz000536"]); return parseAnnouncements(ANN, new Map([["000536", "sz000536"]])); },
@@ -522,4 +522,129 @@ test("pushed posts are kept apart: they never crowd announcements out of the sto
   const stored = cache.files["news.json"].items;
   assert.equal(stored.filter((item) => item.pushed).length, 150);
   assert.equal(stored.filter((item) => item.kind === "announcement").length, 2, "both announcements are still there");
+});
+
+// ---- Xueqiu, sent in by the extension from the owner's Chrome ----
+
+const XQ = {
+  v: 1,
+  source: "xueqiu-follow",
+  items: [
+    { id: "420085087", uid: "1247347556", author: "大道无形我有型", time: "2026-12-07 11:53",
+      text: "$贵州茅台(SH600519)$茅台静悄悄地又回到1500了？华映科技也看看。", summary: "", path: "/1247347556/420085087" },
+    { id: "420341816", uid: "1247347556", author: "大道无形我有型", time: "2026-12-09 08:44",
+      text: "也许车钥匙？", summary: "转 @慈爱的回报小乐手：段哥，您车上有放泡泡玛特吗", path: "/1247347556/420341816" },
+    { id: "365686278", uid: "1247347556", author: "大道无形我有型", time: "2025-12-11 21:03", text: "置顶的旧帖", path: "/1247347556/365686278" },
+    { id: "1", uid: "9999", author: "路人", time: "2026-12-09 08:00", text: "不在名单里的人", path: "/9999/1" },
+    { id: "2", uid: "1247347556", author: "大道无形我有型", time: "2026-12-09 08:00", text: "链接是别处的", path: "https://evil.example/1247347556/2" },
+    { id: "3", uid: "1247347556", author: "大道无形我有型", time: "2026-12-09 08:00", text: "编号和链接对不上", path: "/1247347556/4" },
+    { id: "5", uid: "1102105103", author: "但斌", time: "2026-12-09 08:00", text: "作者和链接对不上", path: "/1247347556/5" },
+  ],
+};
+
+test("xueqiuUid: the number in a Xueqiu author's profile address", () => {
+  assert.equal(xueqiuUid({ platform: "雪球", homeUrl: "https://xueqiu.com/u/1247347556" }), "1247347556");
+  assert.equal(xueqiuUid({ platform: "雪球", homeUrl: "https://www.xueqiu.com/u/1102105103/" }), "1102105103");
+  assert.equal(xueqiuUid({ platform: "雪球", homeUrl: "https://xueqiu.com/danbin" }), null);
+  assert.equal(xueqiuUid({ platform: "雪球", homeUrl: "https://evil.example/u/1" }), null);
+  assert.equal(xueqiuUid({ platform: "淘股吧", homeUrl: "https://xueqiu.com/u/1" }), null);
+  assert.equal(xueqiuUid({ platform: "雪球" }), null);
+});
+
+test("cleanPush, Xueqiu: only the followed authors, under the owner's name for them, with a Xueqiu link", () => {
+  const entries = cleanPush(XQ, { now: new Date("2026-12-09T03:00:00Z") });
+  assert.deepEqual(entries, [
+    { id: "kol:xq:420085087", kind: "kol", source: "雪球·段永平", time: "2026-12-07 11:53",
+      title: "$贵州茅台(SH600519)$茅台静悄悄地又回到1500了？华映科技也看看。", summary: "",
+      url: "https://xueqiu.com/1247347556/420085087", about: [], author: "段永平", platform: "雪球", pushed: true },
+    { id: "kol:xq:420341816", kind: "kol", source: "雪球·段永平", time: "2026-12-09 08:44",
+      title: "也许车钥匙？", summary: "转 @慈爱的回报小乐手：段哥，您车上有放泡泡玛特吗",
+      url: "https://xueqiu.com/1247347556/420341816", about: [], author: "段永平", platform: "雪球", pushed: true },
+  ]);
+  // The owner's own list decides who is followed.
+  const mine = [{ id: "xq-someone", platform: "雪球", name: "某人", homeUrl: "https://xueqiu.com/u/9999" }];
+  assert.deepEqual(cleanPush(XQ, { now: new Date("2026-12-09T03:00:00Z"), kols: mine }).map((entry) => [entry.id, entry.source]), [["kol:xq:1", "雪球·某人"]]);
+  assert.throws(() => cleanPush({ v: 1, source: "xueqiu", items: [] }), RangeError);
+  assert.throws(() => cleanPush({ v: 1, source: "xueqiu-follow", items: Array(61).fill({}) }), RangeError);
+});
+
+test("ingest, Xueqiu: the author's own row follows the deliveries; 我的关注's does not", async () => {
+  const { service, clock, cache } = serviceWith({ at: "2026-12-09T03:00:00Z", phase: "post", fetchers: { flash: async () => [], tgb: async () => [] } });
+  const rows = async () => Object.fromEntries((await service.view()).sources.map((row) => [row.label, row]));
+  const before = await rows();
+  assert.equal(before["雪球·段永平"].status, "off");
+  assert.match(before["雪球·段永平"].reason, /^还没收到。工作台自己不抓雪球（有反爬验证）/);
+  assert.equal(before["雪球·段永平"].homeUrl, "https://xueqiu.com/u/1247347556");
+
+  assert.deepEqual(await service.ingest(XQ), { received: 7, kept: 2, tracked: true });
+  const view = await service.view();
+  const post = view.items.find((item) => item.id === "kol:xq:420085087");
+  assert.equal(post.author, "段永平");
+  assert.deepEqual(post.about, [{ symbol: "sz000536", name: "华映科技" }]);
+  assert.deepEqual(post.attention, ["华映科技"], "a tracked stock it names is marked, nothing more");
+  const after = await rows();
+  assert.equal(after["雪球·段永平"].status, "ok");
+  assert.match(after["雪球·段永平"].note, /Chrome 扩展/);
+  assert.equal(after["雪球·但斌"].status, "off", "his page has not been sent");
+  assert.equal(after["淘股吧·我的关注"].status, "idle");
+  assert.equal(cache.files["news.json"].sources["kol:xq-duanyongping"].pushed, true);
+
+  // An author the workbench does not follow: nothing kept, and the extension is told.
+  assert.deepEqual(await service.ingest({ v: 1, source: "xueqiu-follow", items: [XQ.items[3]] }), { received: 1, kept: 0, tracked: false });
+  // A followed author with nothing new this week is still heard from.
+  assert.deepEqual(await service.ingest({ v: 1, source: "xueqiu-follow", items: [{ ...XQ.items[2], uid: "1102105103", path: "/1102105103/365686278" }] }), { received: 1, kept: 0, tracked: true });
+  assert.equal((await rows())["雪球·但斌"].status, "ok");
+
+  // Quiet for more than two reloads, at any hour: the row says so.
+  clock.time = new Date(clock.time.getTime() + 80 * 60 * 1000);
+  const quiet = (await rows())["雪球·段永平"];
+  assert.equal(quiet.status, "failed");
+  assert.match(quiet.reason, /^80 分钟没收到。看看 Chrome 里这位的雪球主页还开着。$/);
+  clock.time = new Date(clock.time.getTime() + 5 * 60 * 60 * 1000);
+  assert.match((await rows())["雪球·段永平"].reason, /^6 小时没收到/);
+});
+
+test("a Xueqiu author with no profile address is still listed as unreachable", async () => {
+  const files = { "news-sources.json": { v: 1, kols: [{ id: "xq-x", platform: "雪球", name: "某人" }] } };
+  const { service } = serviceWith({ files, fetchers: { flash: async () => [] } });
+  const row = (await service.view()).sources.find((source) => source.label === "雪球·某人");
+  assert.equal(row.status, "off");
+  assert.match(row.reason, /主页地址/);
+  assert.deepEqual(await service.ingest(XQ), { received: 7, kept: 0, tracked: false });
+});
+
+test("pushed posts are kept by site: a busy 我的关注 page does not crowd Xueqiu out", async () => {
+  const { service, cache } = serviceWith({ at: "2026-12-09T03:00:00Z", fetchers: { flash: async () => [], tgb: async () => [] } });
+  await service.ingest({ v: 1, source: "xueqiu-follow", items: [XQ.items[0]] });
+  let n = 0;
+  for (let round = 0; round < 3; round++) {
+    const items = [];
+    for (let i = 0; i < 60; i++, n++) items.push({ id: String(3000000 + n), author: "万战寻道", time: `2026-12-09 10:${String(n % 60).padStart(2, "0")}:00`, action: "reply", text: `第 ${n} 条`, path: `/a/2xmD4EqOESs/${3000000 + n}` });
+    await service.ingest({ v: 1, source: "tgb-follow", items });
+  }
+  const stored = cache.files["news.json"].items;
+  assert.equal(stored.filter((item) => item.pushed && item.platform === "淘股吧").length, 150);
+  assert.ok(stored.some((item) => item.id === "kol:xq:420085087"), "older than all 180 Taoguba posts, and still kept");
+});
+
+test("the backup Chrome: its own row when the workbench runs with it, and an author's row says which way the posts came", async () => {
+  const chrome = { state: { status: "off", at: null, lastOk: null, count: 0, reason: null } };
+  const { service } = serviceWith({ at: "2026-12-09T03:00:00Z", fetchers: { flash: async () => [], tgb: async () => [] }, xueqiuChrome: () => chrome.state });
+  const rows = async () => Object.fromEntries((await service.view()).sources.map((row) => [row.label, row]));
+  let row = (await rows())["雪球·备用 Chrome"];
+  assert.equal(row.status, "off");
+  assert.match(row.reason, /scripts\/xueqiu-chrome\.sh/);
+  chrome.state = { status: "failed", at: "2026-12-09T03:00:00.000Z", lastOk: null, count: 0, reason: "雪球回答 400。" };
+  assert.equal((await rows())["雪球·备用 Chrome"].reason, "那个 Chrome 开着，但没读成：雪球回答 400。");
+  chrome.state = { status: "ok", at: "2026-12-09T03:00:00.000Z", lastOk: "2026-12-09T03:00:00.000Z", count: 2, reason: null };
+  assert.match((await rows())["雪球·备用 Chrome"].note, /上次留下 2 条/);
+  await service.ingest({ v: 1, source: "xueqiu-follow", items: [XQ.items[1]] }, { via: "chrome" });
+  assert.match((await rows())["雪球·段永平"].note, /^备用 Chrome/);
+  await service.ingest({ v: 1, source: "xueqiu-follow", items: [XQ.items[1]] });
+  assert.match((await rows())["雪球·段永平"].note, /^Chrome 扩展/);
+});
+
+test("without the backup Chrome there is no row for it", async () => {
+  const { service } = serviceWith({ fetchers: { flash: async () => [] } });
+  assert.equal((await service.view()).sources.some((row) => row.label === "雪球·备用 Chrome"), false);
 });

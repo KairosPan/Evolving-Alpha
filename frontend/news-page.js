@@ -104,7 +104,7 @@ export function extensionHtml({ key = null, keyState = null } = {}) {
     : `<span><button type="button" class="wb-btn plain" data-news="key"${keyState === "loading" ? " disabled" : ""}>显示口令</button>${keyState === "failed" ? " 没拿到，再点一次。" : ""}</span>`;
   return `<h2>Chrome 扩展</h2><div class="wb-kv"><div>口令</div>${value}</div>` +
     '<p class="wb-cap">扩展会自己向工作台要口令，不用复制；这里只是让你看得到。口令只能往消息栏送条目，别的什么也做不了。' +
-    '扩展在仓库的 frontend/extension/tgb-follow，用 Chrome 的"加载已解压的扩展程序"装上，再开着淘股吧"我的关注"页。</p>';
+    '扩展在仓库的 frontend/extension/tgb-follow，用 Chrome 的"加载已解压的扩展程序"装上，再开着淘股吧"我的关注"页；雪球的作者，开着他的主页。</p>';
 }
 
 /** The side column: who is tracked, and every source's state. */

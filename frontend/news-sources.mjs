@@ -9,8 +9,11 @@
 //   KOL   Taoguba blog pages (public main posts only: an author's replies in
 //         their threads and their 直播动态 need a login), or a feed address
 //         (RSS or Atom) the owner fills in. Xueqiu sits behind an anti-bot
-//         check, so a Xueqiu author without a feed address is listed as
-//         unreachable rather than fetched.
+//         check, so it is never fetched from here: the owner's own Chrome
+//         shows a Xueqiu author's profile page, and the extension
+//         (extension/tgb-follow) sends what that page lists to the inbox.
+//         A Xueqiu author with neither a profile address nor a feed address
+//         is listed as unreachable.
 import { fetchBoundedJson, fetchBoundedText } from "./bounded-fetch.mjs";
 
 const UA = "Lunhui-Market-Dashboard/1.0";
@@ -31,7 +34,8 @@ export const DEFAULT_ATTENTION_WORDS = Object.freeze(["减持", "澄清", "异�
 
 /**
  * The KOLs the owner asked for (2026-12-08, 万战寻道 2026-12-09). A Taoguba author is read from
- * their blog page; a Xueqiu author needs a feed address, which none has yet.
+ * their blog page; a Xueqiu author's posts come in from the owner's Chrome (the
+ * extension reads the profile page at `homeUrl`), or from a feed address.
  */
 export const DEFAULT_KOLS = Object.freeze([
   { id: "tgb-2814133", platform: "淘股吧", name: "行者9966", tgbUserId: "2814133" },
@@ -43,7 +47,7 @@ export const DEFAULT_KOLS = Object.freeze([
   { id: "xq-danbin", platform: "雪球", name: "但斌", homeUrl: "https://xueqiu.com/u/1102105103" },
 ].map(Object.freeze));
 
-export const XUEQIU_REASON = "雪球有反爬验证，工作台不直接抓；有这位的订阅地址（RSS）填进来就能接上。";
+export const XUEQIU_REASON = "雪球有反爬验证，工作台不直接抓；填上这位的主页地址（https://xueqiu.com/u/数字）由 Chrome 扩展送，或者填订阅地址（RSS）。";
 
 const formatError = (label) => Object.assign(new Error(`${label}的数据格式不对。`), { code: "PROVIDER_FORMAT" });
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);

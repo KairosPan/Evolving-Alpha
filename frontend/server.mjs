@@ -21,7 +21,8 @@ import { createModeService } from "./mode-service.mjs";
 import { createMarketLooks } from "./market-looks.mjs";
 import { createEvolutionLedger } from "./evolution-ledger.mjs";
 import { createEvolutionService } from "./evolution-service.mjs";
-import { createNewsService } from "./news-service.mjs";
+import { createNewsService, readSettings, xueqiuUid } from "./news-service.mjs";
+import { createXueqiuChrome } from "./xueqiu-chrome.mjs";
 import { getWorkbenchPhase } from "./market-calendar.mjs";
 import { LedgerError } from "./trades-ledger.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -145,6 +146,11 @@ export function createWorkbenchServer({
   // Whether the mode service watches today's resting orders with the server
   // (a quote look a minute in the session, for 纠错对不对). Off unless asked for.
   watchSignals = false,
+  // The backup way to Xueqiu (xueqiu-chrome.mjs): reads, every half hour,
+  // through the debugging port of a Chrome of its own the owner opened with
+  // scripts/xueqiu-chrome.sh. Off unless asked for; when asked for and that
+  // Chrome is not open, it does nothing.
+  xueqiuChrome = false,
   // The looks at the market (market-looks.mjs): the mode tab's days, each
   // day's looks, and the owner's 刷新.
   looks,
@@ -300,7 +306,14 @@ export function createWorkbenchServer({
       tracked: trackedForNews,
       now,
       getPhase,
+      xueqiuChrome: () => backupChrome?.status() ?? null,
     }));
+  const backupChrome = xueqiuChrome
+    ? createXueqiuChrome({
+        uids: () => readSettings(workbenchStore()).kols.map(xueqiuUid).filter(Boolean),
+        ingest: (payload, options) => newsService().ingest(payload, options),
+      })
+    : null;
   // A holding's reminders, with the 注意 announcements the news tab has already read.
   async function holdingsWithNews() {
     const view = await holdingsService().view();
@@ -742,7 +755,8 @@ export function createWorkbenchServer({
         return;
       }
       // The news inbox: what the owner's browser extension sends in (posts
-      // from Taoguba's 我的关注 page). It is not a page write, so it does not
+      // from Taoguba's 我的关注 page, and from the Xueqiu authors' profile
+      // pages the owner keeps open). It is not a page write, so it does not
       // take the page's token: it takes its own key (X-News-Key), comes from
       // this repo's extension or no origin at all, and can only add news
       // entries. The extension asks for the key itself the first time it
@@ -980,6 +994,10 @@ export function createWorkbenchServer({
     server.once("close", () => reviewService().stop());
   }
   if (watchSignals) server.once("listening", () => modeService().startWatch());
+  if (backupChrome) {
+    server.once("listening", () => backupChrome.start());
+    server.once("close", () => backupChrome.stop());
+  }
   if (keyLooks) {
     server.once("listening", () => marketLooks().start());
     server.once("close", () => marketLooks().stop());
@@ -994,7 +1012,7 @@ if (
 ) {
   // A review time that cannot be read stops the start, with its reason.
   parseReviewTime(process.env.LUNHUI_REVIEW_TIME);
-  createWorkbenchServer({ autoReview: true, watchSignals: true, keyLooks: true }).listen(port, "127.0.0.1", () =>
+  createWorkbenchServer({ autoReview: true, watchSignals: true, keyLooks: true, xueqiuChrome: true }).listen(port, "127.0.0.1", () =>
     console.log(`Lunhui workbench: http://127.0.0.1:${port}`),
   );
 }

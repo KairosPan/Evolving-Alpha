@@ -167,3 +167,7 @@ test("the page: 显示口令 asks the server once and shows the key", async (t) 
   assert.equal(writes[0].headers["X-Workbench-Token"], "tok");
   assert.match(f.page.render(), new RegExp(`<span class="n">${key}</span>`));
 });
+
+test("the side column says which pages the extension reads: Taoguba's 我的关注 and a Xueqiu author's own", () => {
+  assert.match(extensionHtml(), /淘股吧"我的关注"页；雪球的作者，开着他的主页。/);
+});

@@ -36,11 +36,19 @@
     const el = document.activeElement;
     return Boolean(el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable));
   };
+  // Outside trading hours the page is not reloaded, but the time is looked at
+  // again every five minutes: a page opened at lunch or the evening before
+  // starts reloading by itself once the session is on.
+  const OFF_HOURS_LOOK_MS = 5 * 60 * 1000;
   function schedule() {
     const wait = nextLook();
-    if (wait === null) return;
+    if (wait === null) {
+      setTimeout(schedule, OFF_HOURS_LOOK_MS);
+      return;
+    }
     setTimeout(() => {
-      if (typing() || document.querySelector('[id^="addActionReply_"][style*="block"]')) schedule();
+      if (nextLook() === null) schedule();
+      else if (typing() || document.querySelector('[id^="addActionReply_"][style*="block"]')) schedule();
       else location.reload();
     }, wait);
   }
