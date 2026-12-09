@@ -48,5 +48,5 @@ test("one failing pool request cools every Eastmoney pool", async (t) => {
   assert.equal((await fetch(`${base}/api/market/strongest`)).status, 200);
   const body = await (await fetch(`${base}/api/cycle`)).json();
   assert.equal(marketCalls, 0, "nothing more is asked of Eastmoney while it cools");
-  assert.ok(body.notes.some((note) => /东方财富没回应，10:40 后再试/.test(note)), body.notes.join(" | "));
+  assert.ok(body.notes.some((note) => /涨停池的来源都没回应，10:40 后再试/.test(note)), body.notes.join(" | "));
 });

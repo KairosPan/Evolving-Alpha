@@ -158,7 +158,7 @@ test("clicks within a minute share one look; a look still going after 20 seconds
 test("a refresh that got nothing writes nothing and says why", async () => {
   const empty = { ...board({ complete: false }), missing: [...POOLS, "指数"] };
   const made = make({ at: bj("2026-12-07", "10:30:00"), looks: [empty], cooling: bj("2026-12-07", "10:40:00") });
-  assert.deepEqual(await made.service.refresh(), { status: "nothing", look: null, message: "东方财富没回应，10:40 后再试。" });
+  assert.deepEqual(await made.service.refresh(), { status: "nothing", look: null, message: "涨停池的来源都没回应，10:40 后再试。" });
   assert.equal(existsSync(made.store.dir), false);
   made.setCooling(null);
   made.setTime(bj("2026-12-07", "10:42:00"));

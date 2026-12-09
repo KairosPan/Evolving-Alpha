@@ -17,6 +17,8 @@ const FILE = "reviews.jsonl";
 const DAY_MS = 86_400_000;
 const MINUTE_MS = 60_000;
 const POOL_PAGE = "https://quote.eastmoney.com/ztb/detail";
+// The second source's page (source-fallback.mjs), when the pool came from it.
+const THS_POOL_PAGE = "https://data.10jqka.com.cn/datacenterph/limitup/limtupInfo.html";
 // The pool's group for stocks it gives no industry: not a direction.
 const UNLABELLED = "其他";
 // As the page's 关注 button: the name is cut to 12 characters, and one theme
@@ -154,6 +156,7 @@ function checkedPool(pool, date) {
     total: Number.isSafeInteger(pool.total) && pool.total >= received ? pool.total : received,
     truncated: pool.truncated === true,
     quoteDate: validDate(pool.quoteDate) ? pool.quoteDate : null,
+    source: pool.source === "ths" ? "ths" : "eastmoney",
   };
 }
 
@@ -193,7 +196,7 @@ const closeOf = (date) => Date.parse(`${date}T15:00:00+08:00`);
 // The theme the 关注 button makes of a group, marked as added by the review
 // (`live`: by a look during the session). Only codes the board can chart go
 // in; null when the group has none.
-function themeFor(group, date, id, live = false) {
+function themeFor(group, date, id, live = false, source = "eastmoney") {
   const members = group.members.filter((member) => isSectorStockSymbol(member.symbol))
     .map((member) => (isText(member.name) ? { symbol: member.symbol, name: nameOf(member) } : { symbol: member.symbol }));
   if (!members.length) return null;
@@ -207,7 +210,7 @@ function themeFor(group, date, id, live = false) {
     cores: [members[0]],
     followers: members.slice(1, 1 + MAX_FOLLOWERS),
     universeNote: "名单是当天涨停池里这个行业的股票；行业分组是行情源给的，不是人工定的题材。",
-    sources: [{ label: `东方财富涨停池（${date}）`, url: POOL_PAGE }],
+    sources: [source === "ths" ? { label: `同花顺涨停池（${date}）`, url: THS_POOL_PAGE } : { label: `东方财富涨停池（${date}）`, url: POOL_PAGE }],
   };
 }
 
@@ -417,7 +420,7 @@ export function createDailyReviewService({
       } else if (added + queued >= rules.maxNewPerDay) {
         line.outcome = "capped";
       } else {
-        const input = themeFor(group, date, id, live !== null);
+        const input = themeFor(group, date, id, live !== null, pool.source);
         let saved = null;
         // No room in the list (its own limits and words, asked before trying,
         // so a look during the session says so at once), or the list refuses
@@ -577,7 +580,7 @@ export function createDailyReviewService({
     if (snap.state !== "ok") return;
     const pool = checkedPool({
       stocks: snap.groups.flatMap((group) => (Array.isArray(group?.members) ? group.members : [])),
-      total: snap.total, truncated: snap.truncated, quoteDate: today,
+      total: snap.total, truncated: snap.truncated, quoteDate: today, source: snap.source,
     }, today);
     const saved = [];
     const record = await build(today, pool, at, { confirmed: wanting, saved });

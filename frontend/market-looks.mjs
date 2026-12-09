@@ -184,7 +184,7 @@ export function createMarketLooks({
         if (!record) return { status: "nothing", look: null, message: "这次什么都没拿到。" };
         if (gotNothing(record)) {
           const cooling = coolingAfter(now());
-          return { status: "nothing", look: null, message: cooling ? `东方财富没回应，${CLOCK.format(cooling)} 后再试。` : "这次什么都没拿到。" };
+          return { status: "nothing", look: null, message: cooling ? `涨停池的来源都没回应，${CLOCK.format(cooling)} 后再试。` : "这次什么都没拿到。" };
         }
         appendLook(store, record);
         return { status: "saved", look: record, message: null };

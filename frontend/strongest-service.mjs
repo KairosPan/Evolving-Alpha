@@ -5,6 +5,8 @@ import { SYMBOL_RE } from "./trades-ledger.mjs";
 const NO_CALENDAR = "交易日历缺失，不知道该取哪一天。";
 const POOL_DOWN = "涨停池暂时拿不到。";
 const cutOff = (received, total) => `涨停的太多，这里只有前 ${received} 只（共 ${total} 只）。`;
+// A pool from the second source (source-fallback.mjs) is not quite Eastmoney's.
+export const FROM_THS = "东方财富没回应，这次用的是同花顺的涨停池：以前没见过的票行业记作“其他”，断过板又涨停的连板数按 1 算。";
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const orNull = (value, check) => value === null || check(value);
 // Code-unit order: the same on every machine, whatever its locale.
@@ -64,7 +66,8 @@ function checkedPool(pool) {
     return { symbol, name, changePercent, streak, brokenCount, firstSealTime, industry };
   });
   // The source's own trading day at the time, when it says it: not the day the pool is for.
-  return { total: pool.total, received: pool.received, truncated: pool.truncated, stocks, sourceDate: validDate(pool.quoteDate) ? pool.quoteDate : null };
+  return { total: pool.total, received: pool.received, truncated: pool.truncated, stocks, sourceDate: validDate(pool.quoteDate) ? pool.quoteDate : null,
+    source: pool.source === "ths" || pool.source === "eastmoney" ? pool.source : null };
 }
 
 /**
@@ -76,12 +79,14 @@ function checkedPool(pool) {
  * result is shown as stale until the window passes.
  *
  * snapshot() never throws:
- * { date, state: "ok" | "empty" | "stale" | "unavailable", receivedAt, sourceDate, total, truncated, groups, message }
+ * { date, state: "ok" | "empty" | "stale" | "unavailable", receivedAt, sourceDate, source, total, truncated, groups, message }
  * `date` and `receivedAt` belong to the result shown. `sourceDate` is the
  * source's own trading day when it answered (null when it did not say): a
  * source still on an earlier day than `date` has not begun the new day.
- * `message` is set when unavailable, and when the pool was cut off at one
- * page (`truncated`, which does not change the state); otherwise it is null.
+ * `source` is "eastmoney", "ths" (the second source, source-fallback.mjs) or
+ * null when the pool did not say. `message` is set when unavailable, when the
+ * pool was cut off at one page (`truncated`, which does not change the
+ * state), and when it came from the second source; otherwise it is null.
  */
 export function createStrongestService({
   fetchPoolImpl = fetchLimitUpPool,
@@ -106,15 +111,15 @@ export function createStrongestService({
   async function request(date) {
     try {
       const pool = checkedPool(await fetchPoolImpl(date.replaceAll("-", "")));
-      const { total, received, truncated, stocks, sourceDate } = pool;
-      last = { date, sourceDate, total, received, truncated, groups: rankIndustries(stocks), receivedAt: clock() };
+      const { total, received, truncated, stocks, sourceDate, source } = pool;
+      last = { date, sourceDate, source, total, received, truncated, groups: rankIndustries(stocks), receivedAt: clock() };
       lastFailed = false;
     } catch {
       lastFailed = true;
     }
   }
   const unavailable = (date, message) =>
-    ({ date, state: "unavailable", receivedAt: null, sourceDate: null, total: 0, truncated: false, groups: [], message });
+    ({ date, state: "unavailable", receivedAt: null, sourceDate: null, source: null, total: 0, truncated: false, groups: [], message });
 
   // `maxAgeMs`: a caller that needs fresh figures asks again once the last
   // request is that old, whatever the window.
@@ -137,10 +142,11 @@ export function createStrongestService({
         state,
         receivedAt: new Date(last.receivedAt).toISOString(),
         sourceDate: last.sourceDate,
+        source: last.source,
         total: last.total,
         truncated: last.truncated,
         groups: structuredClone(last.groups),
-        message: last.truncated ? cutOff(last.received, last.total) : null,
+        message: [last.truncated ? cutOff(last.received, last.total) : null, last.source === "ths" ? FROM_THS : null].filter(Boolean).join("") || null,
       };
     } catch {
       return unavailable(null, POOL_DOWN);

@@ -307,6 +307,9 @@ function normalizeHistory(raw, symbol, today) {
   const warnings = [];
   if (rejected) warnings.push(`已剔除 ${rejected} 条无效或未来日期的日线。`);
   if (duplicates) warnings.push(`已合并 ${duplicates} 条同日重复日线。`);
+  // The second source (source-fallback.mjs): same forward-adjusted bars, but
+  // today's bar comes only after Sina has closed the day.
+  if (raw.provider === "sina") warnings.push("腾讯日线这次没读到，这份是新浪的（当天的那根收盘后才有）。");
   return { symbol, adjustment: raw.adjustment, bars, warnings };
 }
 

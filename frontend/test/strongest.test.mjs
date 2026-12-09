@@ -280,7 +280,7 @@ test("outside trading hours the window is five minutes", async () => {
 test("a fresh result carries its date, time received, count and groups", async () => {
   const service = createStrongestService({ now: at("2026-12-04T10:00:00+08:00"), fetchPoolImpl: async () => parseLimitUpPool(payload) });
   const snap = await service.snapshot();
-  assert.deepEqual(Object.keys(snap), ["date", "state", "receivedAt", "sourceDate", "total", "truncated", "groups", "message"]);
+  assert.deepEqual(Object.keys(snap), ["date", "state", "receivedAt", "sourceDate", "source", "total", "truncated", "groups", "message"]);
   assert.deepEqual([snap.date, snap.state, snap.receivedAt, snap.total, snap.truncated, snap.message], ["2026-12-04", "ok", "2026-12-04T02:00:00.000Z", 4, false, null]);
   // The source's own day comes through when the pool carries it, and is null when it does not.
   assert.equal(snap.sourceDate, null);
@@ -294,7 +294,7 @@ test("a fresh result carries its date, time received, count and groups", async (
 test("an empty pool is a result, not a failure", async () => {
   const service = createStrongestService({ now: at("2026-12-04T09:16:00+08:00"), fetchPoolImpl: async () => parseLimitUpPool({ data: null }) });
   assert.deepEqual(await service.snapshot(), {
-    date: "2026-12-04", state: "empty", receivedAt: "2026-12-04T01:16:00.000Z", sourceDate: null, total: 0, truncated: false, groups: [], message: null,
+    date: "2026-12-04", state: "empty", receivedAt: "2026-12-04T01:16:00.000Z", sourceDate: null, source: null, total: 0, truncated: false, groups: [], message: null,
   });
 });
 

@@ -193,9 +193,9 @@ test("the answer does not wait for the past days; they come in a later read", as
 test("while Eastmoney is cooling the snapshot says until when", async () => {
   const { service } = setup({ gate: { coolingUntil: () => new Date("2026-12-07T02:40:00Z") } });
   const snap = await service.snapshot();
-  assert.ok(snap.notes.includes("东方财富没回应，10:40 后再试。"));
+  assert.ok(snap.notes.includes("涨停池的来源都没回应，10:40 后再试。"));
   const open = await setup({ gate: { coolingUntil: () => null } }).service.snapshot();
-  assert.ok(!open.notes.some((note) => /东方财富没回应/.test(note)));
+  assert.ok(!open.notes.some((note) => /涨停池的来源都没回应/.test(note)));
 });
 
 // ---- the day the figures are for, and what 高低切 needs ----

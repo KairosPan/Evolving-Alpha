@@ -18,10 +18,13 @@ const MAX_WAITS = 2;
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** The gate's file in a store (`getStore` is called at each read and write). */
-export const poolGateStateIn = (getStore) => ({
-  read: () => getStore().readJson(FILE, null),
-  write: (saved) => getStore().writeJson(FILE, saved),
+/**
+ * The gate's file in a store (`getStore` is called at each read and write);
+ * `file` names it, for a second source's gate kept apart from Eastmoney's.
+ */
+export const poolGateStateIn = (getStore, file = FILE) => ({
+  read: () => getStore().readJson(file, null),
+  write: (saved) => getStore().writeJson(file, saved),
 });
 
 /**
@@ -44,6 +47,8 @@ export function createPoolGate({
   windowMs = WINDOW_MS,
   state = null,
   sleep = realSleep,
+  // The source, in its error messages.
+  name = "东方财富",
 } = {}) {
   let asks = [];
   let coolUntil = 0;
@@ -67,7 +72,7 @@ export function createPoolGate({
       state?.write({ v: 1, asks, coolUntil });
     } catch { /* kept in memory all the same */ }
   }
-  const cooling = () => Object.assign(new Error("东方财富没回应，先停一会儿。"), { code: "POOL_COOLING" });
+  const cooling = () => Object.assign(new Error(`${name}没回应，先停一会儿。`), { code: "POOL_COOLING" });
 
   async function ask(task) {
     for (let waits = 0; ; waits++) {
@@ -80,7 +85,7 @@ export function createPoolGate({
         break;
       }
       if (waits >= MAX_WAITS)
-        throw Object.assign(new Error("东方财富这一分钟问够了，稍后再看。"), { code: "POOL_BUSY" });
+        throw Object.assign(new Error(`${name}这一分钟问够了，稍后再看。`), { code: "POOL_BUSY" });
       await sleep(asks[0] + windowMs - at);
     }
     try {

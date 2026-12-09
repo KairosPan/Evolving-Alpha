@@ -33,6 +33,9 @@ const validDate = (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.
 const ymd = (date) => date.replaceAll("-", "");
 const mean = (values) => (values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null);
 const notYet = (name) => `${name}的行情源还没到今天，今天还没有数。`;
+// A pool from the second source (source-fallback.mjs), said once a snapshot.
+const FROM_THS = "东方财富没回应，这次的池子用的是同花顺的：断过板又涨停的连板数按 1 算，昨日涨停的今天涨跌是拿报价拼的。";
+const fromThs = (notes) => { if (!notes.includes(FROM_THS)) notes.push(FROM_THS); };
 // Code-unit order: the same on every machine, whatever its locale.
 const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -216,6 +219,7 @@ export function createCycleService({
     }
     if (snap.state === "stale") notes.push(`涨停池这次没取到，用的是 ${CLOCK.format(new Date(snap.receivedAt))} 的。`);
     if (snap.truncated) notes.push("涨停的太多，涨停池只取到一页，连板梯队可能不全。");
+    if (snap.source === "ths") fromThs(notes);
     return { total: snap.total, groups: snap.groups, receivedAt: snap.receivedAt };
   }
   // The data day's limit-ups from a pool read by date (9:15 to 9:30).
@@ -242,6 +246,7 @@ export function createCycleService({
       return null;
     }
     if (failed.has(kind)) notes.push(`${name}这次没取到，用的是 ${CLOCK.format(kept.at)} 的。`);
+    if (kept.value?.source === "ths") fromThs(notes);
     if (kept.value) stamps.push(kept.at.getTime());
     return kept.value;
   }
@@ -325,7 +330,7 @@ export function createCycleService({
       if (waitingOpen) today = readKept(date, notes);
       const quotes = await quotesRead;
       const cooling = gate?.coolingUntil?.();
-      if (cooling instanceof Date) notes.push(`东方财富没回应，${CLOCK.format(cooling)} 后再试。`);
+      if (cooling instanceof Date) notes.push(`涨停池的来源都没回应，${CLOCK.format(cooling)} 后再试。`);
       // When the newest of the figures was read: a look at the same figures again is no new look.
       const stamps = today?.receivedAt ? [Date.parse(today.receivedAt)] : [];
       const [down, brokenPool, yesterdayPool] = waitingOpen

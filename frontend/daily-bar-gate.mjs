@@ -19,10 +19,13 @@ const COOLDOWN_MS = 2_400_000;
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 
-/** The gate's file in a store (`getStore` is called at each read and write). */
-export const gateStateIn = (getStore) => ({
-  read: () => getStore().readJson(FILE, null),
-  write: (saved) => getStore().writeJson(FILE, saved),
+/**
+ * The gate's file in a store (`getStore` is called at each read and write);
+ * `file` names it, for a second source's gate kept apart from Tencent's.
+ */
+export const gateStateIn = (getStore, file = FILE) => ({
+  read: () => getStore().readJson(file, null),
+  write: (saved) => getStore().writeJson(file, saved),
 });
 
 /**

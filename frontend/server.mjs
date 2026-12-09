@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createMarketService, validateSymbols } from "./market-service.mjs";
-import { fetchDailyBars } from "./market-provider.mjs";
+import { fetchDailyBars, fetchQuotes } from "./market-provider.mjs";
 import { createDailyBarGate, gateStateIn } from "./daily-bar-gate.mjs";
 import { createAnalysisService } from "./analysis-service.mjs";
 import { barCacheIn, createCoreSectorService } from "./core-sector-service.mjs";
@@ -15,6 +15,9 @@ import { createStrongestService } from "./strongest-service.mjs";
 import { createCycleService } from "./cycle-service.mjs";
 import { createPoolGate, poolGateStateIn } from "./eastmoney-gate.mjs";
 import { fetchLimitUpPool, fetchMarketPool } from "./limit-up-provider.mjs";
+import { fetchThsLimitUpPool, fetchThsMarketPool } from "./ths-pool-provider.mjs";
+import { createSinaDailyReader } from "./sina-daily-provider.mjs";
+import { createDailyBarReader, createIndustryBook, createPoolSources } from "./source-fallback.mjs";
 import { createDailyReviewService, parseReviewTime } from "./daily-review-service.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createModeService } from "./mode-service.mjs";
@@ -28,6 +31,8 @@ import { LedgerError } from "./trades-ledger.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 const root = dirname(fileURLToPath(import.meta.url));
+// Eastmoney's pool pages, the server's own unless it is handed others.
+const EASTMONEY_POOLS = Object.freeze({ up: fetchLimitUpPool, market: fetchMarketPool });
 
 /**
  * The id Chrome gives an extension loaded unpacked from `folder` (one with no
@@ -107,7 +112,7 @@ export function createWorkbenchServer({
   coreSectors,
   // Reads one symbol's daily bars from the source, for the market and sector
   // services the server builds itself. Left out, it is the real source behind
-  // the machine's one gate (see below).
+  // the machine's one gate, with Sina behind its own gate when that fails (see below).
   readDailyBars,
   analysis,
   store,
@@ -121,7 +126,12 @@ export function createWorkbenchServer({
   // Eastmoney's pool pages: `up` the limit-up pool by day, `market` the
   // limit-down, 炸板 and yesterday's-limit-up pools. Every request the server
   // makes to them goes through one gate (eastmoney-gate.mjs).
-  poolFetchers = { up: fetchLimitUpPool, market: fetchMarketPool },
+  poolFetchers = EASTMONEY_POOLS,
+  // The second source behind them (Tonghuashun's pool pages), asked only when
+  // Eastmoney fails or its gate holds the ask, through a gate of its own. Left
+  // out, it is Tonghuashun's when the pools are Eastmoney's own and none when
+  // they were handed in (a test's never reach the network this way).
+  backupPoolFetchers = poolFetchers === EASTMONEY_POOLS ? { up: fetchThsLimitUpPool, market: fetchThsMarketPool } : null,
   board,
   review,
   mode,
@@ -170,11 +180,21 @@ export function createWorkbenchServer({
   // off when the reads add up, whoever made them. The gate's count is kept in
   // the machine's cache directory whatever `cache` is, so a second workbench
   // started beside this one counts with it. Built at the first read.
-  let dailyGate;
-  readDailyBars ??= (symbol) => {
-    dailyGate ??= createDailyBarGate({ state: gateStateIn(() => createStore({ dir: resolveCacheDir() })) });
-    return fetchDailyBars(symbol, { gate: dailyGate });
-  };
+  // When Tencent fails or its gate holds the read, the same bars are read
+  // from Sina, counted by a gate of its own (kept beside Tencent's).
+  let dailyGate, sinaRead;
+  readDailyBars ??= createDailyBarReader({
+    primary: (symbol) => {
+      dailyGate ??= createDailyBarGate({ state: gateStateIn(() => createStore({ dir: resolveCacheDir() })) });
+      return fetchDailyBars(symbol, { gate: dailyGate });
+    },
+    backup: (symbol) => {
+      sinaRead ??= createSinaDailyReader({
+        gate: createDailyBarGate({ state: gateStateIn(() => createStore({ dir: resolveCacheDir() }), "sina-daily-gate.json") }),
+      });
+      return sinaRead(symbol);
+    },
+  });
   market ??= createMarketService({ fetchDailyBarsImpl: readDailyBars });
   analysis ||= createAnalysisService({ market });
   // Built on first use, so constructing the server reads and writes nothing.
@@ -194,14 +214,26 @@ export function createWorkbenchServer({
   // kept in the machine's cache directory, so a restart or a second workbench
   // does not start it again.
   const poolGate = createPoolGate({ now, state: poolGateStateIn(() => createStore({ dir: resolveCacheDir() })) });
-  const gatedUpPool = (dateYmd) => poolGate.run(() => poolFetchers.up(dateYmd));
-  const gatedMarketPool = (kind, dateYmd) => poolGate.run(() => poolFetchers.market(kind, dateYmd));
+  // Tonghuashun behind Eastmoney, with the same limits in a gate of its own;
+  // it gives no industries, so Eastmoney's are kept for it (pool-industries.json).
+  const poolSources = backupPoolFetchers && createPoolSources({
+    primary: { ...poolFetchers, gate: poolGate },
+    backup: {
+      ...backupPoolFetchers,
+      gate: createPoolGate({ now, name: "同花顺", state: poolGateStateIn(() => createStore({ dir: resolveCacheDir() }), "ths-pool-gate.json") }),
+    },
+    industries: createIndustryBook({ getStore: () => createStore({ dir: resolveCacheDir() }) }),
+    quotes: (symbols) => fetchQuotes(symbols),
+    now,
+  });
+  const gatedUpPool = poolSources ? poolSources.up : (dateYmd) => poolGate.run(() => poolFetchers.up(dateYmd));
+  const gatedMarketPool = poolSources ? poolSources.market : (kind, dateYmd) => poolGate.run(() => poolFetchers.market(kind, dateYmd));
   const strongestService = () => (strongest ??= createStrongestService({ now, fetchPoolImpl: gatedUpPool }));
   // Reads the day's pools and the indices; it keeps nothing on disk.
   const cycleService = () =>
     (cycle ??= createCycleService({
       strongest: strongestService(), market, now, getPhase,
-      gate: poolGate, fetchPoolImpl: gatedMarketPool, fetchUpPoolImpl: gatedUpPool,
+      gate: poolSources ?? poolGate, fetchPoolImpl: gatedMarketPool, fetchUpPoolImpl: gatedUpPool,
     }));
   // The daily review reads the limit-up pool itself, for the day it reviews,
   // and adds themes through the themes service: it never removes or changes one.
