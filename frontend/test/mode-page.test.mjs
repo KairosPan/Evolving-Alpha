@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLedgerBuilder } from "../evolution-drill.mjs";
 import { createModeService } from "../mode-service.mjs";
-import { chipHtml, createModeUI, drillBannerHtml, holdingsNoteHtml, modePageHtml } from "../mode-page.js";
+import { chipHtml, createModeUI, drillBannerHtml, holdingsNoteHtml, modePageHtml, shownStage } from "../mode-page.js";
 import { createStore } from "../workbench-store.mjs";
 import { appendLook } from "../look-log.mjs";
 import { STAGE_TO_MODE } from "../mode-words.js";
@@ -836,3 +836,31 @@ test("a fold opened on the mode tab stays open through redraws, until it is clos
   assert.match(f.ui.render(), /data-fold="build"><summary>/);
 });
 
+
+test("shownStage: the big name, or null when there is none to give", async () => {
+  const none = await service().view();
+  assert.equal(shownStage(null), null);
+  assert.equal(shownStage(none), null, "unplanned without a market");
+  const unplanned = { ...none, plan: null, market: { mode: "REPAIR", stage: "回踩", because: "理由。", since: PREVIOUS.at, date: "2026-12-07", keyTime: "10:00", carried: false } };
+  assert.equal(shownStage(unplanned), "回踩");
+  const noStage = { ...unplanned, market: { ...unplanned.market, stage: null, mode: "RETREAT" } };
+  assert.equal(shownStage(noStage), "退潮");
+  const planned = await marketTo(service(), "退潮");
+  assert.equal(shownStage(planned), "退潮");
+  assert.equal(shownStage({ ...planned, plan: { ...planned.plan, abandoned: true } }), null, "a plan given up has no name to give");
+});
+
+test("the book line links to the stage in 记忆, planned or not, only for the ten", async () => {
+  const link = /href="#memory\/stage\/%E9%80%80%E6%BD%AE"[^>]*>记忆里的退潮</;
+  assert.match(modePageHtml(await marketTo(service(), "退潮"), { day: dayOf() }), link);
+  const none = await service().view();
+  const unplanned = { ...none, plan: null, market: { mode: "RETREAT", stage: "退潮", because: "理由。", since: PREVIOUS.at, date: "2026-12-07", keyTime: "10:00", carried: false } };
+  assert.match(modePageHtml(unplanned, { day: dayOf() }), link);
+  assert.doesNotMatch(modePageHtml(none, { day: dayOf() }), /mode-memory/, "no name, no link");
+});
+
+test("createModeUI gives today's stage out", () => {
+  const ui = createModeUI({ onChange() {}, toast() {}, getToken: () => "tok", timers: { setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {} } });
+  assert.equal(typeof ui.stage, "function");
+  assert.equal(ui.stage(), null);
+});
