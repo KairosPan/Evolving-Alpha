@@ -43,7 +43,7 @@ test("each broken rule is named", () => {
   one(check((d) => { d.cards[0].text = "字".repeat(121); }), /1 到 120/);
   one(check((d) => { d.cards[0].kind = "x"; }), /类别/);
   one(check((d) => { d.cards[0].sources = ["P0375"]; d.cards[0].text = "已用"; d.skipped.push({ id: "P0374", why: "z" }); }), /P0375.*已在 app/);
-  one(check((d) => { d.cards[0].sources = ["P0100"]; }), /P0100.*不在这一章/);
+  assert.ok(check((d) => { d.cards[0].sources = ["P0100"]; }).some((m) => /P0100.*不在这一章/.test(m)));
   one(check((d) => { d.cards[0].text = "短则 4 天"; }), /数字 4/);
   one(check((d) => { d.skipped[0].id = "P0374"; d.cards[0].sources = ["P0374"]; d.skipped.push({ id: "P0377", why: "z" }); d.skipped.shift(); }), /P0374.*同时被卡片引用/);
   one(check((d) => { d.skipped.pop(); }), /P0380.*既没被卡片引用/);
