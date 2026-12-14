@@ -2115,9 +2115,9 @@ details:not(.panel details) > summary {
 }
 
 /* ---------- Memory (记忆) ----------
-   memory-page.js. Three sub-pages under the .wb-subnav: 按阶段 (stage buttons, the big
+   memory-page.js. Four sub-pages under the .wb-subnav: 按阶段 (stage buttons, the big
    stage name, groups of items, the record box and 书整理到哪了), 全书 (chapters on the
-   left, the chosen chapter or the search results on the right) and 你定的. */
+   left, the chosen chapter or the search results on the right), 你定的, and 怎么判 below. */
 
 .mem-stages {
   display: flex;
@@ -2369,11 +2369,310 @@ details:not(.panel details) > summary {
   font-size: 17px;
   line-height: 1.6;
 }
+/* 怎么判 (#memory/judge…): a judgment's head (big name, the four judgments, the
+   yellow gap line), its groups of entries with identity labels and sources that
+   open, the aside (用在哪, 例子, 相关的规矩, 这条怎么来的); and its gaps page. */
+.mem-jhead {
+  margin-top: 22px;
+  padding: 0 24px;
+}
+.mem-jtitle {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+}
+.mem-jtitle > h1 {
+  margin: 0;
+  font-size: 64px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.06em;
+}
+.mem-jtitle.is-gaps > h1 {
+  font-size: 40px;
+  line-height: 1.2;
+  letter-spacing: 0.04em;
+}
+.mem-jtitle > p {
+  margin: 0;
+  color: var(--ink2);
+  font-size: 18px;
+}
+.mem-jlist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px;
+}
+.mem-jbtn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1.5px solid var(--band);
+  border-radius: 14px;
+  background: var(--band);
+  color: var(--ink);
+  font-size: 16px;
+  text-decoration: none;
+}
+.mem-jbtn > span {
+  margin-left: 8px;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.mem-jbtn:hover {
+  border-color: var(--ink3);
+}
+.mem-jbtn[aria-current="page"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+.mem-jbtn[aria-current="page"] > span {
+  color: var(--on-accent2);
+  font-weight: 400;
+}
+.mem-gapbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  margin: 18px 0 0;
+  padding: 3px 18px;
+  border-radius: 14px;
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.mem-gapbar > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--warn);
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+.mem-gapdone {
+  margin: 14px 0 0;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.mem-gapdone > a {
+  margin-left: 12px;
+  color: var(--ink2);
+  text-underline-offset: 3px;
+}
+.mem-jhead > .wb-cap {
+  margin-top: 12px;
+}
+.mem-jgroup + .mem-jgroup {
+  margin-top: 38px;
+}
+.wb-two > * > .mem-jgroup > h2 {
+  margin: 0 0 4px;
+}
+.mem-jgroup h2 > .n {
+  margin-left: 10px;
+  color: var(--ink3);
+  font-size: 13px;
+  font-weight: 400;
+}
+.mem-jgroup > ul,
+.mem-example,
+.mem-related {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mem-jitem {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.mem-jitem:first-child,
+.mem-gap:first-child {
+  border-top-color: transparent;
+}
+.mem-jitem.has-tag {
+  display: grid;
+  grid-template-columns: 5.4em minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.mem-jitem.has-tag > :first-child {
+  padding-top: 4px;
+}
+.mem-jitem p {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.6;
+}
+.mem-jsrc {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.mem-jsrc > .mem-src {
+  min-height: 32px;
+  padding: 0;
+  color: var(--ink2);
+}
+.mem-role,
+.mem-gaptag,
+.mem-state {
+  display: inline-block;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.mem-role.is-solid {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.mem-role.is-line {
+  background: var(--bg);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.mem-role.is-plain,
+.mem-state {
+  background: var(--band);
+  color: var(--ink2);
+}
+.mem-gaptag,
+.mem-state.is-open {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.mem-jaside > h2 {
+  margin: 38px 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+}
+.wb-two > .mem-jaside > h2:first-child {
+  margin-top: 0;
+}
+.mem-jaside > p {
+  margin: 8px 0 0;
+}
+.mem-jaside > p.wb-cap {
+  margin: 0 0 6px;
+}
+.mem-jlink {
+  display: block;
+  padding: 10px 0;
+  color: var(--ink);
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+.mem-example > li,
+.mem-related > li {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.mem-example > li:first-child,
+.mem-related > li:first-child {
+  border-top-color: transparent;
+}
+.mem-example strong {
+  margin-left: 8px;
+  font-weight: 600;
+}
+.mem-example span:last-child,
+.mem-related span {
+  display: block;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.mem-related span {
+  color: var(--accent);
+}
+.mem-related span.is-ask {
+  color: var(--warn);
+}
+.mem-origin {
+  color: var(--ink2);
+}
+.mem-jlater {
+  margin-top: 34px;
+  padding: 0 24px;
+  font-size: 17px;
+}
+.mem-jlater > p {
+  margin: 0 0 8px;
+}
+.mem-back {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--ink2);
+  text-underline-offset: 3px;
+}
+.mem-gap {
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+}
+.mem-gaphead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+.mem-gaphead > h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+.mem-gaphead .n {
+  margin-right: 10px;
+  color: var(--ink3);
+}
+.mem-gap dl {
+  display: grid;
+  grid-template-columns: 5.6em minmax(0, 1fr);
+  gap: 8px 18px;
+  margin: 10px 0 0;
+  line-height: 1.65;
+}
+.mem-gap dt {
+  padding-top: 2px;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.mem-gap dd {
+  margin: 0;
+}
+.mem-gap .is-mine {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.mem-gap dt.is-mine {
+  padding-top: 10px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.mem-gap dd.is-mine > span {
+  display: block;
+  color: var(--ink2);
+  font-size: 13px;
+}
 @media (max-width: 640px) {
   .mem-book {
     grid-template-columns: minmax(0, 1fr);
   }
   .wb-two > * > header > h1.mem-stage {
     font-size: 34px;
+  }
+  .mem-jtitle > h1 {
+    font-size: 40px;
+  }
+  .mem-gap dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
   }
 }

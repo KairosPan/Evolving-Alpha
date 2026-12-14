@@ -1,6 +1,7 @@
-// The 记忆 tab: what the book says for each stage, the whole book, and the
-// owner's own rules. Three sub-pages: #memory (by stage, with
-// #memory/stage/<name>), #memory/book and #memory/mine. The page reads
+// The 记忆 tab: what the book says for each stage, how to judge (怎么判), the
+// whole book, and the owner's own rules. Four sub-pages: #memory (by stage,
+// with #memory/stage/<name>), #memory/judge (with #memory/judge/<id> and
+// #memory/judge/<id>/gaps), #memory/book and #memory/mine. The page reads
 // GET /api/memory on entry and after a write; nothing polls. Writing a rule or
 // voiding one carries an opId, kept until an HTTP answer comes, so a retry
 // never records twice. The draft, the search, the chosen chapter and the opened
@@ -13,7 +14,7 @@ const RULES = "/api/memory/rules";
 const SEARCH_MAX = 50;
 const CHINA_OFFSET_MS = 8 * 3600000;
 const KINDS = [["see", "看什么"], ["do", "做什么"], ["dont", "别做什么"], ["case", "书里的例子"]];
-export const MEMORY_SUBS = [["", "按阶段"], ["book", "全书"], ["mine", "你定的"]];
+export const MEMORY_SUBS = [["", "按阶段"], ["judge", "怎么判"], ["book", "全书"], ["mine", "你定的"]];
 
 const CAVEAT = "书里的话没有检验过，不是系统给的买卖建议。";
 const UNREVIEWED = "这一章的卡片还没经你核对。";
@@ -31,6 +32,11 @@ const NOT_VOIDED = "没作废上，稍后再试。";
 const CONFIRM_VOID = "确定作废？再点一次";
 const NO_RULES = "还没有记规矩。";
 const SYSTEM_NOTE = "第一版没有。以后系统提的规矩会先放在这里，标“待验证”，你点头才算数。";
+const JUDGE_UNREVIEWED = "这一条还没经你核对。";
+const JUDGE_NONE = "判法还没读到。";
+const JUDGE_BROKEN = "这一条的文件这次没读出来，页面顶上写了是什么问题。";
+const HOW_TO_SETTLE = "看完告诉 Claude 哪条按哪边，它记进“你定的”，并连到这一处。";
+const CN_DIGITS = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
 
 const list = (value) => (Array.isArray(value) ? value : []);
 const isText = (value) => typeof value === "string" && value.trim() !== "";
@@ -49,9 +55,16 @@ function chinaDay(iso) {
 const byWhom = (rule) => (rule.by === "claude" ? "Claude 替你记的" : "你记的");
 const warn = (words) => `<p class="wb-warn"><span>${esc(words)}</span></p>`;
 
-/** Which sub-page and stage a route names; anything it cannot name is 按阶段 with no stage. */
+/**
+ * Which sub-page and stage a route names; anything it cannot name is 按阶段 with
+ * no stage. 怎么判 routes also name a judgment (null: the first) and whether its
+ * gaps are shown; an id not on the list is settled when the page is drawn.
+ */
 export function parseMemorySub(sub) {
   if (sub === "book" || sub === "mine") return { page: sub, stage: null };
+  const judge = /^judge(?:\/([a-z0-9-]+)(\/gaps)?)?$/.exec(String(sub ?? ""));
+  if (judge) return { page: "judge", stage: null, judgment: judge[1] ?? null, gaps: Boolean(judge[2]) };
+  if (/^judge\//.test(String(sub ?? ""))) return { page: "judge", stage: null, judgment: null, gaps: false };
   const m = /^stage\/(.+)$/.exec(String(sub ?? ""));
   if (m) {
     let name = null;
@@ -180,10 +193,143 @@ function bookPage(data, ui) {
     `<div class="mem-book"><nav class="mem-chapters" aria-label="九章">${buttons}</nav><section class="mem-chosen">${right}</section></div>`;
 }
 
+
+// ---- 怎么判 ----
+
+// How an identity label looks, by the market page's rule (PR 12, role-tracks.mjs):
+// 总龙 and 龙头 solid, another …龙 that is not 前… outlined, the rest plain.
+export function roleLook(tag) {
+  const t = String(tag ?? "");
+  if (t === "总龙" || t === "龙头") return "solid";
+  return t.includes("龙") && !t.startsWith("前") ? "line" : "plain";
+}
+const roleTag = (tag) => `<span class="mem-role is-${roleLook(tag)}">${esc(tag)}</span>`;
+const cnCount = (n) => (n >= 0 && n <= 10 ? CN_DIGITS[n] : String(n));
+const judgeHref = (id, gaps = false) => `#memory/judge/${encodeURIComponent(id)}${gaps ? "/gaps" : ""}`;
+const isJudgments = (value) => Array.isArray(value) && value.length > 0;
+// The judgment a route names, else the first on the list.
+function routeJudgment(data, route) {
+  const all = list(data.judgments);
+  return all.find((j) => j.id === route.judgment) ?? all[0] ?? null;
+}
+const openGaps = (j) => list(j.gaps).filter((g) => g.status === "open");
+const ruleLine = (rule) => `你定的 · ${chinaDay(rule?.recordedAt)}`;
+
+function judgeHead(data, j) {
+  const span = j.ready && j.span ? `出处 ${j.span.paragraphs} 段，跨${cnCount(list(j.span.chapters).length)}章。` : "";
+  const buttons = list(data.judgments).map((x) => `<a class="mem-jbtn" href="${esc(judgeHref(x.id))}"${x.id === j.id ? ' aria-current="page"' : ""}>` +
+    `${esc(x.name)}${x.ready ? "" : "<span>还没整理</span>"}</a>`).join("");
+  let bar = "";
+  if (j.ready && list(j.gaps).length) {
+    const open = openGaps(j).length;
+    bar = open > 0
+      ? `<p class="mem-gapbar"><span>${esc(`这套判法和别的记忆有 ${open} 处出入，等你定。`)}</span><a href="${esc(judgeHref(j.id, true))}">${esc(`看这 ${open} 处`)}</a></p>`
+      : `<p class="mem-gapdone">${esc(`有出入的 ${j.gaps.length} 处都定过了。`)}<a href="${esc(judgeHref(j.id, true))}">看怎么定的</a></p>`;
+  }
+  return `<section class="mem-jhead"><div class="mem-jtitle"><h1>${esc(j.name)}</h1>` +
+    `${j.ready ? `<p>${esc(`${j.summary ?? ""}${span}`)}</p>` : ""}</div>` +
+    `<nav class="mem-jlist" aria-label="看哪一条判法">${buttons}</nav>${bar}` +
+    `${j.ready && !j.reviewedOn ? `<p class="mem-note">${esc(JUDGE_UNREVIEWED)}</p>` : ""}` +
+    `<p class="wb-cap">${esc(CAVEAT)}</p></section>`;
+}
+
+function judgeItem(j, it, ui) {
+  const key = `judge:${j.id}:${it.id}`;
+  const open = ui.open?.has(key) === true;
+  const sources = list(it.sources);
+  const gap = list(it.openGaps).length ? '<span class="mem-gaptag">有出入</span>' : "";
+  const who = isText(it.addedBy) ? `<span class="mem-added">${esc(it.addedBy)}</span>` : "";
+  const src = sources.length
+    ? `<button type="button" class="mem-src" data-memory="open" data-key="${esc(key)}" aria-expanded="${open}">${esc(`原文 ${sources.map((x) => x.id).join("、")}`)}</button>`
+    : "";
+  const body = `<p>${esc(it.text)}</p><div class="mem-jsrc">${src}${who}${gap}</div>` +
+    `${open ? `<div class="mem-open">${sources.map((x) => `<p>${esc(`${x.id}　${x.text ?? ""}`)}</p>`).join("")}</div>` : ""}`;
+  return `<li class="mem-jitem${isText(it.tag) ? " has-tag" : ""}">${isText(it.tag) ? `<div>${roleTag(it.tag)}</div>` : ""}<div>${body}</div></li>`;
+}
+
+function judgeAside(j) {
+  const ex = j.example ?? {};
+  const exRows = list(ex.rows).map((r) => `<li>${roleTag(r.tag)}<strong>${esc(r.name)}</strong><span>${esc(r.text)}</span></li>`).join("");
+  const related = list(j.related).map((r) => {
+    if (r.kind === "ask" && r.status !== "settled") return `<li>${esc(r.text)}<span class="is-ask">等你点头</span></li>`;
+    const rule = r.rule ?? {};
+    return `<li>${esc(rule.text)}<span>${esc(ruleLine(rule))}</span></li>`;
+  }).join("");
+  return `<aside class="mem-jaside"><h2>用在哪</h2><p>${esc(j.usedIn?.text ?? "")}</p>` +
+    `${isText(j.usedIn?.href) && j.usedIn.href.startsWith("#") ? `<a class="mem-jlink" href="${esc(j.usedIn.href)}">去行情页看</a>` : ""}` +
+    `<h2>${esc(`例子：${ex.title ?? ""}`)}</h2>${isText(ex.scope) ? `<p class="wb-cap">${esc(ex.scope)}</p>` : ""}<ul class="mem-example">${exRows}</ul>` +
+    `${related ? `<h2>相关的规矩</h2><ul class="mem-related">${related}</ul>` : ""}` +
+    `<h2>这条怎么来的</h2><p class="mem-origin">${esc(j.origin ?? "")}</p></aside>`;
+}
+
+function judgeBody(j, ui) {
+  if (!j.ready) {
+    const lines = isText(j.book)
+      ? `<p>${esc(`这一条还没整理。书里这部分在 ${j.book}。`)}</p><p>${esc(`现在去哪里看：${j.where ?? ""}`)}</p>` +
+        `${isText(j.href) && j.href.startsWith("#") ? `<a class="wb-btn plain" href="${esc(j.href)}">去看</a>` : ""}`
+      : `<p>${esc(JUDGE_BROKEN)}</p>`;
+    return `<div class="mem-jlater">${lines}</div>`;
+  }
+  const groups = list(j.groups).map((g) => {
+    const items = list(g.items);
+    const unit = items.length && items.every((it) => isText(it.tag)) ? "种" : "条";
+    return `<section class="mem-jgroup"><h2>${esc(g.title)}<span class="n">${esc(`${items.length} ${unit}`)}</span></h2>` +
+      `<ul>${items.map((it) => judgeItem(j, it, ui)).join("")}</ul></section>`;
+  }).join("");
+  return `<div class="wb-two"><section>${groups}</section>${judgeAside(j)}</div>`;
+}
+
+function gapItem(g) {
+  const rows = list(g.rows).map((r) => `<dt>${esc(r.label)}</dt><dd>${esc(r.text)}</dd>`).join("");
+  const settled = g.status === "settled" && g.rule;
+  const mine = settled ? `<dt class="is-mine">你定的</dt><dd class="is-mine">${esc(g.rule.text)}` +
+    `<span>${esc(`${chinaDay(g.rule.recordedAt)} · ${byWhom(g.rule)}`)}</span></dd>` : "";
+  return `<li class="mem-gap"><div class="mem-gaphead"><h3><span class="n">${esc(g.n)}</span>${esc(g.title)}</h3>` +
+    `<span class="mem-state${settled ? "" : " is-open"}">${settled ? "已定" : "等你定"}</span></div><dl>${rows}${mine}</dl></li>`;
+}
+
+const GAP_SIDES = [["memory", "和书里的卡片、你定的规矩"], ["workbench", "和工作台别处的算法"]];
+
+function gapsPage(j) {
+  const gaps = list(j.gaps);
+  const open = openGaps(j).length;
+  const sides = GAP_SIDES.map(([side, name]) => {
+    const mine = gaps.filter((g) => g.with === side);
+    return mine.length ? `<section class="mem-jgroup"><h2>${esc(name)}<span class="n">${esc(`${mine.length} 处`)}</span></h2><ul>${mine.map(gapItem).join("")}</ul></section>` : "";
+  }).join("");
+  const lede = `这套判法和别的记忆对不上的地方。两边的话都摆出来，${open ? "等你定。" : "都定过了。"}`;
+  return `<section class="mem-jhead"><a class="mem-back" href="${esc(judgeHref(j.id))}">${esc(`回到“${j.name}”`)}</a>` +
+    `<div class="mem-jtitle is-gaps"><h1>${esc(`有出入的 ${gaps.length} 处`)}</h1><p>${esc(lede)}</p></div></section>` +
+    `<div class="wb-two wide"><section>${sides || `<p class="wb-empty">这条判法和别的记忆没有出入。</p>`}</section>` +
+    `<aside class="mem-jaside"><h2>怎么定</h2><p>${esc(HOW_TO_SETTLE)}</p><p>${esc(`定了的，这里换成你是怎么定的，“${j.name}”那一页跟着改。`)}</p>` +
+    `<h2>这次对了哪些</h2><p>${esc(j.gapsChecked ?? "")}</p>` +
+    `${isText(j.gapsCheckedOn) ? `<p class="wb-cap">${esc(`Claude ${j.gapsCheckedOn.slice(5)} 对的；“建议”只是建议，等你定。`)}</p>` : ""}</aside></div>`;
+}
+
+function judgePage(data, ui) {
+  if (!isJudgments(data.judgments)) return `<p class="wb-empty">${esc(JUDGE_NONE)}</p>`;
+  const j = routeJudgment(data, ui.route);
+  const known = list(data.judgments).some((x) => x.id === ui.route.judgment);
+  if (ui.route.gaps && known && j.ready) return gapsPage(j);
+  return judgeHead(data, j) + judgeBody(j, ui);
+}
+
+// What a rule tied to a judgment settles, in words for 你定的: "用在：…" or "定的是：…".
+function tieLine(data, rule) {
+  if (!isText(rule.judgment)) return "";
+  const j = list(data.judgments).find((x) => x.id === rule.judgment);
+  const name = j?.name ?? rule.judgment;
+  if (!isText(rule.settles)) return `用在：${name}`;
+  const gap = list(j?.gaps).find((g) => g.id === rule.settles);
+  if (gap) return `定的是：${name} 第 ${gap.n} 处`;
+  const ask = list(j?.related).find((r) => r.kind === "ask" && r.id === rule.settles);
+  return ask ? `定的是：${name} 等你点头的一句` : `定的是：${name} ${rule.settles}`;
+}
+
 function minePage(data, ui) {
   const rules = list(data.rules);
   const row = (rule) => `<li class="mem-rule"><time class="n">${esc(chinaDay(rule.recordedAt))}</time><div><p>${esc(rule.text)}</p>` +
-    `<span>${esc(`用在：${list(rule.stages).join("、")}`)}</span><span>${esc(byWhom(rule))}</span>` +
+    `<span>${esc(`用在：${list(rule.stages).join("、")}`)}</span>${tieLine(data, rule) ? `<span>${esc(tieLine(data, rule))}</span>` : ""}<span>${esc(byWhom(rule))}</span>` +
     `${isText(rule.note) ? `<span>${esc(rule.note)}</span>` : ""}</div>` +
     `<button type="button" class="wb-pill" data-memory="void" data-id="${esc(rule.id)}"${ui.busy ? " disabled" : ""}>${ui.armed === rule.id ? CONFIRM_VOID : "作废"}</button></li>`;
   const voidNote = ui.voidNote ? `<p class="wb-warn" role="alert"><span>${esc(ui.voidNote)}</span></p>` : "";
@@ -205,7 +351,8 @@ export function memoryPageHtml(data, ui) {
   if (Number(view?.damagedLines) > 0) lines.push(`记忆文件里有 ${view.damagedLines} 行读不出来，没有计入。`);
   const top = subnav(ui.route.page) + lines.map(warn).join("");
   if (!view) return top + (ui.failed ? "" : `<p class="wb-empty">${esc(LOADING)}</p>`);
-  const page = ui.route.page === "book" ? bookPage(view, ui) : ui.route.page === "mine" ? minePage(view, ui) : stagePage(view, ui);
+  const page = ui.route.page === "book" ? bookPage(view, ui) : ui.route.page === "mine" ? minePage(view, ui)
+    : ui.route.page === "judge" ? judgePage(view, ui) : stagePage(view, ui);
   return top + page;
 }
 

@@ -152,3 +152,68 @@ test("in-app ids the book does not hold are not counted, so left never goes nega
   assert.equal(v.totals.left, 0);
   assert.ok(v.chapters.every((c) => c.inApp === 0 && c.left === 0));
 });
+
+// ---- 怎么判 (spec 2026-12-14) ----
+const OP3 = "00000000-0000-4000-8000-000000000003";
+const OP4 = "00000000-0000-4000-8000-000000000004";
+
+test("view gives the four judgments; the real who-leads: 24 paragraphs over four chapters, 11 gaps waiting", () => {
+  const v = make(REPO_ROOT).service.view();
+  assert.deepEqual(v.problems, []);
+  assert.deepEqual(v.judgments.map((j) => [j.id, j.ready]), [["who-leads", true], ["pullback-or-retreat", false], ["mainline-over", false], ["turning-point", false]]);
+  const w = v.judgments[0];
+  assert.deepEqual(w.span, { paragraphs: 24, chapters: ["大周期", "情绪周期", "龙头与接力", "预期"] });
+  assert.equal(w.reviewedOn, null);
+  assert.equal(w.gaps.length, 11);
+  assert.ok(w.gaps.every((g) => g.status === "open" && g.rule === null));
+  // the two old rules are not in this data dir, so only the two asks show, both waiting
+  assert.deepEqual(w.related.map((r) => [r.kind, r.status]), [["ask", "open"], ["ask", "open"]]);
+  assert.equal(w.groups[1].items[0].sources[0].id, "P0174");
+  assert.ok(w.groups[1].items[0].sources[0].text.includes("冰点"));
+});
+
+test("a rule settling a gap marks it settled; a second is refused; a void opens it again", () => {
+  const { service } = make(REPO_ROOT);
+  const settle = { text: "冰点改叫大跌那天还能板。", by: "claude", note: "12-14 你看出入页时定的", judgment: "who-leads", settles: "ice-point" };
+  const first = service.recordRule({ opId: OP1, ...settle });
+  assert.equal(first.record.settles, "ice-point");
+  let w = service.view().judgments[0];
+  const gap = w.gaps.find((g) => g.id === "ice-point");
+  assert.equal(gap.status, "settled");
+  assert.equal(gap.rule.text, settle.text);
+  assert.equal(w.groups[1].items[0].openGaps.includes("ice-point"), false);
+  assert.ok(w.groups[1].items[0].openGaps.length > 0, "总龙 still touches other open gaps");
+  assert.equal(service.view().rules[0].settles, "ice-point");
+  assert.throws(() => service.recordRule({ opId: OP2, ...settle, text: "换一句" }), (e) => e.code === "ALREADY_SETTLED");
+  assert.throws(() => service.recordRule({ opId: OP2, text: "x", judgment: "who-leads", settles: "nope" }), (e) => e.code === "INVALID_RULE");
+  assert.throws(() => service.recordRule({ opId: OP2, text: "x", judgment: "turning-point" }), (e) => e.code === "INVALID_RULE", "a judgment without a file");
+  service.voidRule(first.record.id, { opId: OP3 });
+  w = service.view().judgments[0];
+  assert.equal(w.gaps.find((g) => g.id === "ice-point").status, "open");
+  assert.equal(service.recordRule({ opId: OP4, ...settle, text: "换一句" }).duplicate, false);
+});
+
+test("a rule settling an ask shows in place of the ask; one naming only the judgment shows among the related rules", () => {
+  const { service } = make(REPO_ROOT);
+  service.recordRule({ opId: OP1, text: "身份由我定。", by: "claude", judgment: "who-leads", settles: "owner-decides" });
+  service.recordRule({ opId: OP2, text: "复盘先读这条判法。", by: "claude", judgment: "who-leads" });
+  const w = service.view().judgments[0];
+  assert.deepEqual(w.related.map((r) => [r.kind, r.kind === "ask" ? r.status : r.rule.text]),
+    [["rule", "复盘先读这条判法。"], ["ask", "settled"], ["ask", "open"]]);
+});
+
+test("a broken judgment file: the view still answers, the judgment shows as not written, the problem is named", () => {
+  const { root, dir } = fakeRoot();
+  mkdirSync(join(dir, "judgments"));
+  writeFileSync(join(dir, "judgments", "who-leads.json"), JSON.stringify({ id: "who-leads" }));
+  const { service } = make(root);
+  const v = service.view();
+  assert.equal(v.judgments[0].ready, false);
+  assert.ok(v.problems.some((p) => p.startsWith("who-leads.json：")), v.problems.join("\n"));
+  assert.equal(v.cards.length, 1, "the rest is as before");
+  assert.throws(() => service.recordRule({ opId: OP1, text: "x", judgment: "who-leads" }), (e) => e.code === "INVALID_RULE");
+  writeFileSync(join(dir, "judgments", "who-leads.json"), "{ nope");
+  const v2 = service.view();
+  assert.ok(v2.problems.includes("判法文件 who-leads.json 读不出来。"));
+  assert.equal(v2.judgments[0].ready, false);
+});
