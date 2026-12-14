@@ -21,6 +21,7 @@ import { createSinaDailyReader } from "./sina-daily-provider.mjs";
 import { createDailyBarReader, createIndustryBook, createPoolSources } from "./source-fallback.mjs";
 import { createDailyReviewService, parseReviewTime } from "./daily-review-service.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
+import { createDayBook } from "./role-days.mjs";
 import { createModeService } from "./mode-service.mjs";
 import { createMarketLooks } from "./market-looks.mjs";
 import { createEvolutionLedger } from "./evolution-ledger.mjs";
@@ -137,6 +138,10 @@ export function createWorkbenchServer({
   // they were handed in (a test's never reach the network this way).
   backupPoolFetchers = poolFetchers === EASTMONEY_POOLS ? { up: fetchThsLimitUpPool, market: fetchThsMarketPool } : null,
   board,
+  // The closed days' pools behind the market page's tracks (role-days.mjs).
+  // Left out, they are asked of Tonghuashun through its gate when there is a
+  // second pool source, and kept in the cache directory; without one, none.
+  roleDays,
   review,
   mode,
   // The evolution tab's 今天 and 改动 (evolution-service.mjs).
@@ -222,12 +227,12 @@ export function createWorkbenchServer({
   const poolGate = createPoolGate({ now, state: poolGateStateIn(() => createStore({ dir: resolveCacheDir() })) });
   // Tonghuashun behind Eastmoney, with the same limits in a gate of its own;
   // it gives no industries, so Eastmoney's are kept for it (pool-industries.json).
+  // One gate for every ask to Tonghuashun: the second source's, and the
+  // tracks' asks for a closed day's pools.
+  const thsGate = backupPoolFetchers && createPoolGate({ now, name: "同花顺", state: poolGateStateIn(() => createStore({ dir: resolveCacheDir() }), "ths-pool-gate.json") });
   const poolSources = backupPoolFetchers && createPoolSources({
     primary: { ...poolFetchers, gate: poolGate },
-    backup: {
-      ...backupPoolFetchers,
-      gate: createPoolGate({ now, name: "同花顺", state: poolGateStateIn(() => createStore({ dir: resolveCacheDir() }), "ths-pool-gate.json") }),
-    },
+    backup: { ...backupPoolFetchers, gate: thsGate },
     industries: createIndustryBook({ getStore: () => createStore({ dir: resolveCacheDir() }) }),
     quotes: (symbols) => fetchQuotes(symbols),
     now,
@@ -286,6 +291,17 @@ export function createWorkbenchServer({
   // Reads the ledger the mode tab reads (the drill's while one is on).
   const evolutionService = () =>
     (evolutionPages ??= createEvolutionService({ mode: modeService(), ledger: evolutionLedger, market, store: workbenchStore(), now }));
+  // A closed day's pools, asked by date of Tonghuashun (it keeps past days;
+  // Eastmoney's gate is left to the session's own asks).
+  const roleDayBook = () =>
+    (roleDays ??= createDayBook({
+      getStore: cacheStore,
+      fetchDay: backupPoolFetchers
+        ? (kind, dateYmd) => thsGate.run(() => (kind === "up" ? backupPoolFetchers.up(dateYmd) : backupPoolFetchers.market(kind, dateYmd)))
+        : null,
+      now,
+      log: (line) => console.log(line),
+    }));
   const boardService = () =>
     (board ??= createMarketBoardService({
       themes: themesService(),
@@ -294,6 +310,9 @@ export function createWorkbenchServer({
       holdings: holdingsService(),
       watchlist: watchlistService(),
       mode: modeService(),
+      strongest: strongestService(),
+      dayBook: roleDayBook(),
+      now,
     }));
   // Who the news tab follows: the holdings, the watchlist and today's real
   // signals by code (their announcements are asked for by code), and every

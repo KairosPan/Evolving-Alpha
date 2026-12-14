@@ -31,6 +31,11 @@ const STALE_SECTORS = "板块日线有一部分不是最新的，板块指数的
 const SECTORS_IN_FULL = new Set(["fresh", "cached"]);
 const NO_THEMES = '还没有题材。加一个题材，或者去"今天最强的"里点关注。';
 const POOL_DOWN = "涨停池暂时拿不到。";
+const ROLE_NOTE = "事件是行情算出来的，身份是你定的。P 号是《轮回》原文的段落。";
+const TRACK_NOTE = "题材和身份是你自己定的名单，没分身份的题材照旧标龙头。轨迹是近 11 个交易日，今天那一格盘中跟着涨停池更新。";
+// "先不动" on a 断板 question holds for the day it was asked on.
+const ASKED_KEY = "lunhui.market.roleAsked";
+const CHEVRON = '<svg class="role-more" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"></path></svg>';
 const NOT_SAVED = "没保存上，稍后再试。";
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
@@ -59,25 +64,46 @@ const breadthText = (b) => {
   const missing = b.total - b.up - b.down - b.flat;
   return `样本 ${b.total} 只：${b.up} 涨 ${b.down} 跌${missing > 0 ? `，${missing} 只没数据` : ""}`;
 };
-const relative = (value) => {
-  if (!finite(value)) return "";
-  const r = round(value, 1);
-  return r === 0 ? "和板块持平" : `比板块${r > 0 ? "强" : "弱"} ${Math.abs(r).toFixed(1)}%`;
-};
 const streakWords = ({ streak, brokenCount }) => `${streak === 1 ? "首板" : `${streak} 连板`}${brokenCount > 0 ? `，炸过 ${brokenCount} 次` : ""}`;
 const themeName = (industry) => [...industry].slice(0, MAX_THEME_NAME).join("");
-const share = (part, total) => (finite(part) && total > 0 ? Math.max(0, Math.min(100, (part / total) * 100)) : 0).toFixed(1);
 // A quote that is neither live nor an ordinary close says so beside its
 // change; the session itself is said once, on the freshness line.
 const QUIET_QUALITIES = new Set(["current", "close"]);
 const flag = (row) => (row.quality && !QUIET_QUALITIES.has(row.quality) && isText(row.qualityLabel) ? `<span class="wb-flag">${esc(row.qualityLabel)}</span>` : "");
 const shownChange = (row) => (finite(row.last) ? row.changePercent : null);
-const byChange = (a, b) => (!finite(a.changePercent) ? (finite(b.changePercent) ? 1 : 0) : !finite(b.changePercent) ? -1 : b.changePercent - a.changePercent);
 const validBar = (bar) => typeof bar?.date === "string" && ["open", "high", "low", "close"].every((key) => finite(bar[key]) && bar[key] > 0);
 const isBoard = (data) => Array.isArray(data?.indices) && Array.isArray(data.themes) && Array.isArray(data.others) &&
   data.themes.every((theme) => Array.isArray(theme?.leaders) && Array.isArray(theme.yours) && Array.isArray(theme.followers));
 const isPool = (data) => typeof data?.state === "string" && Array.isArray(data.groups) &&
   data.groups.every((group) => isText(group?.industry) && group.leader && Array.isArray(group.members));
+
+// A theme's rows: its members as the board lists them (every member, by
+// identity, or the leaders alone), or, from a board without them, its leaders labelled 龙头.
+const rowsOf = (theme) => (Array.isArray(theme?.members) ? theme.members
+  : list(theme?.leaders).map((leader) => ({ ...leader, short: "龙头", tone: "solid", leader: true, cells: [], evidence: leader.streakText ?? "", events: [] })));
+const TONES = new Set(["solid", "line", "plain"]);
+const md = (date) => (typeof date === "string" ? date.slice(5) : "");
+const boardWords = (n) => (n === 1 ? "首板" : `${n} 板`);
+const CELL_WORDS = { up: (c) => boardWords(c.n), one: (c) => `${boardWords(c.n)}（一字）`, touch: () => "碰过板没封住", down: () => "跌停" };
+// One day of a track: the board count (red; dark red for 一字), an empty red
+// box for a touch that did not hold, 跌 on green for a close at the
+// limit-down, a grey dot for no board, nothing for a day without data.
+function cell(day, last) {
+  const at = last ? " is-today" : "";
+  if (day?.k === "up" || day?.k === "one") return `<span class="cell is-${day.k}${at}">${Number.isSafeInteger(day.n) ? day.n : ""}</span>`;
+  if (day?.k === "touch" || day?.k === "gap") return `<span class="cell is-${day.k}${at}"></span>`;
+  if (day?.k === "down") return `<span class="cell is-down${at}">跌</span>`;
+  return `<span class="cell is-none${at}"></span>`;
+}
+function track(row, dates) {
+  const days = list(row.cells);
+  if (!days.length || days.length !== dates.length) return '<div class="track"></div>';
+  const said = days.map((day, i) => (Object.hasOwn(CELL_WORDS, day?.k ?? "") ? `${md(dates[i])} ${CELL_WORDS[day.k](day)}` : "")).filter(Boolean);
+  const label = `近 ${days.length} 个交易日：${said.length ? said.join("，") : "没有涨停、炸板或跌停"}。`;
+  return `<div class="track" role="img" aria-label="${esc(label)}">${days.map((day, i) => cell(day, i === days.length - 1)).join("")}</div>`;
+}
+const LEGEND = '<div class="track-legend"><span><span class="cell is-up">3</span>第几板，连着算</span><span><span class="cell is-one">2</span>一字板</span>' +
+  '<span><span class="cell is-touch"></span>碰过板没封住</span><span><span class="cell is-down">跌</span>跌停</span><span><span class="cell is-none"></span>没板</span></div>';
 
 // Daily candles drawn like the old market page's chart; colours come from the stylesheet.
 function candles(name, bars) {
@@ -113,7 +139,8 @@ export function createMarketPage({
     active: false, view: "mine", paused: false, offline: globalThis.navigator?.onLine === false,
     board: null, boardFailed: false, loading: false,
     pool: null, poolFailed: false,
-    theme: null, symbol: null, // the selected theme and leader; the first of each when unset or gone
+    theme: null, symbol: null, // the selected theme and stock; the first of each when unset or gone
+    open: null, // "themeId:symbol" of the stock whose history is unfolded
     reviewOpen: false, following: false,
     daily: null, dailyOpen: false, // the latest daily review as the server keeps it, and whether it is unfolded
   };
@@ -125,10 +152,10 @@ export function createMarketPage({
 
   const themes = () => list(state.board?.themes);
   const selectedTheme = () => themes().find((theme) => theme.id === state.theme) ?? themes()[0] ?? null;
-  const selectedLeader = (theme = selectedTheme()) => theme?.leaders.find((leader) => leader.symbol === state.symbol) ?? theme?.leaders[0] ?? null;
+  const selectedLeader = (theme = selectedTheme()) => rowsOf(theme).find((row) => row.symbol === state.symbol) ?? rowsOf(theme)[0] ?? null;
   // A code's name as the board knows it, for the watchlist dialog.
   function nameOf(symbol) {
-    const rows = [...themes().flatMap((theme) => [...theme.leaders, ...theme.yours]), ...list(state.board?.others)];
+    const rows = [...themes().flatMap((theme) => [...rowsOf(theme), ...theme.leaders, ...theme.yours]), ...list(state.board?.others)];
     const name = rows.find((row) => row.symbol === symbol)?.name;
     return isText(name) && name !== symbol ? name : "";
   }
@@ -306,8 +333,50 @@ export function createMarketPage({
     const change = shownChange(row);
     return `<div class="theme-row"><div>${nameBlock}</div><div>${price(row.last)}</div><div${cls(tone(change))}>${pct(change)}</div><div>${esc(fourth)}${flag(row)}</div></div>`;
   };
-  const leaderRow = (row) =>
-    stockRow(row, `<span class="leader-pill">龙头</span><strong>${esc(row.name)}</strong>${small([row.streakText, row.held ? "持仓" : ""])}`, relative(row.relativePercent));
+  // The 断板 questions answered 先不动, as "date:theme:code"; a storage that
+  // cannot be read or written keeps them for this page only.
+  let askedHere = [];
+  function asked() {
+    try {
+      const saved = JSON.parse(storage?.getItem?.(ASKED_KEY) ?? "[]");
+      return Array.isArray(saved) ? [...saved.filter(isText), ...askedHere] : askedHere;
+    } catch { return askedHere; }
+  }
+  function keepRole(key) {
+    askedHere = [...askedHere, key];
+    try { storage?.setItem?.(ASKED_KEY, JSON.stringify(asked().slice(-50))); } catch { /* kept for this page */ }
+  }
+  // A 龙 of the theme that sealed yesterday and not today: the owner is asked
+  // whether it still is one. 改身份 opens the theme; 先不动 waits for another day.
+  function roleAsk(theme) {
+    const ask = theme.alert;
+    if (!isText(ask?.name) || !isText(ask.short) || !isText(ask.symbol)) return "";
+    if (asked().includes(`${ask.date}:${theme.id}:${ask.symbol}`)) return "";
+    const said = ask.live === true ? `${ask.name}今天到现在还没封板。` : `${ask.name}今天断板了。`;
+    return `<p class="wb-warn"><span>${esc(`${said}身份还按${ask.short}算吗？`)}</span>` +
+      `<button type="button" data-market-page="role-edit" data-theme-id="${esc(theme.id)}">改身份</button>` +
+      `<button type="button" data-market-page="role-keep" data-theme-id="${esc(theme.id)}" data-symbol="${esc(ask.symbol)}">先不动</button></p>`;
+  }
+  // Why a stock is what the owner calls it: the events the market shows, by date.
+  const why = (row) =>
+    `<div class="role-why"><p class="role-why-title">${esc(`${row.name}为什么是${row.short}`)}</p><div class="role-events">${list(row.events).map((event) =>
+      `<strong>${esc(event.name)}</strong><span class="n">${esc(md(event.date))}</span><span>${esc(event.fact)}</span><span class="n">${esc(event.para)}</span>`).join("")}</div>` +
+    `<p class="wb-cap">${esc(ROLE_NOTE)}</p></div>`;
+  // One stock of a theme: its identity, name and today's facts (a button: it
+  // picks the stock for the daily K, and unfolds its history when it has
+  // one), its price, its change and its track.
+  function memberRow(theme, row, dates, picked) {
+    const change = shownChange(row);
+    const events = list(row.events);
+    const key = `${theme.id}:${row.symbol}`;
+    const look = TONES.has(row.tone) ? row.tone : "plain";
+    const pill = isText(row.short) ? `<span class="role-pill is-${look}">${esc(row.short)}</span>` : "";
+    const expand = events.length ? `aria-expanded="${state.open === key}"` : `aria-pressed="${picked}"`;
+    return `<div class="role-row"><button type="button" class="role-name" data-market-page="select" data-theme-id="${esc(theme.id)}" data-symbol="${esc(row.symbol)}" ${expand}>` +
+      `<span>${pill}<strong>${esc(row.name)}</strong>${events.length ? CHEVRON : ""}</span>${small([row.evidence, row.held ? "持仓" : ""])}</button>` +
+      `<div>${price(row.last)}</div><div${cls(tone(change))}>${pct(change)}${flag(row)}</div>${track(row, dates)}</div>` +
+      (events.length && state.open === key ? why(row) : "");
+  }
   // A signal of the plan says whose it is and on what condition under the
   // name, and where it stands under the mode in force in the last column. A
   // drill's signal is marked as that.
@@ -319,9 +388,16 @@ export function createMarketPage({
     const index = theme.index && finite(theme.index.changePercent)
       ? `<span class="n${tone(theme.index.changePercent) ? ` ${tone(theme.index.changePercent)}` : ""}" title="${esc(theme.index.name)}">${pct(theme.index.changePercent)}</span>` : "";
     const breadth = breadthText(theme.breadth);
+    const rows = rowsOf(theme);
+    const dates = list(theme.track?.dates).filter(isText);
+    const tracked = dates.length > 0 && rows.some((row) => list(row.cells).length === dates.length);
+    const lastDay = state.board?.session?.date === dates.at(-1) ? "今天" : md(dates.at(-1));
+    const picked = selected ? selectedLeader(theme)?.symbol : null;
     return `<div class="theme-head"><button type="button" data-market-page="select" data-theme-id="${esc(theme.id)}" aria-pressed="${selected}">${esc(theme.name)}</button>${index}` +
       `${breadth ? `<span>${esc(breadth)}</span>` : ""}<button type="button" class="wb-pill" data-market-page="edit-theme" data-theme-id="${esc(theme.id)}" aria-label="改${esc(theme.name)}">改</button></div>` +
-      `${theme.leaders.map(leaderRow).join("")}${theme.yours.map(ownRow).join("")}`;
+      roleAsk(theme) +
+      (tracked ? `<div class="track-head"><div><span class="n">${esc(md(dates[0]))}</span><span>${esc(lastDay)}</span></div></div>` : "") +
+      `${rows.map((row) => memberRow(theme, row, tracked ? dates : [], row.symbol === picked)).join("")}${theme.yours.map(ownRow).join("")}`;
   }
   function mineView() {
     const board = state.board;
@@ -332,7 +408,8 @@ export function createMarketPage({
       (themes().length ? themes().map((theme) => themeBlock(theme, theme.id === selected?.id)).join("") : `<p class="wb-empty">${esc(NO_THEMES)}</p>`) +
       `<div class="theme-head is-others"><span>不在这些题材里的</span><button type="button" class="wb-pill" data-market-page="edit-watch">编辑自选</button></div>` +
       `${list(board.others).map(ownRow).join("")}<p><button type="button" class="wb-btn plain" data-market-page="add-theme">加一个题材</button></p>` +
-      '<p class="wb-cap">题材和龙头是你自己定的名单。每个题材下面先是龙头，再是当天预案在这个题材里的信号，然后是你的持仓和自选。</p>';
+      (themes().some((theme) => list(theme.track?.dates).length > 0) ? `${LEGEND}<p class="wb-cap">${esc(TRACK_NOTE)}</p>` : "") +
+      '<p class="wb-cap">每个题材下面先是名单里的股票，再是当天预案在这个题材里的信号，然后是你的持仓和自选。</p>';
   }
   const warnLine = (text) => `<p class="wb-warn"><span>${esc(text)}</span></p>`;
   // One line, folded to its headline: the server's look at today's pool while
@@ -381,24 +458,14 @@ export function createMarketPage({
     if (!entry) return `<p class="wb-empty">${historyFailed === leader.symbol ? "日 K 暂时拿不到。" : "正在读取日 K。"}</p>`;
     return `${candles(leader.name, entry.bars)}<p class="wb-cap">近 ${entry.bars.length} 个交易日，${entry.adjustment === "qfq" ? "前复权" : "不复权"}</p>`;
   }
-  // The right column follows the selected theme.
+  // The right column follows the selected theme and stock.
   function aside() {
     const theme = selectedTheme();
     if (!theme) return "";
     const leader = selectedLeader(theme);
-    const switcher = theme.leaders.length > 1
-      ? `<div class="wb-seg" role="group" aria-label="看哪只龙头">${theme.leaders.map((item) =>
-        `<button type="button" data-market-page="select" data-theme-id="${esc(theme.id)}" data-symbol="${esc(item.symbol)}" aria-pressed="${item === leader}">${esc(item.name)}</button>`).join("")}</div>` : "";
     const leaderPart = leader
-      ? `<h2>${esc(leader.name)} 日 K</h2><p class="wb-cap">${esc(`${theme.name}的龙头${isText(leader.streakText) ? `，${leader.streakText}` : ""}`)}</p>${switcher}${chart(leader)}` : "";
-    const breadth = breadthText(theme.breadth);
-    const bar = breadth && theme.breadth.total > 0
-      ? `<div class="breadth-bar" role="img" aria-label="${esc(breadth)}"><span class="up" style="width: ${share(theme.breadth.up, theme.breadth.total)}%"></span>` +
-        `<span class="down" style="width: ${share(theme.breadth.down, theme.breadth.total)}%"></span></div><p class="wb-cap">${esc(breadth)}</p>` : "";
-    const followers = [...theme.followers].sort(byChange).map((item) =>
-      `<div class="wb-kv"><div>${esc(isText(item.name) ? item.name : item.symbol)}</div><span class="n${tone(item.changePercent) ? ` ${tone(item.changePercent)}` : ""}">${pct(item.changePercent)}</span></div>`).join("");
-    return `<aside>${leaderPart}<h2>${esc(theme.name)}里跟着走的</h2>${bar}${followers || '<p class="wb-empty">这个题材的样本暂时没有涨跌数据。</p>'}` +
-      `<h2>${esc(theme.name)}的消息</h2>${themeNews ? themeNews(theme) : '<p class="wb-cap">消息还没接上。</p>'}</aside>`;
+      ? `<h2>${esc(leader.name)} 日 K</h2><p class="wb-cap">${esc(`${theme.name}的${isText(leader.short) ? leader.short : "龙头"}${isText(leader.evidence) ? `，${leader.evidence}` : ""}`)}</p>${chart(leader)}` : "";
+    return `<aside>${leaderPart}<h2>${esc(theme.name)}的消息</h2>${themeNews ? themeNews(theme) : '<p class="wb-cap">消息还没接上。</p>'}</aside>`;
   }
   function freshness() {
     const board = state.board;
@@ -431,6 +498,10 @@ export function createMarketPage({
     if (action === "select") {
       state.theme = themeId ?? state.theme;
       state.symbol = symbol ?? null;
+      // A stock with a history unfolds it; a second click folds it.
+      const row = symbol ? rowsOf(selectedTheme()).find((item) => item.symbol === symbol) : null;
+      const key = `${state.theme}:${symbol}`;
+      state.open = row && list(row.events).length && state.open !== key ? key : null;
       changed();
       loadHistory(selectedLeader()?.symbol);
     }
@@ -443,7 +514,12 @@ export function createMarketPage({
     }
     if (action === "follow") follow(industry);
     if (action === "edit-watch") watchEditor.open();
-    if (action === "edit-theme") openThemeEditor(themeId);
+    if (action === "edit-theme" || action === "role-edit") openThemeEditor(themeId);
+    if (action === "role-keep") {
+      const ask = themes().find((theme) => theme.id === themeId)?.alert;
+      if (ask?.symbol === symbol) keepRole(`${ask.date}:${themeId}:${symbol}`);
+      changed();
+    }
     if (action === "add-theme") {
       themesId++; // a 改 read still out must not replace the empty dialog
       editTheme(null);

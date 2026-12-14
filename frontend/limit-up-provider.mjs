@@ -48,7 +48,7 @@ function quoteDateOf(value) {
 /**
  * Field map: c code, m market (1 Shanghai, 0 Shenzhen, anything else dropped),
  * n name, zdp change %, lbc streak, zbc times the seal broke, fbt first seal
- * time (HHMMSS as a number), hybk industry. Extra fields are ignored.
+ * time (HHMMSS as a number), lbt last seal time (the same), hybk industry. Extra fields are ignored.
  * `quoteDate` is the source's trading day at the time (`qdate`), not the day
  * asked for; a pool cannot be for a day later than it.
  *
@@ -63,7 +63,7 @@ function quoteDateOf(value) {
  * quoteDate: string|null,
  * stocks: Array<{ symbol: string, name: string|null, changePercent: number|null,
  * streak: number, brokenCount: number, firstSealTime: number|null,
- * industry: string }> }}
+ * lastSealTime: number|null, boardType: null, industry: string }> }}
  */
 export function parseLimitUpPool(payload) {
   if (!isObject(payload)) throw formatError();
@@ -86,6 +86,9 @@ export function parseLimitUpPool(payload) {
       streak: Number.isSafeInteger(item.lbc) && item.lbc > 0 ? item.lbc : 1,
       brokenCount: finiteOr(item.zbc, 0),
       firstSealTime: finiteOr(item.fbt, null),
+      lastSealTime: finiteOr(item.lbt, null),
+      // Eastmoney's pool does not say the board type.
+      boardType: null,
       industry: label(item.hybk) ?? "其他",
     });
   }

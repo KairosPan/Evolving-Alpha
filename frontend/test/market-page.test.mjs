@@ -133,7 +133,9 @@ test("the board renders themes, leaders first, then your stocks, then the rest",
   f.page.setActive(true); await settle();
   const html = f.page.render();
   assert.match(html, /上证指数[\s\S]*深证成指[\s\S]*创业板指[\s\S]*沪深300/);
-  assert.match(html, /机器人[\s\S]*样本 3 只：1 涨 2 跌[\s\S]*leader-pill[\s\S]*大业股份[\s\S]*4 连板后开板[\s\S]*比板块强 3\.9%/);
+  // A board without identities (and here without members) shows its leaders labelled 龙头, as before.
+  assert.match(html, /机器人[\s\S]*样本 3 只：1 涨 2 跌[\s\S]*<span class="role-pill is-solid">龙头<\/span><strong>大业股份<\/strong>[\s\S]*4 连板后开板/);
+  assert.doesNotMatch(html, /比板块/, "the strength against the sector gave its column to the track");
   assert.match(html, /中大力德[\s\S]*持有 1200 股，浮盈 6\.2%/);
   assert.match(html, /不在这些题材里的[\s\S]*平安银行[\s\S]*浦发银行/);
   assert.doesNotMatch(html, /data-mode|模拟研究|合成/);
@@ -310,7 +312,7 @@ test("quotes and sectors down on a board that came back: their lines, blanks and
   assert.match(html, /板块日线暂时拿不到，板块指数的涨跌、龙头的连板和强弱先不显示。/);
   assert.doesNotMatch(html, /涨跌分布先不显示/, "the up/down count comes from the quotes now, not from the daily bars");
   assert.doesNotMatch(html, /样本 \d+ 只/);
-  assert.match(html, /大业股份<\/strong><\/div><div>—<\/div><div>—<\/div>/);
+  assert.match(html, /大业股份<\/strong><\/span><\/button><div>—<\/div><div>—<\/div>/);
   assert.doesNotMatch(html, /板块 null|板块 \S+ 日线/);
   // A server-side stale quote cache is the previous data too.
   board.quoteState = "stale";
@@ -383,16 +385,15 @@ test("no themes: the plain line, the others group and a way to add one", async (
   assert.ok(!f.calls.some((c) => c.url.startsWith("/api/market/history")));
 });
 
-test("the right column: leader's daily candles, follower split and list, news later", async (t) => {
+test("the right column: the selected stock's daily candles, then news; no follower list", async (t) => {
   const f = fixture(t, routes({ board: BOARD }));
   f.page.setActive(true); await settle();
   assert.ok(f.calls.some((c) => c.url === "/api/market/history?symbol=sh603278"));
   const html = f.page.render();
   assert.match(html, /<h2>大业股份 日 K<\/h2>[\s\S]*机器人的龙头，4 连板后开板/);
   assert.match(html, /<svg class="wb-candles"[\s\S]*<g class="up">[\s\S]*<g class="down">[\s\S]*<\/svg>[\s\S]*近 3 个交易日，前复权/);
-  assert.match(html, /机器人里跟着走的[\s\S]*class="breadth-bar" role="img" aria-label="样本 3 只：1 涨 2 跌"><span class="up" style="width: 33\.3%"><\/span><span class="down" style="width: 66\.7%"><\/span>/);
-  // Followers by change, highest first.
-  assert.match(html, /三花智控<\/div><span class="n up">\+0\.6%[\s\S]*中大力德<\/div><span class="n down">−1\.9%[\s\S]*五洲新春/);
+  // The up/down count stays in the theme's heading; the list of followers is gone.
+  assert.doesNotMatch(html, /跟着走的|breadth-bar|五洲新春/);
   assert.match(html, /<h2>机器人的消息<\/h2><p class="wb-cap">消息还没接上。<\/p>/);
   // The daily bars are kept for 300 seconds.
   f.click("refresh"); await settle();
@@ -406,7 +407,7 @@ test("a leader off the main board gets a sentence, not a chart; select picks the
   const f = fixture(t, routes({ board }));
   f.page.setActive(true); await settle();
   let html = f.page.render();
-  assert.match(html, /宇树科技<\/strong><small>持仓<\/small>[\s\S]*比板块弱 0\.4%/);
+  assert.match(html, /宇树科技<\/strong><\/span><small>持仓<\/small>/);
   assert.match(html, /data-market-page="select" data-theme-id="robotics" aria-pressed="true">机器人/);
   f.click("select", { themeId: "robotics", symbol: "sh688836" }); await settle();
   html = f.page.render();
@@ -895,4 +896,88 @@ test("the drift alert leads the page, names the mode in force and offers 放弃�
     quiet.page.setActive(true); await settle();
     assert.doesNotMatch(quiet.page.render(), /放弃计划|提醒线/);
   }
+});
+
+// ---- identities, tracks and histories (稿一) ----
+
+const DATES = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14"];
+const none = { k: "none" };
+const member = (symbol, name, short, tone, cells, extra = {}) =>
+  ({ ...row(symbol, name, 10, 1), role: short, short, tone, leader: false, held: false, cells, evidence: "", events: [], ...extra });
+function rolesBoard() {
+  const board = copy(BOARD);
+  board.session = { isOpen: false, date: "2026-12-14" };
+  Object.assign(board.themes[0], {
+    id: "quantum", name: "量子科技", identities: true, track: { dates: DATES, live: false },
+    yours: [],
+    members: [
+      member("sz002268", "电科网安", "总龙", "solid",
+        [{ k: "up", n: 1 }, none, none, { k: "up", n: 1 }, { k: "one", n: 2 }, { k: "up", n: 3 }, { k: "up", n: 4 }, { k: "up", n: 5 }, none, none, none],
+        { leader: true, evidence: "5 连板后第 3 天", events: [{ name: "冰点板", date: "2026-12-04", fact: "全场 37 家涨停、57 家跌停，它一字", para: "P0174" }] }),
+      member("sz002017", "东信和平", "补涨龙", "line",
+        [none, none, none, { k: "up", n: 1 }, { k: "touch" }, none, none, { k: "up", n: 1 }, { k: "up", n: 2 }, { k: "up", n: 3 }, none], { evidence: "3 连板后今天断板" }),
+      member("sh603232", "格尔软件", "前龙头", "plain", [...Array(10).fill(none), { k: "down" }], { evidence: "12-08 断板，今天跌停" }),
+    ],
+    alert: { symbol: "sz002017", name: "东信和平", short: "补涨龙", date: "2026-12-14", live: false },
+  });
+  return board;
+}
+
+test("a theme with identities lists every member with its label, track and today's facts", async (t) => {
+  const f = fixture(t, routes({ board: rolesBoard() }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  assert.match(html, /<span class="role-pill is-solid">总龙<\/span><strong>电科网安<\/strong><svg class="role-more"[\s\S]*<small>5 连板后第 3 天<\/small>/);
+  assert.match(html, /<span class="role-pill is-line">补涨龙<\/span><strong>东信和平<\/strong><\/span><small>3 连板后今天断板<\/small>/);
+  assert.match(html, /<span class="role-pill is-plain">前龙头<\/span><strong>格尔软件/);
+  // Above the tracks: the first day and 今天; under the list: the legend.
+  assert.match(html, /<div class="track-head"><div><span class="n">11-30<\/span><span>今天<\/span><\/div><\/div>/);
+  assert.match(html, /aria-label="近 11 个交易日：11-30 首板，12-03 首板，12-04 2 板（一字），12-07 3 板，12-08 4 板，12-09 5 板。"><span class="cell is-up">1<\/span><span class="cell is-none"><\/span>/);
+  assert.match(html, /<span class="cell is-one">2<\/span>/);
+  assert.match(html, /12-04 碰过板没封住[\s\S]*<span class="cell is-touch"><\/span>/);
+  assert.match(html, /<span class="cell is-down is-today">跌<\/span>/);
+  assert.match(html, /class="track-legend"[\s\S]*第几板，连着算[\s\S]*一字板[\s\S]*碰过板没封住[\s\S]*跌停[\s\S]*没板/);
+  assert.match(html, /没分身份的题材照旧标龙头/);
+  // The right column follows the first member until another is picked.
+  assert.match(html, /<h2>电科网安 日 K<\/h2><p class="wb-cap">量子科技的总龙，5 连板后第 3 天<\/p>/);
+});
+
+test("a click unfolds why a stock is what it is, and picks it for the daily K; a second click folds it", async (t) => {
+  const f = fixture(t, routes({ board: rolesBoard() }));
+  f.page.setActive(true); await settle();
+  assert.doesNotMatch(f.page.render(), /role-why/);
+  f.click("select", { themeId: "quantum", symbol: "sz002268" }); await settle();
+  let html = f.page.render();
+  assert.match(html, /aria-expanded="true"/);
+  assert.match(html, /<div class="role-why"><p class="role-why-title">电科网安为什么是总龙<\/p><div class="role-events"><strong>冰点板<\/strong><span class="n">12-04<\/span><span>全场 37 家涨停、57 家跌停，它一字<\/span><span class="n">P0174<\/span><\/div><p class="wb-cap">事件是行情算出来的，身份是你定的。/);
+  f.click("select", { themeId: "quantum", symbol: "sz002268" }); await settle();
+  assert.doesNotMatch(f.page.render(), /role-why/);
+  // A stock without events is picked, not unfolded.
+  f.click("select", { themeId: "quantum", symbol: "sz002017" }); await settle();
+  html = f.page.render();
+  assert.match(html, /<h2>东信和平 日 K<\/h2><p class="wb-cap">量子科技的补涨龙，3 连板后今天断板<\/p>/);
+  assert.match(html, /data-symbol="sz002017" aria-pressed="true"/);
+  assert.ok(f.calls.some((c) => c.url === "/api/market/history?symbol=sz002017"));
+});
+
+test("a 龙 that broke today asks whether it still is one: 改身份 opens the theme, 先不动 keeps quiet for the day", async (t) => {
+  const saved = new Map();
+  const storage = { getItem: (key) => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem() {} };
+  const themesList = { themes: [{ ...THEMES.themes[0], id: "quantum", name: "量子科技" }] };
+  const f = fixture(t, routes({ board: rolesBoard(), themes: themesList }), storage);
+  f.page.setActive(true); await settle();
+  let html = f.page.render();
+  assert.match(html, /<p class="wb-warn"><span>东信和平今天断板了。身份还按补涨龙算吗？<\/span><button type="button" data-market-page="role-edit" data-theme-id="quantum">改身份<\/button><button type="button" data-market-page="role-keep" data-theme-id="quantum" data-symbol="sz002017">先不动<\/button><\/p>/);
+  f.click("role-edit", { themeId: "quantum" }); await settle();
+  assert.equal(f.edits.at(-1)?.id, "quantum");
+  f.click("role-keep", { themeId: "quantum", symbol: "sz002017" }); await settle();
+  assert.doesNotMatch(f.page.render(), /身份还按补涨龙算吗/);
+  assert.deepEqual(JSON.parse(saved.get("lunhui.market.roleAsked")), ["2026-12-14:quantum:sz002017"]);
+  // Another day asks again; during the session it is "not sealed yet".
+  const next = rolesBoard();
+  next.themes[0].alert = { ...next.themes[0].alert, date: "2026-12-15", live: true };
+  const g = fixture(t, routes({ board: next }), storage);
+  g.page.setActive(true); await settle();
+  html = g.page.render();
+  assert.match(html, /东信和平今天到现在还没封板。身份还按补涨龙算吗？/);
 });

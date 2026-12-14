@@ -11,6 +11,8 @@
 // whether the index has fallen far enough to ask if the plan still holds.
 import { INDICES, INDEX_NAMES } from "./market-defaults.js";
 import { streakText } from "./streak.mjs";
+import { getMarketSession, previousTradingDates } from "./market-calendar.mjs";
+import { cellOf, daysOf, eventsOf, evidenceOf, hasIdentities, roleTone, shortRole } from "./role-tracks.mjs";
 
 // The most codes market.quotes takes at once. A board's codes fit in one
 // group, so one board is one request to the quote source however many
@@ -32,6 +34,17 @@ const SIGNALS_UNREADABLE = "今天的信号暂时读不出来。";
 const WATCH_NOTE = "自选";
 // The index the drift alert watches.
 const DRIFT_INDEX = "sh000001";
+// The tracks: this many trading days, today the last.
+const TRACK_DAYS = 11;
+// During the session the board takes a limit-up pool at most this old: it
+// asks again no more often than that (the 今天最强的 view may ask sooner, and
+// the board then has the newer one).
+const POOL_AGE_MS = 120_000;
+// The pool read is cut off after this long; the board answers without it.
+const POOL_TIMEOUT_MS = 4000;
+// A day's pools are asked for once the day is over by this much (Beijing time).
+const DAY_DONE_AT = "15:10";
+const BEIJING_CLOCK = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const isText = (value) => typeof value === "string" && value.trim() !== "";
@@ -58,7 +71,15 @@ function worstState(a, b) {
   return STATE_RANK[b] > STATE_RANK[a] ? b : a;
 }
 
-export function createMarketBoardService({ themes, coreSectors, market, holdings, watchlist, mode, sectorTimeoutMs = SECTOR_TIMEOUT_MS, quoteGroupSize = QUOTE_GROUP_SIZE }) {
+export function createMarketBoardService({
+  themes, coreSectors, market, holdings, watchlist, mode,
+  sectorTimeoutMs = SECTOR_TIMEOUT_MS, quoteGroupSize = QUOTE_GROUP_SIZE,
+  // Today's limit-up pool (strongest-service.mjs) and the closed days' pools
+  // (role-days.mjs), for the tracks; without them the tracks stand on the
+  // quotes and the daily closes alone.
+  strongest = null, dayBook = null,
+  now = () => new Date(), getSession = getMarketSession, poolTimeoutMs = POOL_TIMEOUT_MS,
+}) {
   // Never rejects. A failed or unreadable snapshot, or one that answers
   // "unavailable" (the sector service does not throw on an outage: it marks
   // every observation missing), is "unavailable" with no date and no groups.
@@ -149,6 +170,46 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
     return { state, session, bySymbol };
   }
 
+  // The window of the tracks and whether today is still trading: the quote
+  // day and the ten trading days before it; null without a calendar.
+  function trackWindow() {
+    let session;
+    try { session = getSession(now()); } catch { return null; }
+    const today = session?.expectedQuoteDate;
+    if (typeof today !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(today)) return null;
+    const dates = [...previousTradingDates(today, TRACK_DAYS - 1).reverse(), today];
+    const onToday = today === session.date;
+    const live = onToday && session.status !== "postmarket";
+    const done = !onToday || (session.status === "postmarket" && BEIJING_CLOCK.format(now()) >= DAY_DONE_AT);
+    return { dates, today, live, done };
+  }
+  // Today's limit-up pool by code, or null when there is none for today
+  // (none asked, failed, late, or of another day). Never rejects.
+  async function readTodayPool(window) {
+    if (!strongest || !window) return null;
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), poolTimeoutMs); });
+    try {
+      const pool = await Promise.race([strongest.snapshot(window.live ? { maxAgeMs: POOL_AGE_MS } : {}).catch(() => null), late]);
+      if (!pool || pool.date !== window.today || !["ok", "empty", "stale"].includes(pool.state) || !Array.isArray(pool.groups)) return null;
+      return new Map(pool.groups.flatMap((group) => group.members ?? []).map((member) => [member.symbol, member]));
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  // The closed days kept, after asking for the missing ones in the background.
+  function readDays(window) {
+    if (!dayBook || !window) return new Map();
+    try {
+      dayBook.fill(window.done ? window.dates : window.dates.slice(0, -1));
+      return dayBook.days();
+    } catch {
+      return new Map();
+    }
+  }
+
   async function snapshot() {
     // A damaged themes or watchlist file is reported, not read around.
     const themeList = await themes.list();
@@ -160,8 +221,10 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
     // The quotes of every code known now wait only for the signals, whose
     // codes are quoted with the rest. Held codes that nothing else lists can
     // only be quoted once the holdings are in.
+    const window = trackWindow();
     const sectorsRead = readSectors();
     const holdingsRead = readHoldings();
+    const poolRead = readTodayPool(window);
     const planned = await readSignals();
     const known = new Set([...INDICES, ...leaderSymbols, ...watched, ...followerSymbols, ...planned.symbols]);
     const knownQuotesRead = readQuotes([...known]);
@@ -184,11 +247,13 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
       }
 
     const heldOnly = [...own.keys()].filter((symbol) => !known.has(symbol));
-    const [sectors, knownQuotes, heldQuotes] = await Promise.all([
+    const [sectors, knownQuotes, heldQuotes, todayPool] = await Promise.all([
       sectorsRead,
       knownQuotesRead,
       heldOnly.length ? readQuotes(heldOnly) : null,
+      poolRead,
     ]);
+    const records = readDays(window);
     // One view of both: the worst state; the session of the first readable response.
     const quotes = !heldQuotes ? knownQuotes : {
       state: worstState(knownQuotes.state, heldQuotes.state),
@@ -268,11 +333,49 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
         flat: shown.filter((change) => change === 0).length,
         total: followers.length,
       } : null;
+      // Every member in the list's order when the theme has identities; its
+      // leaders only when it has none. Each with its track, today's facts
+      // and, with identities, its events.
+      const identities = hasIdentities([...theme.cores, ...theme.followers]);
+      const once = new Set();
+      const listedMembers = (identities ? [...theme.cores, ...theme.followers] : theme.cores)
+        .filter(({ symbol }) => !once.has(symbol) && once.add(symbol));
+      const barsOf = new Map([...(group?.cores ?? []), ...(group?.followers ?? [])].map((item) => [item.symbol, Array.isArray(item.bars) ? item.bars : []]));
+      // Only a quote of today's session tells today's cell.
+      const todayQuote = (symbol) => { const quote = quotes.bySymbol.get(symbol); return quote && TIMELY.has(quote.quality) ? quote : null; };
+      const tracked = listedMembers.map(({ symbol, name, role }) => {
+        // Without identities a leader is 龙头, whatever note its role carries.
+        // A follower nobody gave an identity (同题材观察, the default) has no label.
+        const label = shortRole(role);
+        const short = !identities ? "龙头" : label === "同题材观察" ? "" : label || (leaders.has(symbol) ? "龙头" : "");
+        const days = window ? daysOf(symbol, {
+          dates: window.dates, bars: barsOf.get(symbol) ?? [], records, quote: todayQuote(symbol),
+          poolEntry: todayPool ? todayPool.get(symbol) : null,
+        }) : [];
+        return { symbol, name: nameOf(symbol, name), role: typeof role === "string" ? role : "", short, days };
+      });
+      const events = identities && window ? eventsOf(tracked, { records, live: window.live }) : new Map();
+      // A stock with a row of its own is not listed again as the owner's.
+      const rowed = new Set(tracked.map(({ symbol }) => symbol));
+      const broke = identities && window
+        ? tracked.find(({ short, days }) => roleTone(short) !== "plain" && days.at(-2)?.sealed && days.at(-1) && !days.at(-1).sealed) : null;
       return {
         id: theme.id,
         name: theme.name,
         index: index && { name: index.name, changePercent: index.changePercent, asOfDate: index.asOfDate },
         breadth,
+        identities,
+        track: window && { dates: window.dates, live: window.live },
+        members: tracked.map(({ symbol, name, role, short, days }) => ({
+          symbol, name, role, short, tone: roleTone(short), leader: leaders.has(symbol),
+          ...quoteOf(symbol),
+          held: own.get(symbol)?.kind === "holding",
+          cells: days.map(cellOf),
+          evidence: evidenceOf(days, { live: window?.live === true }),
+          events: events.get(symbol) ?? [],
+        })),
+        // A 龙 that sealed yesterday and has not today: is it still that?
+        alert: broke ? { symbol: broke.symbol, name: broke.name, short: broke.short, date: window.today, live: window.live } : null,
         leaders: theme.cores.map(({ symbol, name }) => {
           const item = observed.get(symbol);
           return {
@@ -286,10 +389,11 @@ export function createMarketBoardService({ themes, coreSectors, market, holdings
           };
         }),
         // A signal is listed under every theme that names its stock, leader or
-        // not; the owner's own stocks as before, a leader left to its own row.
+        // not; the owner's own stocks as before, a stock with a row left to it
+        // (its row says 持仓).
         yours: [
           ...signals.filter((row) => members.has(row.symbol)),
-          ...[...own].filter(([symbol]) => members.has(symbol) && !leaders.has(symbol)).map(ownRow),
+          ...[...own].filter(([symbol]) => members.has(symbol) && !rowed.has(symbol)).map(ownRow),
         ],
         followers,
       };

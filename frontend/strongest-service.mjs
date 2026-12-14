@@ -59,11 +59,14 @@ function checkedPool(pool) {
         !Number.isSafeInteger(stock.streak) || stock.streak < 1 ||
         !Number.isFinite(stock.brokenCount) ||
         !orNull(stock.firstSealTime, Number.isFinite) ||
+        !orNull(stock.lastSealTime ?? null, Number.isFinite) ||
+        !orNull(stock.boardType ?? null, (type) => typeof type === "string") ||
         typeof stock.industry !== "string" || !stock.industry)
       throw new TypeError("Malformed limit-up stock");
     seen.add(stock.symbol);
     const { symbol, name, changePercent, streak, brokenCount, firstSealTime, industry } = stock;
-    return { symbol, name, changePercent, streak, brokenCount, firstSealTime, industry };
+    // The last seal and the board type are new to the pool: older shapes lack them.
+    return { symbol, name, changePercent, streak, brokenCount, firstSealTime, lastSealTime: stock.lastSealTime ?? null, boardType: stock.boardType ?? null, industry };
   });
   // The source's own trading day at the time, when it says it: not the day the pool is for.
   return { total: pool.total, received: pool.received, truncated: pool.truncated, stocks, sourceDate: validDate(pool.quoteDate) ? pool.quoteDate : null,
