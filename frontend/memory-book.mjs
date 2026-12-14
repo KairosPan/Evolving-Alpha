@@ -44,6 +44,8 @@ export function citedIds(text) {
   return out;
 }
 
+// role-tracks.mjs only points its market events at paragraphs (P0403 beside
+// a 断板): the lessons stay in the cards, so its citations are not "in the app".
 function sourceFiles(root) {
   const files = [];
   const walk = (dir) => {
@@ -51,7 +53,7 @@ function sourceFiles(root) {
       const p = join(dir, e.name);
       if (e.isDirectory()) {
         if (e.name !== "node_modules" && e.name !== "test") walk(p);
-      } else if (/\.m?js$/.test(e.name) && !e.name.endsWith(".test.mjs") && e.name !== "analysis-contract.mjs" && !e.name.startsWith("memory-")) {
+      } else if (/\.m?js$/.test(e.name) && !e.name.endsWith(".test.mjs") && e.name !== "analysis-contract.mjs" && e.name !== "role-tracks.mjs" && !e.name.startsWith("memory-")) {
         files.push(p);
       }
     }

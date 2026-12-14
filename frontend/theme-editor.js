@@ -1,6 +1,8 @@
 // The theme editor: a dialog that adds a theme (题材), or changes or deletes
-// one, through PUT and DELETE /api/themes/:id. Only codes go out: the server
-// keeps or looks up each stock's name and role and the sector index's name.
+// one, through PUT and DELETE /api/themes/:id. Codes go out, and the
+// identity (身份, the member's role) of each stock the owner retyped: the
+// server keeps or looks up each stock's name, every role not sent, and the
+// sector index's name.
 // One request at a time; deleting takes a second click.
 import { esc, writeJson } from "./page-io.js";
 
@@ -16,6 +18,8 @@ const DELETE_NO_ANSWER = "没删掉，网络不通。稍后再试。";
 const NOT_SAVED = "没保存上，稍后再试。";
 const NOT_DELETED = "没删掉，稍后再试。";
 const SAVING = "正在保存…";
+const MAX_ROLE = 40;
+const ROLE_ID = "theme-role-";
 
 const list = (value) => (Array.isArray(value) ? value : []);
 const codesOf = (members) => list(members).map((member) => member?.symbol).filter((symbol) => typeof symbol === "string").join(" ");
@@ -45,7 +49,7 @@ function membersIn(text, seen) {
 
 // The request body the form describes, or the first problem with it, checked
 // top to bottom with the server's own limits.
-function readForm() {
+function readForm(roles = []) {
   const name = fieldValue("theme-name").trim();
   if (!name || [...name].length > MAX_NAME) return { problem: `题材名字要有 1 到 ${MAX_NAME} 个字。` };
   const seen = new Set();
@@ -55,8 +59,17 @@ function readForm() {
   const followers = membersIn(fieldValue("theme-followers"), seen);
   if (followers.problem) return followers;
   if (followers.members.length > MAX_FOLLOWERS) return { problem: `跟着走的最多 ${MAX_FOLLOWERS} 只。` };
+  // A retyped identity goes with its code, if the code is still listed.
+  const retyped = new Map();
+  for (const [i, { symbol, role }] of roles.entries()) {
+    const typed = fieldValue(`${ROLE_ID}${i}`).trim();
+    if (!typed || typed === role) continue;
+    if ([...typed].length > MAX_ROLE) return { problem: `身份最多 ${MAX_ROLE} 个字：${symbol}` };
+    retyped.set(symbol, typed);
+  }
+  const withRole = (member) => (retyped.has(member.symbol) ? { ...member, role: retyped.get(member.symbol) } : member);
   const index = fieldValue("theme-index").trim();
-  return { body: { name, index: index ? { symbol: index } : null, cores: cores.members, followers: followers.members } };
+  return { body: { name, index: index ? { symbol: index } : null, cores: cores.members.map(withRole), followers: followers.members.map(withRole) } };
 }
 
 export function createThemeEditor({ openModal, closeModal, toast, getToken, onSaved = () => {} }) {
@@ -64,6 +77,7 @@ export function createThemeEditor({ openModal, closeModal, toast, getToken, onSa
   let existing = false; // whether that theme is already saved, so it can be deleted
   let armed = false; // 删掉这个题材 was clicked once and waits for the second click
   let busy = false; // a save or a delete is out
+  let roles = []; // the saved theme's members and their identities, in the order of their boxes
 
   function say(text) {
     const error = document.querySelector("#theme-error");
@@ -95,6 +109,12 @@ export function createThemeEditor({ openModal, closeModal, toast, getToken, onSa
     existing = Boolean(theme);
     id = theme ? theme.id : `t-${Date.now().toString(36)}`;
     armed = false;
+    roles = theme ? [...list(theme.cores), ...list(theme.followers)].filter((member) => typeof member?.symbol === "string")
+      .map((member) => ({ symbol: member.symbol, name: typeof member.name === "string" ? member.name : "", role: typeof member.role === "string" ? member.role : "" })) : [];
+    // One box per stock already in the theme: its identity, as the label in front of it shows.
+    const roleBoxes = roles.length
+      ? `<p class="wb-cap">身份：第一个逗号前面那段是标签，例如“总龙”“补涨龙”“前龙头，被卡位”“助攻”“跟风”。带日期的备注不当标签。新加的代码保存后再来写。</p>${roles.map(({ symbol, name, role }, i) =>
+        `<label for="${ROLE_ID}${i}">${esc(name && name !== symbol ? `${name} ${symbol}` : symbol)}<input id="${ROLE_ID}${i}" class="wb-in" autocomplete="off" value="${esc(role)}"></label>`).join("")}` : "";
     const codes = (fieldId, label, members, rows) =>
       `<label for="${fieldId}">${label}<textarea id="${fieldId}" class="wb-in" rows="${rows}" autocomplete="off" spellcheck="false">${esc(codesOf(members))}</textarea></label>`;
     openModal(theme ? "改题材" : "加一个题材",
@@ -103,6 +123,7 @@ export function createThemeEditor({ openModal, closeModal, toast, getToken, onSa
       `<label for="theme-index">板块指数代码（可以留空，例如 BK1090）<input id="theme-index" class="wb-in" autocomplete="off" spellcheck="false" value="${esc(theme?.index?.symbol)}"></label>` +
       codes("theme-cores", `龙头（1 到 ${MAX_CORES} 个代码）`, theme?.cores, 2) +
       codes("theme-followers", `跟着走的（最多 ${MAX_FOLLOWERS} 个代码）`, theme?.followers, 3) +
+      roleBoxes +
       "</div>" +
       '<p class="wb-cap">代码之间用空格、逗号或换行隔开，6 位数字会自动补上 sh 或 sz。</p>' +
       `<p id="theme-saving" class="wb-cap" role="status" hidden>${SAVING}</p><p id="theme-error" class="wb-warn" role="alert" hidden></p>`,
@@ -130,7 +151,7 @@ export function createThemeEditor({ openModal, closeModal, toast, getToken, onSa
   }
 
   async function save() {
-    const form = readForm();
+    const form = readForm(roles);
     if (form.problem) {
       say(form.problem);
       return;
@@ -174,7 +195,8 @@ export function createThemeEditor({ openModal, closeModal, toast, getToken, onSa
     if (action === "save" && !again) save();
   });
   document.addEventListener("input", (event) => {
-    if (FIELDS.includes(event.target?.id)) disarm();
+    const id = event.target?.id;
+    if (FIELDS.includes(id) || (typeof id === "string" && id.startsWith(ROLE_ID))) disarm();
   });
 
   return { open };

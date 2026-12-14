@@ -88,7 +88,9 @@ function rowsOf(payload, kind) {
  * { total, received, truncated, quoteDate: null, stocks: [{ symbol, name,
  * changePercent, streak, brokenCount, firstSealTime, industry }] }. Field map:
  * code, name, change_rate, high_days (streak), open_num (times the seal
- * broke), first_limit_up_time (Unix seconds). `industryOf(symbol)` gives the
+ * broke), first_limit_up_time and last_limit_up_time (Unix seconds, as
+ * firstSealTime and lastSealTime), limit_up_type (boardType: 一字板, T字板,
+ * 换手板; null when absent). `industryOf(symbol)` gives the
  * industry where it is known; the rest are "其他".
  */
 export function parseThsLimitUpPool(payload, { industryOf = () => null } = {}) {
@@ -107,6 +109,8 @@ export function parseThsLimitUpPool(payload, { industryOf = () => null } = {}) {
       streak: streakOf(item.high_days),
       brokenCount: Number.isSafeInteger(item.open_num) && item.open_num >= 0 ? item.open_num : 0,
       firstSealTime: sealTimeOf(item.first_limit_up_time),
+      lastSealTime: sealTimeOf(item.last_limit_up_time),
+      boardType: label(item.limit_up_type),
       industry: label(industryOf(symbol)) ?? UNLABELLED,
     });
   }

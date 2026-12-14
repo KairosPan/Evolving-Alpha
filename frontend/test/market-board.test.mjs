@@ -83,8 +83,10 @@ test("followers and the up/down count follow the quotes; a follower without a us
 
 // ---- beyond the brief's three: the controller's rulings and the edges ----
 
+// No calendar day by default, so the tracks (tested on their own below) do not follow the wall clock.
+const noSession = () => ({ expectedQuoteDate: null });
 const build = (overrides = {}) =>
-  createMarketBoardService({ themes, coreSectors, market, holdings, watchlist, ...overrides }).snapshot();
+  createMarketBoardService({ themes, coreSectors, market, holdings, watchlist, getSession: noSession, ...overrides }).snapshot();
 const rowsOf = (board) => [...board.indices, ...board.themes.flatMap((t) => [...t.leaders, ...t.yours]), ...board.others];
 
 test("the whole board: every field the page reads; the index as the sector service gives it, followers by their quotes", async () => {
@@ -100,6 +102,12 @@ test("the whole board: every field the page reads; the index as the sector servi
     name: "机器人",
     index: { name: "机器人概念", changePercent: -0.8, asOfDate: "2026-12-04" },
     breadth: { up: 2, down: 0, flat: 0, total: 2 },
+    // No identities: the leaders alone, labelled 龙头; no day, so no track.
+    identities: false,
+    track: null,
+    members: [{ symbol: "sh603278", name: "大业股份", role: "龙头", short: "龙头", tone: "solid", leader: true, last: 10, changePercent: 1,
+      quality: "current", qualityLabel: "实时", held: false, cells: [], evidence: "", events: [] }],
+    alert: null,
     leaders: [{ symbol: "sh603278", name: "大业股份", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", streakText: "4 连板后开板", relativePercent: 3.9, held: false }],
     yours: [
       { symbol: "sz002896", name: "中大力德", kind: "holding", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", note: "持有 1200 股，浮盈 6.2%" },
@@ -641,10 +649,81 @@ test("a board that cannot be built answers with the server's 5xx shape", async (
 });
 
 test("without an injected board the route builds one from the server's own services", async (t) => {
-  const base = await start(t, { market, coreSectors, holdings, watchlist, themes });
+  // Today's pool and the closed days' pools are the server's own too: stand-ins here, so nothing is asked of the sources.
+  const filled = [];
+  const strongest = { snapshot: async () => ({ date: null, state: "unavailable", groups: [] }) };
+  const roleDays = { fill: (dates) => { filled.push(dates); }, days: () => new Map() };
+  const base = await start(t, { market, coreSectors, holdings, watchlist, themes, strongest, roleDays });
   const res = await fetch(`${base}/api/market/board`);
   assert.equal(res.status, 200);
   const board = await res.json();
   assert.deepEqual(board.themes[0].yours.map((y) => [y.symbol, y.kind]), [["sz002896", "holding"], ["sz002050", "watch"]]);
   assert.deepEqual(board.others.map((o) => o.symbol), ["sz000001", "sh600000"]);
+  assert.equal(filled.length, 1, "the board asks the day book for the closed days of its window");
+});
+
+// ---- identities and tracks ----
+
+test("a theme with identities lists every member with its track; today from the pool and the quote; a broken 龙 is asked about", async () => {
+  const roleThemes = { list: () => [{ id: "quantum", name: "量子科技", index: null,
+    cores: [{ symbol: "sz002268", name: "电科网安", role: "总龙" }],
+    followers: [{ symbol: "sz002017", name: "东信和平", role: "补涨龙，12-09 分歧日首板" }, { symbol: "sh603232", name: "格尔软件", role: "前龙头，被卡位" }, { symbol: "sh600198", name: "大唐电信", role: "同题材观察" }] }] };
+  const dates = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"];
+  // Closes: 东信和平 seals 12-09 to 12-11; the others drift.
+  const closes = (symbol) => {
+    let close = 10;
+    return dates.map((date) => {
+      close = symbol === "sz002017" && date >= "2026-12-09" ? Math.round(close * 110) / 100 : Math.round(close * 101) / 100;
+      return { date, close, volumeShares: 1000 };
+    });
+  };
+  const sectors = { snapshot: async () => ({ date: "2026-12-11", cache: { state: "fresh" }, groups: [{ id: "quantum", index: null,
+    cores: [{ ...obs("sz002268", 1), bars: closes("sz002268") }],
+    followers: [{ ...obs("sz002017", 1), bars: closes("sz002017") }, { ...obs("sh603232", 1), bars: closes("sh603232") }] }] }) };
+  const last = (symbol) => closes(symbol).at(-1).close;
+  const quoted = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: false }, quotes: symbols.map((symbol) => {
+    const previousClose = symbol === "sz002268" ? last(symbol) : symbol === "sz002017" ? last(symbol) : 10;
+    const limit = Math.round(previousClose * 110) / 100;
+    // 电科网安 seals today; 东信和平 does not.
+    const price = symbol === "sz002268" ? limit : previousClose;
+    return { ...q(symbol, price, 0), previousClose, open: previousClose, high: price, low: previousClose, quality: "close" };
+  }) }) };
+  const pool = { date: "2026-12-14", state: "ok", groups: [{ members: [{ symbol: "sz002268", streak: 1, brokenCount: 1, firstSealTime: 93000, lastSealTime: 101500 }] }] };
+  const filled = [];
+  const board = await build({
+    themes: roleThemes, coreSectors: sectors, market: quoted,
+    holdings: { view: async () => ({ positions: [{ symbol: "sz002017", name: "东信和平", qty: 100, floatingPct: 0.01 }] }) },
+    strongest: { snapshot: async () => pool },
+    dayBook: { fill: (days) => { filled.push(days); }, days: () => new Map() },
+    now: () => new Date("2026-12-14T15:30:00+08:00"), getSession: () => ({ date: "2026-12-14", expectedQuoteDate: "2026-12-14", status: "postmarket", isOpen: false }),
+  });
+  const theme = board.themes[0];
+  assert.equal(theme.identities, true);
+  assert.deepEqual(theme.track, { dates: [...dates, "2026-12-14"], live: false });
+  // A follower left at the default role has no label.
+  assert.deepEqual(theme.members.map((m) => [m.name, m.short, m.tone, m.leader]), [["电科网安", "总龙", "solid", true], ["东信和平", "补涨龙", "line", false], ["格尔软件", "前龙头", "plain", false], ["大唐电信", "", "plain", false]]);
+  assert.deepEqual(theme.members[1].cells.slice(-4), [{ k: "up", n: 1 }, { k: "up", n: 2 }, { k: "up", n: 3 }, { k: "none" }]);
+  assert.equal(theme.members[0].evidence, "首板，09:30 首封，炸 1 次");
+  assert.equal(theme.members[1].evidence, "3 连板后今天断板");
+  assert.ok(theme.members[1].events.some((e) => e.name === "断板" && e.date === "2026-12-14"));
+  // A held member says so on its row and is not listed again as the owner's.
+  assert.equal(theme.members[1].held, true);
+  assert.deepEqual(theme.yours, []);
+  assert.deepEqual(theme.alert, { symbol: "sz002017", name: "东信和平", short: "补涨龙", date: "2026-12-14", live: false });
+  // After 15:10 the day is over: all eleven days are asked for.
+  assert.deepEqual(filled, [[...dates, "2026-12-14"]]);
+});
+
+test("during the session today is not asked for, and a pool of another day is no pool", async () => {
+  const filled = [];
+  const board = await build({
+    strongest: { snapshot: async () => ({ date: "2026-12-11", state: "ok", groups: [] }) },
+    dayBook: { fill: (days) => { filled.push(days); }, days: () => new Map() },
+    now: () => new Date("2026-12-14T10:00:00+08:00"), getSession: () => ({ date: "2026-12-14", expectedQuoteDate: "2026-12-14", status: "morning", isOpen: true }),
+  });
+  assert.equal(filled[0].length, 10);
+  assert.equal(filled[0].at(-1), "2026-12-11");
+  assert.deepEqual(board.themes[0].track.live, true);
+  assert.equal(board.themes[0].identities, false);
+  assert.deepEqual(board.themes[0].members.map((m) => m.symbol), ["sh603278"]);
 });

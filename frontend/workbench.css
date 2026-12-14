@@ -728,6 +728,194 @@ details:not(.panel details) > summary {
 .theme-row .wb-flag {
   margin-left: 8px;
 }
+/* A stock of a theme with its identity and track (稿一, MainRoles):
+   <div class="role-row"><button type="button" class="role-name" data-market-page="select" aria-expanded="false">
+       <span><span class="role-pill is-solid">总龙</span><strong>电科网安</strong><svg class="role-more">…</svg></span><small>5 连板后第 3 天</small></button>
+     <div>25.73</div><div class="up">+4.7%</div>
+     <div class="track" role="img" aria-label="…"><span class="cell is-up">1</span>…<span class="cell is-none is-today"></span></div></div>
+   .role-why under it is the unfolded history. */
+.role-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+  padding: 10px 0;
+}
+.role-name {
+  flex: 1 1 200px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+.role-name > span {
+  display: block;
+}
+.role-name strong {
+  font-weight: 600;
+}
+.role-name small {
+  display: block;
+  margin: 0;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.role-name:hover strong,
+.role-name[aria-expanded="true"] strong,
+.role-name[aria-pressed="true"] strong {
+  color: var(--accent);
+}
+.role-more {
+  margin-left: 6px;
+  color: var(--ink3);
+  vertical-align: -1px;
+}
+.role-name[aria-expanded="true"] .role-more {
+  transform: rotate(180deg);
+}
+.role-row > :nth-child(2),
+.role-row > :nth-child(3) {
+  flex: 0 0 69px;
+  font-family: var(--din);
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.role-row > :nth-child(3) .wb-flag {
+  display: block;
+  font-family: var(--sans);
+}
+.role-pill {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  vertical-align: 2px;
+  white-space: nowrap;
+  background: var(--band);
+  color: var(--ink2);
+}
+.role-pill.is-solid {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.role-pill.is-line {
+  background: var(--bg);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.track,
+.track-head > div {
+  flex: 0 0 255px;
+}
+.track {
+  display: flex;
+  gap: 3px;
+}
+.track-head {
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 0 0;
+}
+.track-head > div {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink3);
+  font-size: 12px;
+}
+.cell {
+  display: inline-flex;
+  flex: 0 0 20px;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  font-family: var(--din);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  line-height: 1;
+  color: #ffffff;
+}
+.cell.is-today {
+  margin-left: 5px;
+}
+.cell.is-up {
+  background: var(--up);
+}
+.cell.is-one {
+  background: #9a1c1c;
+}
+.cell.is-touch {
+  border: 1.5px solid var(--up);
+}
+.cell.is-down {
+  background: var(--down);
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
+}
+.cell.is-none::after,
+.cell.is-gap::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--field);
+}
+.cell.is-gap::after {
+  opacity: 0.35;
+}
+.track-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 14px 0 0;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.track-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.role-why {
+  margin: 0 0 10px;
+  padding: 14px 18px 12px;
+  border-radius: 16px;
+  background: var(--band);
+}
+.role-why-title {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+.role-events {
+  display: grid;
+  grid-template-columns: 5.4em 3em minmax(0, 1fr) 3.2em;
+  gap: 7px 14px;
+  align-items: baseline;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.role-events strong {
+  font-weight: 600;
+}
+.role-events .n {
+  color: var(--ink2);
+  font-family: var(--din);
+  font-variant-numeric: tabular-nums;
+}
+.role-events .n:nth-child(4n) {
+  text-align: right;
+}
+.role-why .wb-cap {
+  margin: 10px 0 0;
+}
 .leader-pill {
   display: inline-block;
   margin-right: 8px;

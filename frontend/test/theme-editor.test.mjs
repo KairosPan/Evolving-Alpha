@@ -479,3 +479,36 @@ test("ruling 6: whatever is typed or received is escaped in the markup, and erro
   assert.deepEqual(JSON.parse(f.writes("PUT")[0].o.body).index, { symbol: `"><b>x` });
   assert.equal(f.error.textContent, reason);
 });
+
+// ---- identities ----
+
+test("改题材 has a box per stock for its identity; only a retyped one is sent, with its code", async (t) => {
+  const f = fixture(t);
+  const quantum = { ...ROBOTICS, cores: [{ symbol: "sh603278", name: "大业股份", role: "总龙" }],
+    followers: [{ symbol: "sz002896", name: "中大力德", role: "补涨龙，分歧日首板" }, { symbol: "sz002050", name: "三花智控", role: "同题材观察" }] };
+  f.editor.open(quantum);
+  const body = f.modals[0][1];
+  assert.match(body, /身份：第一个逗号前面那段是标签/);
+  assert.match(body, /<label for="theme-role-0">大业股份 sh603278<input id="theme-role-0" class="wb-in" autocomplete="off" value="总龙"><\/label>/);
+  assert.match(body, /<label for="theme-role-1">中大力德 sz002896<input id="theme-role-1"[^>]* value="补涨龙，分歧日首板">/);
+  // The dialog's role boxes, as a browser would hold them.
+  for (const [, id, value] of body.matchAll(/<input id="(theme-role-\d+)"[^>]* value="([^"]*)"/g)) f.fields[`#${id}`] = { id, value: unescape(value) };
+  f.type("theme-role-1", "前补涨龙，12-14 断板");
+  f.type("theme-role-2", "  ");
+  f.click("save"); await settle();
+  const sent = JSON.parse(f.writes("PUT")[0].o.body);
+  assert.deepEqual(sent.cores, [{ symbol: "sh603278" }]);
+  assert.deepEqual(sent.followers, [{ symbol: "sz002896", role: "前补涨龙，12-14 断板" }, { symbol: "sz002050" }]);
+});
+
+test("a new theme has no identity boxes; an identity over 40 characters is refused before sending", async (t) => {
+  const f = fixture(t);
+  f.editor.open(null);
+  assert.doesNotMatch(f.modals[0][1], /theme-role-/);
+  f.editor.open(ROBOTICS);
+  for (const [, id, value] of f.modals[1][1].matchAll(/<input id="(theme-role-\d+)"[^>]* value="([^"]*)"/g)) f.fields[`#${id}`] = { id, value };
+  f.type("theme-role-0", "龙".repeat(41));
+  f.click("save"); await settle();
+  assert.equal(f.writes("PUT").length, 0);
+  assert.equal(f.error.textContent, "身份最多 40 个字：sh603278");
+});

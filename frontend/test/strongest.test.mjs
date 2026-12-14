@@ -6,7 +6,7 @@ import { createWorkbenchServer } from "../server.mjs";
 
 const payload = { data: { tc: 4, pool: [
   { c: "000555", m: 0, n: "甲", zdp: 9.97, lbc: 2, zbc: 0, fbt: 92500, hybk: "IT服务" },
-  { c: "002268", m: 0, n: "乙", zdp: 10.02, lbc: 3, zbc: 1, fbt: 93000, hybk: "IT服务" },
+  { c: "002268", m: 0, n: "乙", zdp: 10.02, lbc: 3, zbc: 1, fbt: 93000, lbt: 101500, hybk: "IT服务" },
   { c: "603038", m: 1, n: "丙", zdp: 10.03, lbc: 1, zbc: 1, fbt: 100000, hybk: "装修建材" },
   { c: "830001", m: 2, n: "丁", zdp: 30, lbc: 1, zbc: 0, fbt: 93100, hybk: "其他" },
 ] } };
@@ -57,7 +57,7 @@ test("no calendar: say so instead of guessing a date", async () => {
 test("the parser keeps every listed field and tolerates extra or missing optional ones", () => {
   const { stocks } = parseLimitUpPool(payload);
   assert.deepEqual(stocks[1], {
-    symbol: "sz002268", name: "乙", changePercent: 10.02, streak: 3, brokenCount: 1, firstSealTime: 93000, industry: "IT服务",
+    symbol: "sz002268", name: "乙", changePercent: 10.02, streak: 3, brokenCount: 1, firstSealTime: 93000, lastSealTime: 101500, boardType: null, industry: "IT服务",
   });
   const odd = parseLimitUpPool({ rc: 0, extra: true, data: { tc: 9, qdate: 20261204, pool: [
     { c: "600001", m: 1, n: "缺行业", zdp: 10, lbc: 1, zbc: 0, fbt: 93000, p: 1000, zttj: { days: 1, ct: 1 } },
@@ -79,12 +79,12 @@ test("the parser keeps every listed field and tolerates extra or missing optiona
   assert.equal(odd.received, 14);
   assert.equal(odd.truncated, false);
   assert.deepEqual(odd.stocks, [
-    { symbol: "sh600001", name: "缺行业", changePercent: 10, streak: 1, brokenCount: 0, firstSealTime: 93000, industry: "其他" },
-    { symbol: "sh600002", name: "空行业", changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, industry: "其他" },
-    { symbol: "sh600003", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, industry: "其他" },
-    { symbol: "sh600004", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, industry: "其他" },
-    { symbol: "sh600005", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, industry: "其他" },
-    { symbol: "sh600006", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, industry: "其他" },
+    { symbol: "sh600001", name: "缺行业", changePercent: 10, streak: 1, brokenCount: 0, firstSealTime: 93000, lastSealTime: null, boardType: null, industry: "其他" },
+    { symbol: "sh600002", name: "空行业", changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他" },
+    { symbol: "sh600003", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他" },
+    { symbol: "sh600004", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他" },
+    { symbol: "sh600005", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他" },
+    { symbol: "sh600006", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他" },
   ]);
 });
 
