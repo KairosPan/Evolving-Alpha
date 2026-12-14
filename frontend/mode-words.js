@@ -425,3 +425,8 @@ export function sellRuleText({ maxHoldDays: days, stopLossPct, takeProfitPct }) 
   if (finite(stopLossPct)) parts.push(`哪天收盘跌到买入价 ${signedPct(stopLossPct)} 及以下（买入当天也算），下一个交易日开盘卖`);
   return parts.join("；");
 }
+
+// The memory tab's ten stages, in the order they are shown; "不分阶段" holds what
+// fits whatever the stage is. The server (cards and rules) and the page share them.
+export const ANY_STAGE = "不分阶段";
+export const MEMORY_STAGES = Object.freeze(["混沌", "启动", "发酵", "回踩", "高潮", "分歧", "震荡", "退潮", "修复", ANY_STAGE]);
