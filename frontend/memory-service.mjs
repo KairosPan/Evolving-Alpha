@@ -1,7 +1,9 @@
 // The 记忆 tab's service: the book, the cards written from it and the owner's
-// own rules, put together for one page. Reading never writes anything.
+// own rules, and the judgments of 怎么判 (memory-judgments.mjs), put together
+// for one page. Reading never writes anything.
 import { randomUUID } from "node:crypto";
 import { CHAPTERS, KINDS, REPO_ROOT, cardStages, checkCardFile, chapterOf, inAppNote, placeNames, readBook } from "./memory-book.mjs";
+import { buildJudgments, checkJudgmentFile, judgmentTargets, readJudgmentFiles } from "./memory-judgments.mjs";
 import { foldRules, planRule, planVoid, RULES_FILE } from "./memory-rules.mjs";
 import { MEMORY_STAGES } from "./mode-words.js";
 
@@ -12,6 +14,27 @@ const isReadable = (data) =>
 export function createMemoryService({ store, now = () => new Date(), root = REPO_ROOT, newId = randomUUID }) {
   const records = () => store.readLines(RULES_FILE);
   const clock = () => ({ now: now(), newId });
+  // The judgment files that keep every rule; any other is shown as not written yet.
+  function judgments(book) {
+    const { files, problems } = readJudgmentFiles(root);
+    const good = new Map();
+    for (const [id, data] of files) {
+      if (data === null) continue;
+      let found;
+      try {
+        found = checkJudgmentFile(`${id}.json`, data, book);
+      } catch {
+        found = [`${id}.json：检查时出错。`];
+      }
+      problems.push(...found);
+      if (!found.length) good.set(id, data);
+    }
+    return { good, problems };
+  }
+  const targets = () => {
+    const { good } = judgments(readBook(root));
+    return new Map([...good].map(([id, data]) => [id, judgmentTargets(data)]));
+  };
 
   return {
     view() {
@@ -72,20 +95,24 @@ export function createMemoryService({ store, now = () => new Date(), root = REPO
 
       const { records: stored, damaged } = records();
       const folded = foldRules(stored);
+      const judged = judgments(book);
+      problems.push(...judged.problems);
       return {
         servedAt: now().toISOString(),
         stages: [...MEMORY_STAGES],
         kinds: KINDS.map((k) => [...k]),
         totals: { paragraphs: allIds.length, inApp: inAppIds.length, left: allIds.length - inAppIds.length },
         chapters, cards, paragraphs, inAppNotes,
-        rules: folded.rules.map(({ id, recordedAt, text, stages, by, note }) => ({ id, recordedAt, text, stages, by, note })),
+        rules: folded.rules.map(({ id, recordedAt, text, stages, by, note, judgment, settles }) =>
+          ({ id, recordedAt, text, stages, by, note, ...(judgment ? { judgment } : {}), ...(settles ? { settles } : {}) })),
+        judgments: buildJudgments(book, judged.good, folded.rules),
         damagedLines: damaged + folded.bad,
         problems,
       };
     },
 
     recordRule(input) {
-      const plan = planRule(records().records, input, clock());
+      const plan = planRule(records().records, input, clock(), targets());
       if (!plan.duplicate) store.appendLine(RULES_FILE, plan.record);
       return plan;
     },

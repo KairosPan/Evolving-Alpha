@@ -62,7 +62,8 @@ test("a stage the route cannot name falls back to the default, without throwing"
 
 test("the sub-page nav marks where you are", () => {
   const nav = (route) => [...memoryPageHtml(VIEW, ui({ route })).matchAll(/<nav class="wb-subnav"[\s\S]*?<\/nav>/g)][0][0];
-  assert.match(nav({ page: "stage", stage: null }), /<a href="#memory" aria-current="page">按阶段<\/a><a href="#memory\/book">全书<\/a><a href="#memory\/mine">你定的<\/a>/);
+  assert.match(nav({ page: "stage", stage: null }), /<a href="#memory" aria-current="page">按阶段<\/a><a href="#memory\/judge">怎么判<\/a><a href="#memory\/book">全书<\/a><a href="#memory\/mine">你定的<\/a>/);
+  assert.match(nav({ page: "judge", stage: null, judgment: null, gaps: false }), /<a href="#memory\/judge" aria-current="page">怎么判<\/a>/);
   assert.match(nav({ page: "book", stage: null }), /<a href="#memory\/book" aria-current="page">全书<\/a>/);
   assert.match(nav({ page: "mine", stage: null }), /<a href="#memory\/mine" aria-current="page">你定的<\/a>/);
 });

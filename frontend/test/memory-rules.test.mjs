@@ -25,7 +25,7 @@ test("a rule is cleaned: trimmed text, stages in order, defaults filled", () => 
 });
 
 test("each refusal gives its reason", () => {
-  const keys = "记一条只能带操作标识、话、阶段、谁记的和来历。";
+  const keys = "记一条只能带操作标识、话、阶段、谁记的、来历、判法和定的哪一处。";
   bad(null, keys); bad([], keys); bad("x", keys);
   bad({ opId: OP1, text: "x", extra: 1 }, keys);
   bad({ opId: "nope", text: "x" }, "操作标识不对，刷新页面后再试。");
@@ -99,4 +99,65 @@ test("fold: newest first, voided gone, malformed lines and dangling voids counte
   assert.equal(out.byOp.get(v.opId), v);
   assert.equal(out.byId.has("j1"), false);
   assert.deepEqual(foldRules([]).rules, []);
+});
+
+// ---- judgment / settles (spec 2026-12-14 5.5) ----
+const TARGETS = new Map([["who-leads", new Set(["ice", "owner-decides"])]]);
+
+test("a rule may name a judgment and what it settles; old rules have neither", () => {
+  assert.equal("judgment" in normalizeRule({ opId: OP1, text: "x" }), false);
+  assert.equal("settles" in normalizeRule({ opId: OP1, text: "x" }), false);
+  assert.deepEqual(normalizeRule({ opId: OP1, text: "x", judgment: "who-leads", settles: "ice" }),
+    { opId: OP1, text: "x", stages: ["不分阶段"], by: "owner", note: null, judgment: "who-leads", settles: "ice" });
+  assert.deepEqual(normalizeRule({ opId: OP1, text: "x", judgment: "who-leads", settles: null }),
+    { opId: OP1, text: "x", stages: ["不分阶段"], by: "owner", note: null, judgment: "who-leads" });
+  bad({ opId: OP1, text: "x", settles: "ice" }, "写了定的是哪一处，就要写是哪条判法。");
+  bad({ opId: OP1, text: "x", judgment: "Who Leads" }, "判法编号不对。");
+  bad({ opId: OP1, text: "x", judgment: "who-leads", settles: 3 }, "定的是哪一处，编号不对。");
+});
+
+test("the judgment must have a file, the settled id must be in it", () => {
+  refuses(() => planRule([], { opId: OP1, text: "x", judgment: "nope" }, ctx(), TARGETS), "INVALID_RULE", "没有这条判法：nope。");
+  refuses(() => planRule([], { opId: OP1, text: "x", judgment: "who-leads" }, ctx()), "INVALID_RULE", "没有这条判法：who-leads。");
+  refuses(() => planRule([], { opId: OP1, text: "x", judgment: "who-leads", settles: "gone" }, ctx(), TARGETS), "INVALID_RULE", "这条判法里没有 gone 这一处。");
+  const ok = planRule([], { opId: OP1, text: "x", judgment: "who-leads", settles: "ice" }, ctx(), TARGETS);
+  assert.deepEqual(ok.record, { kind: "rule", id: "id-1", opId: OP1, recordedAt: NOW.toISOString(), text: "x", stages: ["不分阶段"], by: "owner", note: null, judgment: "who-leads", settles: "ice" });
+  const loose = planRule([], { opId: OP1, text: "x", judgment: "who-leads" }, ctx(), TARGETS).record;
+  assert.equal(loose.judgment, "who-leads");
+  assert.equal("settles" in loose, false);
+});
+
+test("a place already settled is refused until its rule is voided", () => {
+  const first = planRule([], { opId: OP1, text: "按大跌那天", judgment: "who-leads", settles: "ice" }, ctx(), TARGETS).record;
+  refuses(() => planRule([first], { opId: OP2, text: "换个说法", judgment: "who-leads", settles: "ice" }, ctx(), TARGETS),
+    "ALREADY_SETTLED", "这一处已经定过。先作废原来那条，再记新的。");
+  // another place is fine
+  assert.equal(planRule([first], { opId: OP2, text: "身份由我定", judgment: "who-leads", settles: "owner-decides" }, ctx(), TARGETS).duplicate, false);
+  const v = planVoid([first], first.id, { opId: OP3 }, ctx("v")).record;
+  assert.equal(planRule([first, v], { opId: OP2, text: "换个说法", judgment: "who-leads", settles: "ice" }, ctx(), TARGETS).duplicate, false);
+});
+
+test("the same opId again: the two fields count as content", () => {
+  const first = planRule([], { opId: OP1, text: "甲", judgment: "who-leads", settles: "ice" }, ctx(), TARGETS).record;
+  const again = planRule([first], { opId: OP1, text: "甲", judgment: "who-leads", settles: "ice" }, ctx(), TARGETS);
+  assert.equal(again.duplicate, true, "a repeat is not refused as already settled");
+  assert.equal(again.record, first);
+  refuses(() => planRule([first], { opId: OP1, text: "甲" }, ctx(), TARGETS), "OPERATION_CONFLICT");
+  refuses(() => planRule([first], { opId: OP1, text: "甲", judgment: "who-leads", settles: "owner-decides" }, ctx(), TARGETS), "OPERATION_CONFLICT");
+  const plain = planRule([], { opId: OP2, text: "乙" }, ctx()).record;
+  refuses(() => planRule([plain], { opId: OP2, text: "乙", judgment: "who-leads" }, ctx(), TARGETS), "OPERATION_CONFLICT");
+});
+
+test("fold reads rules with and without the fields; broken fields count as bad", () => {
+  const base = { kind: "rule", opId: OP1, recordedAt: "2026-12-14T00:00:00.000Z", text: "t", stages: ["不分阶段"], by: "claude", note: null };
+  const out = foldRules([
+    { ...base, id: "old" },
+    { ...base, id: "j", opId: OP2, judgment: "who-leads" },
+    { ...base, id: "s", opId: OP3, judgment: "who-leads", settles: "ice" },
+    { ...base, id: "b1", settles: "ice" },
+    { ...base, id: "b2", judgment: 5 },
+    { ...base, id: "b3", judgment: "who-leads", settles: "" },
+  ]);
+  assert.deepEqual(out.rules.map((r) => r.id), ["s", "j", "old"]);
+  assert.equal(out.bad, 3);
 });

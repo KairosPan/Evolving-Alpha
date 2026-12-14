@@ -70,3 +70,14 @@ test("the routes take no query string", async (t) => {
   assert.equal((await post("/api/memory/rules?x=1", { opId: OP, text: "话" })).status, 400);
   assert.equal((await post(`/api/memory/rules/${ID}/void?x=1`, { opId: OP })).status, 400);
 });
+
+test("a rule tied to a judgment: the two fields pass through; a place already settled is 422 with its reason", async (t) => {
+  const { post } = await start(t, ok);
+  const body = { opId: OP, text: "话", judgment: "who-leads", settles: "ice-point" };
+  assert.equal((await post("/api/memory/rules", body)).status, 201);
+  assert.deepEqual(calls.at(-1), ["rule", body]);
+  const settled = await start(t, { ...ok, recordRule: () => { throw new LedgerError("ALREADY_SETTLED", "这一处已经定过。先作废原来那条，再记新的。"); } });
+  const res = await settled.post("/api/memory/rules", body);
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.message, "这一处已经定过。先作废原来那条，再记新的。");
+});
