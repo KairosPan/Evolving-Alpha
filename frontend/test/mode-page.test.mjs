@@ -847,7 +847,9 @@ test("shownStage: the big name, or null when there is none to give", async () =>
   assert.equal(shownStage(noStage), "退潮");
   const planned = await marketTo(service(), "退潮");
   assert.equal(shownStage(planned), "退潮");
-  assert.equal(shownStage({ ...planned, plan: { ...planned.plan, abandoned: true } }), null, "a plan given up has no name to give");
+  const { made } = await drill();
+  const gone = (await made.correct(op({ action: "abandon" }))).view;
+  assert.equal(shownStage(gone), "空仓", "a plan given up still gives the name the hero shows");
 });
 
 test("the book line links to the stage in 记忆, planned or not, only for the ten", async () => {

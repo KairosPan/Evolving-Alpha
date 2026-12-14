@@ -26,6 +26,7 @@ const EMPTY_DRAFT = "先写下要记的话。";
 const NO_ANSWER = '没记上，网络不通。再点一次"记下"会接着记这一条，不会重复。';
 const VOID_NO_ANSWER = "没作废上，网络不通。再作废一次会接着作废这一条，不会重复。";
 const NOT_RECORDED = "没记上，稍后再试。";
+const OP_CHANGED = "上一次其实已经记上了，看下面；要记改过的这句，再点一次记下。";
 const NOT_VOIDED = "没作废上，稍后再试。";
 const CONFIRM_VOID = "确定作废？再点一次";
 const NO_RULES = "还没有记规矩。";
@@ -271,6 +272,7 @@ export function createMemoryPage({ onChange, toast, getToken, todayStage = () =>
       return;
     }
     const stage = boxStage({ route: state.route, today: today(), draft: state.draft });
+    const sentStage = state.draft.stage;
     ops.record ??= newOpId();
     const result = await send(RULES, { opId: ops.record, text: words, stages: [stage], by: "owner" });
     if (!result) {
@@ -281,8 +283,10 @@ export function createMemoryPage({ onChange, toast, getToken, todayStage = () =>
     ops.record = null;
     if (result.ok) {
       toast(`记下了，在「${stage}」。`);
-      state.draft = { text: "", stage: "" };
-    } else state.note = result.message ?? NOT_RECORDED;
+      // Words typed while the request was out stay: clear only a box still holding what was sent.
+      if (state.draft.text.trim() === words && state.draft.stage === sentStage) state.draft = { text: "", stage: "" };
+    } else if (result.status === 409) state.note = OP_CHANGED; // an unanswered send had landed, then the draft changed; ops.record is already clear
+    else state.note = result.message ?? NOT_RECORDED;
     changed();
     read();
   }

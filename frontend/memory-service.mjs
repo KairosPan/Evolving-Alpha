@@ -31,7 +31,7 @@ export function createMemoryService({ store, now = () => new Date(), root = REPO
       }
 
       const allIds = [...book.paragraphs.keys()].sort();
-      const inAppIds = Object.keys(book.inApp);
+      const inAppIds = Object.keys(book.inApp).filter((id) => book.paragraphs.has(id)); // only ids that are in the book
       const chapters = CHAPTERS.map((c) => {
         const total = allIds.filter((id) => chapterOf(id) === c.id).length;
         const mine = inAppIds.filter((id) => chapterOf(id) === c.id);

@@ -413,3 +413,43 @@ test("an input method's composition in the search is stored but not redrawn unti
   assert.equal(f.renders(), before + 2, "the draft and the stage never redraw");
   assert.match(f.page.render(null), /<textarea id="memory-text"[^>]*>修<\/textarea>/);
 });
+
+test("words typed while a send is out stay when the 201 arrives", async (t) => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const f = fixture(t, { answer: async () => { await gate; return { status: 201, body: { record: {}, duplicate: false } }; } });
+  f.page.setActive(true, null);
+  await settle();
+  await f.type("memory-text", "第一句");
+  const sending = f.click({ memory: "record" });
+  await settle();
+  await f.type("memory-text", "第一句，又补了一句");
+  release();
+  await sending;
+  await settle();
+  assert.deepEqual(f.toasts, ["记下了，在「退潮」。"]);
+  assert.match(f.page.render(null), /<textarea id="memory-text"[^>]*>第一句，又补了一句<\/textarea>/);
+});
+
+test("a 409 on a reused opId says so in plain words, and the next click uses a new opId", async (t) => {
+  let step = 0;
+  const f = fixture(t, { answer: () => {
+    step += 1;
+    if (step === 1) throw new TypeError("Failed to fetch");
+    if (step === 2) return { status: 409, body: { error: { message: "这个操作标识已经用过，内容不一样。" } } };
+    return { status: 201, body: { record: {}, duplicate: false } };
+  } });
+  f.page.setActive(true, null);
+  await settle();
+  await f.type("memory-text", "原来的话");
+  await f.click({ memory: "record" });
+  await f.type("memory-text", "改过的话");
+  await f.click({ memory: "record" });
+  const html = f.page.render(null);
+  assert.match(text(html), /上一次其实已经记上了，看下面；要记改过的这句，再点一次记下。/);
+  assert.doesNotMatch(text(html), /操作标识/);
+  assert.match(html, /<textarea id="memory-text"[^>]*>改过的话<\/textarea>/);
+  await f.click({ memory: "record" });
+  assert.deepEqual(f.posts().map((p) => p.body.opId), ["op-1", "op-1", "op-2"]);
+  assert.deepEqual(f.toasts, ["记下了，在「退潮」。"]);
+});

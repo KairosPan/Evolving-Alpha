@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStore } from "../workbench-store.mjs";
@@ -141,4 +141,14 @@ test("view never writes: the data dir is not created by reading", () => {
   const { service, dir } = make(root);
   service.view();
   assert.equal(existsSync(dir), false);
+});
+
+test("in-app ids the book does not hold are not counted, so left never goes negative", () => {
+  const { root, dir } = fakeRoot();
+  rmSync(join(dir, "paragraphs.json"));
+  const v = make(root).service.view();
+  assert.equal(v.totals.paragraphs, 0);
+  assert.equal(v.totals.inApp, 0);
+  assert.equal(v.totals.left, 0);
+  assert.ok(v.chapters.every((c) => c.inApp === 0 && c.left === 0));
 });

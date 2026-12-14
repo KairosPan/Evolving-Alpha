@@ -1,13 +1,5 @@
 // The mode tab, and what goes with it on every tab: the chip in the top bar
 // (the mode in force; opened, it says the mode is the market's and offers
-// The big name as 记忆 wants it, to open on today's stage: null when there is none to give
-// (no view, no market yet, or a plan given up).
-export function shownStage(view) {
-  if (!view) return null;
-  if (view.plan) return view.plan.abandoned ? null : shownName(view);
-  return view.market ? (view.market.stage ?? modeName(view.market.mode)) : null;
-}
-
 // 放弃计划, the owner's one correction), the banner while a drill is on, and
 // the line the holdings tab shows when today gives no budget. The mode is the
 // market's to judge (2026-12-08): the seven modes are shown, not offered.
@@ -24,10 +16,10 @@ import {
   sellRuleText, shareText, signalNote, splitStage,
 } from "./mode-words.js";
 
-// Where the big name sits in the book (design 2026-12-09); nothing for a name the book has no place for.
-// and, for one of the ten, a link to that stage in 记忆.
+// For one of the ten stages, a link to it in 记忆.
 const memoryLink = (stage) =>
   MEMORY_STAGES.includes(stage) ? ` <a class="mode-memory" href="${esc(`#memory/stage/${encodeURIComponent(stage)}`)}">${esc(`记忆里的${stage}`)}</a>` : "";
+// Where the big name sits in the book (design 2026-12-09), with the link to 记忆; nothing for a name the book has no place for.
 const bookLine = (stage) => (bookPlace(stage) ? `<p class="wb-cap mode-book">${esc(`书里：${bookPlace(stage)}。`)}${memoryLink(stage)}</p>` : "");
 
 // A folded part (design 2026-12-09), drawn open when the user left it open; `folds` holds the
@@ -78,6 +70,13 @@ const stepWords = ({ action, by, stage, to }) =>
 function shownName(view) {
   const { plan, market } = view;
   return plan.status === "market" && market?.stage ? market.stage : modeName(plan.current);
+}
+// The big name as 记忆 wants it, to open on today's stage: null when there is none to give
+// (no view, or no plan and no market yet). A plan given up still shows its name.
+export function shownStage(view) {
+  if (!view) return null;
+  if (view.plan) return shownName(view);
+  return view.market ? (view.market.stage ?? modeName(view.market.mode)) : null;
 }
 
 // 放弃计划, the owner's one correction: a first click asks, the second sends.
