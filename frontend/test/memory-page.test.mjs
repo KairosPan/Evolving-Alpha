@@ -262,9 +262,10 @@ function fixture(t, { answer = () => ({ status: 201, body: { record: {}, duplica
   });
   const fire = async (type, event) => { for (const fn of listeners.get(type) ?? []) fn(event); await settle(); };
   const click = (dataset, detail = 1) => fire("click", { target: { closest: (selector) => (selector === "[data-memory]" && dataset ? { dataset, disabled: false } : null) }, detail });
-  const type = (id, value) => fire("input", { target: { id, value } });
-  const choose = (id, value) => fire("change", { target: { id, value } });
-  return { page, calls, toasts, click, type, choose, renders: () => renders, gets: () => calls.filter((c) => c.method === "GET").length, posts: () => calls.filter((c) => c.method === "POST") };
+  const type = (id, value) => fire("input", { type: "input", isComposing: false, target: { id, value } });
+  const choose = (id, value) => fire("change", { type: "change", target: { id, value } });
+  const compose = (id, value, end = false) => fire(end ? "compositionend" : "input", { type: end ? "compositionend" : "input", isComposing: !end, target: { id, value } });
+  return { page, calls, toasts, click, type, choose, compose, renders: () => renders, gets: () => calls.filter((c) => c.method === "GET").length, posts: () => calls.filter((c) => c.method === "POST") };
 }
 
 test("draft survives a redraw", async (t) => {
@@ -388,4 +389,27 @@ test("clicks open a source and choose a chapter", async (t) => {
   assert.doesNotMatch(f.page.render(null), /P0374　原文甲/);
   await f.click({ memory: "chapter", chapter: "kuihua" });
   assert.match(f.page.render("book"), /data-chapter="kuihua" aria-pressed="true"/);
+});
+
+test("an input method's composition in the search is stored but not redrawn until it ends", async (t) => {
+  const f = fixture(t);
+  f.page.setActive(true, "book");
+  await settle();
+  const before = f.renders();
+  await f.compose("memory-search", "tui");
+  await f.compose("memory-search", "退");
+  assert.equal(f.renders(), before, "no redraw while composing");
+  assert.match(f.page.render("book"), /<input id="memory-search"[^>]*value="退"/, "the value is kept");
+  await f.compose("memory-search", "退", true);
+  assert.equal(f.renders(), before + 1, "compositionend redraws once");
+  await f.type("memory-search", "退");
+  assert.equal(f.renders(), before + 1, "an input with the same words does not redraw again");
+  await f.type("memory-search", "退潮");
+  assert.equal(f.renders(), before + 2);
+  // The draft composes without redrawing, before and after the end.
+  await f.compose("memory-text", "xiu");
+  await f.compose("memory-text", "修", true);
+  await f.choose("memory-stage", "修复");
+  assert.equal(f.renders(), before + 2, "the draft and the stage never redraw");
+  assert.match(f.page.render(null), /<textarea id="memory-text"[^>]*>修<\/textarea>/);
 });

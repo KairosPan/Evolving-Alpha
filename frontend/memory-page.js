@@ -338,19 +338,30 @@ export function createMemoryPage({ onChange, toast, getToken, todayStage = () =>
     if (action === "void" && isText(el.dataset.id)) voidRule(el.dataset.id, event.detail ?? 1);
   });
   // Typing is kept so a re-render does not lose it; only the search redraws.
+  // The draft and the stage are stored without a redraw. While an input method
+  // is composing (pinyin before the character is chosen) the search is stored
+  // but not redrawn: replacing the field would cancel the composition. Its end
+  // redraws (Safari sends the last input before compositionend).
+  let drawnQuery = "";
+  const redrawSearch = () => {
+    if (state.query === drawnQuery) return;
+    drawnQuery = state.query;
+    changed();
+  };
   const typed = (event) => {
     const { id, value } = event.target ?? {};
     if (!state.active) return;
     if (id === "memory-text") state.draft.text = String(value ?? "");
     else if (id === "memory-stage" && MEMORY_STAGES.includes(value)) state.draft.stage = value;
     else if (id === "memory-search" && event.type !== "change") {
-      if (String(value ?? "") === state.query) return;
       state.query = String(value ?? "");
-      changed();
+      if (event.type === "input" && event.isComposing) return;
+      redrawSearch();
     }
   };
   doc?.addEventListener("input", typed);
   doc?.addEventListener("change", typed);
+  doc?.addEventListener("compositionend", typed);
 
   const uiOf = (route) => ({
     route, today: today(), open: state.open, query: state.query, chapter: state.chapter, draft: state.draft,
