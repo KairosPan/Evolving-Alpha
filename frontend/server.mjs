@@ -9,6 +9,7 @@ import { createAnalysisService } from "./analysis-service.mjs";
 import { barCacheIn, createCoreSectorService } from "./core-sector-service.mjs";
 import { createStore, resolveCacheDir, resolveDataDir } from "./workbench-store.mjs";
 import { createHoldingsService } from "./holdings-service.mjs";
+import { createMemoryService } from "./memory-service.mjs";
 import { createWatchlistService } from "./watchlist-service.mjs";
 import { createThemesService, THEME_ID_RE, THEME_KEYS } from "./themes-service.mjs";
 import { createStrongestService } from "./strongest-service.mjs";
@@ -75,6 +76,7 @@ const allowed = new Set([
   "mode-words.js",
   "review-page.js",
   "news-page.js",
+  "memory-page.js",
   "cycle-view.js",
   "evolution-views.js",
   "market-defaults.js",
@@ -118,6 +120,8 @@ export function createWorkbenchServer({
   store,
   cache,
   holdings,
+  // The 记忆 tab: the book, its cards and the owner's rules (memory-service.mjs).
+  memory,
   watchlist,
   themes,
   strongest,
@@ -201,6 +205,8 @@ export function createWorkbenchServer({
   const workbenchStore = () => (store ??= createStore({ dir: resolveDataDir() }));
   const holdingsService = () =>
     (holdings ??= createHoldingsService({ store: workbenchStore(), market, now }));
+  const memoryService = () =>
+    (memory ??= createMemoryService({ store: workbenchStore(), now }));
   const watchlistService = () =>
     (watchlist ??= createWatchlistService({ store: workbenchStore() }));
   const themesService = () =>
@@ -496,6 +502,31 @@ export function createWorkbenchServer({
           if (!isPlainObject(input) || Object.keys(input).some((key) => key !== "opId"))
             throw badRequest("撤销只需要带操作标识。");
           json(res, 201, holdingsService().voidRecord(id, { opId: input.opId }));
+        },
+      },
+    },
+    {
+      path: /^\/api\/memory$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, memoryService().view()),
+      },
+    },
+    {
+      path: /^\/api\/memory\/rules$/,
+      methods: {
+        POST: async (req, res) =>
+          json(res, 201, memoryService().recordRule(await body(req))),
+      },
+    },
+    {
+      path: /^\/api\/memory\/rules\/(.+)\/void$/,
+      methods: {
+        POST: async (req, res, [id]) => {
+          if (!UUID_RE.test(id)) throw badRequest("记录编号不对，刷新页面后再试。");
+          const input = await body(req);
+          if (!isPlainObject(input) || Object.keys(input).some((key) => key !== "opId"))
+            throw badRequest("作废只需要带操作标识。");
+          json(res, 201, memoryService().voidRule(id, { opId: input.opId }));
         },
       },
     },

@@ -8,6 +8,7 @@ import { INDICES } from "./market-defaults.js";
 import { createEvolutionPage } from "./evolution-page.js";
 import { createHoldingsPage } from "./holdings-page.js";
 import { createMarketPage } from "./market-page.js";
+import { createMemoryPage } from "./memory-page.js";
 import { createModeUI } from "./mode-page.js";
 import { createNewsPage } from "./news-page.js";
 import { createReviewPage } from "./review-page.js";
@@ -74,10 +75,13 @@ const evolutionPage = createEvolutionPage({ onChange: render, toast, getSymbols:
 const modeUI = createModeUI({ onChange: render, toast, getToken, onCorrected: () => marketPage.refresh() });
 // The 复盘 tab: what happened, day by day (the mode tab looks forward).
 const reviewPage = createReviewPage({ onChange: render, getToken, toast, onThemesChanged: () => marketPage.refresh() });
-const pages = { market: marketPage, mode: modeUI, review: reviewPage, news: newsPage, holdings: holdingsPage, evolution: evolutionPage };
+// The 记忆 tab: the book, its cards, the owner's own rules; it follows today's stage from the mode module.
+const memoryPage = createMemoryPage({ onChange: render, toast, getToken, todayStage: () => modeUI.stage() });
+const pages = { market: marketPage, mode: modeUI, review: reviewPage, news: newsPage, holdings: holdingsPage, memory: memoryPage, evolution: evolutionPage };
 
 function pageHtml({ tab, sub }) {
   if (tab === "evolution") return evolutionPage.render(sub);
+  if (tab === "memory") return memoryPage.render(sub);
   if (tab === "holdings") return modeUI.holdingsNote() + holdingsPage.render();
   return pages[tab]?.render() ?? placeholderPage(tab);
 }
@@ -90,6 +94,7 @@ function render() {
 }
 function activate({ tab, sub }) {
   if (tab === "evolution") evolutionPage.setActive(true, sub);
+  else if (tab === "memory") memoryPage.setActive(true, sub);
   else pages[tab]?.setActive(true);
 }
 // The phase and the clock change in place, without re-rendering the page under them.
