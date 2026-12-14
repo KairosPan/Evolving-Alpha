@@ -242,6 +242,13 @@ export function checkCardFile(name, data, book) {
   return out;
 }
 
+/** The workbench places that use these paragraphs, in the fixed order. */
+export function placeNames(ids, inApp) {
+  const names = new Set();
+  for (const id of ids) for (const p of inApp[id] ?? []) for (const n of PLACE_NAMES[p] ?? []) names.add(n);
+  return PLACE_ORDER.filter((n) => names.has(n));
+}
+
 /** Which of this stage's paragraphs the app already uses, as one sentence; "" when none. */
 export function inAppNote(stage, rows, inApp) {
   const ids = new Set();
@@ -254,9 +261,7 @@ export function inAppNote(stage, rows, inApp) {
   }
   if (!ids.size) return "";
   const list = [...ids].sort();
-  const names = new Set();
-  for (const id of list) for (const p of inApp[id]) for (const n of PLACE_NAMES[p] ?? []) names.add(n);
-  const places = PLACE_ORDER.filter((n) => names.has(n));
+  const places = placeNames(list, inApp);
   const where = places.length <= 1 ? places.join("") : places.length === 2 ? places.join("和") : `${places.slice(0, -1).join("、")}和${places.at(-1)}`;
   return `这个阶段书里有 ${list.length} 段已经做进${where}，不在这里重复：${list.join("、")}。`;
 }
