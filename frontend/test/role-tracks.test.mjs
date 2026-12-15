@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cellOf, daysOf, eventsOf, evidenceOf, hasIdentities, hhmm, roleTone, shortRole } from "../role-tracks.mjs";
+import { cellOf, daysOf, eventsOf, evidenceOf, hasIdentities, hhmm, outsideOf, roleTone, shortRole } from "../role-tracks.mjs";
 
 // Eleven trading days, the last one today.
 const DATES = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14"];
@@ -110,38 +110,177 @@ function theme() {
     up: Object.fromEntries(Object.entries(r.up).map(([k, e]) => [symbols[k], e])), broken: r.broken.map((k) => symbols[k]) }]));
   const members = Object.keys(symbols).map((k) => ({
     symbol: symbols[k], name: names[k], short: short[k],
-    days: daysOf(symbols[k], { dates: DATES, bars: bars(moves[k], { volumes: k === "A" ? v("2026-12-07") : [] }), records: coded }),
+    days: daysOf(symbols[k], { dates: DATES, bars: bars(moves[k], { volumes: k === "A" ? v("2026-12-07") : [] }), records: coded, since: "2026-12-03" }),
   }));
   return { members, records: coded, symbols };
 }
 const named = (events) => events.map((e) => `${e.date.slice(5)} ${e.name}${e.para ? ` ${e.para}` : ""}`);
 
-test("the events of a theme: first up, ice board, turnover, 卡位, weak to strong, assist, a broken run, apart", () => {
+test("the events of a theme: first up, a board on a day of many limit-downs, turnover, 卡位, weak to strong, assist, a broken run, apart", () => {
   const { members, records, symbols } = theme();
   const events = eventsOf(members, { records });
   assert.deepEqual(named(events.get(symbols.A)), [
     "12-03 最先上板 P1614",
-    "12-04 冰点板 P0174",
+    "12-04 大跌还能板",
     "12-07 换手回封 P0177",
+    "12-08 涨幅第一 P1616",
     "12-08 卡位 P0803",
+    "12-09 身位最高 P1616",
     "12-09 弱转强 P0773",
     "12-09 有助攻 P1206",
-    "12-10 断板 P0403",
+    "12-10 断板",
     "12-14 分离 P1277",
   ]);
   const a = events.get(symbols.A);
-  assert.equal(a[0].fact, "首板 09:32 封板，一次封死；名单里 2 只涨停，它第一个");
-  assert.equal(a[1].fact, "全场 37 家涨停、57 家跌停，它一字");
+  // 12-03: first boards only, so the earliest is 最先上板.
+  assert.equal(a[0].fact, "首板 09:32 封板，一次封死；名单里首板 2 只里最早");
+  assert.equal(a[1].fact, "全场 37 家涨停、57 家跌停，它一字；只算活下来");
   assert.equal(a[2].fact, "3 板炸 4 次，10:33 封回；量是前一天的 10 倍");
-  assert.equal(a[3].fact, "4 板 14:20 封住；格尔软件同一天断板");
-  assert.equal(a[4].fact, "5 板首封 09:34，前一天最后封板是 14:20");
-  assert.equal(a[5].fact, "炸 6 次；吉大正元、东信和平先封板，它 13:43 才封回");
-  assert.equal(a[7].fact, "名单里别的没有涨停，它收 +4.7%");
-  assert.deepEqual(named(events.get(symbols.B)), ["12-03 首板", "12-04 冰点板 P0174", "12-07 最先晋级 P1248", "12-08 被卡位 P0687"]);
+  // 12-08: A and B had risen alike until B's run broke; A is ahead from that day.
+  assert.equal(a[3].fact, "12-03 起爆以来 +46.4%，名单里最大");
+  assert.equal(a[4].fact, "4 板 14:20 封住；格尔软件同一天断板");
+  // 12-09: its fifth board is the highest of the three limit-ups, though the two first boards sealed hours after its first seal broke.
+  assert.equal(a[5].fact, "5 板 09:34 封板；名单里 3 只涨停里身位最高");
+  assert.equal(a[6].fact, "5 板首封 09:34，前一天最后封板是 14:20");
+  assert.equal(a[7].fact, "炸 6 次；吉大正元、东信和平先封板，它 13:43 才封回");
+  assert.equal(a[9].fact, "名单里别的没有涨停，它收 +4.7%");
+  assert.deepEqual(named(events.get(symbols.B)), ["12-03 首板", "12-04 大跌还能板", "12-07 身位最高 P1616", "12-08 被卡位 P0687"]);
+  // 12-04: both on their second board, both 一字 at the open: a tie leads nobody. 12-07: both on their third, B's 一字 first.
+  assert.equal(events.get(symbols.B)[2].fact, "3 板一字；名单里身位最高的 2 只里最早封板");
   assert.equal(events.get(symbols.B).at(-1).fact, "3 连板后断板，碰过板没封住；电科网安封住 4 板");
   assert.deepEqual(named(events.get(symbols.C)), ["12-09 首板", "12-09 助攻 P1206"]);
   assert.equal(events.get(symbols.C)[1].fact, "13:29 封板，在电科网安封回（13:43）之前；自己也炸过 1 次");
-  assert.deepEqual(named(events.get(symbols.D)), ["12-09 最先上板 P1614", "12-09 助攻 P1206", "12-14 断板 P0403"]);
+  assert.deepEqual(named(events.get(symbols.D)), ["12-09 同身位最早 P1615", "12-09 助攻 P1206", "12-14 断板"]);
+});
+
+test("a broken run is read by the stage the mode tab closed that day with: only 退潮 takes the book's switch", () => {
+  const { members, records, symbols } = theme();
+  const broke = (stages, k) => eventsOf(members, { records, stages: new Map(stages) }).get(symbols[k]).find((e) => e.name === "断板");
+  // No stage kept for the day: the event says so, and cites nothing.
+  assert.deepEqual(broke([], "A"), { name: "断板", date: "2026-12-10", fact: "5 连板后断板，收 +4.0%；那天的阶段没有记下来，先分回踩还是退潮", para: "" });
+  assert.deepEqual(broke([["2026-12-10", "发酵"]], "A"), { name: "断板", date: "2026-12-10", fact: "5 连板后断板，收 +4.0%；模式栏那天判发酵，不是退潮", para: "" });
+  assert.equal(broke([["2026-12-10", "回踩"]], "A").para, "P0431");
+  assert.equal(broke([["2026-12-10", "回踩"]], "A").fact, "5 连板后断板，收 +4.0%；模式栏那天判回踩，不是退潮");
+  const retreat = broke([["2026-12-14", "退潮"]], "D");
+  assert.equal(retreat.para, "P0403");
+  assert.match(retreat.fact, /^3 连板后断板.*；模式栏那天判退潮$/);
+});
+
+test("who leads a day: height first, then time; an early seal at a lower height is only the first of its height", () => {
+  // 12-09: H on its fourth board seals late; two on their second seal at the open, L2 first; two first boards, F1 first.
+  const e = (s, f) => ({ s, b: 0, f, l: f, t: "换手板" });
+  const records = new Map([
+    ["2026-12-04", record({ H: e(1, 100000) })],
+    ["2026-12-07", record({ H: e(2, 100000) })],
+    ["2026-12-08", record({ H: e(3, 100000), L1: e(1, 93000), L2: e(1, 93100) })],
+    ["2026-12-09", record({ H: e(4, 143000), L1: e(2, 93100), L2: e(2, 93000), F1: e(1, 94000), F2: e(1, 95000) })],
+  ]);
+  const up4 = [1, 1, 1, 1, 1, 1, 1, "U", "U", "U", "U", 1, 1, 1];
+  const up2 = [1, 1, 1, 1, 1, 1, 1, 1, 1, "U", "U", 1, 1, 1];
+  const up1 = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, "U", 1, 1, 1];
+  const moves = { H: up4, L1: up2, L2: up2, F1: up1, F2: up1 };
+  const members = Object.keys(moves).map((k) => ({ symbol: k, name: k, short: "跟风", days: daysOf(k, { dates: DATES, bars: bars(moves[k]), records }) }));
+  const events = eventsOf(members, { records });
+  const on = (k, date) => events.get(k).filter((x) => x.date === date).map((x) => `${x.name}｜${x.fact}｜${x.para}`);
+  assert.deepEqual(on("H", "2026-12-09"), ["身位最高｜4 板 14:30 封板；名单里 5 只涨停里身位最高｜P1616"]);
+  assert.deepEqual(on("L2", "2026-12-09").slice(0, 1), ["同身位最早｜2 板 09:30 封板；名单里同是 2 板的 2 只里最早｜P1615"]);
+  assert.ok(!on("L1", "2026-12-09").some((x) => /身位最高|同身位最早|最先上板/.test(x)));
+  assert.deepEqual(on("F1", "2026-12-09"), ["同身位最早｜首板 09:40 封板，一次封死；名单里同是首板的 2 只里最早｜P1615"]);
+  assert.deepEqual(on("F2", "2026-12-09"), ["首板｜09:50 封板｜"]);
+  // 12-08: H's third board is the highest; of the two first boards L1 is the first of its height, not the day's leader.
+  assert.deepEqual(on("H", "2026-12-08").filter((x) => x.startsWith("身位最高")), ["身位最高｜3 板 10:00 封板；名单里 3 只涨停里身位最高｜P1616"]);
+  assert.deepEqual(on("L1", "2026-12-08"), ["同身位最早｜首板 09:30 封板，一次封死；名单里同是首板的 2 只里最早｜P1615"]);
+  // A lone limit-up leads nothing.
+  assert.ok(!on("H", "2026-12-07").some((x) => /身位最高/.test(x)));
+});
+
+test("the gain since the theme's ignition day; the one of the list that has risen most is 涨幅第一 the day it takes the place", () => {
+  // X: boards 12-01 to 12-03, then drifts down. Y: a board 12-03, then three more from 12-07. Z never seals.
+  const moves = {
+    X: [1, 1, 1, 1, "U", "U", "U", -2, -3, -3, -3, -3, -3, -3],
+    Y: [1, 1, 1, 1, 1, 1, "U", 2, "U", "U", "U", "U", 1, 1],
+    Z: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+  };
+  const since = "2026-12-01";
+  const days = Object.fromEntries(Object.keys(moves).map((k) => [k, daysOf(k, { dates: DATES, bars: bars(moves[k]), since })]));
+  const at = (k, date) => days[k].find((day) => day.date === date);
+  const rounded = (k, date) => Math.round(at(k, date).gain * 10) / 10;
+  // Everyone from the same day: the close before the ignition day. Three boards are +33.1%.
+  assert.deepEqual([at("X", "2026-12-03").since, rounded("X", "2026-12-03")], [since, 33.1]);
+  assert.deepEqual([at("X", "2026-11-30").gain, at("X", "2026-11-30").since], [null, null], "nothing before the ignition day");
+  // A stock that never sealed has a gain all the same: it is the theme's day, not its own.
+  assert.equal(rounded("Z", "2026-12-03"), 3.1);
+  // Without an ignition day, or with one before the first bar, there is no gain.
+  assert.ok(daysOf("X", { dates: DATES, bars: bars(moves.X) }).every((day) => day.gain === null && day.since === null));
+  assert.ok(daysOf("X", { dates: DATES, bars: bars(moves.X), since: "2026-11-25" }).every((day) => day.gain === null));
+
+  const members = Object.keys(moves).map((k) => ({ symbol: k, name: k, short: "跟风", days: days[k] }));
+  const top = (list, options) => [...eventsOf(list, options)].flatMap(([k, events]) => events.filter((e) => e.name === "涨幅第一").map((e) => `${k} ${e.date.slice(5)}｜${e.fact}｜${e.para}`));
+  // X is ahead from the ignition day; Y passes it on the third board of its second leg.
+  assert.deepEqual(top(members, {}), [
+    "X 12-01｜12-01 起爆以来 +10.0%，名单里最大｜P1616",
+    "Y 12-08｜12-01 起爆以来 +38.5%，名单里最大；超过X（+22.7%）｜P1616",
+  ]);
+  // While the session is open, today names nobody anew.
+  const live = Object.keys(moves).map((k) => ({ symbol: k, name: k, short: "跟风", days: daysOf(k, { dates: DATES.slice(0, 7), bars: bars(moves[k]), since }) }));
+  assert.deepEqual(top(live, { live: true }), ["X 12-01｜12-01 起爆以来 +10.0%，名单里最大｜P1616"]);
+  // No ignition day: nobody is 涨幅第一.
+  const plain = Object.keys(moves).map((k) => ({ symbol: k, name: k, short: "跟风", days: daysOf(k, { dates: DATES, bars: bars(moves[k]) }) }));
+  assert.deepEqual(top(plain, {}), []);
+});
+
+// One of the theme's limit-ups off the list, as outsideOf gives it.
+const off = (name, day) => ({ member: { symbol: name, name, outside: true },
+  day: { sealed: true, streak: 1, previousStreak: 0, one: false, touched: false, first: null, last: null, broken: 0, ...day } });
+
+test("with the theme's limit-ups off the list, first, 卡位 and 助攻 are compared among all of them", () => {
+  const { members, records, symbols } = theme();
+  const events = (outside) => eventsOf(members, { records, outside: new Map(outside) });
+  // 12-03: one off the list sealed later than A: A is still first, of three.
+  let a = events([["2026-12-03", [off("外一", { first: 110000, last: 110000 })]]]).get(symbols.A);
+  assert.equal(a[0].name, "最先上板");
+  assert.equal(a[0].fact, "首板 09:32 封板，一次封死；同题材首板 3 只里最早（名单里 2 只）");
+  // One that sealed before A: A's is a first board like any other.
+  a = events([["2026-12-03", [off("外一", { first: 93100, last: 93100 })]]]).get(symbols.A);
+  assert.deepEqual([a[0].name, a[0].fact, a[0].para], ["首板", "09:32 封板", ""]);
+  // 12-08: one off the list, three boards the day before, also failed; and one reached three boards.
+  const day8 = [off("外二", { sealed: false, streak: 0, previousStreak: 3, touched: true }), off("外三", { streak: 3, previousStreak: 2, first: 100000, last: 100000 })];
+  const cut = events([["2026-12-08", day8]]);
+  assert.equal(cut.get(symbols.A).find((e) => e.name === "卡位").fact, "4 板 14:20 封住；格尔软件、外二（名单外）同一天断板");
+  // One event for the one cut out, naming everyone who cut in.
+  assert.deepEqual(cut.get(symbols.B).filter((e) => e.name === "被卡位").map((e) => e.fact),
+    ["3 连板后断板，碰过板没封住；电科网安封住 4 板、外三（名单外）封住 3 板"]);
+  // 12-09: one off the list sealed while the dragon was open: it is named, and gets no event of its own.
+  const helped = events([["2026-12-09", [off("外四", { first: 110000, last: 110000 })]]]);
+  assert.equal(helped.get(symbols.A).find((e) => e.name === "有助攻").fact, "炸 6 次；吉大正元、东信和平、外四（名单外）先封板，它 13:43 才封回");
+  assert.deepEqual([...helped.keys()], Object.values(symbols));
+  // D was the first of the list's first boards that day; one off the list was earlier.
+  assert.equal(helped.get(symbols.D)[0].name, "首板");
+});
+
+test("a theme's limit-ups off its list: found by the day's reasons, runs counted over the records, the failed of the day before", () => {
+  const e = (r, more = {}) => ({ s: 1, b: 0, f: 100000, l: 100000, t: "换手板", n: null, r, ...more });
+  const records = new Map([
+    // No reasons kept for this day: it gives no entry, but its runs are counted from.
+    ["2026-12-02", { ...record({ sz000001: e(null, { s: 2 }), sz000002: e(null) }), reasons: undefined }],
+    ["2026-12-03", { ...record({
+      sz000001: e("抗量子密码+AI安全", { n: "甲" }), sz000002: e("机器人+减速器", { n: "乙" }),
+      sz000003: e("量子科技+AI应用", { n: "丙", t: "一字板", f: 92500, l: 92500 }), sz002268: e("密码安全", { n: "电科网安" }),
+    }), reasons: true }],
+    ["2026-12-04", { ...record({ sz000001: e("数据安全", { n: "甲", b: 2 }) }, { broken: ["sz000003"] }), reasons: true }],
+  ]);
+  const dates = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"];
+  const out = outsideOf({ listed: new Set(["sz002268"]), words: ["量子", "密码"], dates, records });
+  assert.deepEqual([...out.keys()], ["2026-12-03", "2026-12-04"]);
+  const brief = (rows) => rows.map(({ member, day }) => `${member.name} ${day.sealed ? `${day.streak}板` : `断(${day.previousStreak})${day.touched ? "碰" : ""}`}${day.one ? " 一字" : ""}`);
+  // 甲: two boards on 12-02 by the pool's own count, three on 12-03. 乙 is another theme's; the listed one is left out.
+  assert.deepEqual(brief(out.get("2026-12-03")), ["甲 3板", "丙 1板 一字"]);
+  // 甲's reason changed on 12-04 and it is still the theme's: it was the day before. 丙 touched and failed.
+  assert.deepEqual(brief(out.get("2026-12-04")), ["甲 4板", "丙 断(1)碰"]);
+  assert.deepEqual(out.get("2026-12-03")[0].member, { symbol: "sz000001", name: "甲", outside: true });
+  assert.equal(out.get("2026-12-04")[0].day.broken, 2);
+  // A theme without words is compared within its list.
+  assert.equal(outsideOf({ listed: new Set(), words: [], dates, records }).size, 0);
 });
 
 test("while the session is open, today's broken runs and closes are not events yet", () => {

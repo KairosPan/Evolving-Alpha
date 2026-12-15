@@ -40,7 +40,7 @@ test("labels look as on the market page", () => {
 
 test("the judgment page: name, the counted span, four buttons, the gap line, the caveat, not reviewed yet", () => {
   const html = memoryPageHtml(view(), ui("judge"));
-  assert.match(html, /<h1>龙头还是跟风<\/h1><p>给一个题材里的每只股票定身份。出处 24 段，跨四章。<\/p>/);
+  assert.match(html, /<h1>龙头还是跟风<\/h1><p>给一个题材里的每只股票定身份。出处 32 段，跨四章。<\/p>/);
   const buttons = [...html.matchAll(/<a class="mem-jbtn" href="([^"]+)"([^>]*)>([\s\S]*?)<\/a>/g)].map((m) => [m[1], /aria-current/.test(m[2]), text(m[3])]);
   assert.deepEqual(buttons, [
     ["#memory/judge/who-leads", true, "龙头还是跟风"], ["#memory/judge/pullback-or-retreat", false, "回踩还是退潮 还没整理"],
@@ -49,7 +49,7 @@ test("the judgment page: name, the counted span, four buttons, the gap line, the
   assert.match(html, /书里的话没有检验过，不是系统给的买卖建议。/);
   assert.match(html, /<p class="mem-note">这一条还没经你核对。<\/p>/);
   assert.deepEqual([...html.matchAll(/<section class="mem-jgroup"><h2>([^<]+)<span class="n">([^<]+)<\/span>/g)].map((m) => [m[1], m[2]]),
-    [["先看什么", "4 条"], ["每种身份怎么认", "8 种"], ["断板了、题材走到哪一步", "3 条"]]);
+    [["先看什么", "5 条"], ["每种身份怎么认", "8 种"], ["断板了、题材走到哪一步", "3 条"]]);
   assert.equal(html.split('class="mem-gaptag"').length - 1, 8, "总龙 卡位 补涨龙 活口 当天的龙, 先看什么 2, 断板了 1–2");
   assert.match(html, /<span class="mem-role is-solid">总龙<\/span>/);
   assert.match(html, /<span class="mem-role is-line">补涨龙<\/span>/);
@@ -75,7 +75,6 @@ test("related rules: the listed old rules with their recorded day, then the asks
   const related = /<ul class="mem-related">([\s\S]*?)<\/ul>/.exec(html)[1];
   assert.deepEqual([...related.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((m) => text(m[1])), [
     "回顾走势先找当期最热的题材 你定的 · 12-14",
-    "身份由你定，行情只摆证据和提醒。 等你点头",
     "身份要写上是哪天定的；盘中下的结论，收盘后再核一遍。 等你点头",
   ]);
 });
@@ -88,7 +87,7 @@ test("the gaps page: all 11 in two groups, numbered in file order, each waiting;
     [["和书里的卡片、你定的规矩", "8 处"], ["和工作台别处的算法", "3 处"]]);
   assert.deepEqual([...html.matchAll(/<h3><span class="n">(\d+)<\/span>/g)].map((m) => Number(m[1])), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   assert.equal(html.split('<span class="mem-state is-open">等你定</span>').length - 1, 11);
-  assert.match(html, /<dt>这套判法<\/dt><dd>龙头第一次断板，当天还收涨的，第二天不能反包就换方向（P0403）。<\/dd><dt>别的记忆<\/dt>/);
+  assert.match(html, /<dt>这套判法<\/dt><dd>原来写的是：龙头第一次断板，当天还收涨的，第二天不能反包就换方向（P0403）。<\/dd><dt>别的记忆<\/dt>/);
   assert.match(html, /<dt>行情页<\/dt><dd>最先上板、卡位、助攻这些事件，只在题材名单的几只股票里比。<\/dd><dt>你定的<\/dt><dd>12-06：不能只照工作台已有的题材名单。<\/dd>/);
   assert.match(text(html), /怎么定 看完告诉 Claude 哪条按哪边，它记进“你定的”，并连到这一处。/);
   assert.match(text(html), /这次对了哪些 情绪周期的 95 张卡片、你定的 2 条规矩/);
@@ -114,10 +113,10 @@ test("a settled gap says how; its 有出入 marks go; when all are settled the l
 });
 
 test("a settled ask shows the owner's rule in its place", () => {
-  const html = memoryPageHtml(view([rule({ id: "k", text: "身份由我定。", judgment: "who-leads", settles: "owner-decides" })]), ui("judge"));
+  const html = memoryPageHtml(view([rule({ id: "k", text: "身份带日期。", judgment: "who-leads", settles: "dated-identity" })]), ui("judge"));
   const related = /<ul class="mem-related">([\s\S]*?)<\/ul>/.exec(html)[1];
   assert.deepEqual([...related.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((m) => text(m[1])), [
-    "身份由我定。 你定的 · 12-15", "身份要写上是哪天定的；盘中下的结论，收盘后再核一遍。 等你点头"]);
+    "身份带日期。 你定的 · 12-15"]);
 });
 
 test("a judgment not written yet: where the book has it and where to look now", () => {
@@ -149,7 +148,7 @@ test("你定的: a rule tied to a judgment says so; the old rules show as before
   const rules = [
     rule({ id: "t1", text: "冰点改名", judgment: "who-leads", settles: "ice-point" }),
     rule({ id: "t2", text: "先读判法", judgment: "who-leads" }),
-    rule({ id: "t3", text: "身份由我定", judgment: "who-leads", settles: "owner-decides" }),
+    rule({ id: "t3", text: "身份由我定", judgment: "who-leads", settles: "dated-identity" }),
     ...OLD,
   ];
   const html = memoryPageHtml(view(rules), ui("mine"));

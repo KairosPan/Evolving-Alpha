@@ -136,6 +136,12 @@ test("the board renders themes, leaders first, then your stocks, then the rest",
   // A board without identities (and here without members) shows its leaders labelled 龙头, as before.
   assert.match(html, /机器人[\s\S]*样本 3 只：1 涨 2 跌[\s\S]*<span class="role-pill is-solid">龙头<\/span><strong>大业股份<\/strong>[\s\S]*4 连板后开板/);
   assert.doesNotMatch(html, /比板块/, "the strength against the sector gave its column to the track");
+  // A theme the daily review added, on such a board: its leader is 领涨, not 龙头.
+  const auto = copy(BOARD);
+  auto.themes[0].id = "auto-20261207-03";
+  const g = fixture(t, routes({ board: auto }));
+  g.page.setActive(true); await settle();
+  assert.match(g.page.render(), /<span class="role-pill is-plain">领涨<\/span><strong>大业股份<\/strong>/);
   assert.match(html, /中大力德[\s\S]*持有 1200 股，浮盈 6\.2%/);
   assert.match(html, /不在这些题材里的[\s\S]*平安银行[\s\S]*浦发银行/);
   assert.doesNotMatch(html, /data-mode|模拟研究|合成/);
@@ -909,11 +915,12 @@ function rolesBoard() {
   board.session = { isOpen: false, date: "2026-12-14" };
   Object.assign(board.themes[0], {
     id: "quantum", name: "量子科技", identities: true, track: { dates: DATES, live: false },
+    ignition: { date: "2026-11-30", driver: "传闻和审查小组" }, catalysts: [{ date: "2026-12-01", text: "论文发布" }, { date: "2026-12-02", text: "联合声明" }],
     yours: [],
     members: [
       member("sz002268", "电科网安", "总龙", "solid",
         [{ k: "up", n: 1 }, none, none, { k: "up", n: 1 }, { k: "one", n: 2 }, { k: "up", n: 3 }, { k: "up", n: 4 }, { k: "up", n: 5 }, none, none, none],
-        { leader: true, evidence: "5 连板后第 3 天", events: [{ name: "冰点板", date: "2026-12-04", fact: "全场 37 家涨停、57 家跌停，它一字", para: "P0174" }] }),
+        { leader: true, evidence: "5 连板后第 3 天", gain: { since: "2026-11-30", percent: 110.4 }, events: [{ name: "大跌还能板", date: "2026-12-04", fact: "全场 37 家涨停、57 家跌停，它一字；只算活下来", para: "" }] }),
       member("sz002017", "东信和平", "补涨龙", "line",
         [none, none, none, { k: "up", n: 1 }, { k: "touch" }, none, none, { k: "up", n: 1 }, { k: "up", n: 2 }, { k: "up", n: 3 }, none], { evidence: "3 连板后今天断板" }),
       member("sh603232", "格尔软件", "前龙头", "plain", [...Array(10).fill(none), { k: "down" }], { evidence: "12-08 断板，今天跌停" }),
@@ -927,7 +934,7 @@ test("a theme with identities lists every member with its label, track and today
   const f = fixture(t, routes({ board: rolesBoard() }));
   f.page.setActive(true); await settle();
   const html = f.page.render();
-  assert.match(html, /<span class="role-pill is-solid">总龙<\/span><strong>电科网安<\/strong><svg class="role-more"[\s\S]*<small>5 连板后第 3 天<\/small>/);
+  assert.match(html, /<span class="role-pill is-solid">总龙<\/span><strong>电科网安<\/strong><svg class="role-more"[\s\S]*<small>5 连板后第 3 天，11-30 起爆以来 \+110%<\/small>/);
   assert.match(html, /<span class="role-pill is-line">补涨龙<\/span><strong>东信和平<\/strong><\/span><small>3 连板后今天断板<\/small>/);
   assert.match(html, /<span class="role-pill is-plain">前龙头<\/span><strong>格尔软件/);
   // Above the tracks: the first day and 今天; under the list: the legend.
@@ -937,9 +944,30 @@ test("a theme with identities lists every member with its label, track and today
   assert.match(html, /12-04 碰过板没封住[\s\S]*<span class="cell is-touch"><\/span>/);
   assert.match(html, /<span class="cell is-down is-today">跌<\/span>/);
   assert.match(html, /class="track-legend"[\s\S]*第几板，连着算[\s\S]*一字板[\s\S]*碰过板没封住[\s\S]*跌停[\s\S]*没板/);
-  assert.match(html, /没分身份的题材照旧标龙头/);
+  assert.match(html, /没分身份的题材，你定的标龙头，自动复盘加的标领涨。/);
+  assert.match(html, /名字下面的“起爆以来”，从题材起爆日的前一天收盘算到现在，全题材一个起点/);
+  // Under the theme's name: when it took off and what drove it, then what came after.
+  assert.match(html, /<p class="wb-cap"><strong>11-30 起爆<\/strong>：传闻和审查小组<\/p><p class="wb-cap">之后：12-01 论文发布；12-02 联合声明<\/p>/);
   // The right column follows the first member until another is picked.
   assert.match(html, /<h2>电科网安 日 K<\/h2><p class="wb-cap">量子科技的总龙，5 连板后第 3 天<\/p>/);
+});
+
+test("under a stock's history: among whom the theme's events were compared", async (t) => {
+  // As the board says: nothing said, no words, no day with reasons, some days without, every day with.
+  const noted = async (compare) => {
+    const board = rolesBoard();
+    board.themes[0].compare = compare;
+    const g = fixture(t, routes({ board }));
+    g.page.setActive(true); await settle();
+    g.click("select", { themeId: "quantum", symbol: "sz002268" }); await settle();
+    return /<p class="wb-cap">([^<]*) <a href="#memory\/judge\/who-leads">/.exec(g.page.render())[1];
+  };
+  const NOTE = "事件是行情算出来的，身份是你定的。P 号是《轮回》原文的段落。";
+  assert.equal(await noted(undefined), NOTE);
+  assert.equal(await noted({ words: [], listOnly: DATES }), `${NOTE}这个题材没设涨停原因的关键词，先后只在名单里比。`);
+  assert.equal(await noted({ words: ["量子"], listOnly: DATES }), `${NOTE}这几天还没有涨停原因，先后只在名单里比。`);
+  assert.equal(await noted({ words: ["量子"], listOnly: ["2026-11-30", "2026-12-14"] }), `${NOTE}11-30、12-14 没有当天的涨停原因，只在名单里比；其余各天比的是同题材的全部涨停。`);
+  assert.equal(await noted({ words: ["量子"], listOnly: [] }), `${NOTE}先后比的是当天同题材的全部涨停，按同花顺的涨停原因找。`);
 });
 
 test("a click unfolds why a stock is what it is, and picks it for the daily K; a second click folds it", async (t) => {
@@ -949,7 +977,7 @@ test("a click unfolds why a stock is what it is, and picks it for the daily K; a
   f.click("select", { themeId: "quantum", symbol: "sz002268" }); await settle();
   let html = f.page.render();
   assert.match(html, /aria-expanded="true"/);
-  assert.match(html, /<div class="role-why"><p class="role-why-title">电科网安为什么是总龙<\/p><div class="role-events"><strong>冰点板<\/strong><span class="n">12-04<\/span><span>全场 37 家涨停、57 家跌停，它一字<\/span><span class="n">P0174<\/span><\/div><p class="wb-cap">事件是行情算出来的，身份是你定的。P 号是《轮回》原文的段落。 <a href="#memory\/judge\/who-leads">怎么认的<\/a><\/p><\/div>/);
+  assert.match(html, /<div class="role-why"><p class="role-why-title">电科网安为什么是总龙<\/p><div class="role-events"><strong>大跌还能板<\/strong><span class="n">12-04<\/span><span>全场 37 家涨停、57 家跌停，它一字；只算活下来<\/span><span class="n"><\/span><\/div><p class="wb-cap">事件是行情算出来的，身份是你定的。P 号是《轮回》原文的段落。 <a href="#memory\/judge\/who-leads">怎么认的<\/a><\/p><\/div>/);
   f.click("select", { themeId: "quantum", symbol: "sz002268" }); await settle();
   assert.doesNotMatch(f.page.render(), /role-why/);
   // A stock without events is picked, not unfolded.

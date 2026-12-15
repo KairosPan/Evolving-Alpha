@@ -119,6 +119,45 @@ test("upsert of an existing theme replaces it in place and keeps the description
   assert.deepEqual(noSources.cores, robotics.cores);
 });
 
+test("a theme may carry its ignition day with what drove it, and what came after; an edit that leaves them out keeps them", async (t) => {
+  const { themes } = await serviceIn(t);
+  const base = { id: "quantum", name: "量子科技", index: null, cores: [{ symbol: "sz002268", name: "电科网安" }], followers: [] };
+  const plain = await themes.upsert(base);
+  assert.deepEqual([Object.hasOwn(plain, "ignition"), Object.hasOwn(plain, "catalysts")], [false, false]);
+  const ignition = { date: "2026-11-30", driver: "题材自己的消息，当天 4 只首板" };
+  const set = await themes.upsert({ ...base, ignition, catalysts: [{ date: "2026-12-02", text: "联合声明" }, { date: "2026-12-01", text: "论文发布" }] });
+  assert.deepEqual(set.ignition, ignition);
+  assert.deepEqual(set.catalysts, [{ date: "2026-12-01", text: "论文发布" }, { date: "2026-12-02", text: "联合声明" }], "kept by date");
+  // What the theme editor sends: neither. They stay.
+  const edited = await themes.upsert({ ...base, name: "量子" });
+  assert.deepEqual([edited.ignition, edited.catalysts.length], [ignition, 2]);
+  assert.deepEqual(themes.list().find((theme) => theme.id === "quantum").ignition, ignition);
+  // null takes the ignition away; an empty list, the catalysts.
+  const cleared = await themes.upsert({ ...base, ignition: null, catalysts: [] });
+  assert.deepEqual([Object.hasOwn(cleared, "ignition"), Object.hasOwn(cleared, "catalysts")], [false, false]);
+  for (const bad of [{ date: "2026-11-31", driver: "x" }, { date: "2026-11-30" }, { date: "2026-11-30", driver: "" }, { date: "2026-11-30", driver: "两行\n的话" },
+    { date: "2026-11-30", driver: "x", url: "https://example.com" }, "2026-11-30", { date: "2026-11-30", driver: "字".repeat(161) }])
+    await assert.rejects(themes.upsert({ ...base, ignition: bad }), /起爆日要有日期（例如 2026-11-30）和当天的驱动/, JSON.stringify(bad));
+  for (const bad of [[{ date: "2026-12-01" }], [{ date: "12-01", text: "x" }], "x", Array(9).fill({ date: "2026-12-01", text: "x" }), [{ date: "2026-12-01", text: "字".repeat(121) }]])
+    await assert.rejects(themes.upsert({ ...base, catalysts: bad }), /后面的催化最多 8 条/, JSON.stringify(bad).slice(0, 60));
+});
+
+test("a theme may carry the words its limit-up reasons name it by; an edit that leaves them out keeps them", async (t) => {
+  const { themes } = await serviceIn(t);
+  const base = { id: "quantum", name: "量子科技", index: null, cores: [{ symbol: "sz002268", name: "电科网安" }], followers: [] };
+  assert.equal(Object.hasOwn(await themes.upsert(base), "reasonWords"), false);
+  const worded = await themes.upsert({ ...base, reasonWords: ["量子", "密码"] });
+  assert.deepEqual(worded.reasonWords, ["量子", "密码"]);
+  // What the theme editor sends: no words. They stay.
+  assert.deepEqual((await themes.upsert({ ...base, name: "量子" })).reasonWords, ["量子", "密码"]);
+  assert.deepEqual(themes.list().find((theme) => theme.id === "quantum").reasonWords, ["量子", "密码"]);
+  // An empty list takes them away.
+  assert.equal(Object.hasOwn(await themes.upsert({ ...base, reasonWords: [] }), "reasonWords"), false);
+  const reason = /涨停原因的关键词最多 6 个，每个 2 到 8 个字，不带空格和加号，不重复。/;
+  for (const bad of ["量子", ["量"], ["量子", "量子"], ["量子+密码"], ["量 子"], [" 量子"], [1], Array(7).fill(0).map((_, i) => `关键词${i}`), ["一二三四五六七八九"]])
+    await assert.rejects(themes.upsert({ ...base, reasonWords: bad }), reason, JSON.stringify(bad));
+});
+
 test("list() hands out copies: changing one changes neither the seed nor the next list", async (t) => {
   const { themes } = await serviceIn(t);
   const listed = themes.list();

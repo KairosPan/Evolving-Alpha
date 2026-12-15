@@ -9,10 +9,18 @@
 // Filling runs in the background, one day at a time, oldest first, with
 // `spacingMs` between asks: three asks a day. A failed ask stops the filling
 // until `retryMs` has passed; a day is kept only once all three answered.
-// A day kept without reasons is topped up (its limit-up pool asked again), at
-// most `topUpsPerFill` days a fill so the gate is not flooded; an answer that
-// still carries no reasons is counted on the day (`rt`) and the filling moves
-// on to the next date; after MAX_TOP_UPS such answers the day is left as it is.
+//
+// A record also keeps each limit-up's name and the source's reason for it
+// (`n`, `r`: "A+B+C" as the source wrote it), and says so (`reasons: true`)
+// when the pool carried any: the market page finds a theme's limit-ups off
+// its list by them (role-tracks.mjs) and the lines read their tags
+// (reasonsOf). A day kept without reasons is topped up (its limit-up pool
+// asked again), at most `topUpsPerFill` days a fill so the gate is not
+// flooded; an answer that still carries no reasons is counted on the day
+// (`rt`) and the filling moves on to the next date; after MAX_TOP_UPS such
+// answers the day is left as it is.
+
+import { reasonTags } from "./ths-pool-provider.mjs";
 
 const FILE = "role-days.json";
 const KEEP_DAYS = 40;
@@ -28,19 +36,25 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
 const timeOrNull = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
 
-const reasonsOf = (stock) => (Array.isArray(stock?.reasons) ? stock.reasons.filter((tag) => typeof tag === "string" && tag) : []);
+// The source's reason for a stock, as one string: its `reason`, or its tags
+// joined the way the source joins them; null when it has neither.
+const reasonTextOf = (stock) => {
+  if (typeof stock?.reason === "string" && stock.reason) return stock.reason;
+  const tags = Array.isArray(stock?.reasons) ? stock.reasons.filter((tag) => typeof tag === "string" && tag) : [];
+  return tags.length ? tags.join("+") : null;
+};
 
 // An empty pool has nothing to give reasons to (complete as it is); otherwise
 // at least one stock must have a reason, or the source gave none at all.
-const poolCarriesReasons = (stocks) => stocks.length === 0 || stocks.some((stock) => reasonsOf(stock).length > 0);
+const poolCarriesReasons = (stocks) => stocks.length === 0 || stocks.some((stock) => reasonTextOf(stock) !== null);
 
 /**
  * A day record from the three pools: { up: { symbol: { s, b, f, l, t } },
  * broken: [symbol], down: [symbol], totals: { up, broken, down }, truncated }.
  * s the pool's streak, b times the seal broke, f and l the first and last
- * seal (HHMMSS), t the board type (一字板, T字板, 换手板) or null, r the
- * stock's limit-up reasons (left out when it has none). `reasons: true` marks
- * a record whose limit-up pool was kept with its reasons.
+ * seal (HHMMSS), t the board type (一字板, T字板, 换手板) or null; n the name
+ * and r the source's reason, each a string or null. `reasons: true` marks a
+ * record whose limit-up pool carried reasons.
  */
 export function dayRecordOf({ up, broken, down }) {
   const ups = {};
@@ -53,9 +67,9 @@ export function dayRecordOf({ up, broken, down }) {
       f: timeOrNull(stock.firstSealTime),
       l: timeOrNull(stock.lastSealTime),
       t: typeof stock.boardType === "string" && stock.boardType ? stock.boardType : null,
+      n: typeof stock.name === "string" && stock.name ? stock.name : null,
+      r: reasonTextOf(stock),
     };
-    const r = reasonsOf(stock);
-    if (r.length) ups[stock.symbol].r = r;
   }
   const symbols = (pool) => (Array.isArray(pool?.symbols) ? pool.symbols.filter((symbol) => typeof symbol === "string") : []);
   const record = {
@@ -142,7 +156,7 @@ export function createDayBook({
     const stocks = Array.isArray(pool?.stocks) ? pool.stocks : [];
     const record = load().days[date];
     // The kept day has up stocks, so an empty or reasonless pool gives it nothing: counted, and the next date is asked.
-    const carries = Object.keys(record.up).length ? stocks.some((stock) => reasonsOf(stock).length > 0) : poolCarriesReasons(stocks);
+    const carries = Object.keys(record.up).length ? stocks.some((stock) => reasonTextOf(stock) !== null) : poolCarriesReasons(stocks);
     if (!carries) {
       record.rt = (count(record.rt) ?? 0) + 1;
       retryAt = now().getTime() + retryMs;
@@ -152,10 +166,11 @@ export function createDayBook({
       write();
       return true;
     }
-    const byStock = new Map(stocks.map((stock) => [stock?.symbol, reasonsOf(stock)]));
+    const byStock = new Map(stocks.map((stock) => [stock?.symbol, stock]));
     for (const [symbol, entry] of Object.entries(record.up)) {
-      const r = byStock.get(symbol);
-      if (r?.length) entry.r = r;
+      const stock = byStock.get(symbol);
+      entry.n = typeof stock?.name === "string" && stock.name ? stock.name : entry.n ?? null;
+      entry.r = reasonTextOf(stock) ?? (typeof entry.r === "string" ? entry.r : null);
     }
     record.reasons = true;
     write();
@@ -198,7 +213,9 @@ export function createDayBook({
     reasonsOf(date) {
       const record = load().days[date];
       if (!record || record.reasons !== true) return null;
-      return new Map(Object.entries(record.up).filter(([, entry]) => Array.isArray(entry.r)).map(([symbol, entry]) => [symbol, [...entry.r]]));
+      const tags = Object.entries(record.up).map(([symbol, entry]) => [symbol, reasonTags(entry?.r)]).filter(([, list]) => list.length);
+      // A day marked as carrying reasons whose limit-ups have none was kept from a pool that gave none.
+      return tags.length || !Object.keys(record.up).length ? new Map(tags) : null;
     },
     fill(dates) {
       if (!fetchDay || running || now().getTime() < retryAt) return running ?? Promise.resolve();

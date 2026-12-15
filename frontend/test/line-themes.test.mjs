@@ -39,7 +39,7 @@ const base = (extra = []) => {
 const member = (name, role) => ({ symbol: sym(name), name, role });
 const agentTheme = (over = {}) => ({
   id: "line-l1", name: "国产算力", description: "国产算力催化", index: null,
-  cores: ["浙大网新", "云鼎科技", "杭钢股份", "航锦科技"].map((n) => member(n, "龙头")),
+  cores: ["浙大网新", "云鼎科技", "杭钢股份", "航锦科技"].map((n) => member(n, "领涨")),
   followers: [member("恒为科技", "同题材观察")], universeNote: "x", sources: [POOL_SOURCE, LINK], ...over,
 });
 const link = (owner, themeId = "line-l1", lineId = "l1") => ({ kind: "theme.link", themeId, lineId, owner });
@@ -53,7 +53,7 @@ test("a named main line without a theme gets one, leaders first", () => {
   assert.equal(action.lineId, "l1");
   assert.equal(action.before, null);
   assert.deepEqual(action.after.cores.map((m) => m.name), ["浙大网新", "云鼎科技", "杭钢股份", "航锦科技"]);
-  assert.ok(action.after.cores.every((m) => m.role === "龙头"));
+  assert.ok(action.after.cores.every((m) => m.role === "领涨"));
   assert.deepEqual(action.after.followers.map((m) => m.name), ["恒为科技"]);
   assert.equal(action.after.followers[0].role, "同题材观察");
   assert.deepEqual(action.after.sources, [POOL_SOURCE, LINK]);
@@ -87,7 +87,7 @@ test("when a line was merged away, its agent theme is retired and an owner's the
 });
 
 test("a full list answers noRoom with the list's own words, and nothing is planned for the theme", () => {
-  const themes = Array.from({ length: 16 }, (_, i) => ({ ...agentTheme({ id: `t${i}`, name: `题材${i}` }), cores: [member(`甲${String.fromCodePoint(0x4e00 + i)}`, "龙头")], followers: [] }));
+  const themes = Array.from({ length: 16 }, (_, i) => ({ ...agentTheme({ id: `t${i}`, name: `题材${i}` }), cores: [member(`甲${String.fromCodePoint(0x4e00 + i)}`, "领涨")], followers: [] }));
   const actions = run(base(), [mainGroup("l1", NAMES5)], themes);
   assert.equal(actions.length, 1);
   assert.equal(actions[0].kind, "noRoom");
@@ -98,7 +98,7 @@ test("a full list answers noRoom with the list's own words, and nothing is plann
 test("an agent theme takes today's leaders and keeps the others behind them", () => {
   let r = base();
   const old = agentTheme({
-    name: "旧名", cores: [member("老龙", "龙头"), member("杭钢股份", "龙头")], followers: [member("恒为科技", "同题材观察")],
+    name: "旧名", cores: [member("老龙", "领涨"), member("杭钢股份", "领涨")], followers: [member("恒为科技", "同题材观察")],
   });
   r = apply(r, written(old));
   const groups = [mainGroup("l1", ["浙大网新:3", "云鼎科技:2", "杭钢股份:2", "航锦科技:2", "新龙:1"])];
@@ -132,7 +132,7 @@ test("a line whose owner's theme the owner deleted gets no theme made again", ()
   // my-compute is off the list: the line is main again, nothing is planned for it.
   assert.deepEqual(run(r, [mainGroup("l1", NAMES5)], []), []);
   // While the owner's theme is on the list, it is appended to as before.
-  const mine = agentTheme({ id: "my-compute", followers: [] , cores: [member("浙大网新", "龙头")] });
+  const mine = agentTheme({ id: "my-compute", followers: [] , cores: [member("浙大网新", "领涨")] });
   assert.deepEqual(run(r, [mainGroup("l1", NAMES5)], [mine]).map((a) => a.kind), ["append"]);
 });
 

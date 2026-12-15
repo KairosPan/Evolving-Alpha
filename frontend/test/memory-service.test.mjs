@@ -159,19 +159,19 @@ test("in-app ids the book does not hold are not counted, so left never goes nega
 const OP3 = "00000000-0000-4000-8000-000000000003";
 const OP4 = "00000000-0000-4000-8000-000000000004";
 
-test("view gives the four judgments; the real who-leads: 24 paragraphs over four chapters, 11 gaps waiting", () => {
+test("view gives the four judgments; the real who-leads: 32 paragraphs over four chapters, 11 gaps waiting", () => {
   const v = make(REPO_ROOT).service.view();
   assert.deepEqual(v.problems, []);
   assert.deepEqual(v.judgments.map((j) => [j.id, j.ready]), [["who-leads", true], ["pullback-or-retreat", false], ["mainline-over", false], ["turning-point", false]]);
   const w = v.judgments[0];
-  assert.deepEqual(w.span, { paragraphs: 24, chapters: ["大周期", "情绪周期", "龙头与接力", "预期"] });
+  assert.deepEqual(w.span, { paragraphs: 32, chapters: ["大周期", "情绪周期", "龙头与接力", "预期"] });
   assert.equal(w.reviewedOn, null);
   assert.equal(w.gaps.length, 11);
   assert.ok(w.gaps.every((g) => g.status === "open" && g.rule === null));
-  // the two old rules are not in this data dir, so only the two asks show, both waiting
-  assert.deepEqual(w.related.map((r) => [r.kind, r.status]), [["ask", "open"], ["ask", "open"]]);
-  assert.equal(w.groups[1].items[0].sources[0].id, "P0174");
-  assert.ok(w.groups[1].items[0].sources[0].text.includes("冰点"));
+  // the two old rules are not in this data dir, so only the ask shows, waiting
+  assert.deepEqual(w.related.map((r) => [r.kind, r.status]), [["ask", "open"]]);
+  assert.equal(w.groups[1].items[0].sources[0].id, "P0177");
+  assert.ok(w.groups[1].items[0].sources[0].text.includes("板"));
 });
 
 test("a rule settling a gap marks it settled; a second is refused; a void opens it again", () => {
@@ -197,11 +197,11 @@ test("a rule settling a gap marks it settled; a second is refused; a void opens 
 
 test("a rule settling an ask shows in place of the ask; one naming only the judgment shows among the related rules", () => {
   const { service } = make(REPO_ROOT);
-  service.recordRule({ opId: OP1, text: "身份由我定。", by: "claude", judgment: "who-leads", settles: "owner-decides" });
+  service.recordRule({ opId: OP1, text: "身份带日期。", by: "claude", judgment: "who-leads", settles: "dated-identity" });
   service.recordRule({ opId: OP2, text: "复盘先读这条判法。", by: "claude", judgment: "who-leads" });
   const w = service.view().judgments[0];
   assert.deepEqual(w.related.map((r) => [r.kind, r.kind === "ask" ? r.status : r.rule.text]),
-    [["rule", "复盘先读这条判法。"], ["ask", "settled"], ["ask", "open"]]);
+    [["rule", "复盘先读这条判法。"], ["ask", "settled"]]);
 });
 
 test("a broken judgment file: the view still answers, the judgment shows as not written, the problem is named", () => {

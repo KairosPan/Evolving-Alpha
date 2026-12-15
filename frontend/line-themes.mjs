@@ -18,7 +18,8 @@ import { noRoomReason } from "./themes-service.mjs";
 export const QUIET_DAYS = 5;
 const MAX_CORES = 4;
 const MAX_FOLLOWERS = 12;
-const LEADER_ROLE = "龙头";
+// 领涨, not 龙头: 龙头 is the owner's to give (settled 2026-12-15).
+const LEADER_ROLE = "领涨";
 const FOLLOWER_ROLE = "同题材观察";
 const UNIVERSE_NOTE = "名单是这条线当天涨停的股票，由 agent 按涨停原因归的；改动都记在复盘栏的“agent 改了什么”里。";
 const FOLLOWERS_FULL = `跟着走的已满 ${MAX_FOLLOWERS} 只。`;

@@ -40,6 +40,13 @@ function label(value) {
   return value.trim() || null;
 }
 
+// The source's reason for a limit-up, "抗量子密码+AI安全+商用密码": its words
+// joined by "+"; null when it gives none.
+function reasonOf(value) {
+  if (typeof value !== "string" || value.length > 200 || CONTROL_RE.test(value)) return null;
+  return value.trim() || null;
+}
+
 function validYmd(value) {
   if (typeof value !== "string" || !/^\d{8}$/.test(value)) return false;
   const iso = `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6)}`;
@@ -107,7 +114,8 @@ export function reasonTags(text) {
  * code, name, change_rate, high_days (streak), open_num (times the seal
  * broke), first_limit_up_time and last_limit_up_time (Unix seconds, as
  * firstSealTime and lastSealTime), limit_up_type (boardType: 一字板, T字板,
- * 换手板; null when absent). `industryOf(symbol)` gives the
+ * 换手板; null when absent), reason_type (reason: the source's reason for
+ * the limit-up, null when absent). `industryOf(symbol)` gives the
  * industry where it is known; the rest are "其他".
  */
 export function parseThsLimitUpPool(payload, { industryOf = () => null } = {}) {
@@ -128,6 +136,7 @@ export function parseThsLimitUpPool(payload, { industryOf = () => null } = {}) {
       firstSealTime: sealTimeOf(item.first_limit_up_time),
       lastSealTime: sealTimeOf(item.last_limit_up_time),
       boardType: label(item.limit_up_type),
+      reason: reasonOf(item.reason_type),
       industry: label(industryOf(symbol)) ?? UNLABELLED,
       reasons: reasonTags(item.reason_type),
     });
