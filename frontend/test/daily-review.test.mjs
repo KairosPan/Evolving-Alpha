@@ -218,6 +218,23 @@ test("closeDay is called once, after the day's review is saved", async (t) => {
   assert.equal(state.closed.length, 1, "a reviewed day is not handed over again");
 });
 
+test("a closeDay that fails is logged, and the day's review still stands", async (t) => {
+  const { build, state, lines, reviews } = await setup(t);
+  const service = build({ lines: { look: (input) => lines.look(input), closeDay: async () => { throw new Error("boom"); } } });
+  const { review, pending } = await service.tick();
+  assert.deepEqual([review.date, pending], [MONDAY, null]);
+  assert.equal(readFileSync(reviews, "utf8").trim().split("\n").length, 1);
+  assert.deepEqual(state.logs, ["收盘复盘 2026-12-07：按行业看的主线：计算机设、IT服务Ⅱ", "收盘复盘 2026-12-07：收盘后的线没交出去：boom"]);
+});
+
+test("a look that does not say how it grouped is never taken as grouped by reason", async (t) => {
+  const { build } = await setup(t);
+  const service = build({ lines: { look: async () => ({ lines: [] }), closeDay: async () => {} } });
+  const { review } = await service.tick();
+  assert.equal(review.basis, "industry");
+  assert.ok(review.text.endsWith("涨停原因暂时拿不到，这次是按行业分的，没有动名单。只描述行情，不是买卖建议。"), review.text);
+});
+
 test("a saved review of the old shape still reads", async (t) => {
   const old = {
     v: 1, date: MONDAY, reviewedAt: "2026-12-07T12:30:00.000Z", total: 3, received: 3, truncated: false, topStreak: 3,

@@ -211,6 +211,21 @@ test("a candidate that is a main line at two looks goes to the namer once", asyn
   assert.deepEqual(themes.list(), []);
 });
 
+test("looks at or after the close never start an intraday naming; closeDay still hands the candidates over", async (t) => {
+  const calls = [];
+  const namer = { name: async (input) => { calls.push(input); } };
+  const { lines } = await setup(t, { namer });
+  // The closed market at 15:04, then the day's review the next morning.
+  await lines.look({ date: DATE, stocks: POOL, at: "2026-12-14T07:00:00.000Z" });
+  await lines.look({ date: DATE, stocks: POOL, at: "2026-12-14T07:04:00.000Z" });
+  await lines.look({ date: DATE, stocks: POOL, at: "2026-12-14T23:30:00.000Z" });
+  await lines.settled();
+  assert.deepEqual(calls.map((c) => c.kind), []);
+  await lines.closeDay({ date: DATE, stocks: POOL, at: "2026-12-14T23:30:00.000Z" });
+  await lines.settled();
+  assert.deepEqual(calls.map((c) => [c.kind, c.candidates.map((g) => g.tag)]), [["close", ["DeepSeek概念"]]]);
+});
+
 test("a namer that fails is logged and the look goes on", async (t) => {
   const namer = { name: async () => { throw new Error("boom"); } };
   const { lines } = await setup(t, { namer });

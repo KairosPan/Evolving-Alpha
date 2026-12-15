@@ -34,6 +34,8 @@ const beijingDate = (iso) => {
   return Number.isFinite(ms) ? BEIJING_DATE.format(ms) : null;
 };
 const isoOf = (at) => new Date(at).toISOString();
+// The instant a trading day closes (15:00 Beijing).
+const closeOf = (date) => Date.parse(`${date}T15:00:00+08:00`);
 
 // Key-order-free structural form, so only values (and array order) matter.
 function canon(value) {
@@ -345,10 +347,13 @@ export function createLineService({
       log(`线的检查没动名单：${error?.message ?? error}`);
     }
 
-    // Candidates main at this look and the one before (another moment) go to the namer.
+    // Candidates main at this look and the one before (another moment) go to
+    // the namer, during the session only: from the close on (the day's review
+    // the next morning too) the day's candidates are closeDay's to hand over.
     focusDay(date);
     const mainCandidates = groups.filter((g) => g.candidate && isMainGroup(g));
-    if (!lastMain || lastMain.at !== when) {
+    const inSession = Date.parse(when) < closeOf(date);
+    if (inSession && (!lastMain || lastMain.at !== when)) {
       const before = lastMain && lastMain.date === date ? lastMain.keys : new Set();
       const ready = mainCandidates.filter((g) => before.has(g.key) && !handed.intraday.has(g.key));
       for (const g of ready) handed.intraday.add(g.key);

@@ -370,7 +370,8 @@ export function createDailyReviewService({
       received: pool.received,
       truncated: pool.truncated,
       topStreak: Math.max(...pool.stocks.map((stock) => stock.streak)),
-      basis: looked?.basis === "industry" ? "industry" : "reason",
+      // Only a look that says it grouped by reason is taken as one.
+      basis: looked?.basis === "reason" ? "reason" : "industry",
       unlabelled: Number.isSafeInteger(looked?.unlabelled) ? looked.unlabelled : 0,
       headline: headlineOf(main),
       lines: main,
