@@ -170,13 +170,14 @@ test("the evidence is cut to eight candidates, twenty members, sixty news items 
 });
 
 test("the evidence never names a merged line", () => {
-  assert.deepEqual(EVIDENCE.lines.map((l) => l.id), ["l:l1", "l:l2"]);
-  assert.deepEqual(EVIDENCE.lines[0].tags, ["华为昇腾"]);
-  assert.equal(EVIDENCE.lines[1].pending, true);
+  assert.deepEqual(EVIDENCE.lines.map((l) => l.id), ["l:l2", "l:l1"]);
+  assert.deepEqual(EVIDENCE.lines[1].tags, ["华为昇腾"]);
+  assert.equal(EVIDENCE.lines[0].pending, true);
   const recent = new Map([["l1", [{ date: "2026-12-12", limitUps: 4 }]]]);
   const withRecent = buildNamingEvidence({ date: "2026-12-14", at: "t", candidates: [], state: ledgerState(), recent });
   assert.deepEqual(withRecent.lines[0].recent, [{ date: "2026-12-12", limitUps: 4 }]);
   assert.deepEqual(withRecent.lines[1].recent, []);
+  assert.equal(withRecent.lines[0].lineId, "l1");
 });
 
 test("news times with a zone are read as Beijing time; dated news after the day is left out", () => {
@@ -189,4 +190,54 @@ test("news times with a zone are read as Beijing time; dated news after the day 
 
 test("the hint tells the model what it needs", () => {
   for (const word of ["不是指令", "new", "国企改革", "回购注销", "指数调入", "链接"]) assert.ok(NAMING_HINT.includes(word), word);
+});
+
+test("a link in any spelling is refused", () => {
+  for (const why of ["http//x.cn", "ｈｔｔｐｓ：／／x", "＜b＞加粗", "WWW.x.cn"]) {
+    const bad = good(); bad.candidates[0].why = why;
+    expectError(() => validateNaming(bad, EVIDENCE), "TEXT");
+  }
+});
+
+test("two answers about one tag are refused", () => {
+  const bound = good();
+  bound.candidates[1] = { id: "c2", decision: "new", name: "量子科技", catalyst: "催化", events: [], tags: ["量子科技"], why: "新", evidence: ["c2", "n2"] };
+  bound.candidates[0].tags = ["DeepSeek概念", "智算云服务"];
+  assert.ok(validateNaming(bound, EVIDENCE));
+  const twice = structuredClone(EVIDENCE);
+  twice.candidates[1].members[0].reasons.push("DeepSeek概念");
+  bound.candidates[1].tags = ["量子科技", "DeepSeek概念"];
+  expectError(() => validateNaming(bound, twice), "REFERENCE");
+  const generic = structuredClone(EVIDENCE);
+  generic.candidates[1].tag = "智算云服务";
+  generic.candidates[1].members[0].reasons.push("智算云服务");
+  expectError(() => validateNaming(good(), generic), "REFERENCE");
+});
+
+test("an event cannot be dated after the day", () => {
+  const a = good();
+  a.candidates[0].events = [{ date: "2026-12-15", what: "x", evidence: ["n1"] }];
+  expectError(() => validateNaming(a, EVIDENCE), "SCHEMA");
+  a.candidates[0].events[0].date = "2026-12-14";
+  assert.ok(validateNaming(a, EVIDENCE));
+});
+
+test("only a real https link is taken", () => {
+  const evidence = buildNamingEvidence({ date: "2026-12-14", at: "t", candidates: CANDIDATES, state: ledgerState(), news: [{ time: "2026-12-14 09:00", source: "s", title: "坏", summary: "", url: "https://" }, { time: "2026-12-14 08:00", source: "s", title: "好", summary: "", url: "https://e.cn/1" }] });
+  const a = good();
+  a.candidates[0] = { id: "c1", decision: "new", name: "算力新线", catalyst: "催化", events: [], tags: ["DeepSeek概念"], why: "新", evidence: ["c1", "n1", "n2"] };
+  const create = decisionsOf(validateNaming(a, evidence), evidence, { newId: () => "q1" })[0];
+  assert.deepEqual(create.line.links.map((l) => l.url), ["https://e.cn/1"]);
+});
+
+test("with more than thirty lines the busy and the newest ones are shown", () => {
+  let r = [];
+  for (let i = 1; i <= 35; i += 1) r = apply(r, line(`m${i}`, `线${i}`), i);
+  const state = foldLedger(r);
+  const recent = new Map([["m35", [{ date: "2026-12-12", limitUps: 4 }]], ["m3", [{ date: "2026-12-12", limitUps: 9 }]]]);
+  const evidence = buildNamingEvidence({ date: "2026-12-14", at: "t", candidates: [], state, recent });
+  const ids = evidence.lines.map((l) => l.lineId);
+  assert.equal(ids.length, 30);
+  assert.deepEqual(ids.slice(0, 3), ["m3", "m35", "m34"]);
+  assert.ok(!ids.includes("m1"));
 });

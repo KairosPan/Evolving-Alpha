@@ -57,11 +57,16 @@ export function buildNamingEvidence({ date, at, candidates, state, recent = new 
     if (!tagsOfLine.has(target.id)) tagsOfLine.set(target.id, []);
     tagsOfLine.get(target.id).push(bound.tag);
   }
-  const lines = [...state.lines.values()].filter((l) => l.mergedInto === null).slice(0, MAX_LINES).map((l) => ({
+  // Before the cut: most recent limit-ups first, then pending, then newest (later in the ledger).
+  const recentTotal = (l) => (recent.get(l.id) ?? []).reduce((sum, r) => sum + (Number(r.limitUps) || 0), 0);
+  const live = [...state.lines.values()].filter((l) => l.mergedInto === null).map((l, order) => ({ l, order }));
+  live.sort((a, b) => recentTotal(b.l) - recentTotal(a.l) || (b.l.pending === true) - (a.l.pending === true) || b.order - a.order);
+  const lines = live.slice(0, MAX_LINES).map(({ l }) => ({
     id: `l:${l.id}`, lineId: l.id, name: l.name, catalyst: l.catalyst, pending: l.pending === true,
     tags: tagsOfLine.get(l.id) ?? [],
     recent: (recent.get(l.id) ?? []).map((r) => ({ date: r.date, limitUps: r.limitUps })),
   }));
+  // The window is date-3 days through date, by Beijing date.
   const cutoff = daysBefore(date, NEWS_DAYS);
   const items = (Array.isArray(news) ? news : [])
     .map((item) => ({ item, time: isObject(item) ? newsTime(item.time) : null }))
@@ -112,7 +117,7 @@ function textIn(value, min, max, where) {
 // No link and no markup in any piece of text.
 function checkPlain(value) {
   if (isText(value)) {
-    if (/https?:|www\.|[<>]/i.test(value)) throw refuse("TEXT", "文字里不能有链接或 < >。");
+    if (/http|www\.|[<>]/i.test(value.normalize("NFKC"))) throw refuse("TEXT", "文字里不能有链接或 < >。");
   } else if (Array.isArray(value)) {
     value.forEach(checkPlain);
   } else if (isObject(value)) {
@@ -162,6 +167,7 @@ export function validateNaming(raw, evidence) {
     const checked = events.map((e) => {
       onlyKeys(e, EVENT_KEYS, `候选线 ${c.id} 的事件`);
       if (!isRealDate(e.date)) throw schema(`候选线 ${c.id} 的事件日期要是真实的 YYYY-MM-DD。`);
+      if (e.date > evidence.date) throw schema(`候选线 ${c.id} 的事件日期不能晚于今天。`);
       const what = textIn(e.what, 1, MAX_WHAT, `候选线 ${c.id} 的事件说明`);
       const ids = evidenceList(e.evidence ?? [], known, `候选线 ${c.id} 的事件`);
       if (!hasNews(ids, newsIds)) throw reference(`候选线 ${c.id} 的每个事件至少要有一个消息编号。`);
@@ -188,6 +194,15 @@ export function validateNaming(raw, evidence) {
     return out;
   });
   for (const id of candidateOf.keys()) if (!answered.has(id)) throw schema(`候选线 ${id} 没有回答。`);
+  // One tag, one answer: no tag bound twice or both bound and marked generic.
+  const claimed = new Map();
+  for (const c of candidates) {
+    const keys = c.decision === "generic" ? [tagKey(candidateOf.get(c.id).tag)] : [...new Set(c.tags.map(tagKey))];
+    for (const key of keys) {
+      if (claimed.has(key)) throw reference(`标签“${key}”在候选线 ${claimed.get(key)} 和 ${c.id} 里被说了两次，说法要只有一个。`);
+      claimed.set(key, c.id);
+    }
+  }
 
   const outMerges = merges.map((m) => {
     onlyKeys(m, MERGE_KEYS, "每条并线");
@@ -207,13 +222,17 @@ export function validateNaming(raw, evidence) {
   return { candidates, merges: outMerges, renames: outRenames };
 }
 
+function isHttps(url) {
+  try { return new URL(url).protocol === "https:"; } catch { return false; }
+}
+
 // Up to three https links from the news items cited, labelled with the title.
 function linksOf(ids, evidence) {
   const byId = new Map(evidence.news.map((n) => [n.id, n]));
   const links = [];
   for (const id of ids) {
     const item = byId.get(id);
-    if (!item || !isText(item.url) || !item.url.startsWith("https://")) continue;
+    if (!item || !isText(item.url) || !isHttps(item.url)) continue;
     if (links.some((l) => l.url === item.url)) continue;
     links.push({ label: [...item.title].slice(0, LABEL_LENGTH).join(""), url: item.url });
     if (links.length === MAX_LINKS) break;
