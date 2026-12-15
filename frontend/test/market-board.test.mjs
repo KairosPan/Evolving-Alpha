@@ -963,3 +963,84 @@ test("alerts are given only when today's facts are today's", async () => {
   const stale = await snapshotOf({ poolDate: "2026-12-14", quotesStale: true, now: "2026-12-15T01:20:00Z" });
   assert.deepEqual(stale.themes[0].alerts, []);
 });
+
+// ---- the closed day's facts of each theme (stage 2B task 1) ----
+
+// Fails the test if called: the facts read no quotes, no holdings, no watchlist and no today's pool.
+const refuse = (what) => () => { throw new Error(`factsOf must not read ${what}`); };
+const factsService = ({ themes: list, records = new Map(), ...rest }) => createMarketBoardService({
+  themes: { list: () => list }, coreSectors: noGroups,
+  market: { quotes: refuse("quotes") }, holdings: { view: refuse("holdings") }, watchlist: { list: refuse("the watchlist") },
+  strongest: { snapshot: refuse("today's pool") },
+  dayBook: { days: () => records, fill: () => {} },
+  now: () => new Date("2026-12-14T07:30:00Z"), getSession: getMarketSession, ...rest,
+});
+
+test("factsOf counts the days of the table, not the tracks", async () => {
+  // A table of fifteen days ending 12-14; the theme ignited on its third day, out of the tracks' eleven.
+  const tableDates = [...previousTradingDates("2026-12-14", 14).reverse(), "2026-12-14"];
+  const third = tableDates[2];
+  const records = new Map([[third, dayRecord({ sz002268: { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: "电科网安", r: "量子" } })]]);
+  const theme = { ...QUANTUM_NO_IGNITION, ignition: { date: third, driver: "抗量子密码" } };
+  const service = factsService({ themes: [theme], records, tableDays: 15 });
+  const [facts] = await service.factsOf({ date: "2026-12-14" });
+  assert.deepEqual([facts.dates, facts.from], [tableDates, third]);
+  assert.ok(facts.members.every((member) => member.days.length === 15), "every member's days cover the table");
+  assert.deepEqual(facts.events.get("sz002268").map((e) => [e.date, e.name]), [[third, "首板"]]);
+  // The board's tracks are eleven days: the third day is not in them.
+  const tracked = (await setup({ themes: [theme], records, now: "2026-12-14T07:30:00Z", tableDays: 15 }).service.snapshot()).themes[0];
+  assert.deepEqual(tracked.members[0].events, []);
+});
+
+test("factsOf with stripRoles leaves every short empty and computes the lead by the rules", async () => {
+  const day = "2026-12-14";
+  const before = previousTradingDates(day, 1)[0];
+  // 电科网安 (总龙) is broken open 09:30–10:15; 东信和平 seals at 09:40, in between: an assist, with the 总龙 known.
+  const records = new Map([
+    [before, dayRecord({ sz002268: { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: "电科网安", r: "量子" } })],
+    [day, dayRecord({ sz002268: { s: 2, b: 1, f: 93000, l: 101500, t: "换手板", n: "电科网安", r: "量子" },
+      sh603232: { s: 1, b: 0, f: 94000, l: 94000, t: "换手板", n: "格尔软件", r: "量子" } })],
+  ]);
+  const theme = { ...QUANTUM_NO_IGNITION, ignition: { date: before, driver: "抗量子密码" } };
+  const names = (facts) => [...facts.events.values()].flat().map((e) => e.name);
+  const [kept] = await factsService({ themes: [theme], records }).factsOf({ date: day });
+  assert.deepEqual(kept.members.map((m) => m.short), ["总龙", "前龙头", "跟风"]);
+  assert.ok(names(kept).includes("助攻") && names(kept).includes("有助攻"), "with the owner's 总龙 the assist is an event");
+  assert.deepEqual([kept.leadBy, kept.lead], ["owner", { symbol: "sz002268", name: "电科网安" }]);
+  const [stripped] = await factsService({ themes: [theme], records }).factsOf({ date: day, stripRoles: true });
+  assert.ok(stripped.members.every((m) => m.short === ""));
+  assert.ok(!names(stripped).some((name) => ["助攻", "有助攻", "分离"].includes(name)), "no event leans on the owner's 总龙");
+  assert.deepEqual([stripped.leadBy, stripped.lead], ["rule", { symbol: "sz002268", name: "电科网安" }]);
+  assert.deepEqual(stripped.columns.map((c) => c.symbol), stripped.table.columns.map((c) => c.symbol));
+  assert.ok(stripped.table.columns.every((c) => c.short === ""));
+});
+
+test("factsOf never asks for quotes or holdings", async () => {
+  const service = factsService({ themes: [QUANTUM_NO_IGNITION], records: QUANTUM_RECORDS,
+    stageOf: (date) => (date === "2026-12-11" ? "退潮" : null),
+    lineOf: (id) => (id === "quantum" ? { id: "L1", name: "量子科技", tagKeys: new Set(["抗量子密码"]), tags: ["抗量子密码"], owner: "agent" } : null) });
+  const [facts] = await service.factsOf({ date: "2026-12-14" });
+  assert.deepEqual(Object.keys(facts), ["themeId", "themeName", "owner", "line", "ignition", "catalysts", "dates", "from", "members",
+    "columns", "events", "counts", "candidates", "stages", "table", "lead", "leadBy"]);
+  assert.deepEqual([facts.themeId, facts.themeName, facts.owner, facts.line], ["quantum", "量子科技", "agent", { id: "L1", name: "量子科技", tags: ["抗量子密码"] }]);
+  assert.equal(facts.dates.length, 40);
+  assert.equal(facts.dates.at(-1), "2026-12-14");
+  assert.deepEqual([...facts.stages], [["2026-12-11", "退潮"]]);
+  assert.deepEqual(facts.members.map((m) => Object.keys(m)), [["symbol", "name", "short", "days"], ["symbol", "name", "short", "days"], ["symbol", "name", "short", "days"]]);
+  assert.ok(facts.events instanceof Map);
+  assert.equal(facts.counts.length, 40);
+  // A day that is not a trading day, or no date at all, is refused.
+  await assert.rejects(service.factsOf({ date: "2026-12-13" }));
+  await assert.rejects(service.factsOf({}));
+});
+
+test("factsOf gives candidates only when the theme has no ignition", async () => {
+  const [open] = await factsService({ themes: [QUANTUM_NO_IGNITION], records: QUANTUM_RECORDS }).factsOf({ date: "2026-12-14" });
+  assert.deepEqual(open.candidates.map((c) => Object.keys(c)), [["date", "lineUp", "firstBoards", "marketUp", "broad", "why"], ["date", "lineUp", "firstBoards", "marketUp", "broad", "why"]]);
+  assert.deepEqual(open.candidates.map((c) => [c.date, c.lineUp, c.why]), [["2026-11-30", 4, "first"], ["2026-12-03", 14, "jump"]]);
+  assert.deepEqual([open.ignition, open.from, open.owner, open.line], [null, "2026-11-27", null, null]);
+  const [lit] = await factsService({ themes: [{ ...QUANTUM_NO_IGNITION, ignition: { date: "2026-11-30", driver: "抗量子密码" } }], records: QUANTUM_RECORDS }).factsOf({ date: "2026-12-14" });
+  assert.deepEqual([lit.candidates, lit.from, lit.ignition], [[], "2026-11-30", { date: "2026-11-30", driver: "抗量子密码" }]);
+  // Events start at the ignition day.
+  assert.ok([...lit.events.values()].flat().every((e) => e.date >= "2026-11-30"));
+});

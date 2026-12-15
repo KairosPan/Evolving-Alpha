@@ -419,7 +419,7 @@ export function createWorkbenchServer({
       dayBook: roleDayBook(),
       // The stage the last key look of a day judged, from the look log.
       stageOf: (date) => closingOf(readLooks(workbenchStore(), date).records)?.stage ?? null,
-      // The line a theme is linked to (merges followed) and its tags; null when unreadable.
+      // The line a theme is linked to (merges followed), its tags and who looks after the theme; null when unreadable.
       lineOf: boardLineOf,
       // The kept flash headlines: the news service's own archive.
       headlines: (query) => flashArchive().find(query),
@@ -432,7 +432,8 @@ export function createWorkbenchServer({
       const line = link ? lineOf(state, link.lineId) : null;
       if (!line) return null;
       const tags = lineTagsOf(state).get(line.id) ?? [];
-      return { id: line.id, name: line.name, tagKeys: new Set(tags.map((item) => item.key)), tags: tags.map((item) => item.tag) };
+      // Who looks after the theme in the ledger: "owner" or "agent".
+      return { id: line.id, name: line.name, tagKeys: new Set(tags.map((item) => item.key)), tags: tags.map((item) => item.tag), owner: link.owner };
     } catch {
       return null;
     }
