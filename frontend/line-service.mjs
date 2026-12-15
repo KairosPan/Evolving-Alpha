@@ -233,13 +233,16 @@ export function createLineService({
 
   // Closed trading days before `date` in a row without a limit-up on the line,
   // up to QUIET_DAYS; a day not kept or kept without reasons stops the count.
+  // A line no tag is bound to (itself or through a line merged into it) cannot
+  // be seen limiting up, so it is never counted quiet.
   function quietOf(date, s) {
     const cache = new Map();
     const days = dayBook ? dayBook.days() : new Map();
+    const tagged = new Set([...s.tags.values()].map((bound) => lineOf(s, bound.lineId)?.id).filter(Boolean));
     return (lineId) => {
       if (cache.has(lineId)) return cache.get(lineId);
       let quiet = 0;
-      if (dayBook) {
+      if (dayBook && tagged.has(lineId)) {
         for (const day of previousTradingDatesImpl(date, QUIET_DAYS)) {
           if (!dayBook.reasonsOf(day) || !days.get(day)) break;
           if ((lineCounts(days.get(day).up, s).get(lineId) ?? 0) > 0) break;
@@ -408,9 +411,13 @@ export function createLineService({
 
   // The input of a look or a close with its pool and the day's tags, found
   // before it takes its turn in the chain.
+  // Each stock of the pool carries the tags found for it, so what is handed on
+  // (the namer's evidence) has them even when the pool came without reasons.
   async function withTags({ date, stocks, at }) {
-    const pool = Array.isArray(stocks) ? stocks : [];
-    return { date, at, pool, tags: await reasonMapOf(date, pool) };
+    const raw = Array.isArray(stocks) ? stocks : [];
+    const tags = await reasonMapOf(date, raw);
+    const pool = raw.map((stock) => ({ ...stock, reasons: tags.get(stock?.symbol) ?? [] }));
+    return { date, at, pool, tags };
   }
 
   function bootstrapNow() {

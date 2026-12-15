@@ -119,6 +119,23 @@ test("an agent theme already matching today plans nothing", () => {
   assert.deepEqual(run(r, [mainGroup("l1", NAMES5)], [agentTheme()]), []);
 });
 
+test("an agent theme with today's stocks in another order is left as it is", () => {
+  let r = base();
+  r = apply(r, written(agentTheme()));
+  const reordered = mainGroup("l1", ["恒为科技:4", "航锦科技:3", "杭钢股份:2", "云鼎科技:2", "浙大网新:1"]);
+  assert.deepEqual(run(r, [reordered], [agentTheme()]), []);
+});
+
+test("a line whose owner's theme the owner deleted gets no theme made again", () => {
+  let r = base();
+  r = apply(r, link("owner", "my-compute"));
+  // my-compute is off the list: the line is main again, nothing is planned for it.
+  assert.deepEqual(run(r, [mainGroup("l1", NAMES5)], []), []);
+  // While the owner's theme is on the list, it is appended to as before.
+  const mine = agentTheme({ id: "my-compute", followers: [] , cores: [member("浙大网新", "龙头")] });
+  assert.deepEqual(run(r, [mainGroup("l1", NAMES5)], [mine]).map((a) => a.kind), ["append"]);
+});
+
 test("an owner's theme only gets followers appended, up to twelve", () => {
   let r = base();
   r = apply(r, link("owner"));

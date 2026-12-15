@@ -64,7 +64,7 @@ function canon(value) {
 }
 const pick = (theme) => canon(Object.fromEntries(COMPARED.map((k) => [k, theme[k] ?? null])));
 const handEdited = (theme, last) => JSON.stringify(pick(theme)) !== JSON.stringify(pick(last));
-const membersOf = (theme) => [...theme.cores, ...theme.followers];
+const membersOf = (theme) => [...(theme.cores ?? []), ...(theme.followers ?? [])];
 
 /**
  * Plan what the theme list should do for today's groups.
@@ -106,7 +106,10 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource }) {
       const kept = membersOf(theme).filter((m) => !seen.has(m.symbol)).map((m) => ({ symbol: m.symbol, name: m.name }));
       let current = theme;
       const next = { ...theme, ...split([...today, ...kept]) };
-      if (JSON.stringify(canon([next.cores, next.followers])) !== JSON.stringify(canon([theme.cores, theme.followers]))) {
+      // Only a change of who is on it counts: the same stocks in another order are left as they are.
+      const had = new Set(membersOf(theme).map((m) => m.symbol));
+      const has = membersOf(next).map((m) => m.symbol);
+      if (has.length !== had.size || has.some((symbol) => !had.has(symbol))) {
         const reason = noRoomReason(others, next);
         if (reason !== null) push("noRoom", theme, line.id, null, reason);
         else {
@@ -131,12 +134,21 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource }) {
     }
   }
 
+  // Lines with an owner's theme the owner took off the list: nothing is made for them again.
+  const listed = new Set(themes.map((t) => t.id));
+  const ownerDeleted = new Set();
+  for (const [themeId, link] of state.themes) {
+    if (link.owner !== "owner" || listed.has(themeId)) continue;
+    const line = lineOf(state, link.lineId);
+    if (line) ownerDeleted.add(line.id);
+  }
+
   const created = [];
   for (const group of groups) {
     if (!group.lineId || group.candidate || !isMainGroup(group)) continue;
     const line = state.lines.get(group.lineId);
     if (!line || line.mergedInto !== null) continue;
-    if (haveTheme.has(line.id) || themes.some((t) => t.id === themeIdOf(line.id))) continue;
+    if (haveTheme.has(line.id) || ownerDeleted.has(line.id) || themes.some((t) => t.id === themeIdOf(line.id))) continue;
     const after = themeForLine(line, group, { poolSource });
     if (after.cores.length === 0) continue;
     const reason = noRoomReason([...themes, ...created], after);

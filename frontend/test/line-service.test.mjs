@@ -8,6 +8,7 @@ import { createThemesService } from "../themes-service.mjs";
 import { LEDGER_FILE } from "../line-ledger.mjs";
 import { createLineService } from "../line-service.mjs";
 import { createNamer } from "../line-model.mjs";
+import { buildNamingEvidence, validateNaming } from "../line-naming.mjs";
 
 const NOW = "2026-12-14T03:00:00.000Z";
 const T1 = "2026-12-14T02:00:00.000Z";
@@ -307,16 +308,25 @@ function fakeDayBook(dates) {
   };
 }
 
+// The bootstrap line of a theme, with a tag bound to it.
+async function tagLineOf(lines, themeId, tag) {
+  const lineId = lines.state().themes.get(themeId).lineId;
+  assert.equal((await lines.decide([bind(tag, lineId)], OWNER)).applied, 1);
+  return lineId;
+}
+
 test("an agent theme is retired only when five closed days are known and quiet", async (t) => {
   const seed = [theme("auto-20261205-01", "游戏Ⅱ", ["sz000409"], "2026-12-05 收盘后自动加的：游戏Ⅱ")];
   {
     const { lines, themes } = await setup(t, { seed, dayBook: fakeDayBook(CLOSED.slice(0, 4)) });
     await lines.bootstrap();
+    await tagLineOf(lines, "auto-20261205-01", "游戏");
     await lines.look({ date: DATE, stocks: POOL, at: T1 });
     assert.equal(themes.list().length, 1);
   }
   const { lines, themes } = await setup(t, { seed, dayBook: fakeDayBook(CLOSED) });
   await lines.bootstrap();
+  await tagLineOf(lines, "auto-20261205-01", "游戏");
   await lines.look({ date: DATE, stocks: POOL, at: T1 });
   assert.deepEqual(themes.list(), []);
   const retired = lines.changes(DATE).find((c) => c.text === "撤掉题材“游戏Ⅱ”：这条线连续 5 个交易日没有涨停。");
@@ -325,6 +335,18 @@ test("an agent theme is retired only when five closed days are known and quiet",
   await lines.undo(retired.id);
   assert.equal(themes.list()[0].id, "auto-20261205-01");
   assert.equal(lines.state().themes.get("auto-20261205-01").owner, "owner");
+});
+
+test("a line no tag is bound to is never counted quiet: its agent theme stays", async (t) => {
+  // The bootstrap line of an industry theme, its stocks limiting up every day under tags no line has.
+  const seed = [theme("auto-20261205-01", "游戏Ⅱ", ["sz000409"], "2026-12-05 收盘后自动加的：游戏Ⅱ")];
+  const record = { up: { sz000409: { s: 1, b: 0, f: null, l: null, t: null, r: ["网络游戏"] } }, reasons: true };
+  const dayBook = { days: () => new Map(CLOSED.map((d) => [d, record])), reasonsOf: (date) => (CLOSED.includes(date) ? new Map([["sz000409", ["网络游戏"]]]) : null) };
+  const { lines, themes } = await setup(t, { seed, dayBook });
+  await lines.bootstrap();
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  assert.deepEqual(themes.list().map((x) => x.id), ["auto-20261205-01"]);
+  assert.equal(lines.changes(DATE).some((c) => c.text.startsWith("撤掉题材")), false);
 });
 
 test("a closed day's kept reasons come before asking", async (t) => {
@@ -501,4 +523,21 @@ test("an undo is not held up by a look waiting on a slow reason ask", async (t) 
   await within(lines.undo(made.id), 150);
   assert.equal(themes.list().some((x) => x.id === "line-l1"), false);
   await waiting;
+});
+
+test("an Eastmoney pool (no reasons of its own) hands the namer members carrying the book's tags", async (t) => {
+  const calls = [];
+  const namer = { name: async (input) => { calls.push(input); } };
+  const reasons = new Map(POOL.map((x) => [x.symbol, ["DeepSeek概念", "算力租赁"]]));
+  const { lines } = await setup(t, { namer, reasons });
+  await lines.decide([line("l1", "国产算力"), bind("算力租赁", "l1")], OWNER);
+  await lines.closeDay({ date: DATE, stocks: POOL.map((x) => ({ ...x, reasons: [] })), at: "2026-12-14T07:10:00.000Z" });
+  await lines.settled();
+  assert.equal(calls.length, 1);
+  const [candidate] = calls[0].candidates;
+  assert.equal(candidate.tag, "DeepSeek概念");
+  assert.deepEqual(candidate.members[0].reasons, ["DeepSeek概念", "算力租赁"]);
+  const evidence = buildNamingEvidence({ date: DATE, at: calls[0].at, candidates: calls[0].candidates, state: calls[0].state });
+  const answer = { candidates: [{ id: "c1", decision: "continues", lineId: "l1", tags: ["DeepSeek概念", "算力租赁"], why: "同一批股票", evidence: ["c1", "l:l1"] }] };
+  assert.deepEqual(validateNaming(answer, evidence).candidates[0].tags, ["DeepSeek概念", "算力租赁"], "the sibling tag is the members' own");
 });
