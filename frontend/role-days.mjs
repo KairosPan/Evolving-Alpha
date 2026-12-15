@@ -128,13 +128,15 @@ export function createDayBook({
       return false;
     }
     const stocks = Array.isArray(pool?.stocks) ? pool.stocks : [];
-    if (!poolCarriesReasons(stocks)) {
-      // No reasons came back (a fallback source, a dropped field): same as a failed ask.
+    const record = load().days[date];
+    // The kept day has up stocks, so an empty or reasonless pool is no answer: same as a failed ask.
+    const carries = Object.keys(record.up).length ? stocks.some((stock) => reasonsOf(stock).length > 0) : poolCarriesReasons(stocks);
+    if (!carries) {
       retryAt = now().getTime() + retryMs;
       log(`轨迹回补 ${date} 补原因：这次没带原因，先停一会儿`);
+      write();
       return false;
     }
-    const record = load().days[date];
     const byStock = new Map(stocks.map((stock) => [stock?.symbol, reasonsOf(stock)]));
     for (const [symbol, entry] of Object.entries(record.up)) {
       const r = byStock.get(symbol);

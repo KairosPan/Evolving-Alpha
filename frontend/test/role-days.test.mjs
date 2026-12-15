@@ -146,3 +146,13 @@ test("a pool without any reasons never marks a day complete", async () => {
   await topped.fill(["2026-12-10"]);
   assert.equal(asks, 1, "not before the wait is over");
 });
+
+test("a top-up that returns an empty pool for a day with up stocks is a failed ask", async () => {
+  const old = { up: { sh600797: { s: 3, b: 0, f: 92500, l: 92500, t: null } }, broken: [], down: [], totals: { up: 1, broken: 0, down: 0 }, truncated: false };
+  const store = memoryStore({ v: 1, asked: 0, days: { "2026-12-10": old } });
+  const book = createDayBook({ getStore: () => store, now: () => new Date(0), sleep: async () => {}, retryMs: 60_000, fetchDay: async () => ({ total: 0, stocks: [] }) });
+  await book.fill(["2026-12-10"]);
+  assert.deepEqual(book.days().get("2026-12-10"), old);
+  assert.equal(book.reasonsOf("2026-12-10"), null);
+  assert.equal(book.status().retryAt, 60_000);
+});
