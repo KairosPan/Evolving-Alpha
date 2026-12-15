@@ -22,7 +22,7 @@
 //   {
 //     ignition: { kind: "kept" | "picked" | "none", date: string|null, driver: string|null,
 //                 notFound: boolean, news: [{ time, title, url }] },
-//                 // kept: date is the theme's kept day, driver null (the model wrote none)
+//                 // kept: the theme's kept date and driver, carried from the evidence (the model wrote neither)
 //     catalysts: [{ date, text, news: [{ time, title, url }] }],
 //     stocks: [{ symbol, name, identity, suffix: "被卡位"|"已断板"|"已淘汰"|null, since,
 //                basis: [{ id, date, kind, name, fact, para, text }],   // id: the lasting "date|symbol|kind"
@@ -129,7 +129,9 @@ function checkIgnition(value, evidence, ix) {
   const hasDriver = value.driver !== undefined;
   if (value.notFound !== undefined) {
     if (value.notFound !== true) throw schema("notFound 只能写 true；找到了驱动就不写 notFound。");
-    if (hasDriver || value.news !== undefined) throw schema("写了 notFound 就不写 driver 和 news。");
+    // An empty news list carries nothing: it is as good as leaving it out.
+    const news = value.news === undefined || (Array.isArray(value.news) && value.news.length === 0);
+    if (hasDriver || !news) throw schema("写了 notFound 就不写 driver，也不指消息。");
     return { pick: value.pick, notFound: true };
   }
   if (!hasDriver) throw schema("起爆日要么写 driver 并指到消息编号，要么写 \"notFound\": true。");
@@ -299,6 +301,10 @@ export function validateAnswer(raw, evidence) {
     if (!isRealDate(item.date) || item.date > evidence.date) throw schema(`第 ${i + 1} 条催化的日期要是真实的 YYYY-MM-DD，不晚于 ${evidence.date}。`);
     const news = idsIn(item.news, ix.news, `第 ${i + 1} 条催化的消息`, "消息");
     if (!news.length) throw reference(`第 ${i + 1} 条催化要指到至少一个消息编号。`);
+    // The model cannot set a catalyst's day: it is the day of a headline it cites.
+    if (!news.some((id) => String(ix.news.get(id).time ?? "").slice(0, 10) === item.date)) {
+      throw reference(`第 ${i + 1} 条催化的日期 ${item.date} 要是它引用的某条消息的日期；照消息的时间写。`);
+    }
     return { date: item.date, text: textIn(item.text, 1, MAX_CATALYST_TEXT, `第 ${i + 1} 条催化的话`), news };
   });
 
@@ -318,7 +324,7 @@ export function validateAnswer(raw, evidence) {
     onlyKeys(item, UNCLEAR_KEYS, "每条判法没说到的");
     return {
       text: textIn(item.text, 1, MAX_UNCLEAR_TEXT, `判法没说到的第 ${i + 1} 条`),
-      events: idsIn(item.events ?? [], ix.events, `判法没说到的第 ${i + 1} 条的事件`, "事件"),
+      events: citedEvents(item.events, ix, i),
     };
   });
 
@@ -327,6 +333,13 @@ export function validateAnswer(raw, evidence) {
   checkRules(answer, evidence, ix);
   checkConclusion(answer, evidence, ix);
   return answer;
+}
+
+// An unclear item points to at least one event.
+function citedEvents(value, ix, i) {
+  const events = idsIn(value ?? [], ix.events, `判法没说到的第 ${i + 1} 条的事件`, "事件");
+  if (!events.length) throw reference(`判法没说到的第 ${i + 1} 条要指到至少一个事件编号。`);
+  return events;
 }
 
 // The suffix the host adds to a stock's identity, from its events (the owner's
@@ -353,7 +366,10 @@ function suffixOf(id, identity, evidence) {
  * headlines carry their link; events are lasting ids.
  */
 export function resolveAnswer(answer, evidence) {
-  const hidden = evidence.hidden;
+  const hidden = evidence?.hidden;
+  if (!hidden?.events || !hidden.eventOf || !hidden.news || !hidden.stocks || !hidden.candidates) {
+    throw new TypeError("resolveAnswer needs the evidence built by buildAnswerEvidence");
+  }
   const lasting = (ids) => ids.map((id) => hidden.events.get(id));
   const headlines = (ids) => (ids ?? []).map((id) => {
     const item = hidden.news.get(id);
@@ -361,7 +377,7 @@ export function resolveAnswer(answer, evidence) {
   });
   const { ignition: given } = answer;
   const ignition = given.pick === "kept"
-    ? { kind: "kept", date: evidence.ignition?.kept?.date ?? null, driver: null, notFound: false, news: [] }
+    ? { kind: "kept", date: evidence.ignition.kept?.date ?? null, driver: evidence.ignition.kept?.driver ?? null, notFound: false, news: [] }
     : {
       kind: given.pick === "none" ? "none" : "picked",
       date: given.pick === "none" ? null : hidden.candidates.get(given.pick) ?? null,

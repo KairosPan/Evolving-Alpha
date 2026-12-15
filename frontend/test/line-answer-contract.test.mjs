@@ -111,10 +111,13 @@ function ev(evidence, symbol, kind) {
   throw new Error(`no ${kind} of ${symbol}`);
 }
 
+// The headline of 12-09 (n1 with a kept ignition, n2 with candidates).
+const rule09 = (evidence) => evidence.news.find((item) => item.time.startsWith("2026-12-09"))?.id ?? "n1";
+
 function good(evidence) {
   return {
     ignition: { pick: "kept" },
-    catalysts: [{ date: "2026-12-09", text: "新规征求意见稿发布", news: ["n1"] }],
+    catalysts: [{ date: "2026-12-09", text: "新规征求意见稿发布", news: [rule09(evidence)] }],
     stocks: [
       { stock: "s1", identity: "总龙", since: "2026-12-08", basis: [
         { event: ev(evidence, DRAGON, "cutIn"), text: "4 板封住，格尔软件同一天断板" },
@@ -456,6 +459,7 @@ test("a driver needs news ids; notFound needs none", () => {
     [{ pick: "d1", driver: "示范网开通", news: [] }, "REFERENCE"],
     [{ pick: "d1", driver: "示范网开通" }, "REFERENCE"],
     [{ pick: "d1", notFound: true, news: ["n1"] }, "SCHEMA"],
+    [{ pick: "d1", notFound: true, news: "n1" }, "SCHEMA"],
     [{ pick: "d1", notFound: true, driver: "示范网开通", news: ["n1"] }, "SCHEMA"],
     [{ pick: "d1" }, "SCHEMA"],
     [{ pick: "d1", notFound: false }, "SCHEMA"],
@@ -465,6 +469,10 @@ test("a driver needs news ids; notFound needs none", () => {
     answer.ignition = ignition;
     refused(() => validateAnswer(answer, evidence), category);
   }
+  // An empty list cites nothing: it passes with notFound.
+  const empty = good(evidence);
+  empty.ignition = { pick: "d1", notFound: true, news: [] };
+  assert.deepEqual(validateAnswer(empty, evidence).ignition, { pick: "d1", notFound: true });
 });
 
 test('no news at all still lets "not found" pass', () => {
@@ -485,7 +493,7 @@ test("text lengths are capped", () => {
   ok.stocks[0].basis[1].text = "字".repeat(60);
   ok.conclusion = "字".repeat(120);
   ok.stocks[3].watch = "字".repeat(60);
-  ok.unclear = [{ text: "字".repeat(60), events: [] }];
+  ok.unclear = [{ text: "字".repeat(60), events: [ev(evidence, BIG, "gainTop")] }];
   assert.ok(validateAnswer(ok, evidence));
   const over = [
     (a) => { a.ignition = { pick: "d1", driver: "字".repeat(161), news: ["n1"] }; },
@@ -563,7 +571,7 @@ test("resolveAnswer turns short ids back into lasting ids, headlines and dates",
   answer.unclear = [{ text: "中兴通讯涨幅第一但不是龙", events: [ev(evidence, BIG, "gainTop")] }];
   const resolved = resolveAnswer(validateAnswer(answer, evidence), evidence);
   assert.deepEqual(Object.keys(resolved), ["ignition", "catalysts", "stocks", "stage", "conclusion", "unclear"]);
-  assert.deepEqual(resolved.ignition, { kind: "kept", date: "2026-12-07", driver: null, notFound: false, news: [] });
+  assert.equal(resolved.ignition.kind, "kept");
   assert.deepEqual(resolved.catalysts, [{ date: "2026-12-09", text: "新规征求意见稿发布",
     news: [{ time: "2026-12-09 08:30", title: "量子通信新规征求意见稿发布，12 月起实施", url: "https://example.test/f1" }] }]);
   assert.deepEqual(resolved.stocks.map((s) => [s.symbol, s.name, s.identity, s.since]), [
@@ -594,4 +602,44 @@ test("the hint says the format, the checks and the rules that are not checked", 
   for (const phrase of ["notFound", "kept", "只用给你的证据", "还要看", "一字", "回踩", "半活口", "回流", "50 亿", "冰点", "这条线，不是全市场", "领涨",
     "所有者", "160", "120", "60", "最先上板", "大跌还能板", "退潮"]) assert.ok(ANSWER_HINT.includes(phrase), phrase);
   assert.doesNotMatch(ANSWER_HINT, /https?:\/\//);
+});
+
+test("a catalyst's date must be the date of a headline it cites", () => {
+  const evidence = evidenceOf();
+  const typed = good(evidence);
+  typed.catalysts[0].date = "2026-12-10";
+  refused(() => validateAnswer(typed, evidence), "REFERENCE", /2026-12-10/);
+  // With two headlines cited, either day will do.
+  const candidates = candidateEvidence();
+  const two = good(candidates);
+  two.ignition = { pick: "none", notFound: true };
+  two.catalysts[0] = { date: "2026-12-06", text: "示范网开通", news: ["n1", "n2"] };
+  assert.equal(validateAnswer(two, candidates).catalysts[0].date, "2026-12-06");
+  two.catalysts[0].date = "2026-12-08";
+  refused(() => validateAnswer(two, candidates), "REFERENCE");
+});
+
+test("a kept ignition resolves with the theme's date and driver", () => {
+  const evidence = evidenceOf();
+  const resolved = resolveAnswer(validateAnswer(good(evidence), evidence), evidence);
+  assert.deepEqual(resolved.ignition, { kind: "kept", date: "2026-12-07", driver: "量子通信新规", notFound: false, news: [] });
+});
+
+test("an unclear item must cite at least one event", () => {
+  const evidence = evidenceOf();
+  const bare = good(evidence);
+  bare.unclear = [{ text: "说不清", events: [] }];
+  refused(() => validateAnswer(bare, evidence), "REFERENCE", /事件/);
+  delete bare.unclear[0].events;
+  refused(() => validateAnswer(bare, evidence), "REFERENCE", /事件/);
+  bare.unclear[0].events = [ev(evidence, BIG, "gainTop")];
+  assert.ok(validateAnswer(bare, evidence));
+});
+
+test("resolveAnswer needs the evidence with its hidden maps", () => {
+  const evidence = evidenceOf();
+  const answer = validateAnswer(good(evidence), evidence);
+  for (const bad of [JSON.parse(JSON.stringify(evidence)), structuredClone(evidence), null]) {
+    assert.throws(() => resolveAnswer(answer, bad), (error) => error instanceof TypeError && /buildAnswerEvidence/.test(error.message));
+  }
 });
