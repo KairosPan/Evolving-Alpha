@@ -107,15 +107,20 @@ export function reasonTags(text) {
   return tags;
 }
 
+// A finite number of at least 0, else null (turnover, seal amount, float cap).
+const amountOf = (value) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
+
 /**
  * The limit-up pool, in the shape of limit-up-provider's parseLimitUpPool:
  * { total, received, truncated, quoteDate: null, stocks: [{ symbol, name,
- * changePercent, streak, brokenCount, firstSealTime, industry }] }. Field map:
+ * changePercent, streak, brokenCount, firstSealTime, industry, ... }] }. Field map:
  * code, name, change_rate, high_days (streak), open_num (times the seal
  * broke), first_limit_up_time and last_limit_up_time (Unix seconds, as
  * firstSealTime and lastSealTime), limit_up_type (boardType: 一字板, T字板,
  * 换手板; null when absent), reason_type (reason: the source's reason for
- * the limit-up, null when absent). `industryOf(symbol)` gives the
+ * the limit-up, null when absent), turnover_rate, order_amount and
+ * currency_value (turnoverPercent, sealAmount, floatCap: a number of at least 0,
+ * null when absent or not a number). `industryOf(symbol)` gives the
  * industry where it is known; the rest are "其他".
  */
 export function parseThsLimitUpPool(payload, { industryOf = () => null } = {}) {
@@ -139,6 +144,9 @@ export function parseThsLimitUpPool(payload, { industryOf = () => null } = {}) {
       reason: reasonOf(item.reason_type),
       industry: label(industryOf(symbol)) ?? UNLABELLED,
       reasons: reasonTags(item.reason_type),
+      turnoverPercent: amountOf(item.turnover_rate),
+      sealAmount: amountOf(item.order_amount),
+      floatCap: amountOf(item.currency_value),
     });
   }
   return { total, received: rows.length, truncated: total > rows.length, quoteDate: null, stocks };

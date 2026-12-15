@@ -67,7 +67,10 @@ function checkedPool(pool) {
     seen.add(stock.symbol);
     const { symbol, name, changePercent, streak, brokenCount, firstSealTime, industry } = stock;
     // The last seal and the board type are new to the pool: older shapes lack them.
-    return { symbol, name, changePercent, streak, brokenCount, firstSealTime, lastSealTime: stock.lastSealTime ?? null, boardType: stock.boardType ?? null, industry, reasons: stock.reasons ? [...stock.reasons] : [] };
+    // Turnover, seal amount and float cap are new to the pool as well: a number of at least 0, else null.
+    const amount = (value) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
+    return { symbol, name, changePercent, streak, brokenCount, firstSealTime, lastSealTime: stock.lastSealTime ?? null, boardType: stock.boardType ?? null, industry, reasons: stock.reasons ? [...stock.reasons] : [],
+      turnoverPercent: amount(stock.turnoverPercent), sealAmount: amount(stock.sealAmount), floatCap: amount(stock.floatCap) };
   });
   // The source's own trading day at the time, when it says it: not the day the pool is for.
   return { total: pool.total, received: pool.received, truncated: pool.truncated, stocks, sourceDate: validDate(pool.quoteDate) ? pool.quoteDate : null,

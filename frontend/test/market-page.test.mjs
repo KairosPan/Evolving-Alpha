@@ -117,6 +117,11 @@ function fixture(t, handler, storage = { getItem: () => null, removeItem() {} },
       const el = { dataset: { [key]: action, ...data } };
       for (const fn of on("click")) fn({ target: { closest: (selector) => (selector === `[data-${hook}]` ? el : null) } });
     },
+    // Typing into a field that carries the given data attributes.
+    type(data, value, type = "input", extra = {}) {
+      const target = { dataset: data, value, matches: (selector) => selector === "[data-driver]" && "driver" in data, closest: () => null };
+      for (const fn of on(type)) fn({ type, target, ...extra });
+    },
     toggle(open, hook = "[data-market-page-review]") {
       for (const fn of on("toggle")) fn({ target: { open, matches: (selector) => selector === hook } });
     },
@@ -1008,4 +1013,184 @@ test("a 龙 that broke today asks whether it still is one: 改身份 opens the t
   g.page.setActive(true); await settle();
   html = g.page.render();
   assert.match(html, /东信和平今天到现在还没封板。身份还按补涨龙算吗？/);
+});
+
+// ---- the board table, candidate ignition days and the session's alerts (Task 10) ----
+
+// The roles board's one theme with `extra` laid over it.
+const themeWith = (extra) => ({ ...rolesBoard().themes[0], ...extra });
+// A page showing these themes, its first read done.
+async function pageWith(t, { themes, saveTheme, themesList, options } = {}) {
+  const board = rolesBoard();
+  board.themes = themes;
+  const answers = { board, ...(saveTheme ? { saveTheme } : {}), ...(themesList ? { themes: themesList } : {}) };
+  const f = fixture(t, routes(answers), undefined, options);
+  f.page.setActive(true); await settle();
+  return f;
+}
+const CANDIDATE = { date: "2026-11-30", lineUp: 4, firstBoards: 3, marketUp: 221, broad: false, why: "first",
+  headlines: [{ time: "2026-11-29 20:00", title: "抗量子密码研究组成立", url: "https://example.test/1" }] };
+
+test("a theme without an ignition day lists its candidate days; one opens to its headlines and a driver box", async (t) => {
+  const g = await pageWith(t, { themes: [themeWith({ ignition: null, candidates: [CANDIDATE, { ...CANDIDATE, date: "2026-12-02", lineUp: 9, firstBoards: 7, marketUp: 83, broad: true, why: "jump", headlines: [] }] })] });
+  const html = g.page.render();
+  assert.match(html, /<strong>起爆日还没定。<\/strong><span>下面是这条线自己涨停家数冒头的日子，只数家数，不看 K 线涨了多少。<\/span>/);
+  assert.match(html, /11-30<\/strong><span>这条线涨停 4 家（首板 3 家），全场 221 家<\/span><span class="cand-why">第一次满 3 家<\/span>/);
+  assert.match(html, /12-02<\/strong><span>这条线涨停 9 家（首板 7 家），全场 83 家<\/span><span class="cand-why">比前一天翻倍还多，这天全场普涨<\/span>/);
+  assert.doesNotMatch(html, /抗量子密码研究组成立|data-driver/, "folded until a day is opened");
+  g.click("candidate", { themeId: "quantum", date: "2026-11-30" });
+  const open = g.page.render();
+  assert.match(open, /这一天和前三天提到这条线的快讯/);
+  assert.match(open, /<span class="n">11-29 20:00<\/span><a href="https:\/\/example\.test\/1" target="_blank" rel="noopener noreferrer">抗量子密码研究组成立<\/a>/);
+  assert.match(open, /当天的驱动（一句话）<input[^>]+data-driver[^>]+placeholder="这一天是什么消息带起来的？"/);
+  assert.match(open, /<button[^>]+disabled[^>]*>定为起爆日<\/button><span>填了驱动才能定。定下后，这个题材的涨幅都从这天的前一天收盘算起。<\/span>/);
+  assert.match(open, /aria-expanded="true"[^>]*><strong class="n">11-30/);
+  // One open at a time; a day without headlines says so.
+  g.click("candidate", { themeId: "quantum", date: "2026-12-02" });
+  const other = g.page.render();
+  assert.doesNotMatch(other, /抗量子密码研究组成立/);
+  assert.match(other, /这几天没有留下提到这条线的快讯。/);
+  g.click("candidate", { themeId: "quantum", date: "2026-12-02" });
+  assert.doesNotMatch(g.page.render(), /data-driver/, "a second click folds it");
+});
+
+test("定为起爆日 saves the theme as saved with the day and its driver, then reads the board again", async (t) => {
+  const themesList = { themes: [{ ...THEMES.themes[0], id: "quantum", name: "量子科技", description: "说明" }] };
+  const g = await pageWith(t, { themes: [themeWith({ ignition: null, candidates: [CANDIDATE] })], themesList });
+  g.click("candidate", { themeId: "quantum", date: "2026-11-30" });
+  // A blank driver cannot be sent.
+  g.type({ driver: "quantum:2026-11-30" }, "   ");
+  g.click("ignite", { themeId: "quantum", date: "2026-11-30" }); await settle();
+  assert.ok(!g.calls.some((c) => c.o?.method === "PUT"));
+  g.type({ driver: "quantum:2026-11-30" }, " 抗量子密码研究组成立 ");
+  assert.match(g.page.render(), /value="抗量子密码研究组成立 "|value=" 抗量子密码研究组成立 "/, "what was typed survives a redraw");
+  assert.doesNotMatch(g.page.render(), /<button[^>]+disabled[^>]*>定为起爆日/);
+  const boards = () => g.calls.filter((c) => c.url === "/api/market/board").length;
+  const before = boards();
+  g.click("ignite", { themeId: "quantum", date: "2026-11-30" }); await settle();
+  const put = g.calls.find((c) => c.o?.method === "PUT");
+  assert.equal(put.url, "/api/themes/quantum");
+  assert.equal(put.o.headers["X-Workbench-Token"], "tok");
+  const sent = JSON.parse(put.o.body);
+  assert.deepEqual(sent.ignition, { date: "2026-11-30", driver: "抗量子密码研究组成立" });
+  assert.equal(sent.name, "量子科技");
+  assert.deepEqual(sent.cores, themesList.themes[0].cores);
+  assert.ok(!("description" in sent), "what is not sent is kept by the server");
+  assert.ok(boards() > before, "the board is read again");
+  assert.match(g.toasts.at(-1), /起爆日定在 11-30/);
+});
+
+test("a refused save says the server's reason and keeps the box", async (t) => {
+  const themesList = { themes: [{ ...THEMES.themes[0], id: "quantum", name: "量子科技" }] };
+  const g = await pageWith(t, { themes: [themeWith({ ignition: null, candidates: [CANDIDATE] })], themesList,
+    saveTheme: httpError(400, { error: { message: "起爆日要有日期（例如 2026-11-30）和当天的驱动（一句话，最多 160 个字）。" } }) });
+  g.click("candidate", { themeId: "quantum", date: "2026-11-30" });
+  g.type({ driver: "quantum:2026-11-30" }, "驱动");
+  g.click("ignite", { themeId: "quantum", date: "2026-11-30" }); await settle();
+  assert.match(g.toasts.at(-1), /起爆日要有日期/);
+  assert.match(g.page.render(), /data-driver/);
+});
+
+test("without candidates the board's note is shown; with an ignition day the two lines show as before", async (t) => {
+  const g = await pageWith(t, { themes: [themeWith({ ignition: null, candidates: [], candidatesNote: "这一轮还没有哪天涨停满 3 家。" })] });
+  const html = g.page.render();
+  assert.match(html, /起爆日还没定。[\s\S]*这一轮还没有哪天涨停满 3 家。/);
+  assert.doesNotMatch(html, /data-market-page="candidate"/);
+  const h = await pageWith(t, { themes: [themeWith({ candidates: [CANDIDATE] })] });
+  assert.doesNotMatch(h.page.render(), /起爆日还没定|data-market-page="candidate"/);
+});
+
+test("the board table words each cell", async (t) => {
+  const columns = [{ symbol: "sz002268", name: "电科网安", short: "总龙" }, { symbol: "sz002017", name: "东信和平", short: "补涨龙" }, { symbol: "sh603232", name: "格尔软件", short: "" }];
+  const g = await pageWith(t, { themes: [themeWith({ compare: { words: ["量子"], listOnly: [] }, table: { from: "2026-11-30", columns,
+    rows: [
+      { date: "2026-12-09", marketUp: 62, marketDown: 4, cells: [{ k: "up", streak: 5, first: 93400, last: 134300, broken: 6, type: "换手", turnover: 19.2, seal: 1e8 },
+        { k: "up", streak: 1, first: 93200, last: 93200, broken: 0, type: null, turnover: null, seal: null }, { k: "up", streak: 2, first: 92500, last: 92500, broken: 0, type: "一字", turnover: null, seal: null }] },
+      { date: "2026-12-10", marketUp: 40, marketDown: null, cells: [{ k: "none", change: 1.2, volumeTimes: 2.5 }, { k: "touch", change: 3.1 }, { k: "down", change: -10 }] },
+      { date: "2026-12-14", marketUp: null, marketDown: null, cells: [{ k: "none", change: -1.3, volumeTimes: 1.2 }, { k: "gap" }, { k: "none", change: null, volumeTimes: null }] },
+    ],
+    gains: [{ symbol: "sz002268", percent: 110 }, null, { symbol: "sh603232", percent: -4.25 }] } })] });
+  const html = g.page.render();
+  assert.match(html, /<h2>逐日上板<\/h2><span>从起爆日到今天；先后在同题材当天全部涨停里比<\/span>/);
+  assert.match(html, /<th scope="col">日期<\/th><th scope="col">全场涨停 \/ 跌停<\/th><th scope="col"><strong>电科网安<\/strong><small>总龙<\/small><\/th>/);
+  assert.match(html, /<span class="up lad-sealed">5板 09:34 炸6 13:43<\/span><small>换手 19\.2%<\/small>/);
+  assert.match(html, />首板 09:32 一次封死</);
+  assert.match(html, />2板 一字</);
+  assert.match(html, /<span class="up">62<\/span> \/ <span class="down">4<\/span>/);
+  assert.match(html, /<span class="up">40<\/span> \/ <span>—<\/span>/);
+  assert.match(html, /<span class="up">\+1\.2%<\/span><small> 量 2\.5 倍<\/small>/);
+  assert.match(html, /炸板 <span class="up">\+3\.1%<\/span>/);
+  assert.match(html, /<span class="down lad-sealed">跌停<\/span>/);
+  assert.match(html, /<span class="down">−1\.3%<\/span><\/td>/, "a volume under twice the day before is not said");
+  // Today's row is marked; the last row is the gains since the ignition day.
+  assert.match(html, /<tr class="is-today"><th scope="row" class="n">12-14 <span>今天<\/span><\/th>/);
+  assert.match(html, /<tfoot><tr><th scope="row">起爆以来<\/th><td><\/td><td class="n up">\+110\.0%<\/td><td><\/td><td class="n down">−4\.3%<\/td><\/tr><\/tfoot>/);
+  assert.match(html, /<div class="lad-wrap"><table class="lad">/);
+  assert.match(html, /今天那一行盘中跟着涨停池更新，前面的日子收盘后定下来。/);
+  assert.doesNotMatch(html, /null|undefined|NaN/);
+});
+
+test("the table's line says among whom the order was compared, as the board did", async (t) => {
+  const scope = async (extra) => {
+    const g = await pageWith(t, { themes: [themeWith({ table: { from: "2026-12-01", columns: [{ symbol: "sz002268", name: "电科网安", short: "总龙" }], rows: [{ date: "2026-12-11", marketUp: 1, marketDown: 0, cells: [{ k: "gap" }] }, { date: "2026-12-14", marketUp: 1, marketDown: 0, cells: [{ k: "gap" }] }], gains: [null] }, ...extra })] });
+    return /<h2>逐日上板<\/h2><span>([^<]*)<\/span>/.exec(g.page.render())[1];
+  };
+  assert.equal(await scope({ ignition: null, compare: { words: [], listOnly: DATES } }), "从 12-01 到今天；先后只在名单里比");
+  assert.equal(await scope({ ignition: { date: "2026-12-01", driver: "x" }, compare: { words: ["量子"], listOnly: DATES } }), "从起爆日到今天；先后只在名单里比");
+  assert.equal(await scope({ ignition: { date: "2026-12-01", driver: "x" }, compare: { words: ["量子"], listOnly: ["2026-12-14"] } }), "从起爆日到今天；先后在同题材当天全部涨停里比，12-14 没有涨停原因，只在名单里比");
+  assert.equal(await scope({ ignition: { date: "2026-12-01", driver: "x" }, compare: null }), "从起爆日到今天");
+});
+
+test("alerts sit above the ignition lines; the rule's lead is marked as the rule's", async (t) => {
+  const base = themeWith({});
+  const members = [...base.members, member("sz000555", "神州信息", "", "plain", base.members[0].cells)];
+  const g = await pageWith(t, { themes: [themeWith({ members, alerts: [{ kind: "dragonDown", text: "电科网安（总龙）今天跌停。" }], leadBy: "rule", lead: { symbol: "sz000555", name: "神州信息" },
+    table: { from: "2026-11-30", columns: [{ symbol: "sz000555", name: "神州信息", short: "" }], rows: [], gains: [null] } })] });
+  const html = g.page.render();
+  assert.match(html, /<p class="theme-alert">电科网安（总龙）今天跌停。<\/p>/);
+  assert.ok(html.indexOf("电科网安（总龙）今天跌停。") < html.indexOf("起爆"));
+  assert.match(html, /<span class="role-pill is-plain">领涨<\/span><strong>神州信息<\/strong><span class="role-by">规则认的<\/span>/);
+  assert.match(html, /<strong>神州信息<\/strong><small>领涨 规则认的<\/small><\/th>/);
+  // The owner's own labels are left as they are.
+  const own = await pageWith(t, { themes: [themeWith({ leadBy: "owner", lead: { symbol: "sz002268", name: "电科网安" } })] });
+  assert.doesNotMatch(own.page.render(), /规则认的/);
+});
+
+test("what the table, the candidates and the alerts carry is text", async (t) => {
+  const evil = '<img src=x onerror=1>"';
+  const g = await pageWith(t, { themes: [themeWith({ ignition: null, alerts: [{ kind: "x", text: evil }], candidatesNote: evil,
+    candidates: [{ ...CANDIDATE, date: evil, headlines: [{ time: evil, title: evil, url: "javascript:alert(1)" }] }],
+    table: { from: evil, columns: [{ symbol: evil, name: evil, short: evil }], rows: [{ date: evil, marketUp: 1, marketDown: 2, cells: [{ k: evil }] }], gains: [{ symbol: evil, percent: "x" }] } })] });
+  g.click("candidate", { themeId: "quantum", date: evil });
+  const html = g.page.render();
+  assert.doesNotMatch(html, /<img|javascript:/);
+});
+
+test("a poll while an input method composes in the driver box waits; the composition's end stores the text and redraws", async (t) => {
+  let draws = 0;
+  const g = await pageWith(t, { themes: [themeWith({ ignition: null, candidates: [CANDIDATE] })], options: { onChange: () => draws++ } });
+  g.click("candidate", { themeId: "quantum", date: "2026-11-30" });
+  const driver = { driver: "quantum:2026-11-30" };
+  g.type(driver, "", "compositionstart");
+  g.type(driver, "kang", "input", { isComposing: true });
+  const before = draws;
+  await g.page.refresh(); await settle();
+  assert.equal(draws, before, "no redraw while composing");
+  assert.doesNotMatch(g.page.render(), /value="kang"/, "the pinyin is not stored");
+  g.type(driver, "抗", "compositionend");
+  assert.equal(draws, before + 1, "the waiting redraw happens");
+  assert.match(g.page.render(), /value="抗"/);
+  await g.page.refresh(); await settle();
+  assert.ok(draws > before + 1, "redraws go on as usual");
+});
+
+test("the foot row of gains is left out when no column has one; a reason the page does not know says nothing; headline times show no seconds", async (t) => {
+  const g = await pageWith(t, { themes: [themeWith({ ignition: null,
+    candidates: [{ ...CANDIDATE, why: "toString", headlines: [{ time: "2026-11-29 20:00:59", title: "标题", url: "" }] }],
+    table: { from: "2026-12-01", columns: [{ symbol: "sz002268", name: "电科网安", short: "总龙" }], rows: [{ date: "2026-12-14", marketUp: 1, marketDown: 0, cells: [{ k: "gap" }] }], gains: [null] } })] });
+  g.click("candidate", { themeId: "quantum", date: "2026-11-30" });
+  const html = g.page.render();
+  assert.doesNotMatch(html, /起爆以来<\/th>|<tfoot>/);
+  assert.doesNotMatch(html, /cand-why|function/);
+  assert.match(html, /<span class="n">11-29 20:00<\/span>标题/);
 });

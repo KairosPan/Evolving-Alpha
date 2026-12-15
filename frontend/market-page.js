@@ -44,6 +44,16 @@ const AUTO_THEME_RE = /^(?:auto-\d{8}-|line-)/;
 const ASKED_KEY = "lunhui.market.roleAsked";
 const CHEVRON = '<svg class="role-more" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"></path></svg>';
 const NOT_SAVED = "没保存上，稍后再试。";
+// A theme without its ignition day: the days its own limit-ups stood out (Task 10, the owner's canvas).
+const NO_IGNITION = "起爆日还没定。";
+const CANDIDATES_LEAD = "下面是这条线自己涨停家数冒头的日子，只数家数，不看 K 线涨了多少。";
+const CANDIDATE_WHY = { first: "第一次满 3 家", jump: "比前一天翻倍还多" };
+const MAX_HEADLINES = 5;
+const MAX_DRIVER = 160;
+// The day-by-day table: among whom its 先后 were compared, as the board did (its `compare`).
+const LIST_SCOPE = "先后只在名单里比";
+const THEME_SCOPE = "先后在同题材当天全部涨停里比";
+const TABLE_NOTE = "今天那一行盘中跟着涨停池更新，前面的日子收盘后定下来。";
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const isText = (value) => typeof value === "string" && value.trim() !== "";
@@ -92,6 +102,41 @@ const rowsOf = (theme) => (Array.isArray(theme?.members) ? theme.members
     leader: true, cells: [], evidence: leader.streakText ?? "", events: [],
   })));
 const TONES = new Set(["solid", "line", "plain"]);
+// A seal time the pool gives as a number, 93400 for 09:34:00; "" for anything else.
+function hhmm(value) {
+  if (!Number.isSafeInteger(value) || value < 0 || value > 235959) return "";
+  const text = String(value).padStart(6, "0");
+  return `${text.slice(0, 2)}:${text.slice(2, 4)}`;
+}
+const toned = (value) => `<span${cls(tone(value))}>${pct(value)}</span>`;
+// One cell of the day-by-day table: "5板 09:34 炸6 13:43" (first seal, times
+// broken, last seal), "首板 09:32 一次封死", "2板 一字", with the turnover on a
+// second line; "炸板 +3.1%"; "跌停"; the change alone, with "量 2.5 倍" when the
+// volume was twice the day before or more; nothing for a day it does not know.
+function tableCell(cell) {
+  if (cell?.k === "up") {
+    const parts = [Number.isSafeInteger(cell.streak) && cell.streak > 0 ? (cell.streak === 1 ? "首板" : `${cell.streak}板`) : "涨停"];
+    if (cell.type === "一字") parts.push("一字");
+    else {
+      if (hhmm(cell.first)) parts.push(hhmm(cell.first));
+      if (Number.isSafeInteger(cell.broken) && cell.broken > 0) parts.push(`炸${cell.broken}`, ...(hhmm(cell.last) ? [hhmm(cell.last)] : []));
+      else if (cell.broken === 0) parts.push("一次封死");
+    }
+    const turnover = finite(cell.turnover) ? `<small>换手 ${round(cell.turnover, 1).toFixed(1)}%</small>` : "";
+    return `<span class="up lad-sealed">${esc(parts.join(" "))}</span>${turnover}`;
+  }
+  if (cell?.k === "touch") return `炸板${finite(cell.change) ? ` ${toned(cell.change)}` : ""}`;
+  if (cell?.k === "down") return '<span class="down lad-sealed">跌停</span>';
+  if (cell?.k === "none" && finite(cell.change))
+    return `${toned(cell.change)}${finite(cell.volumeTimes) && cell.volumeTimes >= 2 ? `<small> 量 ${round(cell.volumeTimes, 1).toFixed(1)} 倍</small>` : ""}`;
+  return "";
+}
+// The day's limit-ups and limit-downs across the market: "62 / 4".
+function marketCell(up, down) {
+  if (!finite(up) && !finite(down)) return "";
+  const one = (value, look) => (finite(value) ? `<span${cls(value > 0 ? look : "")}>${count(value)}</span>` : "<span>—</span>");
+  return `${one(up, "up")} / ${one(down, "down")}`;
+}
 const md = (date) => (typeof date === "string" ? date.slice(5) : "");
 const boardWords = (n) => (n === 1 ? "首板" : `${n} 板`);
 const CELL_WORDS = { up: (c) => boardWords(c.n), one: (c) => `${boardWords(c.n)}（一字）`, touch: () => "碰过板没封住", down: () => "跌停" };
@@ -153,12 +198,22 @@ export function createMarketPage({
     open: null, // "themeId:symbol" of the stock whose history is unfolded
     reviewOpen: false, following: false,
     daily: null, dailyOpen: false, // the latest daily review as the server keeps it, and whether it is unfolded
+    candidate: null, // "themeId:date" of the candidate ignition day unfolded; one at a time
+    drivers: {}, // "themeId:date" -> the driver typed for that day
+    igniting: false, // a 定为起爆日 save is out
   };
   const history = new Map(); // code -> { bars, adjustment, at }
   const reads = {}; // kind -> the AbortController of the read of that kind still out
   let timer, boardId = 0, poolId = 0, historyId = 0, themesId = 0, dailyId = 0, dailyAt = 0;
   let historyFor = null, historyLoading = false, historyFailed = null;
-  const changed = () => { if (state.active) onChange(); };
+  // While an input method is composing in a driver box (pinyin before the
+  // character is chosen), a redraw would cancel it: it waits for the end.
+  let composing = false, redrawWaiting = false;
+  const changed = () => {
+    if (!state.active) return;
+    if (composing) redrawWaiting = true;
+    else onChange();
+  };
 
   const themes = () => list(state.board?.themes);
   const selectedTheme = () => themes().find((theme) => theme.id === state.theme) ?? themes()[0] ?? null;
@@ -289,6 +344,34 @@ export function createMarketPage({
     } else toast(result?.message ?? NOT_SAVED);
     changed();
   }
+  // 定为起爆日: the theme as saved goes back with the day and its driver (what
+  // is left out the server keeps), then the board is read again.
+  async function ignite(themeId, date) {
+    const key = `${themeId}:${date}`;
+    const driver = String(state.drivers[key] ?? "").trim();
+    if (!isText(themeId) || !isText(date) || !driver || state.igniting) return;
+    state.igniting = true;
+    changed();
+    let saved = null, readFailed = false;
+    try {
+      saved = list((await readJson("/api/themes"))?.themes).find((item) => item?.id === themeId) ?? null;
+    } catch { readFailed = true; }
+    let result = null;
+    if (saved) {
+      result = await writeJson("PUT", `/api/themes/${encodeURIComponent(themeId)}`, {
+        name: saved.name, index: saved.index ?? null, cores: saved.cores, followers: saved.followers,
+        ignition: { date, driver: [...driver].slice(0, MAX_DRIVER).join("") },
+      }, { getToken }).catch(() => null);
+    }
+    state.igniting = false;
+    if (result?.ok) {
+      delete state.drivers[key];
+      if (state.candidate === key) state.candidate = null;
+      toast(`起爆日定在 ${md(date)}。`);
+      reload();
+    } else toast(readFailed ? "题材名单暂时读不出来，稍后再试。" : !saved ? "没有这个题材了。" : result?.message ?? NOT_SAVED);
+    changed();
+  }
   // The editor gets the theme as saved, not the board's view of it. A read
   // replaced by a later click, or cut off by leaving the page, is dropped silently.
   async function openThemeEditor(id) {
@@ -388,6 +471,86 @@ export function createMarketPage({
     return `<p class="wb-cap"><strong>${esc(`${md(ignition.date)} 起爆`)}</strong>${esc(`：${ignition.driver}`)}</p>` +
       (later.length ? `<p class="wb-cap">${esc(`之后：${later.map((item) => `${md(item.date)} ${item.text}`).join("；")}`)}</p>` : "");
   }
+  // What happened in the session that goes against the last close, one bar a line.
+  const sessionAlerts = (theme) => list(theme.alerts).filter((alert) => isText(alert?.text))
+    .map((alert) => `<p class="theme-alert">${esc(alert.text)}</p>`).join("");
+  // A theme without its ignition day: the days its own limit-ups stood out,
+  // each a box that opens to the headlines of that day and the three before,
+  // a driver to type and 定为起爆日. The board's note when there is none.
+  function candidateDay(theme, candidate) {
+    const key = `${theme.id}:${candidate.date}`;
+    const open = state.candidate === key;
+    const said = [`这条线涨停 ${finite(candidate.lineUp) ? count(candidate.lineUp) : "—"} 家`,
+      finite(candidate.firstBoards) ? `（首板 ${count(candidate.firstBoards)} 家）` : "",
+      finite(candidate.marketUp) ? `，全场 ${count(candidate.marketUp)} 家` : ""].join("");
+    const why = [Object.hasOwn(CANDIDATE_WHY, candidate.why ?? "") ? CANDIDATE_WHY[candidate.why] : "", candidate.broad === true ? "这天全场普涨" : ""].filter(Boolean).join("，");
+    const ids = `data-theme-id="${esc(theme.id)}" data-date="${esc(candidate.date)}"`;
+    const head = `<button type="button" class="cand-day" data-market-page="candidate" ${ids} aria-expanded="${open}">` +
+      `<strong class="n">${esc(md(candidate.date))}</strong><span>${esc(said)}</span>${why ? `<span class="cand-why">${esc(why)}</span>` : ""}</button>`;
+    if (!open) return `<div class="cand">${head}</div>`;
+    const news = list(candidate.headlines).filter((item) => isText(item?.title)).slice(0, MAX_HEADLINES).map((item) => {
+      const title = isText(item.url) && /^https?:\/\//i.test(item.url)
+        ? `<a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.title)}</a>` : esc(item.title);
+      return `<li>${isText(item.time) ? `<span class="n">${esc(item.time.slice(5, 16))}</span>` : ""}${title}</li>`;
+    });
+    const draft = String(state.drivers[key] ?? "");
+    const blocked = !draft.trim() || state.igniting;
+    return `<div class="cand is-open">${head}<div class="cand-open"><p class="wb-cap">这一天和前三天提到这条线的快讯</p>` +
+      (news.length ? `<ul class="cand-news">${news.join("")}</ul>` : '<p class="cand-none">这几天没有留下提到这条线的快讯。</p>') +
+      `<label class="cand-driver">当天的驱动（一句话）<input type="text" id="${esc(`driver-${theme.id}-${candidate.date}`)}" data-driver="${esc(key)}" maxlength="${MAX_DRIVER}" value="${esc(draft)}" placeholder="这一天是什么消息带起来的？"></label>` +
+      `<div class="cand-act"><button type="button" class="cand-go" data-market-page="ignite" ${ids}${blocked ? " disabled" : ""}>定为起爆日</button>` +
+      "<span>填了驱动才能定。定下后，这个题材的涨幅都从这天的前一天收盘算起。</span></div></div></div>";
+  }
+  function candidateLines(theme) {
+    if (isText(theme.ignition?.date) && isText(theme.ignition.driver)) return "";
+    const days = list(theme.candidates).filter((candidate) => isText(candidate?.date));
+    const note = isText(theme.candidatesNote) ? `<p class="wb-cap">${esc(theme.candidatesNote)}</p>` : "";
+    if (!days.length && !note) return "";
+    return `<p class="cand-lead"><strong>${NO_IGNITION}</strong>${days.length ? `<span>${CANDIDATES_LEAD}</span>` : ""}</p>` +
+      days.map((candidate) => candidateDay(theme, candidate)).join("") + note;
+  }
+  // The table's line: from when, and among whom the 先后 were compared (the
+  // board's `compare`, the same reading as compareNote, over the table's days).
+  function tableScope(theme, table) {
+    const from = isText(theme.ignition?.date) && theme.ignition.date === table.from ? "从起爆日到今天"
+      : isText(table.from) ? `从 ${md(table.from)} 到今天` : "到今天";
+    const words = theme.compare?.words;
+    if (!Array.isArray(words)) return from;
+    if (!words.length) return `${from}；${LIST_SCOPE}`;
+    const dates = list(table.rows).map((row) => row?.date).filter(isText);
+    const days = list(theme.compare.listOnly).filter((date) => dates.includes(date));
+    if (!days.length) return `${from}；${THEME_SCOPE}`;
+    if (days.length >= dates.length) return `${from}；${LIST_SCOPE}`;
+    return `${from}；${THEME_SCOPE}，${days.map(md).join("、")} 没有涨停原因，只在名单里比`;
+  }
+  // 逐日上板: a row a day from the ignition day, a column a stock, the gains since it at the foot.
+  function boardTable(theme) {
+    const table = theme.table;
+    const columns = list(table?.columns).filter((column) => isText(column?.symbol));
+    if (!columns.length) return "";
+    const ruleLead = theme.leadBy === "rule" ? theme.lead?.symbol : null;
+    const label = (column) => {
+      if (column.symbol !== ruleLead) return isText(column.short) ? column.short : "";
+      return !isText(column.short) || column.short === "领涨" ? "领涨 规则认的" : `${column.short}，规则认的领涨`;
+    };
+    const head = columns.map((column) => {
+      const said = label(column);
+      return `<th scope="col"><strong>${esc(isText(column.name) ? column.name : column.symbol)}</strong>${said ? `<small>${esc(said)}</small>` : ""}</th>`;
+    }).join("");
+    const today = state.board?.session?.date;
+    const rows = list(table.rows).filter((row) => isText(row?.date)).map((row) => {
+      const cells = list(row.cells);
+      const now = row.date === today;
+      return `<tr${now ? ' class="is-today"' : ""}><th scope="row" class="n">${esc(md(row.date))}${now ? " <span>今天</span>" : ""}</th>` +
+        `<td class="n">${marketCell(row.marketUp, row.marketDown)}</td>${columns.map((_, i) => `<td>${tableCell(cells[i])}</td>`).join("")}</tr>`;
+    }).join("");
+    const gains = list(table.gains);
+    const foot = columns.map((_, i) => (finite(gains[i]?.percent) ? `<td class="n${tone(gains[i].percent) ? ` ${tone(gains[i].percent)}` : ""}">${pct(gains[i].percent)}</td>` : "<td></td>")).join("");
+    return `<div class="lad-head"><h2>逐日上板</h2><span>${esc(tableScope(theme, table))}</span></div>` +
+      `<div class="lad-wrap"><table class="lad"><thead><tr><th scope="col">日期</th><th scope="col">全场涨停 / 跌停</th>${head}</tr></thead>` +
+      `<tbody>${rows}</tbody>${columns.some((_, i) => finite(gains[i]?.percent)) ? `<tfoot><tr><th scope="row">起爆以来</th><td></td>${foot}</tr></tfoot>` : ""}</table></div>` +
+      `<p class="wb-cap">${TABLE_NOTE}</p>`;
+  }
   // Why a stock is what the owner calls it: the events the market shows, by date.
   const why = (theme, row) =>
     `<div class="role-why"><p class="role-why-title">${esc(`${row.name}为什么是${row.short}`)}</p><div class="role-events">${list(row.events).map((event) =>
@@ -401,10 +564,16 @@ export function createMarketPage({
     const events = list(row.events);
     const key = `${theme.id}:${row.symbol}`;
     const look = TONES.has(row.tone) ? row.tone : "plain";
-    const pill = isText(row.short) ? `<span class="role-pill is-${look}">${esc(row.short)}</span>` : "";
+    let pill = isText(row.short) ? `<span class="role-pill is-${look}">${esc(row.short)}</span>` : "";
+    // The lead the rules take: 领涨, said to be the rules'; an identity the owner gave stays.
+    let by = "";
+    if (theme.leadBy === "rule" && theme.lead?.symbol === row.symbol) {
+      if (!isText(row.short) || row.short === "领涨") [pill, by] = ['<span class="role-pill is-plain">领涨</span>', "规则认的"];
+      else by = "规则认的领涨";
+    }
     const expand = events.length ? `aria-expanded="${state.open === key}"` : `aria-pressed="${picked}"`;
     return `<div class="role-row"><button type="button" class="role-name" data-market-page="select" data-theme-id="${esc(theme.id)}" data-symbol="${esc(row.symbol)}" ${expand}>` +
-      `<span>${pill}<strong>${esc(row.name)}</strong>${events.length ? CHEVRON : ""}</span>${small([row.evidence, gainText(row.gain), row.held ? "持仓" : ""])}</button>` +
+      `<span>${pill}<strong>${esc(row.name)}</strong>${by ? `<span class="role-by">${by}</span>` : ""}${events.length ? CHEVRON : ""}</span>${small([row.evidence, gainText(row.gain), row.held ? "持仓" : ""])}</button>` +
       `<div>${price(row.last)}</div><div${cls(tone(change))}>${pct(change)}${flag(row)}</div>${track(row, dates)}</div>` +
       (events.length && state.open === key ? why(theme, row) : "");
   }
@@ -426,9 +595,10 @@ export function createMarketPage({
     const picked = selected ? selectedLeader(theme)?.symbol : null;
     return `<div class="theme-head"><button type="button" data-market-page="select" data-theme-id="${esc(theme.id)}" aria-pressed="${selected}">${esc(theme.name)}</button>${index}` +
       `${breadth ? `<span>${esc(breadth)}</span>` : ""}<button type="button" class="wb-pill" data-market-page="edit-theme" data-theme-id="${esc(theme.id)}" aria-label="改${esc(theme.name)}">改</button></div>` +
-      ignitionLines(theme) + roleAsk(theme) +
+      sessionAlerts(theme) + ignitionLines(theme) + candidateLines(theme) + roleAsk(theme) +
       (tracked ? `<div class="track-head"><div><span class="n">${esc(md(dates[0]))}</span><span>${esc(lastDay)}</span></div></div>` : "") +
-      `${rows.map((row) => memberRow(theme, row, tracked ? dates : [], row.symbol === picked)).join("")}${theme.yours.map(ownRow).join("")}`;
+      `${rows.map((row) => memberRow(theme, row, tracked ? dates : [], row.symbol === picked)).join("")}${theme.yours.map(ownRow).join("")}` +
+      boardTable(theme);
   }
   function mineView() {
     const board = state.board;
@@ -520,7 +690,7 @@ export function createMarketPage({
   document.addEventListener("click", (event) => {
     const el = event.target?.closest?.("[data-market-page]");
     if (!el || el.disabled || !state.active) return;
-    const { marketPage: action, view, themeId, symbol, industry } = el.dataset;
+    const { marketPage: action, view, themeId, symbol, industry, date } = el.dataset;
     if (action === "view" && VIEWS.some(([id]) => id === view)) {
       state.view = view;
       changed();
@@ -544,6 +714,12 @@ export function createMarketPage({
       changed();
     }
     if (action === "follow") follow(industry);
+    if (action === "candidate" && isText(themeId) && isText(date)) {
+      const key = `${themeId}:${date}`;
+      state.candidate = state.candidate === key ? null : key;
+      changed();
+    }
+    if (action === "ignite") ignite(themeId, date);
     if (action === "edit-watch") watchEditor.open();
     if (action === "edit-theme" || action === "role-edit") openThemeEditor(themeId);
     if (action === "role-keep") {
@@ -556,6 +732,34 @@ export function createMarketPage({
       editTheme(null);
     }
   });
+  // A driver being typed is kept so a redraw does not lose it; 定为起爆日 is
+  // let go of as soon as there is one, without a redraw under the caret.
+  // Nothing is stored while an input method composes; its end stores the
+  // text (Safari sends the last input before compositionend) and does the
+  // redraw that waited.
+  const typed = (event) => {
+    const target = event.target;
+    if (!state.active || !target?.matches?.("[data-driver]")) return;
+    if (event.type === "compositionstart") {
+      composing = true;
+      return;
+    }
+    if (event.type === "input" && (event.isComposing || composing)) return;
+    const key = target.dataset.driver;
+    state.drivers[key] = String(target.value ?? "");
+    const button = target.closest?.(".cand-open")?.querySelector?.('[data-market-page="ignite"]');
+    if (button) button.disabled = !state.drivers[key].trim() || state.igniting;
+    if (event.type === "compositionend") {
+      composing = false;
+      if (redrawWaiting) {
+        redrawWaiting = false;
+        changed();
+      }
+    }
+  };
+  document.addEventListener("input", typed);
+  document.addEventListener("compositionstart", typed);
+  document.addEventListener("compositionend", typed);
   // <details> toggles do not bubble, so this listens while capturing.
   document.addEventListener("toggle", (event) => {
     if (event.target?.matches?.("[data-market-page-daily]")) state.dailyOpen = event.target.open;
@@ -602,6 +806,8 @@ export function createMarketPage({
       for (const kind of Object.keys(reads)) { reads[kind].abort(); delete reads[kind]; }
       state.loading = false;
       historyLoading = false;
+      composing = false;
+      redrawWaiting = false;
     },
   };
 }

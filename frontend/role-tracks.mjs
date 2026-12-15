@@ -75,6 +75,7 @@ export const PARAGRAPHS = Object.freeze({
 });
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
+const number = (value) => (finite(value) ? value : null);
 const cents = (price) => Math.round(price * 100);
 const limitDownCents = (previous, pct) => Math.round((Math.round(previous * 100) * (100 - pct)) / 100);
 const md = (date) => date.slice(5);
@@ -173,9 +174,12 @@ export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = 
       last: entry?.lastSealTime ?? entry?.l ?? null,
       broken: entry ? (entry.brokenCount ?? entry.b ?? null) : null,
       sourceStreak: entry?.streak ?? entry?.s ?? null,
+      boardType: typeof (entry?.boardType ?? entry?.t) === "string" ? entry.boardType ?? entry.t : null,
       change: priced ? (close / previousClose - 1) * 100 : null,
       close: finite(close) && close > 0 ? close : null,
       previousClose: finite(previousClose) && previousClose > 0 ? previousClose : null,
+      turnover: number(entry?.turnoverPercent ?? entry?.o),
+      seal: number(entry?.sealAmount ?? entry?.a),
       volume: finite(volume) ? volume : null,
       previousVolume: isToday && live ? usable.find((bar) => bar.date === dates.at(-2))?.volumeShares ?? null : daily?.previous?.volumeShares ?? null,
     });
@@ -193,6 +197,14 @@ export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = 
   });
   return days.filter((day) => day.inWindow);
 }
+
+/** An event's Chinese name to its kind; the kind is what an id is built from. */
+export const EVENT_KINDS = Object.freeze({
+  涨幅第一: "gainTop", 身位最高: "highest", 同身位最早: "sameHeightFirst", 最先上板: "firstUp", 首板: "firstBoard",
+  大跌还能板: "sealedInDrop", 换手回封: "turnover", 弱转强: "weakToStrong", 活口: "survivor", 卡位: "cutIn",
+  被卡位: "cutOut", 助攻: "assist", 有助攻: "assisted", 被淘汰: "weeded", 断板: "broke", 跌停: "limitDown",
+  盘中跌停: "limitDownIntraday", 分离: "apart",
+});
 
 /** A day as one cell of the track: { k: "up" | "one" | "touch" | "down" | "none" | "gap", n? }. */
 export function cellOf(day) {
@@ -308,7 +320,14 @@ export function outsideOf({ listed, words, dates, records }) {
  */
 export function eventsOf(members, { records = new Map(), live = false, stages = new Map(), outside = new Map() } = {}) {
   const out = new Map(members.map((member) => [member.symbol, []]));
-  const add = (symbol, date, name, fact, key) => out.get(symbol).push({ name, date, fact, para: key ? PARAGRAPHS[key] : "" });
+  const add = (symbol, date, name, fact, key) => {
+    const kind = EVENT_KINDS[name];
+    if (!kind) throw new Error(`eventsOf: unknown event name ${name}`);
+    const list = out.get(symbol);
+    // A stock has one event of a kind a day.
+    if (list.some((event) => event.date === date && event.kind === kind)) return;
+    list.push({ name, kind, id: `${date}|${symbol}|${kind}`, date, fact, para: key ? PARAGRAPHS[key] : "" });
+  };
   const dragon = members.find((member) => member.short === "总龙") ?? null;
   const dates = members[0]?.days.map((day) => day.date) ?? [];
   const today = dates.at(-1);

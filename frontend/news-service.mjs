@@ -343,6 +343,10 @@ export function createNewsService({
   // () => the backup Chrome's state (xueqiu-chrome.mjs: { status, at, lastOk,
   // count, reason }), or null when the workbench runs without it.
   xueqiuChrome = () => null,
+  // The flash archive (flash-archive.mjs): every flash read goes in, kept or not.
+  archive = null,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
 }) {
   const read = {
     announcements: fetchers.announcements ?? fetchAnnouncements,
@@ -454,7 +458,11 @@ export function createNewsService({
     jobs.push(refresh("flash", "flash", async () => {
       const kept = [];
       const notNow = new Set();
-      for (const entry of await read.flash()) {
+      const flashes = await read.flash();
+      if (archive) {
+        try { archive.add(flashes); } catch { /* the archive never stops the tab */ }
+      }
+      for (const entry of flashes) {
         const { about, words } = match(entry.text ?? `${entry.title} ${entry.summary}`);
         if (words.length) kept.push({ ...entry, about, words });
         else notNow.add(entry.id);
@@ -577,6 +585,48 @@ export function createNewsService({
   }
 
   /**
+   * What view() starts with, without an answer: reads the settings and the
+   * tracked, sets each source going if its own interval has passed, and waits
+   * for them. Never throws.
+   */
+  async function pull() {
+    try {
+      const settings = readSettings(store);
+      const who = await currentTracked();
+      await startRefreshes(settings, who);
+    } catch { /* the next pull tries again */ }
+  }
+
+  // The timer: pull at once, then again after each pull ends, 5 minutes apart
+  // in the session and 30 outside it (weekends are outside it).
+  let started = false, pending = null;
+  const PULL_MID_MS = 5 * MINUTE, PULL_OTHER_MS = 30 * MINUTE;
+  function nextDelay() {
+    try {
+      return getPhase(now())?.phase === "mid" ? PULL_MID_MS : PULL_OTHER_MS;
+    } catch {
+      return PULL_OTHER_MS;
+    }
+  }
+  function schedule(ms) {
+    pending = setTimer(async () => {
+      pending = null;
+      await pull();
+      if (started && pending === null) schedule(nextDelay());
+    }, ms);
+  }
+  function start() {
+    if (started) return;
+    started = true;
+    schedule(0);
+  }
+  function stop() {
+    started = false;
+    if (pending !== null) clearTimer(pending);
+    pending = null;
+  }
+
+  /**
    * The tab: { servedAt, items, sources, tracked, attentionWords, problem }.
    * Never rejects for a source: a failed one is in `sources` with its reason.
    */
@@ -685,5 +735,5 @@ export function createNewsService({
     return loaded().items.slice().sort(byTimeDesc).map((item) => structuredClone(item));
   }
 
-  return { view, kept, attentionFor, ingest, inboxKey, keyMatches, knock };
+  return { view, pull, start, stop, kept, attentionFor, ingest, inboxKey, keyMatches, knock };
 }
