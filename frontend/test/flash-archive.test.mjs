@@ -41,3 +41,14 @@ test("days older than the keep are emptied; a store that cannot write is not an 
   assert.equal(broken.add([flash("a", "2026-12-15 10:00", "标题")]), 0);
   assert.deepEqual(broken.find({ dates: ["2026-12-15"], words: ["标题"] }), []);
 });
+
+test("one unreadable day file does not stop the other days", () => {
+  const store = memoryStore();
+  const read = store.readJson;
+  store.readJson = (name, fallback) => { if (name === "flash-2026-12-14.json") throw new SyntaxError("bad json"); return read(name, fallback); };
+  const archive = createFlashArchive({ getStore: () => store, now: () => new Date("2026-12-15T03:00:00Z") });
+  assert.equal(archive.add([flash("a", "2026-12-14 09:31", "量子大会"), flash("b", "2026-12-15 10:02", "量子新品")]), 2);
+  assert.deepEqual(store.files.get("flash-2026-12-14.json").items.map((item) => item.id), ["a"]);
+  assert.deepEqual(archive.find({ dates: ["2026-12-14", "2026-12-15"], words: ["量子"] }).map((item) => item.id), ["b"]);
+  assert.deepEqual(archive.status(), { days: 1, items: 1, oldest: "2026-12-15" });
+});

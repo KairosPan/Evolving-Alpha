@@ -11,9 +11,15 @@ const beijingDate = (date) => new Date(date.getTime() + 8 * 3_600_000).toISOStri
 const shiftDate = (date, days) => new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 
 export function createFlashArchive({ getStore, now = () => new Date(), keepDays = 45 }) {
+  const emptied = new Set();
   const readDay = (store, date) => {
-    const saved = store.readJson(FILE(date), null);
-    return Array.isArray(saved?.items) ? saved.items : [];
+    // A file that cannot be read or parsed counts as empty, so the next write replaces it.
+    try {
+      const saved = store.readJson(FILE(date), null);
+      return Array.isArray(saved?.items) ? saved.items : [];
+    } catch {
+      return [];
+    }
   };
 
   function add(entries) {
@@ -55,9 +61,10 @@ export function createFlashArchive({ getStore, now = () => new Date(), keepDays 
     const cutoff = shiftDate(beijingDate(now()), -keepDays);
     for (const name of store.names("flash-")) {
       const match = FILE_RE.exec(name);
-      if (!match || match[1] >= cutoff) continue;
+      if (!match || match[1] >= cutoff || emptied.has(name)) continue;
       try {
         if (readDay(store, match[1]).length) store.writeJson(name, { v: 1, items: [] });
+        emptied.add(name);
       } catch {
         // kept as it is
       }
