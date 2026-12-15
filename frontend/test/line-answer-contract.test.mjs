@@ -1,0 +1,597 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildAnswerEvidence } from "../line-answer-evidence.mjs";
+import {
+  ANSWER_HINT, FALL_KINDS, IDENTITIES, STAGES, SUFFIXES, resolveAnswer, validateAnswer,
+} from "../line-answer-contract.mjs";
+
+const DATES = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"];
+
+const day = (date, over = {}) => ({ date, known: true, sealed: false, one: false, touched: false, down: false, downIntraday: false,
+  first: null, last: null, broken: null, streak: 0, previousStreak: 0, change: 1, gain: null, ...over });
+const up = (date, streak, over = {}) => day(date, { sealed: true, streak, first: 93000, last: 93000, broken: 0, change: 10, ...over });
+const cell = (d) => (d.sealed ? { k: "up", streak: d.streak, first: d.first, last: d.last, broken: d.broken, type: null, turnover: null, seal: null }
+  : d.down ? { k: "down", change: d.change } : { k: "none", change: d.change, volumeTimes: null });
+const event = (date, symbol, name, kind, fact, para = "") => ({ name, kind, id: `${date}|${symbol}|${kind}`, date, fact, para });
+
+const DRAGON = "sz002268";
+const OLD = "sh603232";
+const CATCH = "sz002017";
+const HELPER = "sz003029";
+const BIG = "sz000063";
+const WATCHED = "sh600000";
+
+// 电科网安 sealed 12-07..12-10 and broke on 12-11; 格尔软件 sealed 12-07
+// only; 东信和平 12-09, 12-10, then limit-down; 吉大正元 12-09 only.
+function members({ dragonDays } = {}) {
+  return [
+    { symbol: DRAGON, name: "电科网安", short: "", days: dragonDays ?? DATES.map((d, i) => (i < 4 ? up(d, i + 1, { gain: 20 * (i + 1) }) : day(d, { change: -3.2, gain: 70 }))) },
+    { symbol: OLD, name: "格尔软件", short: "", days: DATES.map((d, i) => (i === 0 ? up(d, 1, { gain: 10 }) : day(d, { gain: 12 }))) },
+    { symbol: CATCH, name: "东信和平", short: "", days: DATES.map((d, i) => (i === 2 || i === 3 ? up(d, i - 1, { gain: 20 }) : i === 4 ? day(d, { down: true, change: -10, gain: 9 }) : day(d))) },
+    { symbol: HELPER, name: "吉大正元", short: "", days: DATES.map((d, i) => (i === 2 ? up(d, 1, { gain: 10 }) : day(d, { gain: 8 }))) },
+    { symbol: BIG, name: "中兴通讯", short: "中军", days: DATES.map((d) => day(d, { gain: 5 })) },
+    { symbol: WATCHED, name: "观察甲", short: "", days: DATES.map((d) => day(d)) },
+  ];
+}
+
+function eventsMap() {
+  return new Map([
+    [DRAGON, [
+      event("2026-12-07", DRAGON, "首板", "firstBoard", "13:00 封板，炸 4 次"),
+      event("2026-12-08", DRAGON, "卡位", "cutIn", "4 板 14:20 封住；格尔软件、神州信息（名单外）同一天断板", "P0803"),
+      event("2026-12-09", DRAGON, "弱转强", "weakToStrong", "5 板首封 09:34，前一天最后封板是 14:20", "P0773"),
+      event("2026-12-09", DRAGON, "身位最高", "highest", "5 板 09:34 封板；同题材 6 只涨停里身位最高", "P1616"),
+      event("2026-12-10", DRAGON, "大跌还能板", "sealedInDrop", "全场 30 家涨停、50 家跌停，它 09:40 封板；只算活下来"),
+      event("2026-12-11", DRAGON, "断板", "broke", "6 连板后断板，全天没碰板，收 -3.2%；模式栏那天判退潮", "P0403"),
+    ]],
+    [OLD, [
+      event("2026-12-07", OLD, "最先上板", "firstUp", "首板 09:32 封板，一次封死；名单里首板 3 只里最早", "P1614"),
+      event("2026-12-08", OLD, "被卡位", "cutOut", "3 连板后断板；电科网安封住 4 板", "P0687"),
+    ]],
+    [CATCH, [
+      event("2026-12-09", CATCH, "首板", "firstBoard", "10:02 封板"),
+      event("2026-12-11", CATCH, "跌停", "limitDown", "收在跌停", "P1175"),
+    ]],
+    [HELPER, [
+      event("2026-12-09", HELPER, "助攻", "assist", "10:15 封板，在电科网安封回（10:40）之前", "P1206"),
+      event("2026-12-10", HELPER, "被淘汰", "weeded", "同批 3 只 2 板，只有它碰板没封住", "P1175"),
+    ]],
+    [BIG, [event("2026-12-10", BIG, "涨幅第一", "gainTop", "12-07 起爆以来 +20%，名单里最大", "P1616")]],
+    [WATCHED, [event("2026-12-10", WATCHED, "首板", "firstBoard", "10:30 封板")]],
+  ]);
+}
+
+function facts({ ignition = { date: "2026-12-07", driver: "量子通信新规" }, candidates = [], stages, dragonDays } = {}) {
+  const ms = members({ dragonDays });
+  const cols = ms.slice(0, 5);
+  return {
+    themeId: "quantum", themeName: "量子科技", owner: "owner", line: { id: "line-q", name: "量子科技", tags: ["量子通信"] }, ignition,
+    catalysts: [], dates: DATES, from: DATES[0],
+    members: ms,
+    columns: cols.map(({ symbol, name }) => ({ symbol, name })),
+    events: eventsMap(),
+    counts: DATES.map((d) => ({ date: d, read: true, lineUp: 3, firstBoards: 1, marketUp: 60, marketDown: 5, symbols: [] })),
+    candidates,
+    stages: stages ?? new Map([["2026-12-08", "修复"], ["2026-12-09", "修复"], ["2026-12-10", "分歧"], ["2026-12-11", "退潮"]]),
+    table: {
+      from: DATES[0],
+      rows: DATES.map((d) => ({ date: d, marketUp: 60, marketDown: 5, cells: cols.map((m) => cell(m.days.find((x) => x.date === d))) })),
+      gains: cols.map((m) => ({ symbol: m.symbol, percent: m.days.at(-1).gain })),
+      columns: cols.map(({ symbol, name, short }) => ({ symbol, name, short })),
+    },
+    lead: { symbol: DRAGON, name: "电科网安" }, leadBy: "owner",
+  };
+}
+
+const flash = (id, time, title) => ({ id, time, title, url: `https://example.test/${id}` });
+
+function evidenceOf({ news, ...over } = {}) {
+  return buildAnswerEvidence({
+    date: "2026-12-11", at: "2026-12-11T20:30:00+08:00", lineId: "line-q", lineName: "量子科技",
+    facts: [facts(over)],
+    news: news ?? { candidates: new Map(), after: [flash("f1", "2026-12-09 08:30", "量子通信新规征求意见稿发布，12 月起实施")] },
+    judgment: { groups: [], gaps: [] }, rules: [], stageToday: "退潮", previous: null,
+  });
+}
+
+// Candidate days instead of a kept ignition.
+function candidateEvidence({ withNews = true } = {}) {
+  return evidenceOf({
+    ignition: null,
+    candidates: [{ date: "2026-12-07", lineUp: 3, firstBoards: 3, marketUp: 60, broad: false }, { date: "2026-12-09", lineUp: 6, firstBoards: 2, marketUp: 70, broad: false }],
+    news: withNews
+      ? { candidates: new Map([["2026-12-07", [flash("f0", "2026-12-06 20:00", "量子密钥分发示范网 12 月开通")]]]), after: [flash("f1", "2026-12-09 08:30", "量子通信新规征求意见稿发布，12 月起实施")] }
+      : { candidates: new Map(), after: [] },
+  });
+}
+
+// The short id of a stock's event of a kind.
+function ev(evidence, symbol, kind) {
+  for (const [id, of] of evidence.hidden.eventOf) if (of.symbol === symbol && of.kind === kind) return id;
+  throw new Error(`no ${kind} of ${symbol}`);
+}
+
+function good(evidence) {
+  return {
+    ignition: { pick: "kept" },
+    catalysts: [{ date: "2026-12-09", text: "新规征求意见稿发布", news: ["n1"] }],
+    stocks: [
+      { stock: "s1", identity: "总龙", since: "2026-12-08", basis: [
+        { event: ev(evidence, DRAGON, "cutIn"), text: "4 板封住，格尔软件同一天断板" },
+        { event: ev(evidence, DRAGON, "highest"), text: "身位最高" },
+      ] },
+      { stock: "s2", identity: "前龙头", since: "2026-12-08", basis: [{ event: ev(evidence, OLD, "cutOut"), text: "3 连板后被电科网安卡掉" }] },
+      { stock: "s3", identity: "补涨龙", since: "2026-12-09", basis: [{ event: ev(evidence, CATCH, "firstBoard"), text: "10:02 首板" }] },
+      { stock: "s4", identity: "助攻", since: "2026-12-09", basis: [{ event: ev(evidence, HELPER, "assist"), text: "在电科网安封回之前封板" }],
+        watch: "下一次总龙分歧时还帮不帮" },
+    ],
+    stage: { pick: "震荡", events: [ev(evidence, HELPER, "weeded")] },
+    conclusion: "电科网安是总龙；格尔软件是前龙头；东信和平是补涨龙；吉大正元是助攻。",
+  };
+}
+
+const copy = (value) => structuredClone(value);
+function refused(fn, category, pattern) {
+  assert.throws(fn, (error) => {
+    assert.ok(error instanceof RangeError, String(error));
+    assert.equal(error.category, category, error.message);
+    if (pattern) assert.match(error.message, pattern);
+    return true;
+  });
+}
+
+test("the words: twelve identities, four stages, three suffixes, the falls", () => {
+  assert.deepEqual(IDENTITIES, ["总龙", "前总龙", "龙头", "前龙头", "卡位", "补涨龙", "前补涨龙", "活口", "助攻", "跟风", "淘汰", "还看不出"]);
+  assert.deepEqual(STAGES, ["还在走", "震荡", "全面退潮", "还看不出"]);
+  assert.deepEqual(SUFFIXES, ["被卡位", "已断板", "已淘汰"]);
+  assert.deepEqual([...FALL_KINDS], ["broke", "limitDown", "limitDownIntraday", "cutOut", "weeded"]);
+});
+
+test("a good answer passes, also as text in a json fence", () => {
+  const evidence = evidenceOf();
+  const answer = validateAnswer(good(evidence), evidence);
+  assert.equal(answer.stocks.length, 4);
+  assert.deepEqual(answer.unclear, []);
+  assert.equal(answer.stocks[0].watch, null);
+  const text = validateAnswer(`\`\`\`json\n${JSON.stringify(good(evidence))}\n\`\`\``, evidence);
+  assert.deepEqual(text, answer);
+  refused(() => validateAnswer("不是 JSON", evidence), "SCHEMA");
+  refused(() => validateAnswer({ ...good(evidence), extra: 1 }, evidence), "SCHEMA", /extra/);
+});
+
+test("every stock of the table is answered once", () => {
+  const evidence = evidenceOf();
+  const fewer = good(evidence);
+  fewer.stocks.pop();
+  refused(() => validateAnswer(fewer, evidence), "SCHEMA", /s4/);
+  const twice = good(evidence);
+  twice.stocks[3] = { ...copy(twice.stocks[0]), identity: "跟风" };
+  refused(() => validateAnswer(twice, evidence), "SCHEMA", /s1/);
+  const more = good(evidence);
+  more.stocks.push({ ...copy(more.stocks[3]), stock: "s5" });
+  refused(() => validateAnswer(more, evidence), "SCHEMA");
+});
+
+test("identity must be one of the twelve", () => {
+  const evidence = evidenceOf();
+  const answer = good(evidence);
+  answer.stocks[3].identity = "中军";
+  refused(() => validateAnswer(answer, evidence), "SCHEMA", /身份/);
+  for (const identity of ["跟风", "活口", "还看不出"]) {
+    const ok = good(evidence);
+    ok.stocks[3].identity = identity;
+    if (identity === "还看不出") ok.stocks[3].watch = "明天能不能接力";
+    ok.conclusion = "电科网安是总龙；格尔软件是前龙头；东信和平是补涨龙。";
+    assert.equal(validateAnswer(ok, evidence).stocks[3].identity, identity);
+  }
+  // 还看不出 has to say what to watch.
+  const unsure = good(evidence);
+  unsure.stocks[3].identity = "还看不出";
+  delete unsure.stocks[3].watch;
+  unsure.conclusion = "电科网安是总龙。";
+  refused(() => validateAnswer(unsure, evidence), "SCHEMA", /还要看/);
+});
+
+test("a suffix in the identity is refused", () => {
+  const evidence = evidenceOf();
+  for (const identity of ["前龙头，被卡位", "前龙头被卡位", "总龙（已断板）"]) {
+    const answer = good(evidence);
+    answer.stocks[1].identity = identity;
+    refused(() => validateAnswer(answer, evidence), "SCHEMA", /后缀/);
+  }
+});
+
+test("since must be a date of the table and not after today", () => {
+  const evidence = evidenceOf();
+  for (const since of ["2026-12-06", "2026-12-12", "2026-12-32", "12-08", null]) {
+    const answer = good(evidence);
+    answer.stocks[0].since = since;
+    refused(() => validateAnswer(answer, evidence), "SCHEMA", /s1/);
+  }
+});
+
+test("every id must be in the evidence", () => {
+  const evidence = evidenceOf();
+  const cases = [
+    (a) => { a.stocks[0].basis[0].event = "e99"; },
+    (a) => { a.catalysts[0].news = ["n9"]; },
+    (a) => { a.stage.events = ["e99"]; },
+    (a) => { a.stocks[3].stock = "s9"; },
+    (a) => { a.unclear = [{ text: "说不清", events: ["e99"] }]; },
+    (a) => { a.stocks[0].basis[0].event = "n1"; },
+  ];
+  for (const change of cases) {
+    const answer = good(evidence);
+    change(answer);
+    refused(() => validateAnswer(answer, evidence), "REFERENCE");
+  }
+  const withCandidates = candidateEvidence();
+  const answer = good(withCandidates);
+  answer.ignition = { pick: "d9", notFound: true };
+  refused(() => validateAnswer(answer, withCandidates), "REFERENCE", /d9/);
+});
+
+test("a basis event must be the stock's own or name it", () => {
+  const evidence = evidenceOf();
+  const other = good(evidence);
+  // 电科网安's 身位最高 does not name 格尔软件.
+  other.stocks[1].basis = [{ event: ev(evidence, DRAGON, "highest"), text: "被电科网安超过" }];
+  refused(() => validateAnswer(other, evidence), "REFERENCE", /s2/);
+  // 电科网安's 卡位 names 格尔软件: it may be 格尔软件's basis too.
+  const named = good(evidence);
+  named.stocks[1].basis = [{ event: ev(evidence, DRAGON, "cutIn"), text: "同一天断板，被电科网安卡掉" }];
+  assert.equal(validateAnswer(named, evidence).stocks[1].basis[0].event, ev(evidence, DRAGON, "cutIn"));
+});
+
+test("digits in a sentence must appear in what it cites", () => {
+  const evidence = evidenceOf();
+  const basis = good(evidence);
+  basis.stocks[0].basis[0].text = "5 板封住，格尔软件同一天断板";
+  refused(() => validateAnswer(basis, evidence), "TEXT", /5/);
+  // The event's date counts as what it cites.
+  const dated = good(evidence);
+  dated.stocks[0].basis[0].text = "12-08 封住 4 板";
+  assert.ok(validateAnswer(dated, evidence));
+  // Full-width digits are digits.
+  const wide = good(evidence);
+  wide.stocks[0].basis[0].text = "５ 板封住";
+  refused(() => validateAnswer(wide, evidence), "TEXT");
+  const catalyst = good(evidence);
+  catalyst.catalysts[0].text = "新规 2027 年实施";
+  refused(() => validateAnswer(catalyst, evidence), "TEXT", /2027/);
+  const fromTitle = good(evidence);
+  fromTitle.catalysts[0].text = "新规 12 月起实施";
+  assert.ok(validateAnswer(fromTitle, evidence));
+  // The conclusion and "watch" may use what the whole answer cites.
+  const conclusion = good(evidence);
+  conclusion.conclusion = "电科网安 4 板成了总龙。";
+  assert.ok(validateAnswer(conclusion, evidence));
+  conclusion.conclusion = "电科网安是总龙，涨了 88%。";
+  refused(() => validateAnswer(conclusion, evidence), "TEXT", /88/);
+  const watch = good(evidence);
+  watch.stocks[3].watch = "能不能到 7 板";
+  refused(() => validateAnswer(watch, evidence), "TEXT", /7/);
+  const driver = good(candidateEvidence());
+  driver.ignition = { pick: "d1", driver: "示范网 2025 年开通", news: ["n1"] };
+  refused(() => validateAnswer(driver, candidateEvidence()), "TEXT", /2025/);
+  driver.ignition.driver = "量子密钥分发示范网 12 月开通";
+  assert.ok(validateAnswer(driver, candidateEvidence()));
+});
+
+test("a name off the columns passes only when a cited event names it", () => {
+  const evidence = evidenceOf();
+  const named = good(evidence);
+  named.stocks[0].basis[0].text = "4 板封住，神州信息同一天断板";
+  assert.ok(validateAnswer(named, evidence));
+  const unnamed = good(evidence);
+  unnamed.stocks[0].basis[1].text = "身位最高，神州信息没跟上";
+  refused(() => validateAnswer(unnamed, evidence), "TEXT", /神州信息/);
+  // A member off the front row: its own event names it.
+  const watched = good(evidence);
+  watched.unclear = [{ text: "观察甲也首板了", events: [ev(evidence, WATCHED, "firstBoard")] }];
+  assert.ok(validateAnswer(watched, evidence));
+  const notCited = good(evidence);
+  notCited.stocks[3].watch = "观察甲会不会接力";
+  refused(() => validateAnswer(notCited, evidence), "TEXT", /观察甲/);
+  // A table column outside the answer (中军) is a table name.
+  const big = good(evidence);
+  big.stocks[3].watch = "中兴通讯会不会补涨";
+  assert.ok(validateAnswer(big, evidence));
+});
+
+test("no link, no markup", () => {
+  const evidence = evidenceOf();
+  const link = good(evidence);
+  link.stocks[0].basis[1].text = "见 www.example.com";
+  refused(() => validateAnswer(link, evidence), "TEXT");
+  const markup = good(evidence);
+  markup.conclusion = "<b>电科网安是总龙</b>";
+  refused(() => validateAnswer(markup, evidence), "TEXT");
+});
+
+test("the conclusion agrees with each stock's identity", () => {
+  const evidence = evidenceOf();
+  const wrong = good(evidence);
+  wrong.conclusion = "电科网安是总龙，格尔软件是龙头。";
+  refused(() => validateAnswer(wrong, evidence), "RULE", /格尔软件/);
+  // Longest match: 前总龙 is not 总龙.
+  const former = good(evidence);
+  former.conclusion = "电科网安是前总龙。";
+  refused(() => validateAnswer(former, evidence), "RULE", /电科网安/);
+  const two = good(evidence);
+  two.conclusion = "电科网安和东信和平都是总龙。";
+  refused(() => validateAnswer(two, evidence), "RULE", /一只/);
+  // Two stocks with no identity word is fine; so is the suffix the host adds.
+  const fine = good(evidence);
+  fine.conclusion = "电科网安和东信和平都在高位；格尔软件是前龙头，被卡位。";
+  assert.ok(validateAnswer(fine, evidence));
+  // A table column that gets no identity cannot be given one.
+  const big = good(evidence);
+  big.conclusion = "中兴通讯是总龙。";
+  refused(() => validateAnswer(big, evidence), "RULE", /中兴通讯/);
+});
+
+test("at most one 总龙 and at most one 补涨龙", () => {
+  const evidence = evidenceOf();
+  const dragons = good(evidence);
+  dragons.stocks[2].identity = "总龙";
+  dragons.conclusion = "电科网安是总龙。";
+  refused(() => validateAnswer(dragons, evidence), "RULE", /总龙/);
+  const catches = good(evidence);
+  catches.stocks[3].identity = "补涨龙";
+  catches.conclusion = "电科网安是总龙。";
+  refused(() => validateAnswer(catches, evidence), "RULE", /补涨龙/);
+});
+
+test("全面退潮 needs the falls of the dragon and of the catch-up dragon", () => {
+  const evidence = evidenceOf();
+  const dragonFall = ev(evidence, DRAGON, "broke");
+  const catchFall = ev(evidence, CATCH, "limitDown");
+  const both = good(evidence);
+  both.stage = { pick: "全面退潮", events: [dragonFall, catchFall] };
+  assert.equal(validateAnswer(both, evidence).stage.pick, "全面退潮");
+  const noCatch = good(evidence);
+  noCatch.stage = { pick: "全面退潮", events: [dragonFall] };
+  refused(() => validateAnswer(noCatch, evidence), "RULE", /补涨龙/);
+  const noDragon = good(evidence);
+  noDragon.stage = { pick: "全面退潮", events: [catchFall, ev(evidence, HELPER, "weeded")] };
+  refused(() => validateAnswer(noDragon, evidence), "RULE", /总龙/);
+  // A dragon's event that is no fall does not count.
+  const notFall = good(evidence);
+  notFall.stage = { pick: "全面退潮", events: [ev(evidence, DRAGON, "highest"), catchFall] };
+  refused(() => validateAnswer(notFall, evidence), "RULE", /总龙/);
+  // Without a catch-up dragon the dragon's fall is enough.
+  const alone = good(evidence);
+  alone.stocks[2].identity = "跟风";
+  alone.conclusion = "电科网安是总龙。";
+  alone.stage = { pick: "全面退潮", events: [dragonFall] };
+  assert.ok(validateAnswer(alone, evidence));
+});
+
+test("震荡 needs a fall of the back row", () => {
+  const evidence = evidenceOf();
+  const dragonOnly = good(evidence);
+  dragonOnly.stage = { pick: "震荡", events: [ev(evidence, DRAGON, "broke"), ev(evidence, CATCH, "limitDown")] };
+  refused(() => validateAnswer(dragonOnly, evidence), "RULE", /震荡/);
+  const noFall = good(evidence);
+  noFall.stage = { pick: "震荡", events: [ev(evidence, HELPER, "assist")] };
+  refused(() => validateAnswer(noFall, evidence), "RULE", /震荡/);
+  // 前龙头 is the back row here.
+  const old = good(evidence);
+  old.stage = { pick: "震荡", events: [ev(evidence, OLD, "cutOut")] };
+  assert.ok(validateAnswer(old, evidence));
+  const noEvents = good(evidence);
+  noEvents.stage = { pick: "还在走", events: [] };
+  refused(() => validateAnswer(noEvents, evidence), "SCHEMA");
+  noEvents.stage = { pick: "还看不出", events: [] };
+  assert.ok(validateAnswer(noEvents, evidence));
+  const unknown = good(evidence);
+  unknown.stage = { pick: "退潮", events: [ev(evidence, HELPER, "weeded")] };
+  refused(() => validateAnswer(unknown, evidence), "SCHEMA");
+});
+
+test("总龙 cannot rest on the first seal alone", () => {
+  const evidence = evidenceOf();
+  const answer = good(evidence);
+  answer.stocks[0].basis = [{ event: ev(evidence, DRAGON, "firstBoard"), text: "13:00 首板" }];
+  refused(() => validateAnswer(answer, evidence), "RULE", /最先上板/);
+  // The same events are fine for another identity.
+  answer.stocks[0].identity = "跟风";
+  answer.conclusion = "格尔软件是前龙头。";
+  assert.ok(validateAnswer(answer, evidence));
+});
+
+test("总龙 cannot rest on a weak-to-strong or a cut-in of a 退潮 day", () => {
+  const retreat = evidenceOf({ stages: new Map([["2026-12-08", "退潮"], ["2026-12-09", "退潮"]]) });
+  const cutIn = good(retreat);
+  refused(() => validateAnswer(cutIn, retreat), "RULE", /退潮/);
+  const strong = good(retreat);
+  strong.stocks[0].basis = [
+    { event: ev(retreat, DRAGON, "highest"), text: "身位最高" },
+    { event: ev(retreat, DRAGON, "weakToStrong"), text: "首封比前一天早" },
+  ];
+  refused(() => validateAnswer(strong, retreat), "RULE", /退潮/);
+  // In 修复 they count.
+  const evidence = evidenceOf();
+  const ok = good(evidence);
+  ok.stocks[0].basis.push({ event: ev(evidence, DRAGON, "weakToStrong"), text: "首封比前一天早" });
+  assert.ok(validateAnswer(ok, evidence));
+});
+
+test("总龙 cannot rest on 大跌还能板", () => {
+  const evidence = evidenceOf();
+  const answer = good(evidence);
+  answer.stocks[0].basis.push({ event: ev(evidence, DRAGON, "sealedInDrop"), text: "大跌那天还封住" });
+  refused(() => validateAnswer(answer, evidence), "RULE", /大跌还能板/);
+});
+
+test("ignition must be kept when the theme already has one", () => {
+  const evidence = evidenceOf();
+  const picked = good(evidence);
+  picked.ignition = { pick: "none", notFound: true };
+  refused(() => validateAnswer(picked, evidence), "RULE", /kept/);
+  const extra = good(evidence);
+  extra.ignition = { pick: "kept", driver: "量子通信新规", news: ["n1"] };
+  refused(() => validateAnswer(extra, evidence), "SCHEMA");
+});
+
+test("ignition picks a candidate day or none", () => {
+  const evidence = candidateEvidence();
+  const day1 = good(evidence);
+  day1.ignition = { pick: "d1", driver: "量子密钥分发示范网开通", news: ["n1"] };
+  assert.deepEqual(validateAnswer(day1, evidence).ignition, { pick: "d1", driver: "量子密钥分发示范网开通", news: ["n1"] });
+  const none = good(evidence);
+  none.ignition = { pick: "none", notFound: true };
+  assert.deepEqual(validateAnswer(none, evidence).ignition, { pick: "none", notFound: true });
+  const kept = good(evidence);
+  refused(() => validateAnswer(kept, evidence), "RULE", /候选/);
+  const day = good(evidence);
+  day.ignition = { pick: "2026-12-07", notFound: true };
+  refused(() => validateAnswer(day, evidence), "REFERENCE");
+});
+
+test("a driver needs news ids; notFound needs none", () => {
+  const evidence = candidateEvidence();
+  const cases = [
+    [{ pick: "d1", driver: "示范网开通", news: [] }, "REFERENCE"],
+    [{ pick: "d1", driver: "示范网开通" }, "REFERENCE"],
+    [{ pick: "d1", notFound: true, news: ["n1"] }, "SCHEMA"],
+    [{ pick: "d1", notFound: true, driver: "示范网开通", news: ["n1"] }, "SCHEMA"],
+    [{ pick: "d1" }, "SCHEMA"],
+    [{ pick: "d1", notFound: false }, "SCHEMA"],
+  ];
+  for (const [ignition, category] of cases) {
+    const answer = good(evidence);
+    answer.ignition = ignition;
+    refused(() => validateAnswer(answer, evidence), category);
+  }
+});
+
+test('no news at all still lets "not found" pass', () => {
+  const evidence = candidateEvidence({ withNews: false });
+  assert.deepEqual(evidence.news, []);
+  const answer = good(evidence);
+  answer.ignition = { pick: "d2", notFound: true };
+  answer.catalysts = [];
+  const checked = validateAnswer(answer, evidence);
+  assert.deepEqual(checked.ignition, { pick: "d2", notFound: true });
+  assert.deepEqual(checked.catalysts, []);
+});
+
+test("text lengths are capped", () => {
+  const evidence = candidateEvidence();
+  const ok = good(evidence);
+  ok.ignition = { pick: "d1", driver: "字".repeat(160), news: ["n1"] };
+  ok.stocks[0].basis[1].text = "字".repeat(60);
+  ok.conclusion = "字".repeat(120);
+  ok.stocks[3].watch = "字".repeat(60);
+  ok.unclear = [{ text: "字".repeat(60), events: [] }];
+  assert.ok(validateAnswer(ok, evidence));
+  const over = [
+    (a) => { a.ignition = { pick: "d1", driver: "字".repeat(161), news: ["n1"] }; },
+    (a) => { a.stocks[0].basis[1].text = "字".repeat(61); },
+    (a) => { a.conclusion = "字".repeat(121); },
+    (a) => { a.stocks[3].watch = "字".repeat(61); },
+    (a) => { a.unclear = [{ text: "字".repeat(61), events: [] }]; },
+    (a) => { a.catalysts[0].text = "字".repeat(61); },
+    (a) => { a.stocks[0].basis[1].text = "  "; },
+    (a) => { a.catalysts = Array.from({ length: 9 }, () => copy(a.catalysts[0])); },
+    (a) => { a.stocks[0].basis = Array.from({ length: 6 }, () => copy(a.stocks[0].basis[1])); },
+    (a) => { a.stocks[0].basis = []; },
+    (a) => { a.unclear = Array.from({ length: 4 }, () => ({ text: "说不清", events: [] })); },
+  ];
+  for (const change of over) {
+    const answer = good(evidence);
+    answer.ignition = { pick: "none", notFound: true };
+    change(answer);
+    refused(() => validateAnswer(answer, evidence), "SCHEMA");
+  }
+});
+
+test("resolveAnswer adds 被卡位 to a 前龙头 with a cut-out event", () => {
+  const evidence = evidenceOf();
+  const resolved = resolveAnswer(validateAnswer(good(evidence), evidence), evidence);
+  const old = resolved.stocks.find((s) => s.symbol === OLD);
+  assert.equal(old.identity, "前龙头");
+  assert.equal(old.suffix, "被卡位");
+});
+
+test("resolveAnswer adds 已断板 to a 总龙 that broke after its last seal", () => {
+  const evidence = evidenceOf();
+  const resolved = resolveAnswer(validateAnswer(good(evidence), evidence), evidence);
+  assert.equal(resolved.stocks.find((s) => s.symbol === DRAGON).suffix, "已断板");
+  // Not to a 前总龙.
+  const former = good(evidence);
+  former.stocks[0].identity = "前总龙";
+  former.conclusion = "格尔软件是前龙头。";
+  assert.equal(resolveAnswer(validateAnswer(former, evidence), evidence).stocks[0].suffix, null);
+  // Not when the table's last day is sealed again.
+  const sealedAgain = evidenceOf({ dragonDays: DATES.map((d, i) => up(d, i + 1, { gain: 20 * (i + 1) })) });
+  assert.equal(resolveAnswer(validateAnswer(good(sealedAgain), sealedAgain), sealedAgain).stocks[0].suffix, null);
+  // 东信和平 closed limit-down with no 断板 event: no suffix.
+  assert.equal(resolved.stocks.find((s) => s.symbol === CATCH).suffix, null);
+});
+
+test("resolveAnswer adds 已淘汰 to one weeded out that is not called 淘汰", () => {
+  const evidence = evidenceOf();
+  const resolved = resolveAnswer(validateAnswer(good(evidence), evidence), evidence);
+  assert.equal(resolved.stocks.find((s) => s.symbol === HELPER).suffix, "已淘汰");
+  const out = good(evidence);
+  out.stocks[3].identity = "淘汰";
+  out.conclusion = "电科网安是总龙。";
+  assert.equal(resolveAnswer(validateAnswer(out, evidence), evidence).stocks[3].suffix, null);
+});
+
+test("resolveAnswer carries the paragraph from the event, never from the model", () => {
+  const evidence = evidenceOf();
+  const withPara = good(evidence);
+  withPara.stocks[0].basis[0].para = "P9999";
+  refused(() => validateAnswer(withPara, evidence), "SCHEMA", /para/);
+  const resolved = resolveAnswer(validateAnswer(good(evidence), evidence), evidence);
+  const dragon = resolved.stocks[0];
+  assert.deepEqual(dragon.basis[0], {
+    id: `2026-12-08|${DRAGON}|cutIn`, date: "2026-12-08", kind: "cutIn", name: "卡位",
+    fact: "4 板 14:20 封住；格尔软件、神州信息（名单外）同一天断板", para: "P0803", text: "4 板封住，格尔软件同一天断板",
+  });
+  assert.equal(dragon.basis[1].para, "P1616");
+  assert.ok(!JSON.stringify(resolved).includes("P9999"));
+});
+
+test("resolveAnswer turns short ids back into lasting ids, headlines and dates", () => {
+  const evidence = evidenceOf();
+  const answer = good(evidence);
+  answer.unclear = [{ text: "中兴通讯涨幅第一但不是龙", events: [ev(evidence, BIG, "gainTop")] }];
+  const resolved = resolveAnswer(validateAnswer(answer, evidence), evidence);
+  assert.deepEqual(Object.keys(resolved), ["ignition", "catalysts", "stocks", "stage", "conclusion", "unclear"]);
+  assert.deepEqual(resolved.ignition, { kind: "kept", date: "2026-12-07", driver: null, notFound: false, news: [] });
+  assert.deepEqual(resolved.catalysts, [{ date: "2026-12-09", text: "新规征求意见稿发布",
+    news: [{ time: "2026-12-09 08:30", title: "量子通信新规征求意见稿发布，12 月起实施", url: "https://example.test/f1" }] }]);
+  assert.deepEqual(resolved.stocks.map((s) => [s.symbol, s.name, s.identity, s.since]), [
+    [DRAGON, "电科网安", "总龙", "2026-12-08"], [OLD, "格尔软件", "前龙头", "2026-12-08"],
+    [CATCH, "东信和平", "补涨龙", "2026-12-09"], [HELPER, "吉大正元", "助攻", "2026-12-09"],
+  ]);
+  assert.equal(resolved.stocks[3].watch, "下一次总龙分歧时还帮不帮");
+  assert.equal(resolved.stocks[0].watch, null);
+  assert.deepEqual(resolved.stage, { pick: "震荡", events: [`2026-12-10|${HELPER}|weeded`] });
+  assert.equal(resolved.conclusion, good(evidence).conclusion);
+  assert.deepEqual(resolved.unclear, [{ text: "中兴通讯涨幅第一但不是龙", events: [`2026-12-10|${BIG}|gainTop`] }]);
+
+  const candidates = candidateEvidence();
+  const picked = good(candidates);
+  picked.ignition = { pick: "d1", driver: "量子密钥分发示范网开通", news: ["n1"] };
+  assert.deepEqual(resolveAnswer(validateAnswer(picked, candidates), candidates).ignition, {
+    kind: "picked", date: "2026-12-07", driver: "量子密钥分发示范网开通", notFound: false,
+    news: [{ time: "2026-12-06 20:00", title: "量子密钥分发示范网 12 月开通", url: "https://example.test/f0" }],
+  });
+  const none = good(candidates);
+  none.ignition = { pick: "none", notFound: true };
+  assert.deepEqual(resolveAnswer(validateAnswer(none, candidates), candidates).ignition,
+    { kind: "none", date: null, driver: null, notFound: true, news: [] });
+});
+
+test("the hint says the format, the checks and the rules that are not checked", () => {
+  for (const word of [...IDENTITIES, ...STAGES, ...SUFFIXES]) assert.ok(ANSWER_HINT.includes(word), word);
+  for (const phrase of ["notFound", "kept", "只用给你的证据", "还要看", "一字", "回踩", "半活口", "回流", "50 亿", "冰点", "这条线，不是全市场", "领涨",
+    "所有者", "160", "120", "60", "最先上板", "大跌还能板", "退潮"]) assert.ok(ANSWER_HINT.includes(phrase), phrase);
+  assert.doesNotMatch(ANSWER_HINT, /https?:\/\//);
+});
