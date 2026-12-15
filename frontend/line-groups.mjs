@@ -1,0 +1,80 @@
+// A day's limit-up pool grouped into lines by the stocks' limit-up reasons.
+// Pure: the caller passes the pool, a reasons lookup and the ledger state.
+import { tagKey, lineOf } from "./line-ledger.mjs";
+import { leaderOrder, rankIndustries } from "./strongest-service.mjs";
+
+// A main line: five limit-ups, or three led by a three-board stock.
+export const LINE_RULES = Object.freeze({ minLimitUps: 5, ladderLimitUps: 3, ladderStreak: 3 });
+
+const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const OTHER_INDUSTRY = "其他";
+
+/** Whether a group is a main line under the rules. */
+export function isMainGroup(group, rules = LINE_RULES) {
+  return group.limitUpCount >= rules.minLimitUps ||
+    (group.limitUpCount >= rules.ladderLimitUps && group.leader.streak >= rules.ladderStreak);
+}
+
+function byStrength(a, b) {
+  return b.limitUpCount - a.limitUpCount || b.leader.streak - a.leader.streak || compareText(a.name, b.name);
+}
+
+/**
+ * Group the pool by reasons: a stock goes into the line each of its tags is
+ * bound to (merges followed), or into a candidate group named after an unbound
+ * tag. Generic tags are skipped. A pool where no stock has any tag falls back
+ * to industries, for show only.
+ * @returns {{ basis: "reason"|"industry", groups: object[], unlabelled: number }}
+ */
+export function groupByLines(stocks, reasonsOf, state) {
+  const tagged = stocks.map((stock) => ({ stock, tags: (reasonsOf(stock.symbol) ?? []).filter((t) => tagKey(t)) }));
+  if (tagged.every((s) => s.tags.length === 0)) {
+    const groups = rankIndustries(stocks)
+      .filter((g) => g.industry !== OTHER_INDUSTRY)
+      .map((g) => ({
+        key: `industry:${g.industry}`, lineId: null, name: g.industry, tag: null, candidate: false,
+        limitUpCount: g.limitUpCount, leader: g.leader, members: g.members,
+      }));
+    return { basis: "industry", groups, unlabelled: stocks.length };
+  }
+  const found = new Map();
+  let unlabelled = 0;
+  for (const { stock, tags } of tagged) {
+    if (tags.length === 0) unlabelled += 1;
+    for (const tag of tags) {
+      const key = tagKey(tag);
+      if (state.generic.has(key)) continue;
+      const bound = state.tags.get(key);
+      const target = bound ? lineOf(state, bound.lineId) : null;
+      const id = target ? `line:${target.id}` : `tag:${key}`;
+      let group = found.get(id);
+      if (!group) {
+        group = target
+          ? { key: id, lineId: target.id, name: target.name, tag: null, candidate: false, members: [] }
+          : { key: id, lineId: null, name: tag, tag, candidate: true, members: [] };
+        found.set(id, group);
+      }
+      if (!group.members.includes(stock)) group.members.push(stock);
+    }
+  }
+  const groups = [...found.values()].map((g) => {
+    g.members.sort(leaderOrder);
+    return { ...g, limitUpCount: g.members.length, leader: g.members[0] };
+  }).sort(byStrength);
+  return { basis: "reason", groups, unlabelled };
+}
+
+/** How many limit-ups each line had on a closed day (a stock once per line). */
+export function lineCounts(dayUp, state) {
+  const counts = new Map();
+  for (const entry of Object.values(dayUp ?? {})) {
+    const lines = new Set();
+    for (const tag of entry?.r ?? []) {
+      const bound = state.tags.get(tagKey(tag));
+      const target = bound && !state.generic.has(tagKey(tag)) ? lineOf(state, bound.lineId) : null;
+      if (target) lines.add(target.id);
+    }
+    for (const id of lines) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
+}
