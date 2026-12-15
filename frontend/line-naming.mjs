@@ -19,6 +19,8 @@ const MAX_WHY = 80;
 const MAX_WHAT = 60;
 const MAX_LINKS = 3;
 const LABEL_LENGTH = 40;
+/** The placeholder reason in the format example the model is shown; an answer carrying it was copied. */
+export const EXAMPLE_WHY = "格式示例：这里写你自己的理由。";
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isText = (value) => typeof value === "string";
@@ -130,6 +132,12 @@ function evidenceList(value, known, where) {
   for (const id of value) if (!known.has(id)) throw reference(`${where}的依据“${id}”不在给你的证据里。`);
   return value;
 }
+// A reason copied from the format example is not a reason.
+function reasonOf(value, where) {
+  const why = textIn(value, 1, MAX_WHY, where);
+  if (why === EXAMPLE_WHY) throw refuse("TEXT", "理由照抄了格式示例，要写你自己的理由。");
+  return why;
+}
 const hasNews = (ids, newsIds) => ids.some((id) => newsIds.has(id));
 
 /**
@@ -160,7 +168,7 @@ export function validateNaming(raw, evidence) {
     if (answered.has(c.id)) throw schema(`候选线 ${c.id} 回答了不止一次。`);
     answered.add(c.id);
     if (!DECISIONS.has(c.decision)) throw schema(`候选线 ${c.id} 的 decision 要是 continues、new 或 generic。`);
-    const why = textIn(c.why, 1, MAX_WHY, `候选线 ${c.id} 的理由`);
+    const why = reasonOf(c.why, `候选线 ${c.id} 的理由`);
     const evidenceIds = evidenceList(c.evidence ?? [], known, `候选线 ${c.id}`);
     const events = c.events ?? [];
     if (!Array.isArray(events)) throw schema(`候选线 ${c.id} 的 events 要是数组。`);
@@ -209,14 +217,14 @@ export function validateNaming(raw, evidence) {
     if (!isText(m.from) || !lineIds.has(m.from)) throw reference(`要并的线“${m.from}”不在证据里。`);
     if (!isText(m.into) || !lineIds.has(m.into)) throw reference(`并入的线“${m.into}”不在证据里。`);
     if (m.from === m.into) throw reference("一条线不能并入自己。");
-    return { from: m.from, into: m.into, why: textIn(m.why, 1, MAX_WHY, "并线的理由"), evidence: evidenceList(m.evidence ?? [], known, "并线") };
+    return { from: m.from, into: m.into, why: reasonOf(m.why, "并线的理由"), evidence: evidenceList(m.evidence ?? [], known, "并线") };
   });
   const outRenames = renames.map((r) => {
     onlyKeys(r, RENAME_KEYS, "每条改名");
     if (!isText(r.lineId) || !lineIds.has(r.lineId)) throw reference(`要改名的线“${r.lineId}”不在证据里。`);
     return {
       lineId: r.lineId, name: textIn(r.name, 1, MAX_LINE_NAME, "改名后的名字"),
-      why: textIn(r.why, 1, MAX_WHY, "改名的理由"), evidence: evidenceList(r.evidence ?? [], known, "改名"),
+      why: reasonOf(r.why, "改名的理由"), evidence: evidenceList(r.evidence ?? [], known, "改名"),
     };
   });
   return { candidates, merges: outMerges, renames: outRenames };

@@ -4,7 +4,7 @@ import { readFile, writeFile, rename } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
-import { validateNaming, NAMING_HINT } from "../line-naming.mjs";
+import { validateNaming, NAMING_HINT, EXAMPLE_WHY } from "../line-naming.mjs";
 
 export const name = "lunhui-readonly-lines";
 export const inject = ["tools", "sessions"];
@@ -16,8 +16,8 @@ const CATEGORIES = new Set(["SCHEMA", "REFERENCE", "TEXT"]);
 /**
  * A format example built from this round's evidence, so every id in it is one
  * the model was given: the first candidate only, marked generic. It is checked
- * against that one candidate; copied as it is it leaves the other candidates
- * unanswered and is refused.
+ * against that one candidate (with a stand-in reason). Its reason is
+ * EXAMPLE_WHY, which validateNaming refuses, so a verbatim copy never passes.
  */
 export function buildFormatExample(evidence) {
   const first = evidence.candidates[0];
@@ -28,7 +28,7 @@ export function buildFormatExample(evidence) {
             id: first.id,
             decision: "generic",
             tags: [],
-            why: "格式示例：这里写你自己的理由。",
+            why: EXAMPLE_WHY,
             evidence: [first.id],
           },
         ]
@@ -36,10 +36,13 @@ export function buildFormatExample(evidence) {
     merges: [],
     renames: [],
   };
-  return validateNaming(example, {
-    ...evidence,
-    candidates: first ? [first] : [],
-  });
+  // Check the shape with a stand-in reason; the placeholder itself is refused on purpose.
+  const shape = {
+    ...example,
+    candidates: example.candidates.map((c) => ({ ...c, why: "示例理由" })),
+  };
+  validateNaming(shape, { ...evidence, candidates: first ? [first] : [] });
+  return example;
 }
 
 export async function apply(ctx) {
@@ -55,7 +58,7 @@ export async function apply(ctx) {
     instructions: NAMING_HINT,
     formatExample: buildFormatExample(evidence),
     formatExampleUsage:
-      "formatExample 只示范格式，不是答案，不可照抄：它只写了第一条候选线，而且把它当成 generic。每条候选线都要按证据自己判断 continues、new 或 generic。",
+      "formatExample 只示范格式，不是答案，不可照抄：它只写了第一条候选线，而且把它当成 generic；照抄示例的理由会被拒。每条候选线都要按证据自己判断 continues、new 或 generic。",
   });
   let steps = 0;
   let toolCalls = 0;

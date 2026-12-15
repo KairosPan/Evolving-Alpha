@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildNamingEvidence, validateNaming, decisionsOf, NAMING_HINT } from "../line-naming.mjs";
+import { buildNamingEvidence, validateNaming, decisionsOf, NAMING_HINT, EXAMPLE_WHY } from "../line-naming.mjs";
 import { foldLedger, planDecision } from "../line-ledger.mjs";
 
 const meta = (n) => ({ id: `r${n}`, at: "2026-12-14T01:40:00.000Z", by: "model", run: null, why: "", evidence: [] });
@@ -240,4 +240,16 @@ test("with more than thirty lines the busy and the newest ones are shown", () =>
   assert.equal(ids.length, 30);
   assert.deepEqual(ids.slice(0, 3), ["m3", "m35", "m34"]);
   assert.ok(!ids.includes("m1"));
+});
+
+test("a reason copied from the format example is refused wherever it appears", () => {
+  const copied = (change) => { const a = good(); change(a); return a; };
+  for (const answer of [
+    copied((a) => { a.candidates[1].why = EXAMPLE_WHY; }),
+    copied((a) => { a.candidates[1].why = ` ${EXAMPLE_WHY} `; }),
+    copied((a) => { a.merges = [{ from: "l2", into: "l1", why: EXAMPLE_WHY, evidence: [] }]; }),
+    copied((a) => { a.renames = [{ lineId: "l2", name: "新名字", why: EXAMPLE_WHY, evidence: [] }]; }),
+  ]) {
+    assert.throws(() => validateNaming(answer, EVIDENCE), (e) => e.category === "TEXT" && e.message === "理由照抄了格式示例，要写你自己的理由。");
+  }
 });

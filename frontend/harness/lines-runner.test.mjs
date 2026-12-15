@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile, mkdir, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
-import { validateNaming, NAMING_HINT } from "../line-naming.mjs";
+import { validateNaming, NAMING_HINT, EXAMPLE_WHY } from "../line-naming.mjs";
 import {
   HARNESS_VERSION,
   resolveHarnessRuntime,
@@ -195,12 +195,12 @@ test("the read tools give the frozen evidence and the rules with a checked forma
   // The example uses only ids from this round's evidence and is itself well-formed for its one candidate.
   assert.deepEqual(rules.formatExample.candidates.map((c) => c.id), ["c1"]);
   assert.deepEqual(rules.formatExample.candidates[0].evidence, ["c1"]);
-  assert.deepEqual(
-    validateNaming(rules.formatExample, { ...evidence, candidates: evidence.candidates.slice(0, 1) }).candidates[0].id,
-    "c1",
-  );
-  // Copied as it is, the example does not answer every candidate and is refused.
-  assert.throws(() => validateNaming(rules.formatExample, evidence), { category: "SCHEMA" });
+  // Its shape is legal for its one candidate; only the placeholder reason is refused.
+  assert.equal(rules.formatExample.candidates[0].why, EXAMPLE_WHY);
+  const oneCandidate = { ...evidence, candidates: evidence.candidates.slice(0, 1) };
+  const ownReason = { ...rules.formatExample, candidates: [{ ...rules.formatExample.candidates[0], why: "自己的理由" }] };
+  assert.equal(validateNaming(ownReason, oneCandidate).candidates[0].id, "c1");
+  assert.throws(() => validateNaming(rules.formatExample, oneCandidate), { category: "TEXT" });
   assert.match(rules.formatExampleUsage, /不是答案/);
   const metrics = JSON.parse(await readFile(join(dir, "metrics.json"), "utf8"));
   assert.equal(metrics.toolCalls, 0); // counted by the guard, not by the tool
@@ -212,6 +212,19 @@ test("an empty candidate list still gives a well-formed example", async (t) => {
   const { tools, exec } = await loadPlugin(t, evidence);
   const rules = JSON.parse(await tools.get("read_lines_rules").execute({}, exec));
   assert.deepEqual(validateNaming(rules.formatExample, evidence), { candidates: [], merges: [], renames: [] });
+});
+
+test("in a one-candidate round, copying the format example verbatim is refused", async (t) => {
+  const evidence = { ...fixtureEvidence(), candidates: fixtureEvidence().candidates.slice(0, 1) };
+  const { dir, tools, exec, state } = await loadPlugin(t, evidence);
+  await tools.get("read_lines_evidence").execute({}, exec);
+  const { formatExample } = JSON.parse(await tools.get("read_lines_rules").execute({}, exec));
+  await assert.rejects(
+    tools.get("submit_lines").execute({ output: JSON.stringify(formatExample) }, exec),
+    (error) => error.message.startsWith("[TEXT] ") && /照抄了格式示例/.test(error.message),
+  );
+  assert.equal(state.concluded, false);
+  await assert.rejects(stat(join(dir, "output.json")), { code: "ENOENT" });
 });
 
 test("submit_lines refuses before both reads, and answers a bad output with its category", async (t) => {
