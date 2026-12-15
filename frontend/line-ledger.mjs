@@ -308,7 +308,8 @@ function plan(s, d, owner) {
       const line = lineOf(s, d.lineId);
       if (!line) return { refused: NO_LINE };
       const now = s.themes.get(d.themeId);
-      if (now && now.owner === d.owner && lineOf(s, now.lineId)?.id === line.id) return { noop: true };
+      // A link to a merged-away line is not the same: moving it onto the survivor is a change.
+      if (now && now.owner === d.owner && now.lineId === line.id) return { noop: true };
       return { fields: { themeId: d.themeId, lineId: line.id, lineName: line.name, owner: d.owner, before: now ? { lineId: now.lineId, lineName: nameOf(s, now), owner: now.owner } : null } };
     }
     case "theme.change": {

@@ -352,3 +352,51 @@ test("looks that run at once do not write the same change twice", async (t) => {
   await Promise.all([lines.look({ date: DATE, stocks: POOL, at: T1 }), lines.look({ date: DATE, stocks: POOL, at: T2 }), lines.look({ date: DATE, stocks: POOL, at: T4 })]);
   assert.equal(lines.changes(DATE).filter((c) => c.text === "新建题材“国产算力”").length, 1);
 });
+
+test("an agent theme deleted by hand is the owner's and is not made again", async (t) => {
+  const { lines, themes } = await setup(t);
+  await namedLine(lines);
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  themes.remove("line-l1");
+  const look = await lines.look({ date: DATE, stocks: POOL, at: T2 });
+  await lines.look({ date: DATE, stocks: POOL, at: T3 });
+  assert.equal(themes.list().some((x) => x.id === "line-l1"), false);
+  assert.equal(look.lines.find((l) => l.lineId === "l1").outcome, "none");
+  assert.equal(lines.state().themes.get("line-l1").owner, "owner");
+  const texts = lines.changes(DATE).map((c) => c.text);
+  assert.equal(texts.filter((x) => x === "新建题材“国产算力”").length, 1);
+  assert.equal(texts.filter((x) => x === "题材“国产算力”你改过，以后归你管").length, 1);
+});
+
+test("decide takes lines and tags only, from the model or the owner", async (t) => {
+  const { lines, records } = await setup(t);
+  const change = { kind: "theme.change", themeId: "line-l1", lineId: null, action: "create", before: null, after: theme("line-l1", "假的", ["sh600797"]) };
+  const link = { kind: "theme.link", themeId: "x", lineId: "l1", owner: "owner" };
+  const result = await lines.decide([line("l1", "国产算力"), change, link], { by: "model", run: "r" });
+  assert.equal(result.applied, 1);
+  assert.deepEqual(result.refused.map((r) => [r.decision.kind, r.reason]), [["theme.change", "题材的归属和改动只由规则来记。"], ["theme.link", "题材的归属和改动只由规则来记。"]]);
+  assert.equal(records().length, 1);
+  await assert.rejects(lines.decide([line("l2", "x")], { by: "rule" }), { name: "TypeError" });
+  assert.equal(records().length, 1);
+});
+
+test("the pool's own reasons are added to the kept ones, not put in their place", async (t) => {
+  const { lines } = await setup(t);
+  await namedLine(lines);
+  const stocks = POOL.map((s, i) => (i === 0 ? { ...s, reasons: ["deepseek 概念", "算力"] } : s));
+  const look = await lines.look({ date: DATE, stocks, at: T1 });
+  assert.equal(look.lines.find((l) => l.lineId === "l1").limitUpCount, 5);
+  assert.equal(look.lines.find((l) => l.candidate && l.tag === "算力").limitUpCount, 1);
+});
+
+test("an owner theme of a merged line moves to the line it went into", async (t) => {
+  const seed = [theme("mine", "我的算力", ["sh600797"])];
+  const { lines, themes } = await setup(t, { seed });
+  await lines.bootstrap();
+  const old = lines.state().themes.get("mine").lineId;
+  await lines.decide([line("l1", "国产算力"), bind("DeepSeek概念", "l1"), { kind: "line.merge", from: old, into: "l1" }], OWNER);
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  assert.deepEqual(lines.state().themes.get("mine"), { lineId: "l1", owner: "owner" });
+  assert.equal(themes.list().length, 1);
+  assert.ok(lines.changes(DATE).some((c) => c.text === "题材“我的算力”改挂到“国产算力”这条线上"));
+});

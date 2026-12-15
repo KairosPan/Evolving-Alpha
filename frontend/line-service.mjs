@@ -13,7 +13,7 @@
 //   { v: 1, id, at, by: "rule", run: null, why: <reason>, evidence: [], kind: "theme.noRoom", themeId, lineId, name }
 // written at most once a Beijing day per theme (or per line still without one).
 import { randomUUID } from "node:crypto";
-import { LEDGER_FILE, foldLedger, lineOf, planDecision, planUndo } from "./line-ledger.mjs";
+import { LEDGER_FILE, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
 import { groupByLines, isMainGroup, lineCounts } from "./line-groups.mjs";
 import { QUIET_DAYS, planThemeSync } from "./line-themes.mjs";
 import { previousTradingDates } from "./market-calendar.mjs";
@@ -24,6 +24,9 @@ const AGENT_NOTE_RE = /^\d{4}-\d{2}-\d{2} (盘中自动加的|收盘后自动加
 const POOL_URL = "https://data.10jqka.com.cn/datacenterph/limitup/limtupInfo.html";
 const CHANGED_SINCE = "这个题材之后又改过，撤回会盖掉后来的改动。先在行情栏里改它。";
 const CLOSE_MIN_LIMIT_UPS = 3;
+const DECIDE_BY = new Set(["model", "owner"]);
+const RULE_ONLY = "题材的归属和改动只由规则来记。";
+const UNREADABLE_RECORD = "这条记录看不懂，没有撤回。";
 
 const BEIJING_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
 const beijingDate = (iso) => {
@@ -168,10 +171,26 @@ export function createLineService({
   async function reasonMapOf(date, stocks) {
     let known = dayBook?.reasonsOf(date) ?? null;
     if (!known) {
-      try { known = reasons ? await reasons.reasonsFor(date, stocks) : new Map(); } catch { known = new Map(); }
+      try {
+        known = reasons ? await reasons.reasonsFor(date, stocks) : new Map();
+      } catch (error) {
+        log(`涨停原因没取到（${date}）：${error?.message ?? error}`);
+        known = new Map();
+      }
     }
     const map = new Map(known ?? []);
-    for (const s of stocks) if (Array.isArray(s.reasons) && s.reasons.some((t) => typeof t === "string" && t)) map.set(s.symbol, s.reasons.filter((t) => typeof t === "string" && t));
+    for (const s of stocks) {
+      const own = Array.isArray(s.reasons) ? s.reasons.filter((t) => typeof t === "string" && t) : [];
+      if (!own.length) continue;
+      // Union in order, one per tag key: the book's tags first, then the stock's own.
+      const seen = new Set();
+      map.set(s.symbol, [...(map.get(s.symbol) ?? []), ...own].filter((t) => {
+        const key = tagKey(t);
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }));
+    }
     return map;
   }
 
@@ -205,7 +224,7 @@ export function createLineService({
     const note = (lineId, value) => results.set(lineId, { ...results.get(lineId), ...value });
     const day = beijingDate(at);
     const noRoom = (action, reason) => {
-      note(action.lineId, { noRoom: reason, hasTheme: action.before !== null });
+      note(action.lineId, { noRoom: reason });
       if (recordedNoRoom(action.themeId, day)) return;
       const name = action.before?.name ?? lineOf(state(), action.lineId)?.name ?? action.themeId;
       append({ v: 1, id: newId(), at, by: "rule", run: null, why: reason, evidence: [], kind: NO_ROOM, themeId: action.themeId, lineId: action.lineId, name });
@@ -259,6 +278,23 @@ export function createLineService({
     return results;
   }
 
+  // An agent theme gone from the list though the agent's last write kept it
+  // there was deleted by hand: it is the owner's from now on (so it is not
+  // made again). True when something was recorded.
+  function handDeleted(listed, s, at) {
+    const ids = new Set(listed.map((t) => t.id));
+    let wrote = false;
+    for (const [themeId, link] of s.themes) {
+      const last = s.last.get(themeId);
+      if (link.owner !== "agent" || ids.has(themeId) || last == null) continue;
+      const line = lineOf(state(), link.lineId);
+      if (!line) continue;
+      const made = record({ kind: "theme.link", themeId, themeName: last.name, lineId: line.id, owner: "owner" }, meta(at, "rule", { why: "这个题材被你从名单里删了，agent 不再动它。" }));
+      if (made.record) wrote = true;
+    }
+    return wrote;
+  }
+
   // The theme a line has on the list now, or null.
   function themeOfLine(lineId, s, listed) {
     for (const theme of listed) {
@@ -297,6 +333,7 @@ export function createLineService({
     let listed = [];
     try {
       listed = themes.list();
+      if (handDeleted(listed, s, when)) s = state();
       const actions = planThemeSync({
         state: s, groups, themes: listed, quiet: quietOf(date, s),
         poolSource: { label: `同花顺涨停池（${date}）`, url: POOL_URL },
@@ -345,12 +382,17 @@ export function createLineService({
     }
   }
 
+  // Decisions from the model or the owner: lines and tags only; what the theme
+  // list gets is the rules' to record.
   function decideNow(decisions, m) {
+    if (!DECIDE_BY.has(m?.by)) throw new TypeError("decide meta.by must be model or owner");
     const at = isoOf(now());
     let applied = 0;
     const refused = [];
     for (const decision of Array.isArray(decisions) ? decisions : []) {
-      const planned = planDecision(state(), decision, meta(at, m?.by, m ?? {}));
+      const kind = typeof decision?.kind === "string" ? decision.kind : "";
+      if (!kind.startsWith("line.") && !kind.startsWith("tag.")) { refused.push({ decision, reason: RULE_ONLY }); continue; }
+      const planned = planDecision(state(), decision, meta(at, m.by, m));
       if (planned.record) { append(planned.record); applied += 1; }
       else if (planned.refused) refused.push({ decision, reason: planned.refused });
     }
@@ -364,6 +406,7 @@ export function createLineService({
     if (planned.refused) throw new RangeError(planned.refused);
     const target = all.find((r) => r.id === recordId);
     if (target.kind === "theme.change") {
+      if (!(target.before === null || target.before?.id === target.themeId)) throw new RangeError(UNREADABLE_RECORD);
       const current = themes.list().find((t) => t.id === target.themeId) ?? null;
       if (!sameTheme(current, target.after)) throw new RangeError(CHANGED_SINCE);
       if (target.before === null) themes.remove(target.themeId);

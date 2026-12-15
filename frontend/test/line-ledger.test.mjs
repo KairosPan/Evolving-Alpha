@@ -313,3 +313,11 @@ test("stray fields on a decision do not reach the record", () => {
   assert.equal("themeName" in c.record, false);
   assert.equal("extra" in c.record, false);
 });
+
+test("a theme on a merged-away line can be linked to the line it went into", () => {
+  let r = apply(twoLines(), { kind: "theme.link", themeId: "mine", lineId: "l2", owner: "owner" }, meta(3, { by: "owner" }));
+  r = apply(r, { kind: "line.merge", from: "l2", into: "l1" }, meta(4, { by: "owner" }));
+  r = apply(r, { kind: "theme.link", themeId: "mine", lineId: "l1", owner: "owner" }, meta(5, { by: "rule" }));
+  assert.deepEqual(foldLedger(r).themes.get("mine"), { lineId: "l1", owner: "owner" });
+  assert.deepEqual(planDecision(foldLedger(r), { kind: "theme.link", themeId: "mine", lineId: "l1", owner: "owner" }, meta(6)), { noop: true });
+});
