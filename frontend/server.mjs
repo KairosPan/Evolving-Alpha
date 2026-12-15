@@ -539,6 +539,7 @@ export function createWorkbenchServer({
       store: workbenchStore(),
       fetchers: newsFetchers,
       archive: flashArchive(),
+      log: (line) => console.log(line),
       tracked: trackedForNews,
       now,
       getPhase,

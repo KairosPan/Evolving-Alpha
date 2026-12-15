@@ -116,6 +116,21 @@ export function createFlashArchive({ getStore, now = () => new Date(), keepDays 
     }
   }
 
+  // The headlines of the newest day that holds any, as copies; none when nothing is kept.
+  function latest() {
+    try {
+      const store = getStore();
+      for (const name of store.names("flash-").reverse()) {
+        const match = FILE_RE.exec(name);
+        const items = match ? readDay(store, match[1]) : null;
+        if (items?.length) return items.map((item) => ({ ...item }));
+      }
+    } catch {
+      // nothing to give
+    }
+    return [];
+  }
+
   function status() {
     let days = 0;
     let items = 0;
@@ -137,5 +152,5 @@ export function createFlashArchive({ getStore, now = () => new Date(), keepDays 
     return { days, items, oldest };
   }
 
-  return { add, find, status };
+  return { add, find, latest, status };
 }
