@@ -28,7 +28,7 @@ export const COUNT_FILE = "line-model.json";
 const DAY_MS = 86_400_000;
 const RECENT_DAYS = 5;
 const OFF = "模型关着。";
-const NO_KEY = "没配 DeepSeek 密钥。";
+const NO_LOGIN = "本项目的 Codex CLI 尚未登录。";
 const BUSY = "上一轮还在跑。";
 const NOT_RUN = "模型这一轮没跑成。";
 
@@ -129,14 +129,12 @@ export function createLineModel({
     try {
       const result = await runLines({
         evidence,
-        apiKey: config.apiKey,
         runDirectory: join(directory, run),
-        dshCliPath: config.cliPath,
         model: config.runtime?.model,
       });
       return { run, output: result.output };
     } catch (error) {
-      log(`起名的模型这一轮没成（${run}）：${error?.code ?? error?.message ?? error}`);
+      log(`起名的模型这一轮没成（${run}） ${Object.hasOwn(safeErrors, error?.code) ? error.code : "HARNESS_FAILED"}`);
       return { run, error };
     }
   }
@@ -150,7 +148,7 @@ export function createLineModel({
       config = { configured: false, code: "CONFIG_INVALID" };
     }
     if (config?.configured) return { config };
-    return { reason: config?.code === "MISSING_CREDENTIAL" || !safeErrors[config?.code] ? NO_KEY : safeErrors[config.code] };
+    return { reason: config?.code === "MISSING_CREDENTIAL" || !safeErrors[config?.code] ? NO_LOGIN : safeErrors[config.code] };
   }
 
   async function requestNow(kind, evidence) {
@@ -177,7 +175,7 @@ export function createLineModel({
     /**
      * Whether a request of this kind could start now, before any evidence is
      * built: the same checks as request, in the same order (busy, switch, cap,
-     * key). { ok: true } or { ok: false, reason }; a "no" is kept as the last
+     * login). { ok: true } or { ok: false, reason }; a "no" is kept as the last
      * answer, as a skipped request would be. It starts and counts nothing.
      */
     async ready(kind) {

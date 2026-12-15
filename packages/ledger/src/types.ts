@@ -206,7 +206,7 @@ export interface RulerRevised {
 }
 export interface AgentConfig {
   schema: "agent-config/1"; systemPrompt: string; sections: { id: string; text: string }[];
-  tools: string[]; requestedModel: string; modelCutoff: IsoDate | null; reasoningEffort: "low" | "medium" | "high";
+  tools: string[]; requestedModel: string; modelCutoff: IsoDate | null; reasoningEffort: "low" | "medium" | "high" | "ultra";
   maxSteps: number; maxToolCalls: number;
 }
 export type AgentAction = "CONFIRM" | "VETO";

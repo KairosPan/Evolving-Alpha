@@ -1,9 +1,7 @@
-// Offline tests of the proposer's tool bodies: no dsh, no network, no credentials.
+// Offline tests of the proposer's tool bodies: no Codex process, no network, no credentials.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createSubmission } from "../lib/harness-run.mjs";
 import { PROPOSER_TOOLS, buildProposerTools, createDraftValidator, parsePassages } from "./tools.mjs";
 
 const PASSAGES = [
@@ -40,22 +38,13 @@ function input(over = {}) {
       ...Array.from({ length: 25 }, (_, i) => hit({ hypothesis: `bulk ${i}` })),
     ],
     passageIds: ["P0001", "P0980", "P0981", "P0982"], draftSchema: { title: "ProposalDraftList" }, maxProposals: 5,
-    presetHash: "0".repeat(64), requestedModel: "deepseek-flash", ...over,
+    presetHash: "0".repeat(64), requestedModel: "gpt-6.3-astra", ...over,
   };
 }
 
-let tmpRoot;
-test.before(async () => { tmpRoot = await mkdtemp(join(tmpdir(), "lunhui-proposer-tools-")); });
-test.after(() => rm(tmpRoot, { recursive: true, force: true }));
-let n = 0;
 function fx(over = {}) {
   const i = input(over);
-  return { input: i, passagesText: PASSAGES, runDirectory: join(tmpRoot, `run-${n++}`), validateDrafts: createDraftValidator({ maxProposals: i.maxProposals, passageIds: i.passageIds }) };
-}
-async function freshDir(f) {
-  const { mkdir } = await import("node:fs/promises");
-  await mkdir(f.runDirectory);
-  return f;
+  return { input: i, passagesText: PASSAGES, submission: createSubmission(), validateDrafts: createDraftValidator({ maxProposals: i.maxProposals, passageIds: i.passageIds }) };
 }
 const byName = (tools) => new Map(tools.map((t) => [t.name, t]));
 const exec = () => {
@@ -106,42 +95,41 @@ test("parsePassages keeps continuation lines with their id", () => {
   assert.equal(m.size, 4);
 });
 
-test("submit_proposals validates, writes once with exclusive create and concludes", async () => {
-  const f = await freshDir(fx()), tools = byName(buildProposerTools(f)), e = exec();
+test("submit_proposals validates, stages exactly once and concludes", async () => {
+  const f = fx(), tools = byName(buildProposerTools(f)), e = exec();
   const submit = tools.get("submit_proposals");
   await assert.rejects(submit.execute({ proposals: JSON.stringify(Array.from({ length: 6 }, () => draft())) }, e), { code: "INVALID_DRAFTS" });
-  await assert.rejects(stat(join(f.runDirectory, "drafts.json")), { code: "ENOENT" });
+  assert.equal(f.submission.value, undefined);
   await assert.rejects(submit.execute({ proposals: JSON.stringify([draft({ extra: 1 })]) }, e), { code: "INVALID_DRAFTS" });
   await assert.rejects(submit.execute({ proposals: "not json" }, e), { code: "INVALID_DRAFTS" });
-  await assert.rejects(stat(join(f.runDirectory, "drafts.json")), { code: "ENOENT" });
+  assert.equal(f.submission.value, undefined);
   assert.equal(e.calls, 0);
   const two = [draft(), draft({ operator: "param_patch", diff: { params: { maxGap: 0.05 } } })];
   const result = JSON.parse(await submit.execute({ proposals: JSON.stringify(two) }, e));
   assert.deepEqual(result, { accepted: true, count: 2 });
-  assert.deepEqual(JSON.parse(await readFile(join(f.runDirectory, "drafts.json"), "utf8")), two);
-  assert.equal((await stat(join(f.runDirectory, "drafts.json"))).mode & 0o777, 0o600);
+  assert.deepEqual(f.submission.value, two);
   assert.equal(e.calls, 1);
   await assert.rejects(submit.execute({ proposals: JSON.stringify([draft()]) }, e), { code: "EEXIST" });
   assert.equal(e.calls, 1);
-  assert.deepEqual(JSON.parse(await readFile(join(f.runDirectory, "drafts.json"), "utf8")), two);
+  assert.deepEqual(f.submission.value, two);
 });
 
 test("an empty submission is allowed (the persona's answer when unsure) and maxProposals of the input binds", async () => {
-  const f = await freshDir(fx({ maxProposals: 1 })), tools = byName(buildProposerTools(f)), e = exec();
+  const f = fx({ maxProposals: 1 }), tools = byName(buildProposerTools(f)), e = exec();
   await assert.rejects(tools.get("submit_proposals").execute({ proposals: JSON.stringify([draft(), draft()]) }, e), { code: "INVALID_DRAFTS" });
   assert.deepEqual(JSON.parse(await tools.get("submit_proposals").execute({ proposals: "[]" }, e)), { accepted: true, count: 0 });
   assert.equal(e.calls, 1);
 });
 
 test("the whole list contract binds even when maxProposals is larger, and cited passages must belong to the run", async () => {
-  const f = await freshDir(fx({ maxProposals: 10 })), tools = byName(buildProposerTools(f)), e = exec();
+  const f = fx({ maxProposals: 10 }), tools = byName(buildProposerTools(f)), e = exec();
   const submit = tools.get("submit_proposals");
   // Six drafts pass the per-run limit (10) but break the contract's maxItems (5): only list-level validation catches it.
   await assert.rejects(submit.execute({ proposals: JSON.stringify(Array.from({ length: 6 }, () => draft())) }, e),
     (err) => err.code === "INVALID_DRAFTS" && /5/.test(err.message));
   await assert.rejects(submit.execute({ proposals: JSON.stringify([draft(), draft({ basis: { ledgerRefs: [], tags: [], passages: ["P0980", "P0999"] } })]) }, e),
     (err) => err.code === "INVALID_DRAFTS" && /proposals\[1\]/.test(err.message) && /P0999/.test(err.message) && !/P0980/.test(err.message));
-  await assert.rejects(stat(join(f.runDirectory, "drafts.json")), { code: "ENOENT" });
+  assert.equal(f.submission.value, undefined);
   assert.equal(e.calls, 0);
   assert.deepEqual(JSON.parse(await submit.execute({ proposals: JSON.stringify([draft({ basis: { ledgerRefs: [], tags: [], passages: ["P0001", "P0982"] } })]) }, e)),
     { accepted: true, count: 1 });

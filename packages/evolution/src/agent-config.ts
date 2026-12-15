@@ -8,6 +8,7 @@ import { LedgerValidationError, validateAgentConfig } from "#ledger/ledger.ts";
 import type { AgentConfig, LedgerRecord } from "#ledger/types.ts";
 import type { E5Addendum } from "#evolution/config.ts";
 import { cleanSealedWeeks } from "#evolution/agent-snapshot.ts";
+import { SUBSCRIPTION_MODEL } from "#evolution/llm-budget.ts";
 
 export type { E5Addendum };
 
@@ -19,10 +20,10 @@ export class AgentConfigError extends Error {
 export const REVIEWER_TOOLS: readonly string[] = Object.freeze(["read_review_batch", "read_playbook_specs", "submit_reviews"]);
 
 /**
- * The models the worker accepts. Mirrors SUPPORTED_MODELS in apps/research-worker/lib/harness-run.mjs (a test compares the
- * two): that file is part of the proposer preset hash and the engine never imports harness code.
+ * Historical configurations must still validate for offline replay, including model-only changes in E5 drills.
+ * The live CLI separately requires the isolated Codex worker's exact model and effort.
  */
-export const SUPPORTED_MODELS: readonly string[] = Object.freeze(["deepseek-flash", "deepseek-v4-pro"]);
+export const SUPPORTED_MODELS: readonly string[] = Object.freeze([SUBSCRIPTION_MODEL, "deepseek-flash", "deepseek-v4-pro"]);
 
 const CONFIG_KEYS: ReadonlySet<string> = new Set([
   "schema", "systemPrompt", "sections", "tools", "requestedModel", "modelCutoff", "reasoningEffort", "maxSteps", "maxToolCalls",
@@ -68,6 +69,8 @@ export function assertAgentConfig(c: unknown): AgentConfig {
   const extra = cfg.tools.filter((t) => !REVIEWER_TOOLS.includes(t));
   if (extra.length > 0) throw new AgentConfigError(`agent config: tools ${extra.join(", ")} are not reviewer tools`);
   if (!SUPPORTED_MODELS.includes(cfg.requestedModel)) throw new AgentConfigError(`agent config: model ${cfg.requestedModel} is not supported`);
+  if (cfg.requestedModel === SUBSCRIPTION_MODEL && cfg.reasoningEffort !== "ultra")
+    throw new AgentConfigError(`agent config: ${SUBSCRIPTION_MODEL} requires reasoningEffort ultra`);
   return cfg;
 }
 

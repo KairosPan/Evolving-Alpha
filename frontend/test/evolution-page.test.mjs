@@ -90,7 +90,7 @@ test("运行环境 stays open across re-renders once opened", (t) => {
 test("with its own modules the page reads nothing itself, and the analysis asks the caller's getSymbols as given", async (t) => {
   const listeners = new Map(), calls = [];
   const on = (type) => listeners.get(type) ?? [];
-  const runtime = { name: "DeepSeek Harness", version: "0.2.0-rc.2", model: "test-model" };
+  const runtime = { name: "Codex CLI", version: "0.177.4", model: "gpt-6.3-astra", reasoningEffort: "ultra" };
   // After-hooks run first in, first out: the page is left before the globals go.
   let page;
   t.after(() => page?.setActive(false, "ai"));

@@ -1,7 +1,6 @@
 // E5 Task 7: `daily [--live-agent]` with the agent phase, through the real CLI process. No test makes a model request or
-// needs a key: the reviewer is a stub script set through LUNHUI_REVIEWER_CLI (test-only), and DEEPSEEK_API_KEY is absent
-// or fake. The agent layer is switched on by rewriting the genesis segment (a genesis is chain-read only; agent-gates.test.ts
-// covers a promotion through the gates). E5 Task 9 adds the `agent-g1` challenger path at the end.
+// needs a login. The reviewer and the subscription preflight are offline stubs. Tests switch the agent layer on by
+// rewriting the genesis segment. The separate agent-gates.test.ts covers promotion through the gates.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -31,6 +30,7 @@ import { writeStoreDir } from "../../data/test/helpers.ts";
 import { BATCH, CALENDAR, FORWARD, GENESIS, ROWS, SECS } from "./runner-fixture.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+const LOGIN_STUB = new URL("./codex-login-stub.mjs", import.meta.url).href;
 const HASH_TS = pathToFileURL(fileURLToPath(new URL("../../data/src/hash.ts", import.meta.url))).href;
 const PRESET_MJS = pathToFileURL(fileURLToPath(new URL("../../../apps/research-worker/lib/preset-hash.mjs", import.meta.url))).href;
 const root = mkdtempSync(join(tmpdir(), "evo-cli-e5-"));
@@ -38,23 +38,23 @@ process.on("exit", () => rmSync(root, { recursive: true, force: true }));
 let n = 0;
 
 const FAKE_KEY = "test-not-a-real-key";
-const PRICED: E4Addendum["llm"]["prices"] = { "deepseek-flash": { inputPerMTok: 2, outputPerMTok: 8, cacheReadPerMTok: 0.5 } };
+const HISTORICAL_PRICES: E4Addendum["llm"]["prices"] = { "deepseek-flash": { inputPerMTok: 2, outputPerMTok: 8, cacheReadPerMTok: 0.5 } };
 const CFG_A: AgentConfig = {
   schema: "agent-config/1", systemPrompt: "Review the given signals only.", sections: [{ id: "role", text: "Confirm or veto each signal." }],
-  tools: [...REVIEWER_TOOLS], requestedModel: "deepseek-flash", modelCutoff: null, reasoningEffort: "low", maxSteps: 4, maxToolCalls: 6,
+  tools: [...REVIEWER_TOOLS], requestedModel: "gpt-6.3-astra", modelCutoff: null, reasoningEffort: "ultra", maxSteps: 4, maxToolCalls: 6,
 };
 const A = agentConfigHash(CFG_A);
 const T = FORWARD[10]!; // the first day of this world whose review batch is not empty
 const TO_T = FORWARD.slice(0, 11);
 
-type ReviewerMode = "ok" | "crash" | "refuse" | "wrong-preset" | "echo-key" | "veto-echo";
+type ReviewerMode = "ok" | "crash" | "refuse" | "wrong-preset" | "diagnostic" | "veto-echo";
 
 /**
- * A stand-in for apps/research-worker/reviewer/cli.mjs (same arguments, files and exit codes; no dsh, no model, no
+ * A stand-in for apps/research-worker/reviewer/cli.mjs (same arguments, files and exit codes; no Codex, no model, no
  * network). `ok`: confirms every signal, run.json with the reviewer preset hash of the config (lib/preset-hash.mjs),
  * usage 1,000 / 100 tokens (0 for an empty batch), costCny null, worker.json usageComplete. `crash`: exits 1 leaving no file.
- * `refuse`: exits 2 (refused before any run). `echo-key`: like ok, but first writes the key it was given to stderr.
- * `wrong-preset`: like ok with another presetHash. `veto-echo`: like echo-key but vetoes every signal (a rerun that drifts). Every call is logged with the model the config names and the child env.
+ * `refuse`: exits 2 (refused before any run). `diagnostic`: like ok, but writes a diagnostic to stderr.
+ * `wrong-preset`: like ok with another presetHash. `veto-echo`: like diagnostic but vetoes every signal (a rerun that drifts). Every call is logged with the model the config names and the child env.
  */
 function writeReviewerStub(dir: string, mode: ReviewerMode): string {
   mkdirSync(dir, { recursive: true });
@@ -68,11 +68,11 @@ const argv = process.argv.slice(2);
 const arg = (k) => argv[argv.indexOf(k) + 1];
 const config = JSON.parse(readFileSync(arg("--config"), "utf8"));
 const snapshot = JSON.parse(readFileSync(arg("--snapshot"), "utf8"));
-appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, requestedModel: config.requestedModel, key: process.env.DEEPSEEK_API_KEY ?? null,
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, requestedModel: config.requestedModel,
   env: Object.keys(process.env).sort(), items: snapshot.items.length }) + "\\n");
 if (${JSON.stringify(mode)} === "crash") process.exit(1);
 if (${JSON.stringify(mode)} === "refuse") process.exit(2);
-if (${JSON.stringify(mode)} === "echo-key" || ${JSON.stringify(mode)} === "veto-echo") process.stderr.write("reviewer debug: key=" + (process.env.DEEPSEEK_API_KEY ?? "") + "\\n");
+if (${JSON.stringify(mode)} === "diagnostic" || ${JSON.stringify(mode)} === "veto-echo") process.stderr.write("reviewer debug" + "\\n");
 const runDir = arg("--run-dir");
 mkdirSync(runDir, { mode: 0o700 });
 const reviews = snapshot.items.map((i) => ({ signalId: i.signalId, action: ${JSON.stringify(mode === "veto-echo" ? "VETO" : "CONFIRM")}, reason: "stub" }));
@@ -83,20 +83,20 @@ writeFileSync(join(runDir, "reviews.json"), text);
 const empty = snapshot.items.length === 0;
 writeFileSync(join(runDir, "run.json"), JSON.stringify({
   runId: "stub-" + sha256Hex(canonicalJson(snapshot)).slice(0, 12), role: "AGENT", inputHash: sha256Hex(canonicalJson(snapshot)),
-  presetHash: ${JSON.stringify(mode)} === "wrong-preset" ? "0".repeat(64) : reviewerPresetHashOf(sha256Hex(canonicalJson(config))), harnessVersion: "stub",
+  presetHash: ${JSON.stringify(mode)} === "wrong-preset" ? "0".repeat(64) : reviewerPresetHashOf(sha256Hex(canonicalJson(config))), harnessVersion: "0.177.4",
   requestedModel: config.requestedModel, responseModels: null,
   usage: empty ? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, reasoningTokens: 0 } : { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, reasoningTokens: 0 },
   costCny: null, outcome: "SUBMITTED", outputHash: sha256Hex(text),
 }));
-writeFileSync(join(runDir, "worker.json"), JSON.stringify({ usageComplete: true }));
+writeFileSync(join(runDir, "worker.json"), JSON.stringify({ usageComplete: true, harness: empty ? "NOT_STARTED" : "Codex CLI", reasoningEffort: config.reasoningEffort }));
 process.exit(0);
 `);
   return path;
 }
 
-function reviewerCalls(dir: string): { argv: string[]; requestedModel: string; key: string | null; env: string[]; items: number }[] {
+function reviewerCalls(dir: string): { argv: string[]; requestedModel: string; env: string[]; items: number }[] {
   try {
-    return readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as { argv: string[]; requestedModel: string; key: string | null; env: string[]; items: number });
+    return readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as { argv: string[]; requestedModel: string; env: string[]; items: number });
   } catch {
     return [];
   }
@@ -120,7 +120,7 @@ function signE5(e: Env): void {
 }
 
 /** A store up to the genesis day, signed r1 / r1-e3 / r1-e4 (llm as given) and, unless `e5: false`, r1-e5; a stub reviewer. */
-function setup(i: { llm?: Partial<E4Addendum["llm"]>; mode?: ReviewerMode; key?: string; e5?: boolean; root?: string } = {}): Env {
+function setup(i: { llm?: Partial<E4Addendum["llm"]>; mode?: ReviewerMode; loggedIn?: boolean; e5?: boolean; root?: string } = {}): Env {
   const dir = join(i.root ?? root, `case-${n++}`);
   const store = join(dir, "store"), rulers = join(dir, "rulers"), pb = join(dir, "playbooks"), worker = join(dir, "worker");
   mkdirSync(rulers, { recursive: true });
@@ -143,9 +143,11 @@ function setup(i: { llm?: Partial<E4Addendum["llm"]>; mode?: ReviewerMode; key?:
     ...process.env, LUNHUI_RULERS_DIR: rulers, LUNHUI_PLAYBOOK_DIR: pb, LUNHUI_REVIEWER_CLI: writeReviewerStub(worker, i.mode ?? "ok"),
     LUNHUI_PROPOSER_CLI: join(worker, "no-proposer-expected.mjs"),
   };
-  delete env["DEEPSEEK_API_KEY"];
+  env["OPENAI_API_KEY"] = env["CODEX_API_KEY"] = env["DEEPSEEK_API_KEY"] = FAKE_KEY;
+  env["CODEX_HOME"] = join(dir, "desktop");
+  env["HOME"] = dir;
   delete env["LUNHUI_MODEL"];
-  if (i.key !== undefined) env["DEEPSEEK_API_KEY"] = i.key;
+  env["TEST_CODEX_LOGIN"] = i.loggedIn ? "yes" : "no";
   const e: Env = { store, rulers, worker, env, add4 };
   if (i.e5 !== false) signE5(e);
   return e;
@@ -153,7 +155,7 @@ function setup(i: { llm?: Partial<E4Addendum["llm"]>; mode?: ReviewerMode; key?:
 
 /** Every CLI invocation in this file: the key's value must never appear in what it prints. */
 function cli(e: Env, ...args: string[]): { status: number | null; stdout: string; stderr: string } {
-  const r = spawnSync(process.execPath, [CLI, args[0]!, "--store", e.store, ...args.slice(1)], { env: e.env, encoding: "utf8" });
+  const r = spawnSync(process.execPath, ["--import", LOGIN_STUB, CLI, args[0]!, "--store", e.store, ...args.slice(1)], { env: e.env, encoding: "utf8" });
   assert.ok(!r.stdout.includes(FAKE_KEY) && !r.stderr.includes(FAKE_KEY), `the key was printed by ${args.join(" ")}`);
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
@@ -214,27 +216,26 @@ const detailOf = (recs: readonly LedgerRecord[]) => (JSON.parse(notices(recs, AG
 const recordingDirs = (e: Env): string[] => (existsSync(join(nsDir(e), "llm", "agent", A)) ? readdirSync(join(nsDir(e), "llm", "agent", A)).filter((f) => /^[0-9a-f]{64}$/.test(f)) : []);
 
 test("Review Focus 2: --model never overrides the incumbent model", () => {
-  /* cli daily --live-agent --model deepseek-v4-pro（伪造的 reviewer cli 记录收到的参数）→ 收到的 config.requestedModel 为 "deepseek-flash" */
-  // The stub also echoes the key it was given to stderr: the runner masks it (cli() asserts the key is in no output).
-  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, mode: "echo-key" });
+  // Even when the worker emits an untrusted diagnostic, no model text reaches the parent CLI.
+  const e = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true, mode: "diagnostic" });
   e.env["LUNHUI_MODEL"] = "deepseek-v4-pro";
   initWithAgent(e);
-  runDays(e, TO_T.slice(0, -1), "--live-agent", "--model", "deepseek-v4-pro");
-  const onT = daily(e, T, "--live-agent", "--model", "deepseek-v4-pro");
+  runDays(e, TO_T.slice(0, -1), "--live-agent", "--model", "gpt-6.3-astra");
+  const onT = daily(e, T, "--live-agent", "--model", "gpt-6.3-astra");
   assert.equal(onT.status, 0, onT.stderr);
-  assert.match(onT.stderr, /reviewer debug: key=\[redacted\]/);
+  assert.doesNotMatch(onT.stderr, /reviewer debug/);
   const calls = reviewerCalls(e.worker);
   assert.equal(calls.length, TO_T.length); // the incumbent, once a day
   for (const c of calls) {
-    assert.equal(c.requestedModel, "deepseek-flash");
+    assert.equal(c.requestedModel, "gpt-6.3-astra");
     assert.ok(!c.argv.includes("--model") && !c.argv.includes("deepseek-v4-pro"));
     assert.ok(!c.env.includes("LUNHUI_MODEL"), "the reviewer's environment is a whitelist");
-    assert.deepEqual(c.env.filter((k) => k !== "PATH" && k !== "LANG" && k !== "DEEPSEEK_API_KEY" && k !== "__CF_USER_TEXT_ENCODING"), []);
-    assert.equal(c.key, c.items === 0 ? null : FAKE_KEY); // an empty batch never needs the key
+    assert.deepEqual(c.env.filter((k) => k !== "PATH" && k !== "LANG" && k !== "HOME" && k !== "__CF_USER_TEXT_ENCODING"), []);
+    assert.ok(c.env.includes("HOME"));
   }
   // --model went to the proposer's pin only.
   const pins = notices(readSegments(segDir(e)).records, PROPOSER_PIN).map((x) => JSON.parse(x.text) as { requestedModel: string });
-  assert.deepEqual(pins.map((p) => p.requestedModel), ["deepseek-v4-pro"]);
+  assert.deepEqual(pins.map((p) => p.requestedModel), ["gpt-6.3-astra"]);
   // Two segments a day; the ExecutionRef moved to the agent segment, which records the reviews of the configuration's model.
   for (const d of TO_T) {
     const s = segmentsOf(e, d);
@@ -244,17 +245,18 @@ test("Review Focus 2: --model never overrides the incumbent model", () => {
   }
   const t = segmentsOf(e, T).agent!;
   const reviewed = t.flatMap((r) => (r.type === "AgentReviewed" ? [r.payload] : []));
-  assert.ok(reviewed.length > 0 && reviewed.every((r) => r.requestedModel === "deepseek-flash" && r.agentConfigHash === A));
+  assert.ok(reviewed.length > 0 && reviewed.every((r) => r.requestedModel === "gpt-6.3-astra" && r.agentConfigHash === A));
   const runs = TO_T.map((d) => segmentsOf(e, d).agent!.flatMap((r) => (r.type === "LlmRunRecorded" ? [r.payload] : []))[0]!);
-  assert.ok(runs.every((r) => r.requestedModel === "deepseek-flash" && r.role === "AGENT"));
-  // Carry: an empty batch is priced 0; a priced run costs costOf(usage); recordings and snapshots live in the namespace.
+  assert.ok(runs.every((r) => r.requestedModel === "gpt-6.3-astra" && r.role === "AGENT"));
+  // Empty batches and subscription reviews add no API cost. Usage is still recorded.
   assert.deepEqual(runs.slice(0, -1).map((r) => r.costCny), Array<number>(TO_T.length - 1).fill(0));
-  assert.ok(Math.abs(runs.at(-1)!.costCny! - (1000 * 2 + 100 * 8) / 1e6) < 1e-12);
+  assert.equal(runs.at(-1)!.costCny, 0);
+  assert.equal(runs.at(-1)!.usage.inputTokens, 1000);
   assert.equal(recordingDirs(e).length, TO_T.length);
   const snap = t.find((r) => r.type === "AgentSnapshotArchived");
   assert.ok(snap?.type === "AgentSnapshotArchived" && existsSync(join(nsDir(e), snap.payload.path)));
-  // verify replays both segments from the recordings without a key and never starts the reviewer; a repeat is a no-op.
-  delete e.env["DEEPSEEK_API_KEY"];
+  // verify replays both segments from the recordings without a login and never starts the reviewer; a repeat is a no-op.
+  e.env["TEST_CODEX_LOGIN"] = "no";
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
   const again = cli(e, "daily", "--date", T, "--live-agent");
   assert.equal(again.status, 0);
@@ -262,8 +264,33 @@ test("Review Focus 2: --model never overrides the incumbent model", () => {
   assert.equal(reviewerCalls(e.worker).length, TO_T.length);
 });
 
+test("an existing DeepSeek config stays replayable but cannot launch a subscription run under its old hash", () => {
+  const e = setup({ loggedIn: true });
+  initWithAgent(e, { ...CFG_A, requestedModel: "deepseek-flash", reasoningEffort: "low" });
+  runDays(e, TO_T, "--live-agent");
+  assert.equal(detailOf(segmentsOf(e, T).agent!), "UNSUPPORTED_CONFIG");
+  assert.deepEqual(reviewerCalls(e.worker), []);
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+});
+
+test("the real reviewer records an empty batch without starting Codex or creating a login directory", () => {
+  const e = setup();
+  delete e.env["LUNHUI_REVIEWER_CLI"];
+  initWithAgent(e);
+  const date = FORWARD[0]!;
+  runDays(e, [date], "--live-agent");
+  const runs = segmentsOf(e, date).agent!.flatMap((r) => (r.type === "LlmRunRecorded" ? [r.payload] : []));
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0]!.outcome, "SUBMITTED");
+  assert.equal(runs[0]!.costCny, 0);
+  assert.equal(runs[0]!.usage.inputTokens, 0);
+  assert.equal(existsSync(join(e.env["HOME"]!, ".local", "share", "evolving-alpha", "codex")), false);
+  assert.equal(existsSync(e.env["CODEX_HOME"]!), false);
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+});
+
 test("a day that needs an agent phase is refused without r1-e5; a plain daily starts no reviewer and vetoes the day", () => {
-  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, e5: false });
+  const e = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true, e5: false });
   initWithAgent(e);
   const D = FORWARD[0]!;
   const refused = daily(e, D);
@@ -297,36 +324,35 @@ test("a day that needs an agent phase is refused without r1-e5; a plain daily st
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
 });
 
-test("--live-agent without a key or a price: empty batches are still recorded at 0, the priced day is refused and the day is written", () => {
+test("--live-agent only requires login for a nonempty batch and resumes without a price table", () => {
   const e = setup({ llm: { prices: {} } });
   initWithAgent(e);
   runDays(e, TO_T, "--live-agent");
   const calls = reviewerCalls(e.worker);
-  assert.equal(calls.length, TO_T.length - 1); // every empty batch; T (one signal) has no key
-  assert.ok(calls.every((c) => c.items === 0 && c.key === null));
+  assert.equal(calls.length, TO_T.length - 1); // every empty batch; T (one signal) has no login
+  assert.ok(calls.every((c) => c.items === 0));
   const t = segmentsOf(e, T).agent!;
   assert.deepEqual(unavailable(t).map((u) => u.reason), ["NO_CREDENTIAL"]);
   assert.ok(segmentsOf(e, FORWARD[0]!).agent!.some((r) => r.type === "LlmRunRecorded" && r.payload.costCny === 0));
-  // A crash between the two segments is resumed by running the same date again; with a key but no signed price the
-  // incumbent is refused (BUDGET, LLM_NO_PRICE) without a process.
+  // A rerun after login can resume the day using the subscription, with no token price table.
   rmSync(join(segDir(e), `${T}.agent.jsonl`));
   const next = daily(e, FORWARD[11]!, "--live-agent");
   assert.equal(next.status, 5);
   assert.match(next.stderr, new RegExp(`agent phase of ${T} has not been written`));
   assert.equal(cli(e, "repin", "--by", "tester").status, 5); // no manual segment while the agent phase is pending
-  e.env["DEEPSEEK_API_KEY"] = FAKE_KEY;
+  e.env["TEST_CODEX_LOGIN"] = "yes";
   const resumed = cli(e, "daily", "--date", T, "--live-agent");
   assert.equal(resumed.status, 0, resumed.stderr);
   assert.match(resumed.stdout, /"resumed":"agent"/);
   const t2 = segmentsOf(e, T).agent!;
-  assert.deepEqual(unavailable(t2).map((u) => u.reason), ["BUDGET"]);
-  assert.equal(detailOf(t2), "LLM_NO_PRICE");
-  assert.equal(reviewerCalls(e.worker).length, TO_T.length - 1);
+  assert.deepEqual(unavailable(t2), []);
+  assert.ok(t2.some((r) => r.type === "LlmRunRecorded" && r.payload.costCny === 0));
+  assert.equal(reviewerCalls(e.worker).length, TO_T.length);
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
 });
 
 test("a worker that crashes or leaves an unusable recording: AgentUnavailable ERROR, nothing stored, the day is written; no second attempt that day", () => {
-  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY });
+  const e = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true });
   initWithAgent(e);
   runDays(e, TO_T.slice(0, -1), "--live-agent");
   const before = recordingDirs(e).length;
@@ -367,7 +393,7 @@ test("a worker that crashes or leaves an unusable recording: AgentUnavailable ER
 test("--live-agent refuses a store inside a git work tree; a plain daily runs there", () => {
   const repo = join(root, `repo-${n++}`);
   mkdirSync(join(repo, ".git"), { recursive: true });
-  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, root: repo });
+  const e = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true, root: repo });
   initWithAgent(e);
   const r = daily(e, FORWARD[0]!, "--live-agent");
   assert.equal(r.status, 1);
@@ -392,7 +418,7 @@ test("carry (Task 9): the end-to-end challenger path — an LLM agent_patch wait
     scope: "agent", operator: "agent_patch", diff: { config: { maxSteps: 3 } },
     hypothesis: { text: "a shorter reviewer run is enough", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: ["P0001"] },
   };
-  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY });
+  const e = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true });
   signSmallE5(e);
   e.env["LUNHUI_PROPOSER_CLI"] = writeProposerStub(join(e.worker, "proposer"), "ok", [draft]);
   initWithAgent(e, { ...CFG_A, sections: [] });
@@ -420,11 +446,11 @@ test("carry (Task 9): the end-to-end challenger path — an LLM agent_patch wait
   const status = cli(e, "agent-g1", "--proposal", p.proposalId);
   assert.equal(status.status, 0, status.stderr);
   assert.deepEqual(JSON.parse(status.stdout), { proposalId: p.proposalId, planned, ledgered: 0, stored: 0, missing: planned });
-  // No key: refused before any call.
-  const keyless = { ...e, env: { ...e.env } };
-  delete keyless.env["DEEPSEEK_API_KEY"];
-  const nokey = JSON.parse(cli(keyless, "agent-g1", "--proposal", p.proposalId, "--live").stdout) as { stopped: string; segment: string | null };
-  assert.deepEqual([nokey.stopped, nokey.segment], ["NO_CREDENTIAL", null]);
+  // No login: refused before any call.
+  const loggedOut = { ...e, env: { ...e.env } };
+  loggedOut.env["TEST_CODEX_LOGIN"] = "no";
+  const noLogin = JSON.parse(cli(loggedOut, "agent-g1", "--proposal", p.proposalId, "--live").stdout) as { stopped: string; segment: string | null };
+  assert.deepEqual([noLogin.stopped, noLogin.segment], ["NO_CREDENTIAL", null]);
   // An llm-runs trace of the day without a stored recording is spend of unknown size: no run.
   const runs = join(nsDir(e), "llm-runs"), fake = join(runs, `${M1}-agent-crashed.input.json`);
   mkdirSync(runs, { recursive: true });
@@ -440,7 +466,7 @@ test("carry (Task 9): the end-to-end challenger path — an LLM agent_patch wait
   assert.deepEqual([done.recorded, done.unavailable, done.missing, done.stopped], [planned, 0, 0, null]);
   const calls = reviewerCalls(e.worker).slice(callsBefore);
   assert.equal(calls.length, planned);
-  assert.ok(calls.every((c) => c.key === FAKE_KEY && c.requestedModel === "deepseek-flash" && c.items > 0));
+  assert.ok(calls.every((c) => c.requestedModel === "gpt-6.3-astra" && c.items > 0));
   const seg = readFileSync(done.segment, "utf8").trim().split("\n").map((l) => JSON.parse(l) as LedgerRecord);
   assert.equal(seg[0]!.type === "Notice" && seg[0]!.payload.code, AGENT_ARCHIVE_REVIEWS);
   const ledgered = seg.flatMap((r) => (r.type === "LlmRunRecorded" ? [r.payload] : []));
@@ -459,11 +485,11 @@ test("carry (Task 9): the end-to-end challenger path — an LLM agent_patch wait
   assert.equal(g1.trialIndex, 1);
   assert.equal(all().filter((r) => r.type === "SealedAccessed" && r.payload.proposalId === p.proposalId).length, 1);
   assert.ok(existsSync(join(nsDir(e), "g1", p.proposalId, "evidence.json")));
-  // Same-date idempotency, then verify (with and without a key) from the ledger, the recordings and the archive alone.
+  // Same-date idempotency, then verify (with and without a login) from the ledger, the recordings and the archive alone.
   const callsAfter = reviewerCalls(e.worker).length;
   assert.match(daily(e, M2, "--live-agent").stdout, /already processed/);
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
-  assert.equal(cli(keyless, "verify").stdout.trim(), "ok");
+  assert.equal(cli(loggedOut, "verify").stdout.trim(), "ok");
   assert.equal(reviewerCalls(e.worker).length, callsAfter, "verify never starts the reviewer");
   // agent-g1 refuses a proposal no longer in G1.
   const late = cli(e, "agent-g1", "--proposal", p.proposalId, "--live");
@@ -474,7 +500,7 @@ test("carry (Task 9): the end-to-end challenger path — an LLM agent_patch wait
 test("carry (Task 9): agent-g1 --live refuses a store inside a git work tree before reading anything", () => {
   const repo = join(root, `repo-${n++}`);
   mkdirSync(join(repo, ".git"), { recursive: true });
-  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, root: repo });
+  const e = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true, root: repo });
   const r = cli(e, "agent-g1", "--proposal", "x", "--live");
   assert.equal(r.status, 1);
   assert.match(r.stderr, /agent-g1 --live refused: the store .* is inside a git work tree/);
@@ -496,9 +522,9 @@ function treeOf(dir: string, base = dir): Record<string, string> {
   return out;
 }
 
-/** A world whose incumbent A reviewed the one signal of T (stub: CONFIRM), live, with a key and a price. */
+/** A world whose incumbent A reviewed the one signal of T (stub: CONFIRM), live, with a subscription login. */
 function rerunWorld(i: Parameters<typeof setup>[0] = {}): Env {
-  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, ...i });
+  const e = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true, ...i });
   initWithAgent(e);
   runDays(e, TO_T, "--live-agent");
   return e;
@@ -518,17 +544,17 @@ test("agent-rerun: a live rerun lands under llm/agent-rerun/<date>/, reports the
   assert.equal(reviewerCalls(e.worker).length, calls0);
   assert.equal(existsSync(reruns(e)), false);
 
-  // Live, with a reviewer that vetoes what the original confirmed (it also echoes the key: the runner masks it, cli() checks).
+  // Live, with a reviewer that vetoes what the original confirmed and emits an untrusted diagnostic.
   e.env["LUNHUI_REVIEWER_CLI"] = writeReviewerStub(e.worker, "veto-echo");
   const live = rerun(e, "--live");
   assert.equal(live.status, 0, live.stderr);
-  assert.match(live.stderr, /reviewer debug: key=\[redacted\]/);
+  assert.doesNotMatch(live.stderr, /reviewer debug/);
   const out = JSON.parse(live.stdout) as { planned: number; stored: number; failures: unknown[]; stopped: string | null; drift: { agentConfigHash: string; snapshots: number; signals: number; changed: number; changedShare: number } };
   assert.deepEqual([out.planned, out.stored, out.failures, out.stopped], [1, 1, [], null]);
   assert.deepEqual(out.drift, { agentConfigHash: A, snapshots: 1, signals: 1, changed: 1, changedShare: 1 });
   const calls = reviewerCalls(e.worker);
   assert.equal(calls.length, calls0 + 1);
-  assert.equal(calls.at(-1)!.requestedModel, "deepseek-flash"); // the configuration's model, as in every run
+  assert.equal(calls.at(-1)!.requestedModel, "gpt-6.3-astra"); // the configuration's model, as in every run
 
   // The recording is in its own tree, keyed by the signal day, and never in the original one.
   const snap = segmentsOf(e, T).agent!.find((r) => r.type === "AgentSnapshotArchived");
@@ -544,24 +570,24 @@ test("agent-rerun: a live rerun lands under llm/agent-rerun/<date>/, reports the
   const originals1 = treeOf(join(nsDir(e), "llm"));
   for (const [path, text] of Object.entries(originals0)) assert.equal(originals1[path], text, path);
   assert.deepEqual(Object.keys(originals1).filter((p) => !(p in originals0)).every((p) => p.startsWith("/agent-rerun/")), true);
-  delete e.env["DEEPSEEK_API_KEY"];
+  e.env["TEST_CODEX_LOGIN"] = "no";
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
-  assert.equal(JSON.parse(rerun(e).stdout).drift.changed, 1); // the stored rerun is reported without a key or a process
+  assert.equal(JSON.parse(rerun(e).stdout).drift.changed, 1); // the stored rerun is reported without a login or a process
   assert.equal(reviewerCalls(e.worker).length, calls0 + 1);
 
   // A second live run finds it stored: no process. Removing the rerun tree leaves verify as it was.
-  e.env["DEEPSEEK_API_KEY"] = FAKE_KEY;
+  e.env["TEST_CODEX_LOGIN"] = "yes";
   assert.equal(rerun(e, "--live").status, 0);
   assert.equal(reviewerCalls(e.worker).length, calls0 + 1);
   rmSync(reruns(e), { recursive: true });
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
 });
 
-test("agent-rerun --live refuses without being asked: git tree, no key; a worker crash is a recorded failure, never a thrown error", () => {
+test("agent-rerun --live refuses without being asked: git tree, no login; a worker crash is a recorded failure, never a thrown error", () => {
   // A store inside a git work tree: refused before anything is read.
   const repo = join(root, `repo-${n++}`);
   mkdirSync(join(repo, ".git"), { recursive: true });
-  const inGit = setup({ llm: { prices: PRICED }, key: FAKE_KEY, root: repo });
+  const inGit = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true, root: repo });
   const g = cli(inGit, "agent-rerun", "--config", A, "--from", FORWARD[0]!, "--to", T, "--live");
   assert.equal(g.status, 1);
   assert.match(g.stderr, /agent-rerun --live refused: the store .* is inside a git work tree/);
@@ -569,12 +595,12 @@ test("agent-rerun --live refuses without being asked: git tree, no key; a worker
 
   const e = rerunWorld();
   const calls0 = reviewerCalls(e.worker).length;
-  // No key: the (non-empty) batch is not run.
-  delete e.env["DEEPSEEK_API_KEY"];
-  const noKey = JSON.parse(rerun(e, "--live").stdout) as { stored: number; stopped: string | null };
-  assert.deepEqual([noKey.stored, noKey.stopped], [0, "NO_CREDENTIAL"]);
+  // No login: the (non-empty) batch is not run.
+  e.env["TEST_CODEX_LOGIN"] = "no";
+  const loggedOutCase = JSON.parse(rerun(e, "--live").stdout) as { stored: number; stopped: string | null };
+  assert.deepEqual([loggedOutCase.stored, loggedOutCase.stopped], [0, "NO_CREDENTIAL"]);
   assert.equal(reviewerCalls(e.worker).length, calls0);
-  e.env["DEEPSEEK_API_KEY"] = FAKE_KEY;
+  e.env["TEST_CODEX_LOGIN"] = "yes";
 
   // A crashing worker: exit 0, a failure in the output and on disk, nothing stored; a retry does not call it again.
   e.env["LUNHUI_REVIEWER_CLI"] = writeReviewerStub(e.worker, "crash");
@@ -594,8 +620,8 @@ test("agent-rerun --live refuses without being asked: git tree, no key; a worker
   assert.match(cli(e, "agent-rerun", "--config", A, "--from", T, "--to", FORWARD[0]!).stderr, /^usage: agent-rerun/);
 });
 
-test("agent-rerun counts the day's ledgered spend: a day whose budget is used up is refused (BUDGET) without a process", () => {
-  const e = rerunWorld({ llm: { prices: PRICED, dailyBudgetCny: 0.0001 } });
+test("agent-rerun respects a signed zero budget even when the incumbent ran on its subscription", () => {
+  const e = rerunWorld({ llm: { prices: HISTORICAL_PRICES, dailyBudgetCny: 0 } });
   const calls0 = reviewerCalls(e.worker).length;
   const r = JSON.parse(rerun(e, "--live").stdout) as { stored: number; failures: { detail: string }[] };
   assert.deepEqual([r.stored, r.failures.map((f) => f.detail)], [0, ["LLM_BUDGET"]]);

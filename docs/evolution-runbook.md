@@ -10,33 +10,51 @@ This file covers the E4 additions (weekly report, proposer, human proposals). Th
   `report --store <dir> --week <YYYY-Www>`: it checks or regenerates the report file against the ledger and prints it, followed by the
   sensitivity file (labelled "诊断，不入账") if present. Exit 2 from `report` or `verify` on a report means the file was changed.
 
+## Codex subscription and migration
+
+Run `npm ci` at the repository root and `npm --prefix apps/research-worker ci` for the worker. Use
+`npm run codex:login` to sign in with ChatGPT and `npm run codex:status` to check the project login.
+The pinned Codex CLI uses `~/.local/share/evolving-alpha/codex` and `gpt-6.3-astra` with `ultra` reasoning.
+The worker inherits only `HOME`, `PATH` and `LANG`. The Codex process has its own home, and neither
+the desktop session nor API keys provide a fallback.
+
+The ledger's `costCny` measures incremental API spend for the project. It is zero for subscription runs.
+The subscription still has a price and usage limits. Reports retain token counts when available.
+The signed `llm.prices` table can stay empty for Codex. Historical price tables, model identities, pins
+and recordings stay intact for offline verification. The original sign-off notes about API key setup and
+per-token pricing apply only to the old runtime. The signed budget order and limits still apply.
+A zero `llm.dailyBudgetCny` blocks new model calls by the proposer, challengers and reruns.
+The incumbent retains its signed exception. Unrecorded attempts still block retries.
+
+For an existing store, update the proposer pin with
+`npm run evolution -- repin --store <dir> --by <name> --model gpt-6.3-astra`.
+The new pin takes effect on the next trading day. Move an existing reviewer to the new model and
+effort through an `agent_patch` proposal. Live workers refuse legacy configurations to protect the
+identity of previous runs. Keep the original recordings for `verify`.
+
 ## LLM proposer and human proposals (E4)
 
-- Plain `daily` starts no process. The proposer's preset hash is computed in-process from the worker's 7 preset files
+- Plain `daily` starts no process. The proposer's preset hash is computed in-process from the worker's preset files
   (`apps/research-worker/lib/preset-hash.mjs`) and pinned on the ledger: the first `daily` writes a `PROPOSER_PIN` notice
   (a manual segment of the previous day, effective that day) with the preset hash and the model (`--model`, default
-  `deepseek-flash`). There is no pin file; `verify` reads the pin in force on each day from the ledger.
+  `gpt-6.3-astra`). The ledger supplies each day's pin for `verify`.
 - `daily --live-proposer` runs the worker at most once a day, before the day's segment is written, and only with
-  `DEEPSEEK_API_KEY` set, the preset files unchanged since the pin, a signed price for the model and room in the daily
-  budget. Each refusal is a notice in the day's segment: `PROPOSER_NO_CREDENTIAL`, `PROPOSER_PRESET_CHANGED`,
-  `LLM_NO_PRICE`, `LLM_BUDGET`, `PROPOSER_WORKER_REFUSED` (the worker refused, crashed, timed out or left no usable
-  recording; nothing is stored and the day is still written).
+  a valid project login, an unchanged preset and room in the signed daily budget. Refusal notices include
+  `PROPOSER_NO_CREDENTIAL`, `PROPOSER_PRESET_CHANGED`, `LLM_BUDGET` and `PROPOSER_WORKER_REFUSED`.
+  Failed preflight or a worker crash leaves no usable recording. The day is still written.
 - After a change to any preset file (or to change the model) run `repin --store <dir> --by <name> [--model <m>]`. It
   takes effect on the next trading day; earlier days keep their pin and their recordings still verify.
 - Recordings: `<store>/evolution/<ns>/llm/<inputHash>/{input,drafts,run}.json`. `verify` re-reads them and never runs the
   worker; deleting one is a verify error (`LLM_RECORDING`).
 - Run directories: `<store>/evolution/<ns>/llm-runs/<date>-…` (mode 0700) and its `.input.json` are kept after every run.
-  They hold the worker's private `dsh-home`, whose session logs contain model prose; they are never copied into the
-  recordings and never cleaned automatically. They also mark the day as tried: a second live attempt the same day is
-  refused (`LLM_BUDGET`, spend unknown). `--live-proposer` refuses a store inside a git work tree, so this prose cannot be
-  committed by accident; keep the store outside any repository for live runs.
+  They hold frozen inputs, accepted outputs and diagnostics. Keep these private. The files also mark each attempt
+  so a second live attempt on the same day is refused (`LLM_BUDGET`). Live runs require a store outside any Git work tree.
 - Human proposals: `propose --store <dir> --file <draft.json> --by <name>` checks the draft against the proposal-draft
   contract and refuses any hidden-role date; it does not check `basis.passages` (only LLM drafts are checked against the
   passages their run was given). The proposal is HUMAN / NO_REPLAY and is judged at G0 by the next day's `daily`.
 - No step creates a scheduled task: run `daily` by hand after each day's capture.
-- Before the first live run, the addendum chain `r1` -> `r1-e3` -> `r1-e4` must be signed, `llm.prices` in `r1-e4` filled by the user from the official price page, the store moved outside the git repository, and `npm --prefix apps/research-worker audit` run with network (see the sign-off file's open items).
-- Cost: only the proposer spends the daily budget (`llm.dailyBudgetCny`, suggested CNY 10 per day); a run is skipped when it would not fit, and `costOf` is null (run refused) while the price is empty.
-- Offline recompute: `verify` rebuilds every day from the recordings and the ledger's pins, never runs the worker, and passes without `DEEPSEEK_API_KEY`.
+- Before the first live run, sign the chain `r1` → `r1-e3` → `r1-e4`, keep the store outside the Git repository and check dependencies with `npm audit` and `npm --prefix apps/research-worker audit`.
+- `verify` rebuilds every day offline from recordings and ledger pins without starting a worker or checking login.
 - Weekly report location: `<store>/evolution/<ns>/reports/<isoWeek>.md` (`<isoWeek>.sensitivity.md` beside it).
 
 ## Agent phase (E5 Task 7)
@@ -54,14 +72,14 @@ This file covers the E4 additions (weekly report, proposer, human proposals). Th
   incomplete in the agent-versus-rule comparison.
 - `daily --live-agent` runs the reviewer (`apps/research-worker/reviewer/cli.mjs`) after the main segment and before the
   agent segment, in the budget order of `r1-e5`: the incumbent first (the budget never stops it; it needs
-  `DEEPSEEK_API_KEY` and a signed price for its model unless the batch is empty), then each G2 agent challenger's forward
+  the project login unless the batch is empty), then each G2 agent challenger's forward
   review, only while the day's spend plus the run's ceiling fits `llm.dailyBudgetCny`. The proposer ranks after them: a
   `--live-proposer` run leaves room for the live agent work ahead of it. Archive replay reviews (`CHALLENGER_ARCHIVE`)
-  are not part of `daily` (E5 Task 9). An empty batch never starts the harness, needs no key and costs 0.
+  are not part of `daily` (E5 Task 9). An empty batch never starts Codex, needs no login and costs 0.
 - The model is the agent configuration's `requestedModel` only. `--model` and `LUNHUI_MODEL` never reach the reviewer
-  (its environment is PATH, LANG and the key); `--model` sets the proposer's pin, nothing else.
+  and `--model` only applies to the proposer pin.
 - Refusals and failures are `AgentUnavailable` rows in the agent segment, with a fixed detail code in the notice:
-  `NO_CREDENTIAL`, `BUDGET` (`LLM_NO_PRICE` without a price), `ERROR` with `WORKER_REFUSED` (crash, timeout, exit 2),
+  `NO_CREDENTIAL`, `BUDGET`, `ERROR` with `UNSUPPORTED_CONFIG`, `WORKER_REFUSED` (crash, timeout, exit 2),
   `UNUSABLE_RECORDING` (missing files, wrong input, model or preset hash) or `ALREADY_TRIED` (an earlier attempt the same
   day left a trace without a recording). The day is written either way.
 - Recordings: `<store>/evolution/<ns>/llm/agent/<configHash>/<snapshotHash>/{input,reviews,run}.json`; the reviewer's preset
@@ -71,7 +89,7 @@ This file covers the E4 additions (weekly report, proposer, human proposals). Th
   store inside a git work tree.
 - A crash between the two segments: run `daily --date <same date>` again; it writes only the missing agent segment. Until
   then the next day, `propose`, `repin` and `freeze` refuse.
-- `verify` replays agent segments from the recordings and never runs the reviewer, needs a key or writes a file; the archived snapshot is checked read-only (missing or changed: `AGENT_SNAPSHOT`). A recorded run whose
+- `verify` replays agent segments from the recordings and never runs the reviewer, checks login or writes a file. The archived snapshot is checked read-only (missing or changed: `AGENT_SNAPSHOT`). A recorded run whose
   recording is now missing or unreadable is `AGENT_RECORDING` (exit 2); a missing or unexpected agent segment is `LOGIC`.
 - With the agent layer on, the `AGENT_VS_RULE` monitor judges the agent against the rule arm (see "Operating the agent layer"
   below for the automatic switch-off and recovery).
@@ -82,7 +100,7 @@ This file covers the E4 additions (weekly report, proposer, human proposals). Th
   lane gets `GateVerdict{G1, CONTINUE, AWAITING_RECORDINGS}` (stats `waiting`: archived snapshots still unreviewed; not a
   trial) every day until the challenger's archive reviews are on the ledger. `daily` never makes them. Run
   `npm run evolution -- agent-g1 --store <dir> --proposal <id>` to see planned / ledgered / stored / missing, then
-  `... agent-g1 --store <dir> --proposal <id> --live` (with `DEEPSEEK_API_KEY` and a signed price) after a day's `daily`:
+  `... agent-g1 --store <dir> --proposal <id> --live` (with the project login) after a day's `daily`:
   it reviews missing snapshots while the last runner day's spend plus each run's ceiling fits `llm.dailyBudgetCny`
   (any `llm-runs` trace without a stored recording stops it), refuses a store inside a git work tree, and writes the runs
   as a manual segment of that day (`AGENT_ARCHIVE_REVIEWS`; a failed run is `AGENT_ARCHIVE_UNAVAILABLE`, that day is
@@ -99,7 +117,7 @@ This file covers the E4 additions (weekly report, proposer, human proposals). Th
 Read `docs/ruler/r1-e5-signoff.md` first: it lists what is still open before signing and before the first live agent run. The reviewer is a stand-in for the M2 decision agent (plan decision 9); nothing here is evidence about M2.
 
 - **Two-stage daily run.** Stage one is the main segment `<date>.jsonl` (rule arm, gates, allocation). Stage two is the agent segment `<date>.agent.jsonl` (snapshot archive, recorded reviews, the final budget instruction and its `ExecutionRef`). Stage two exists only on days that need an agent phase. Live reviewer calls happen between the two, never inside either segment's recompute. A crash between them is resumed by running `daily` again for the same date.
-- **`--live-agent`.** `daily --live-agent` is the only way `daily` calls a model for the agent layer. It needs `DEEPSEEK_API_KEY`, a signed price for the model in `r1-e4` (`LLM_NO_PRICE` otherwise), a store outside any git work tree, and a signed `r1-e5`. Budget order is the signed one: incumbent, challenger forward, challenger archive, proposer; each later step runs only if `llm.dailyBudgetCny` still has room (the incumbent is never stopped by the budget). An empty review batch starts nothing and costs 0. Plain `daily`, `verify`, `npm test` and `npm --prefix apps/research-worker test` never call a model.
+- **`--live-agent`.** `daily --live-agent` is the only way `daily` calls a model for the agent layer. It needs a project login for nonempty batches, a store outside any Git work tree and a signed `r1-e5`. Budget order is the signed one: incumbent, challenger forward, challenger archive, proposer; each later step runs only if `llm.dailyBudgetCny` still has room (the incumbent is never stopped by the budget). An empty review batch starts nothing and costs 0. Plain `daily`, `verify`, `npm test` and `npm --prefix apps/research-worker test` never call a model.
 - **`agent-g1`.** `evolution agent-g1 --store S --proposal <id>` reports the archive reviews an agent proposal's G1 still waits for (`AWAITING_RECORDINGS` until none is missing). Add `--live` to record them within the daily budget; it may take several days. `daily` never makes archive reviews.
 - **`agent-rerun`.** `evolution agent-rerun --store S --config <hash> --from D --to D [--live]` calls a configuration again on its archived snapshots and reports how many reviews changed (the drift report in the weekly report). It is a new experiment: it appends nothing to the ledger, so no gate, score or `verify` result can depend on it, and its recordings go to `<ns>/llm/agent-rerun/<date>/`. Failed runs are lines in `<date>/failures.jsonl`.
 - **`LUNHUI_REVIEWER_CLI` is test-only.** It lets tests point the runner at a stub reviewer script. Never set it in a real run (likewise `LUNHUI_PROPOSER_CLI`, `LUNHUI_PRESET_ROOT`, `LUNHUI_RULERS_DIR`, `LUNHUI_PLAYBOOK_DIR`). The model is the agent config's `requestedModel` only; `--model` and `LUNHUI_MODEL` never reach the reviewer.
@@ -112,7 +130,7 @@ Read `docs/ruler/r1-e5-signoff.md` first: it lists what is still open before sig
 - **Automatic switch-off.** When the agent arm is significantly worse than the rule arm over the monitor window, `AGENT_VS_RULE` registers a version with the agent scope set to null from the next trading day, writes `Notice{WARN, AGENT_LAYER_OFF}`, and (if the agent came from a proposal still in observation) ends that observation with a `MONITOR` rollback. The instruction then falls back to the rule arm. The window restarts at each agent config change, so a new agent is not judged on its predecessor's days.
 - **Recovery.** There is no un-switch-off command and none should be made by editing the ledger. The only way back on is a new `agent_patch` proposal through the gates (G0, G1 or G2, observation); the previously switched-off config can be re-proposed but gets no shortcut. After a model-only change the config hash is new, so it also needs the gates.
 - **No scheduled tasks.** Nothing here creates a cron job, scheduled agent or background loop. Running `daily` (with or without `--live-agent`) is the operator's decision, by hand, after each day's capture.
-- **First reviewer config.** `configs/agent/reviewer-v1.json` is a draft; it is submitted with `evolution propose ... --file configs/agent/reviewer-v1.json --by <name>` only after the user has signed `r1-e5` and is present. A real `npm run freeze-addendum-e5` refuses until `r1-e4.json` exists; it never writes a signature.
+- **First reviewer config.** Once the user signs `r1-e5`, use the contents of `configs/agent/reviewer-v1.json` as `diff.config` in an `agent_patch` draft that meets `contracts/proposal-draft.schema.json`. Submit the complete draft with `npm run evolution -- propose --store <dir> --file <draft.json> --by <name>`. A real `npm run freeze-addendum-e5` refuses until `r1-e4.json` exists; it never writes a signature.
 
 ## Failures that end one proposal, not the day (final review fixes)
 
@@ -144,7 +162,7 @@ Read `docs/ruler/r1-e5-signoff.md` first: it lists what is still open before sig
 - **AWAITING_RECORDINGS has no deadline.** An agent proposal in the WITH_REPLAY lane stays in G1 `CONTINUE
   AWAITING_RECORDINGS` until `agent-g1 --live` has recorded its archive reviews; nothing times it out. It never blocks a day,
   but it holds the agent scope (a second agent proposal is vetoed `IN_FLIGHT`). Run `agent-g1 --store <dir> --proposal <id>`
-  weekly to see what is missing; if the reviews cannot be made (no price, no key, budget), the proposal waits. There is no
+  weekly to see what is missing; if the reviews cannot be made (login, configuration or budget issues), the proposal waits. There is no
   withdraw command (see Known gaps).
 - **State rules.** A `state_rule_patch` is range-checked (`stateRulesProblem`): `warmupDays` an integer in 1..250,
   `minWindowDays` and `confirmDays` integers in 1..warmupDays + 1, counts ≥ 0, return thresholds in [−1, 1], rates in [0, 1].

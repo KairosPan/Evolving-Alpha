@@ -38,7 +38,7 @@ export interface Recording { input: ProposerInput; drafts: unknown; run: Omit<Ll
 export interface ProposerPort { lookup(inputHash: string, input: ProposerInput): Recording | null }
 /**
  * What stepDay needs to run the proposer step: the recordings and the two input fields that name the worker. `refusal`
- * (E4 Task 13) names why the runner made no run for an input it has no recording of (one of PROPOSER_REFUSALS: no key,
+ * (E4 Task 13) names why the runner made no run for an input it has no recording of (one of PROPOSER_REFUSALS: no login,
  * no price, over budget, the worker refused), or null; verify reads it back from the segment it recomputes.
  */
 export interface ProposerSetup { port: ProposerPort; presetHash: string; requestedModel: string; refusal?: (inputHash: string) => string | null }
@@ -60,7 +60,7 @@ export const PROPOSER_TRIGGERED = "PROPOSER_TRIGGERED", PROPOSER_NO_RECORDING = 
   PROPOSER_DRAFT_REJECTED = "PROPOSER_DRAFT_REJECTED";
 /**
  * Why `daily --live-proposer` made no run (E4 Task 13), written after PROPOSER_NO_RECORDING with the input hash as text:
- * no DEEPSEEK_API_KEY; the signed price table has no price for the model; the day's spend plus the run's upper-bound cost
+ * no isolated subscription login; no price for a historical API model; the day's spend plus the run's upper-bound cost
  * exceeds the daily budget; the worker refused the input before launching (exit 2).
  */
 export const PROPOSER_NO_CREDENTIAL = "PROPOSER_NO_CREDENTIAL", LLM_NO_PRICE = "LLM_NO_PRICE", LLM_BUDGET = "LLM_BUDGET",

@@ -13,9 +13,10 @@ const symbols = [
   "sz000333",
 ];
 const runtime = {
-  name: "DeepSeek Harness",
-  version: "0.2.0-rc.2",
-  model: "test-model",
+  name: "Codex CLI",
+  version: "0.177.4",
+  model: "gpt-6.3-astra",
+  reasoningEffort: "ultra",
 };
 const queued = {
   id: "run-one",
@@ -157,6 +158,20 @@ test("the panels keep nothing of the old shell: no demo mode, no decorative glyp
   assert.doesNotMatch(before + everything(), /↗|✧|真实模式|→\s*<\/(a|button)>/);
 });
 
+test("restoring a legacy report leaves the new Codex runtime visible", async (t) => {
+  const f = fixture(t, () => status({
+    ...queued,
+    status: "completed",
+    runtime: { name: "Legacy Harness", model: "historical-model" },
+    result: { summary: "原报告" },
+  }));
+  f.ui.setActive(true);
+  await settle();
+  assert.match(f.ui.render(), /Legacy Harness · historical-model/);
+  assert.match(f.ui.runtimeMarkup(), /gpt-6\.3-astra · ultra/);
+  assert.doesNotMatch(f.ui.runtimeMarkup(), /historical-model/);
+});
+
 test("start is single-flight, sends CSRF and eight symbols, and stops polling on completion", async (t) => {
   let release;
   const submitted = new Promise((resolve) => {
@@ -238,6 +253,9 @@ test("restores a completed report, escapes upstream text, and expands evidence r
   assert.match(html, /模型生成的研究判断，需核对证据/);
   assert.match(html, /结构与证据引用校验不代表事实验证/);
   assert.match(f.ui.runtimeMarkup(), /结构与证据引用校验后展示/);
+  assert.match(f.ui.runtimeMarkup(), /ChatGPT 订阅额度/);
+  assert.match(f.ui.runtimeMarkup(), /gpt-6\.3-astra · ultra/);
+  assert.match(html, /Codex CLI 0\.177\.4 · gpt-6\.3-astra · ultra/);
   assert.match(html, /&lt;img/);
   assert.doesNotMatch(html, /<img|test-csrf-token/);
   assert.match(html, /snapshot-one/);

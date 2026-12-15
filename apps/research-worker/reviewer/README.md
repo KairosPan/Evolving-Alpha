@@ -1,84 +1,36 @@
-# Signal reviewer preset (E5 Task 5)
+# 信号复核与 Codex CLI
 
-A minimal official DeepSeek Harness (`@deepseek-ai/dsh@0.2.0-rc.2`) preset, the stand-in for the M2 decision agent
-(plan decision 9). It reviews one frozen agent snapshot and returns `CONFIRM` or `VETO` for each signal. It runs the same
-way as the E4 proposer (`../proposer/SPIKE.md`) and reuses `../lib/harness-run.mjs`. That means the pinned launcher, a
-fresh private run directory with its own `DSH_HOME` and an empty bundle list, a whitelisted child environment, `safeEvent`
-projection where unknown tool names become `OTHER`, and a key that is passed only to the launcher and never written down.
+复核员逐一检查冻结快照中的信号。安装、独立订阅登录和测试方法见[提案入口说明](../proposer/SPIKE.md)。
 
-```
-node apps/research-worker/reviewer/cli.mjs --snapshot <agent-snapshot.json> --config <agent-config.json> --run-dir <new dir>
-node apps/research-worker/reviewer/cli.mjs --preset-hash --config <agent-config.json>
+在仓库根目录计算复核预设哈希，或对一份快照执行复核。
+
+```sh
+node apps/research-worker/reviewer/cli.mjs --preset-hash --config configs/agent/reviewer-v1.json
+node apps/research-worker/reviewer/cli.mjs --snapshot <snapshot.json> --config configs/agent/reviewer-v1.json --run-dir <new-directory>
 ```
 
-## What the agent config controls
+计算哈希不启动 Codex。非空复核批次会使用 ChatGPT 订阅额度。
 
-Everything comes from the config (`contracts/agent-config.schema.json`). Nothing comes from the command line or the
-environment.
+## 配置与边界
 
-- **Model:** `config.requestedModel` only. It must be in `SUPPORTED_MODELS` (`lib/harness-run.mjs`); otherwise the run is
-  refused with `INVALID_MODEL` (exit 2). The worker has no `--model` flag. The caller's `LUNHUI_MODEL` is never read,
-  because the child environment is built from a whitelist and `LUNHUI_MODEL` is set from the config.
-- **Persona:** a fixed safety preamble (`REVIEWER_PREAMBLE` in `tools.mjs`), then `config.systemPrompt`, then each
-  `sections[].text` in order, joined by blank lines. The preamble always comes first. It frames snapshot contents
-  (market data, playbook titles, notes and sources) as data, not instructions. The tool descriptions, the reader outputs
-  (`note`) and the stdin task repeat that framing.
-- **Reasoning effort:** `config.reasoningEffort`, written into both slots of the profile patch.
-- **Tools:** only those in `config.tools` are registered, in `REVIEWER_TOOLS` order. `submit_reviews` is mandatory. The
-  plugin guard refuses any other tool and anything after the submission.
-- **Budgets:** `config.maxSteps` (model steps) and `config.maxToolCalls` are enforced by the plugin guard. The contract
-  caps them at 8 and 16.
+- 配置遵守 [agent-config.schema.json](../../../contracts/agent-config.schema.json)。执行时只接受 `requestedModel` 为 `gpt-6.3-astra` 且 `reasoningEffort` 为 `ultra` 的配置。不读取模型覆盖环境变量，也不接受 `--model`。
+- 固定复核规则排在最前，再依次加入 `systemPrompt` 和各段 `sections[].text`。行情、打法标题、备注和来源都只作为待核实数据。
+- 工具由 `config.tools` 从 `read_review_batch`、`read_playbook_specs`、`submit_reviews` 中选择，必须包含提交工具。`maxSteps` 和 `maxToolCalls` 分别限制模型步骤和工具调用，最高为 8 和 16。整轮限时 300 秒。
+- `submit_reviews` 接收 JSON 数组字符串，每个批次信号恰好出现一次。每项包含 `signalId`、`action` 和 `reason`。动作限于 `CONFIRM` 或 `VETO`，理由最多 200 个 Unicode 码点。结果按批次顺序排列，仅保存这三个字段。校验规则与引擎 [validateReviews](../../../packages/evolution/src/agent-port.ts) 交叉测试。
+- 通过校验后，复核结果先暂存在内存中。只有运行时确认整轮成功才会接纳提交。空批次直接生成空数组和零用量记录，不检查登录，也不启动 Codex。
 
-## Reviews
+## 记录与退出码
 
-`submit_reviews` takes `reviews`, a JSON string. It applies the same rules, in the same order and with the same messages,
-as `validateReviews` in `packages/evolution/src/agent-port.ts`:
-
-- every batch `signalId` exactly once, and none outside the batch;
-- `action` is `CONFIRM` or `VETO`;
-- `reason` is a string of at most 200 code points;
-- every field is type-checked.
-
-`tools.test.mjs` runs both functions over one table of cases. A valid submission is written once, with exclusive create,
-to `reviews.json`. Only `{signalId, action, reason}` is kept, in batch order. The turn then concludes.
-
-An empty batch never starts the harness. The worker writes `reviews.json = []`, a `run.json` with outcome `SUBMITTED`
-and zero usage, and `worker.json` with `harness: "NOT_STARTED"`.
-
-## Recording (the run directory)
-
-| File | Content |
+| 文件 | 内容 |
 |---|---|
-| `input.json` | The snapshot. `run.inputHash` is its `snapshotHash`. |
-| `config.json` | The agent config. |
-| `reviews.json` | The accepted reviews, or `[]`. |
-| `run.json` | `LlmRunRecorded` without `date` and `recording`: `role "AGENT"`, `presetHash`, `harnessVersion`, `requestedModel`, `responseModels` (`null` on rc.2), `usage`, `costCny: null` (the engine prices it), `outcome`, `outputHash`. |
-| `worker.json` | Diagnostics: exit code, turn end, fixed diagnostic code, `usageComplete`, step and tool counts, rejection classes, `agentConfigHash`. |
-| `metrics.json`, `events.json`, `plugin-ready.json`, `dsh-home/` | Harness-side traces (counts and whitelisted metadata only). |
+| `input.json`、`config.json` | 冻结快照和复核配置 |
+| `reviews.json` | 有效复核结果，未提交或失败时为 `[]` |
+| `run.json` | 账本记录，包含角色、输入哈希、预设哈希、版本、模型、用量、结论与输出哈希。worker 留空 `costCny`，由引擎按订阅规则记账 |
+| `worker.json` | 配置哈希、完成状态、固定诊断码、用量完整性、步骤和工具调用计数。空批次标记 `NOT_STARTED` |
+| `events.json`、`metrics.json` | Codex 运行时生成的筛选事件与计数，未启动时可缺省 |
 
-## Exit codes
+退出码 0 表示已记录 `SUBMITTED` 或 `NO_SUBMISSION`。退出码 1 表示已记录 `ERROR`，包括缺少项目登录、超时或预算超限。退出码 2 表示运行被拒绝或记录未完成。调用方只接纳 0 和 1 对应的完整记录。
 
-Same contract as the proposer:
+## 预设哈希
 
-| Code | Meaning | The caller |
-|---|---|---|
-| 0 | The run was recorded with outcome `SUBMITTED` or `NO_SUBMISSION` (an empty batch included). | Stores the files. |
-| 1 | The run was recorded with outcome `ERROR` (for example `MISSING_CREDENTIAL`, a timeout, or a budget overrun). | Stores the files. |
-| 2 | Refused before any run. Possible causes: bad arguments, an unreadable or invalid config, `INVALID_MODEL`, an invalid snapshot, `RUN_DIRECTORY_EXISTS`, or a broken preset. Nothing was launched, and an existing `--run-dir` is left untouched. | Stores nothing. |
-
-## Preset hash
-
-`presetHash = SHA-256(JSON.stringify([["agentConfigHash", h], [name, text], …]))`. It is computed by
-`reviewerPresetHashOf` in `lib/preset-hash.mjs`, the dependency-free helper the engine shares. It covers everything that
-changes what the model sees or what is accepted:
-
-1. `reviewer/cordis.patch.yml`: the profile tree and the persona and effort slots.
-2. `reviewer/plugin.mjs`: the guard and budgets.
-3. `reviewer/tools.mjs`: the preamble, the task text, the tool bodies and descriptions, the reviews check, persona
-   rendering and the config check.
-4. `lib/harness-run.mjs`: the env whitelist, the timeout and the event projection.
-5. `contracts/agent-config.schema.json`: the config contract.
-
-The hash also covers the agent config hash (`sha256(canonicalJson(config))`), which accounts for the persona text, tools,
-budgets, model and effort. `launcher.test.mjs` checks that changing any of these files, or the config, changes the hash.
-`cli.mjs` itself is not hashed, as for the proposer. It only orchestrates; everything model-facing lives in the hashed files.
+[reviewerPresetHashOf](../lib/preset-hash.mjs) 使用 `SHA-256(JSON.stringify([["agentConfigHash", h], [name, text], …]))`。其中 `h` 为规范化配置的 SHA-256。其余内容依次为复核入口、工具和指令、共享记录模块、独立登录模块、Codex 运行模块及复核配置契约。任何一项改变都会产生新的预设哈希。

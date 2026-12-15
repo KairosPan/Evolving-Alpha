@@ -36,10 +36,10 @@ const OPEN_ITEMS = `## 签字前 / 首次真实运行前的待办（Open items b
 
 - (a) **E3 / E4 的待办全部仍然有效**：
   - r1 的绝对尾部筛查已改为账户层口径（规格修订 2026-11-28），带筛查的重新校准尚未完成，见 \`docs/ruler/r1-e3-signoff.md\` 的 Open decision；在那之前启用提案的通过率未经校准。
-  - 价目表：\`r1-e4\` 的 \`llm.prices\` 为空，须由用户按官方价目页填入 \`deepseek-flash\` 的价格（价目为空时 \`costOf\` 返回 null，\`--live-agent\` 拒绝运行，\`LLM_NO_PRICE\`）。
-  - 依赖审计：联网运行 \`npm --prefix apps/research-worker audit\`，provider 字节路径上的 high 级公告修复后再做首次真实运行。
-  - market-store 移出 git 仓库：\`--live-agent\`、\`agent-g1 --live\`、\`agent-rerun --live\` 都拒绝位于 git 工作树内的 store（\`llm-runs\` 含模型文本）。
-  - DeepSeek 缓存命中 token 的口径：若 \`input_tokens\` 并未排除缓存命中，\`costOf\` 会重复计价（高估成本，向安全方向失败），需对照官方账单核对。
+  - 在仓库根目录运行 \`npm run codex:status\`，确认项目独立登录 ChatGPT。订阅调用仍消耗额度，项目新增 API 费用为 0，\`llm.prices\` 可以为空。历史录制继续使用原签字价目表。
+  - 联网运行 \`npm audit\` 和 \`npm --prefix apps/research-worker audit\`，修复影响真实调用的高危问题。
+  - \`--live-agent\`、\`agent-g1 --live\`、\`agent-rerun --live\` 都拒绝位于 git 工作树内的 store，以防误提交冻结证据或模型输出。
+  - 配置中指定 \`gpt-6.3-astra\` 和 \`ultra\`。已有复核员通过 \`agent_patch\` 过闸门后切换，旧录制保留原配置及哈希。
 - (b) **E5 演练按简报的世界在固定种子上 3/7 断言不成立；20 个种子中 0 个通过全部断言。变体世界（PATHS_VARIANT）20 个中 10 个通过。**
   简报内部的矛盾（详见 \`docs/calibration/drill-sweeps.md\`）：
   - 第 120 天"直接写入版本"与"verify 通过"互相矛盾：verify 拒绝简报直接写入的版本（\`CHAIN\`，第 119 天）。
@@ -49,7 +49,7 @@ const OPEN_ITEMS = `## 签字前 / 首次真实运行前的待办（Open items b
 - (c) **代理 G1 要等 \`agent-g1\` 的录制。** 左栏（有可信回放）的 \`agent_patch\` 每天写 \`GateVerdict{G1, CONTINUE, AWAITING_RECORDINGS}\`，直到运行 \`evolution agent-g1 --live\` 补齐挑战者在封存周快照上的复核录制（可跨多日、受日预算限制）。\`daily\` 不会代做。
 - (d) **复核员只是 M2 决策代理的最小替身（决定 9）。** M2 落地后替换 \`AgentPort\` 实现；本附录对复核员的任何结论都不能直接当作 M2 决策代理的证据。
 
-在 (a) 中的价目表、依赖审计、store 位置完成前，不得执行首次真实代理运行；(b)、(d) 是对结果可信度的前提，由用户裁定。`;
+在 (a) 中的订阅登录、依赖审计、store 位置核对完成前，不得执行首次真实代理运行；(b)、(d) 是对结果可信度的前提，由用户裁定。`;
 
 const DECISIONS = `## 决定说明（决定 1–10）
 
@@ -57,7 +57,7 @@ const DECISIONS = `## 决定说明（决定 1–10）
 
 1. **代理只复核本应交易的信号**：\`applied\` 份额大于 0 的打法、按 E0 规则入选的前 K 个；否决的名额计 0，不由后备信号递补。两个代理版本的日差只来自表态不同的信号。
 2. **两段式日运行**：主段 \`<D>.jsonl\` 之后写代理段 \`<D>.agent.jsonl\`；代理层开启或有 L4 挑战者在途时，\`ExecutionRef\` 移到代理段。段的读取顺序：主段、代理段、人工段。
-3. **现役代理调用失败**（无密钥、超时、无有效提交）：当日指令"全部否决"（\`unavailablePolicy\` \`VETO_ALL\`），该日在代理对规则的比较中记为不完整；写 \`AgentUnavailable\` 与 \`Notice{WARN}\`。
+3. **现役代理调用失败**（未登录、超时、无有效提交）：当日指令"全部否决"（\`unavailablePolicy\` \`VETO_ALL\`），该日在代理对规则的比较中记为不完整；写 \`AgentUnavailable\` 与 \`Notice{WARN}\`。
 4. **预算顺序（签字）**：现役代理总是运行；其后依次是 L4 挑战者的前向复核、挑战者的归档回放复核、提案者，各自在 \`canSpend\` 为假时跳过。挑战者跳过的日子在其配对中记为不完整。
 5. **归档是否"足够"（签字）**：对某个代理配置干净的前向封存周不少于 8 周、其中已复核信号不少于 40 个，走"有可信回放"左栏；否则走右栏。
 6. **L4 的 G1**：只用干净的前向封存周，按周序前 2/3 作 \`val\`、后 1/3 作 \`sealed\`；保守成本为同一批复核结果在 \`conservative\` 档结算下的臂日分；没有相邻参数检验。

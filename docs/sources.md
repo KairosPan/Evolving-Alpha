@@ -18,19 +18,15 @@
 
 有两项图片文字补充值得保留：P0392 的图示将指数与板块同时出现超跌作为研究背景；P0964 的图示将人气/高度、板块助攻、抛压与成交量合并判断买点。它们支持多条件确认的设计，但不构成胜率证据。P0059 的周期示意包含反弹后继续下跌与新周期两种路径，故状态机不强制从冰点进入上涨。
 
-## 2. DeepSeek 官方依据
+## 2. Codex CLI 官方依据
 
 | 资料 | 用途 |
 |---|---|
-| [用户指定的 Harness 官网](https://www.deepseek.com/en/harness/) | 确认目标产品和插件化方向 |
-| [官方仓库](https://github.com/deepseek-ai/deepseek-harness)及[架构](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md) | profile、bundle、运行模式与核心边界 |
-| [工具作者指南](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cookbook/adding-a-tool.md)及[工具流水线](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/tool-execution-pipeline.md) | typed tools、调用前策略和副作用边界 |
-| [角色 registry](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/preset/agent-preset-registry/README.md) | 声明式角色、版本与能力装配 |
-| [Headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md)及[Schedule](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/schedule/schedule/README.md) | 单次任务与提醒调度的能力差异 |
-| [持久化](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/persistence.md) | 研究轨迹与交易账本分离 |
-| [Session log 上传](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/session/session-log-deepseek/README.md) | 部署时显式控制额外日志外发 |
+| [订阅登录](https://learn.chatgpt.com/docs/auth) | 使用 ChatGPT 登录并检查身份类型 |
+| [Codex CLI 配置](https://learn.chatgpt.com/docs/config-file/config-reference) | 独立目录、模型、推理强度、凭据存储及权限 |
+| [App Server](https://learn.chatgpt.com/docs/app-server) | 标准输入输出、临时线程、动态工具、令牌计数和完成事件 |
 
-接口细节和完整近旁引用见 [dsh 接入设计](dsh-integration.md)。本设计尚未固定上游不可变 commit，也未运行 dsh；主分支文档核查不能代替实际集成验证。
+执行路径和验收范围见 [Codex CLI 接入说明](codex-integration.md)。旧的[真实行情验收记录](harness-run-verification.md)保留当时的运行环境和结论。
 
 ## 3. 交易规则依据
 

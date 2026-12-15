@@ -1,5 +1,5 @@
 // E4 Task 13: the daily runner with the LLM proposer, and human proposals, through the real CLI process. No test makes a
-// model request or needs a key: the worker is a stub script (proposer-stub.ts) and DEEPSEEK_API_KEY is absent or fake.
+// model request or needs a login. Both the subscription preflight and the worker are offline stubs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -20,7 +20,6 @@ import { makeLock } from "#playbooks/freeze.ts";
 import { buildRegistry } from "#playbooks/registry.ts";
 import { addendumHash, e3AddendumInitial, e4AddendumInitial } from "#evolution/config.ts";
 import type { E4Addendum } from "#evolution/config.ts";
-import { costOf } from "#evolution/llm-budget.ts";
 import {
   LLM_BUDGET, LLM_NO_PRICE, PROPOSER_NO_CREDENTIAL, PROPOSER_NO_RECORDING, PROPOSER_PIN, PROPOSER_PRESET_CHANGED, PROPOSER_TRIGGERED, PROPOSER_WORKER_REFUSED,
 } from "#evolution/proposer.ts";
@@ -32,12 +31,13 @@ import { PRESET_FILE_PATHS, presetFiles, presetHashOf } from "../../../apps/rese
 import type { StubMode } from "./proposer-stub.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+const LOGIN_STUB = new URL("./codex-login-stub.mjs", import.meta.url).href;
 const root = mkdtempSync(join(tmpdir(), "evo-cli-e4-"));
 process.on("exit", () => rmSync(root, { recursive: true, force: true }));
 let n = 0;
 
 const FAKE_KEY = "test-not-a-real-key";
-const PRICED: E4Addendum["llm"]["prices"] = { "deepseek-flash": { inputPerMTok: 2, outputPerMTok: 8, cacheReadPerMTok: 0.5 } };
+const HISTORICAL_PRICES: E4Addendum["llm"]["prices"] = { "deepseek-flash": { inputPerMTok: 2, outputPerMTok: 8, cacheReadPerMTok: 0.5 } };
 const FRIDAY = FORWARD[3]!; // 2027-01-22, the last trading day of its ISO week
 const TO_FRIDAY = FORWARD.slice(0, 4);
 
@@ -50,7 +50,7 @@ function writeDays(store: string, upTo: IsoDate): void {
 }
 
 /** A store up to the genesis day, signed rulers (r1-e4's llm section as given), the frozen batch and a stub worker. */
-function setup(i: { llm?: Partial<E4Addendum["llm"]>; mode?: StubMode; drafts?: unknown[]; key?: string; presetRoot?: string; root?: string } = {}): Env {
+function setup(i: { llm?: Partial<E4Addendum["llm"]>; mode?: StubMode; drafts?: unknown[]; loggedIn?: boolean; presetRoot?: string; root?: string } = {}): Env {
   const dir = join(i.root ?? root, `case-${n++}`);
   const store = join(dir, "store"), rulers = join(dir, "rulers"), pb = join(dir, "playbooks"), worker = join(dir, "worker");
   mkdirSync(rulers, { recursive: true });
@@ -71,15 +71,17 @@ function setup(i: { llm?: Partial<E4Addendum["llm"]>; mode?: StubMode; drafts?: 
   w(pb, `${BATCH.batchId}.json`, BATCH);
   w(pb, `${BATCH.batchId}.lock.json`, makeLock(buildRegistry(BATCH), stateRulesVersion(STATE_RULES_V1), "tester", GENESIS));
   const env: NodeJS.ProcessEnv = { ...process.env, LUNHUI_RULERS_DIR: rulers, LUNHUI_PLAYBOOK_DIR: pb, LUNHUI_PROPOSER_CLI: writeProposerStub(worker, i.mode ?? "ok", i.drafts) };
-  delete env["DEEPSEEK_API_KEY"];
-  if (i.key !== undefined) env["DEEPSEEK_API_KEY"] = i.key;
+  env["OPENAI_API_KEY"] = env["CODEX_API_KEY"] = env["DEEPSEEK_API_KEY"] = FAKE_KEY;
+  env["CODEX_HOME"] = join(dir, "desktop");
+  env["HOME"] = dir;
+  env["TEST_CODEX_LOGIN"] = i.loggedIn ? "yes" : "no";
   if (i.presetRoot !== undefined) env["LUNHUI_PRESET_ROOT"] = i.presetRoot;
   return { store, worker, env };
 }
 
 /** Every CLI invocation in this file: the key's value must never appear in what it prints. */
 function cli(e: Env, ...args: string[]): { status: number | null; stdout: string; stderr: string } {
-  const r = spawnSync(process.execPath, [CLI, args[0]!, "--store", e.store, ...args.slice(1)], { env: e.env, encoding: "utf8" });
+  const r = spawnSync(process.execPath, ["--import", LOGIN_STUB, CLI, args[0]!, "--store", e.store, ...args.slice(1)], { env: e.env, encoding: "utf8" });
   assert.ok(!r.stdout.includes(FAKE_KEY) && !r.stderr.includes(FAKE_KEY), `the key was printed by ${args.join(" ")}`);
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
@@ -115,7 +117,7 @@ const runCalls = (e: Env) => stubCalls(e.worker);
 const pins = (e: Env) => notices(readSegments(segDir(e)).records, PROPOSER_PIN).map((n) => JSON.parse(n.text) as { presetHash: string; requestedModel: string; by: string; effectiveFrom: string });
 const recordingDirs = (e: Env): string[] => (existsSync(llmDir(e)) ? readdirSync(llmDir(e)).filter((f) => /^[0-9a-f]{64}$/.test(f)) : []);
 
-test("Review Focus 4: without a key or a recording the runner completes and records a notice", () => {
+test("Review Focus 4: without a login or a recording the runner completes and records a notice", () => {
   const e = setup();
   const segs = runDays(e, TO_FRIDAY);
   const friday = segs.get(FRIDAY)!;
@@ -129,30 +131,30 @@ test("Review Focus 4: without a key or a recording the runner completes and reco
   assert.deepEqual(stubCalls(e.worker), []);
   assert.deepEqual(recordingDirs(e), []);
   // The pin is on the ledger, written by the first daily (effective its day), with the worker's own preset hash.
-  assert.deepEqual(pins(e), [{ presetHash: presetHashOf(), requestedModel: "deepseek-flash", by: "daily", effectiveFrom: FORWARD[0]! }]);
+  assert.deepEqual(pins(e), [{ presetHash: presetHashOf(), requestedModel: "gpt-6.3-astra", by: "daily", effectiveFrom: FORWARD[0]! }]);
   assert.equal(existsSync(join(llmDir(e), "pin.json")), false);
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
   // The pin binds the namespace's model: another --model is refused before anything is written.
   writeDays(e.store, FORWARD[4]!);
   const other = cli(e, "daily", "--date", FORWARD[4]!, "--model", "deepseek-v4-pro");
   assert.equal(other.status, 1);
-  assert.match(other.stderr, /pinned to model deepseek-flash.*repin/);
+  assert.match(other.stderr, /pinned to model gpt-6\.3-astra.*repin/);
   assert.equal(existsSync(join(segDir(e), `${FORWARD[4]!}.jsonl`)), false);
 });
 
-test("live proposer is refused without a key and over budget", () => {
-  // No key: every trigger day records PROPOSER_NO_CREDENTIAL after PROPOSER_NO_RECORDING, and no run starts.
-  const noKey = setup({ llm: { prices: PRICED } });
-  const a = [...runDays(noKey, TO_FRIDAY, "--live-proposer").values()].flat();
+test("live proposer is refused without a login and over budget", () => {
+  // No login: every trigger day records PROPOSER_NO_CREDENTIAL after PROPOSER_NO_RECORDING, and no run starts.
+  const loggedOutCase = setup({ llm: { prices: HISTORICAL_PRICES } });
+  const a = [...runDays(loggedOutCase, TO_FRIDAY, "--live-proposer").values()].flat();
   const refusedA = notices(a, PROPOSER_NO_CREDENTIAL);
   assert.ok(refusedA.length >= 1);
   assert.equal(notices(a, PROPOSER_TRIGGERED).length, refusedA.length);
   assert.deepEqual(refusedA.map((x) => x.text), notices(a, PROPOSER_NO_RECORDING).map((x) => x.text), "the refusal names the input hash");
-  assert.deepEqual(runCalls(noKey), []);
-  assert.equal(cli(noKey, "verify").stdout.trim(), "ok", "verify reads the refusal back from the segment");
+  assert.deepEqual(runCalls(loggedOutCase), []);
+  assert.equal(cli(loggedOutCase, "verify").stdout.trim(), "ok", "verify reads the refusal back from the segment");
 
-  // Over budget: a key, a price, and a daily budget the run's ceiling exceeds.
-  const over = setup({ llm: { prices: PRICED, dailyBudgetCny: 0 }, key: FAKE_KEY });
+  // A signed zero budget still disables the proposer, even on a subscription.
+  const over = setup({ llm: { prices: HISTORICAL_PRICES, dailyBudgetCny: 0 }, loggedIn: true });
   const b = [...runDays(over, TO_FRIDAY, "--live-proposer").values()].flat();
   assert.ok(notices(b, LLM_BUDGET).length >= 1);
   assert.equal(notices(b, PROPOSER_NO_CREDENTIAL).length, 0);
@@ -160,39 +162,41 @@ test("live proposer is refused without a key and over budget", () => {
   assert.deepEqual(recordingDirs(over), []);
   assert.equal(cli(over, "verify").stdout.trim(), "ok");
 
-  // An empty price table (the signed default until prices are filled in) refuses explicitly.
-  const unpriced = setup({ key: FAKE_KEY });
-  const c = [...runDays(unpriced, TO_FRIDAY, "--live-proposer").values()].flat();
-  assert.ok(notices(c, LLM_NO_PRICE).length >= 1);
-  assert.deepEqual(runCalls(unpriced), []);
-  assert.equal(cli(unpriced, "verify").stdout.trim(), "ok");
+  // The subscription has zero incremental API spend even with an empty signed table.
+  const subscription = setup({ loggedIn: true });
+  const c = [...runDays(subscription, TO_FRIDAY, "--live-proposer").values()].flat();
+  assert.equal(notices(c, LLM_NO_PRICE).length, 0);
+  assert.ok(c.some((r) => r.type === "LlmRunRecorded" && r.payload.costCny === 0));
+  assert.equal(cli(subscription, "verify").stdout.trim(), "ok");
+  assert.equal(cli(subscription, "repin", "--model", "deepseek-flash", "--by", "test").status, 1);
 });
 
-test("live proposer: capture, run and record before the segment; verify re-reads the recording without a key", () => {
+test("live proposer: capture, run and record before the segment; verify re-reads the recording without a login", () => {
   const draft = {
     scope: "playbook:R05-D-a", operator: "playbook_activate", diff: { status: { from: "shadow", to: "active" } },
     hypothesis: { text: "activate R05", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: ["P0001"] },
   };
-  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, drafts: [draft] });
+  const e = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true, drafts: [draft] });
   const segs = runDays(e, TO_FRIDAY, "--live-proposer");
   const all = [...segs.values()].flat();
   const runs = all.flatMap((r) => (r.type === "LlmRunRecorded" ? [r.payload] : []));
   assert.ok(runs.length >= 1);
-  // One worker run per recorded run, each with the key and nothing but PATH/LANG besides.
+  // One worker run per recorded run, with no desktop configuration or API credentials.
   const calls = runCalls(e);
   assert.equal(calls.length, runs.length);
   for (const c of calls) {
-    assert.equal(c.key, FAKE_KEY);
+    assert.ok(c.env.includes("HOME"));
     // (macOS adds __CF_USER_TEXT_ENCODING to every process.)
-    assert.deepEqual(c.env.filter((k) => !["PATH", "LANG", "DEEPSEEK_API_KEY", "__CF_USER_TEXT_ENCODING"].includes(k)), [], c.env.join(","));
+    assert.deepEqual(c.env.filter((k) => !["PATH", "LANG", "HOME", "__CF_USER_TEXT_ENCODING"].includes(k)), [], c.env.join(","));
     assert.deepEqual(c.argv.filter((x) => x.startsWith("--")), ["--input", "--run-dir", "--model"]);
   }
   for (const run of runs) {
-    // The recording holds exactly the three files; costCny is filled from the signed price because the usage is complete.
+    // The three recording files include actual token counts and zero incremental API spend.
     assert.equal(run.recording, `llm/${run.inputHash}`);
     assert.deepEqual(readdirSync(join(llmDir(e), run.inputHash)).sort(), ["drafts.json", "input.json", "run.json"]);
-    assert.equal(run.costCny, costOf({ inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, reasoningTokens: 0 }, "deepseek-flash", PRICED));
-    assert.deepEqual([run.presetHash, run.requestedModel], [presetHashOf(), "deepseek-flash"]);
+    assert.equal(run.costCny, 0);
+    assert.equal(run.usage.inputTokens, 1000);
+    assert.deepEqual([run.presetHash, run.requestedModel], [presetHashOf(), "gpt-6.3-astra"]);
     const stored = JSON.parse(readFileSync(join(llmDir(e), run.inputHash, "run.json"), "utf8")) as { costCny: number };
     assert.equal(stored.costCny, run.costCny);
   }
@@ -200,18 +204,18 @@ test("live proposer: capture, run and record before the segment; verify re-reads
   const sub = all.find((r) => r.type === "ProposalSubmitted" && r.payload.proposal.source === "LLM");
   assert.ok(sub?.type === "ProposalSubmitted");
   assert.ok(all.some((r) => r.type === "GateVerdict" && r.payload.gate === "G0" && r.payload.proposalId === sub.payload.proposal.proposalId));
-  // The run directory stays outside the recordings (its dsh-home is never copied).
-  assert.ok(!JSON.stringify(readdirSync(llmDir(e), { recursive: true })).includes("dsh-home"));
+  // The run directory stays outside the recordings (no login files are copied).
+  assert.ok(!JSON.stringify(readdirSync(llmDir(e), { recursive: true })).includes("auth.json"));
 
   // Same-date idempotency: no new run, no change.
   const again = cli(e, "daily", "--date", FRIDAY, "--live-proposer");
   assert.match(again.stdout, /already processed/);
   assert.equal(runCalls(e).length, calls.length);
-  // Verify reproduces every segment from the recordings alone, with or without a key.
+  // Verify reproduces every segment from the recordings alone, with or without a login.
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
-  const keyless = { ...e, env: { ...e.env } };
-  delete keyless.env["DEEPSEEK_API_KEY"];
-  assert.equal(cli(keyless, "verify").stdout.trim(), "ok");
+  const loggedOut = { ...e, env: { ...e.env } };
+  loggedOut.env["TEST_CODEX_LOGIN"] = "no";
+  assert.equal(cli(loggedOut, "verify").stdout.trim(), "ok");
   assert.equal(runCalls(e).length, calls.length, "verify never starts the worker");
   // A recording removed after the fact is a clear verify error.
   rmSync(join(llmDir(e), runs[0]!.inputHash), { recursive: true });
@@ -221,7 +225,7 @@ test("live proposer: capture, run and record before the segment; verify re-reads
 });
 
 test("a worker that refuses (exit 2) stores nothing and the day records PROPOSER_WORKER_REFUSED", () => {
-  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, mode: "refuse" });
+  const e = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true, mode: "refuse" });
   const all = [...runDays(e, TO_FRIDAY, "--live-proposer").values()].flat();
   const refused = notices(all, PROPOSER_WORKER_REFUSED);
   assert.ok(refused.length >= 1);
@@ -287,7 +291,7 @@ test("propose: a human draft becomes a manual segment before the next day's segm
 });
 
 test("a worker that crashes with no files: the day is still written with PROPOSER_WORKER_REFUSED; a retry that day is LLM_BUDGET without a spawn", () => {
-  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, mode: "crash" });
+  const e = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true, mode: "crash" });
   const segs = runDays(e, TO_FRIDAY, "--live-proposer");
   const all = [...segs.values()].flat();
   const refused = notices(all, PROPOSER_WORKER_REFUSED);
@@ -311,7 +315,7 @@ test("a worker that crashes with no files: the day is still written with PROPOSE
 });
 
 test("repin: a changed preset refuses live runs until re-pinned; later days use the new pin and earlier recordings still verify, without any pin file", () => {
-  // A copy of the 7 preset files, so the test can change one (the real ones are never touched).
+  // A copy of the preset files, so the test can change one (the real ones are never touched).
   const presetRoot = join(root, `preset-${n++}`);
   for (const [, rel] of PRESET_FILE_PATHS) {
     mkdirSync(join(presetRoot, rel, ".."), { recursive: true });
@@ -321,7 +325,7 @@ test("repin: a changed preset refuses live runs until re-pinned; later days use 
     scope: "playbook:R05-D-a", operator: "playbook_activate", diff: { status: { from: "shadow", to: "active" } },
     hypothesis: { text: "activate R05", direction: "UP", magnitude: null, states: [] }, basis: { ledgerRefs: [], tags: [], passages: [] },
   };
-  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, drafts: [draft], presetRoot });
+  const e = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true, drafts: [draft], presetRoot });
   runDays(e, TO_FRIDAY, "--live-proposer");
   const first = presetHashOf(presetFiles(presetRoot));
   const runsBefore = readSegments(segDir(e)).records.filter((r) => r.type === "LlmRunRecorded").length;
@@ -358,10 +362,29 @@ test("repin: a changed preset refuses live runs until re-pinned; later days use 
   assert.equal(cli(e, "verify").stdout.trim(), "ok");
 });
 
+test("a legacy proposer pin can only be migrated by repin and continues to verify on its original days", () => {
+  const e = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true });
+  assert.equal(cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS).status, 0);
+  const last = readSegments(segDir(e)).records.at(-1)!;
+  const writer = LedgerWriter.create(join(segDir(e), `${GENESIS}.manual-1.jsonl`), { prevHash: last.hash, firstSeq: last.seq + 1 });
+  const previous = { by: "legacy", presetHash: "a".repeat(64), requestedModel: "deepseek-flash", effectiveFrom: FORWARD[0]! };
+  writer.append({ type: "Notice", payload: { date: GENESIS, level: "INFO", code: PROPOSER_PIN, text: canonicalJson(previous) } });
+  writer.commit();
+  for (const date of TO_FRIDAY) {
+    writeDays(e.store, date);
+    assert.equal(cli(e, "daily", "--date", date, "--live-proposer").status, 0);
+  }
+  assert.deepEqual(runCalls(e), []);
+  assert.ok(notices(readSegments(segDir(e)).records, PROPOSER_PRESET_CHANGED).length > 0);
+  assert.equal(cli(e, "repin", "--by", "tester").status, 0);
+  assert.deepEqual(pins(e), [previous, { by: "tester", presetHash: presetHashOf(), requestedModel: "gpt-6.3-astra", effectiveFrom: FORWARD[4]! }]);
+  assert.equal(cli(e, "verify").stdout.trim(), "ok");
+});
+
 test("--live-proposer refuses a store inside a git work tree (llm-runs keeps model prose); a plain daily runs there", () => {
   const repo = join(root, `repo-${n++}`);
   mkdirSync(join(repo, ".git"), { recursive: true });
-  const e = setup({ llm: { prices: PRICED }, key: FAKE_KEY, root: repo });
+  const e = setup({ llm: { prices: HISTORICAL_PRICES }, loggedIn: true, root: repo });
   const init = cli(e, "init", "--batch", BATCH.batchId, "--date", GENESIS);
   assert.equal(init.status, 0, init.stderr);
   writeDays(e.store, FORWARD[0]!);
@@ -382,7 +405,7 @@ test("verify rejects a forged PROPOSER_PIN manual segment whose effectiveFrom is
   for (const effectiveFrom of [day, FORWARD[0]!]) {
     const forged = join(segDir(e), `${day}.manual-1.jsonl`);
     const w = LedgerWriter.create(forged, { prevHash: last.hash, firstSeq: last.seq + 1 });
-    w.append({ type: "Notice", payload: { date: day, level: "INFO", code: PROPOSER_PIN, text: canonicalJson({ by: "forger", effectiveFrom, presetHash: "a".repeat(64), requestedModel: "deepseek-flash" }) } });
+    w.append({ type: "Notice", payload: { date: day, level: "INFO", code: PROPOSER_PIN, text: canonicalJson({ by: "forger", effectiveFrom, presetHash: "a".repeat(64), requestedModel: "gpt-6.3-astra" }) } });
     w.commit();
     const v = cli(e, "verify");
     assert.equal(v.status, 2, `effectiveFrom ${effectiveFrom}`);

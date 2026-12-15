@@ -1,4 +1,4 @@
-// Test fixtures shared by the reviewer's offline tests (not part of the preset; never imported by cli/plugin/tools).
+// Test fixtures shared by the reviewer's offline tests (not part of the preset; never imported by cli/tools).
 const bar = (date) => ({ date, open: 10, high: 11, low: 9.5, close: 10.5, volume: 1000, amount: 10500 });
 
 export const item = (signalId, over = {}) => ({
@@ -18,7 +18,7 @@ export function snapshot(over = {}) {
 export function config(over = {}) {
   return {
     schema: "agent-config/1", systemPrompt: "你是复核员。", sections: [{ id: "role", text: "只复核给定信号。" }, { id: "output", text: "每个信号一句理由。" }],
-    tools: ["read_review_batch", "read_playbook_specs", "submit_reviews"], requestedModel: "deepseek-flash", modelCutoff: null,
-    reasoningEffort: "low", maxSteps: 4, maxToolCalls: 6, ...over,
+    tools: ["read_review_batch", "read_playbook_specs", "submit_reviews"], requestedModel: "gpt-6.3-astra", modelCutoff: null,
+    reasoningEffort: "ultra", maxSteps: 4, maxToolCalls: 6, ...over,
   };
 }

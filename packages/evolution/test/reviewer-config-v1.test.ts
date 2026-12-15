@@ -18,9 +18,9 @@ test("reviewer-v1.json: passes the contract and every G0 bound, within the brief
   assert.ok(SUPPORTED_MODELS.includes(c.requestedModel));
   assert.ok(promptChars(c) <= 2000, `promptChars ${promptChars(c)}`);
   assert.ok(promptChars(c) <= testEvolutionConfig().addendum4.complexity.maxPromptChars);
-  assert.equal(c.requestedModel, "deepseek-flash");
+  assert.equal(c.requestedModel, "gpt-6.3-astra");
   assert.equal(c.modelCutoff, null);
-  assert.equal(c.reasoningEffort, "low");
+  assert.equal(c.reasoningEffort, "ultra");
   assert.equal(c.maxSteps, 4);
   assert.equal(c.maxToolCalls, 6);
   assert.deepEqual(c.sections.map((s) => s.id), ["role", "evidence", "output"]);

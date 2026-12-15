@@ -1,4 +1,6 @@
-# DeepSeek Harness 接入设计
+# 历史设计 · DeepSeek Harness 接入设计
+> 2026-12-15 已迁移到 [Codex CLI](codex-integration.md)。本页保留旧设计，供查阅历史方案和记录。新部署请使用项目独立的 ChatGPT 登录。
+
 
 本设计将官方 [DeepSeek Harness（dsh）](https://github.com/deepseek-ai/deepseek-harness) 作为交易研究运行时：它组织模型、工具、角色和会话；独立领域服务维护时点数据、交易意图、风控、资金与订单。本文主体定义完整交易系统的目标接口和实施验收条件。
 

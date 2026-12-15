@@ -14,7 +14,7 @@ const BASIS = {
   INSUFFICIENT: "证据不足",
 };
 const SETUP =
-  "请在本机 frontend/.env.local 配置运行凭据，重启本机服务后检查配置。密钥只保存在本机文件，无需发送到聊天。";
+  "请在仓库根目录运行 npm run codex:login，使用 ChatGPT 订阅账户登录本项目的 Codex CLI。";
 const esc = (value) =>
   String(value ?? "").replace(
     /[&<>"']/g,
@@ -89,7 +89,7 @@ export function createAnalysisUI({ onChange, toast, getSymbols }) {
         : state.configured
           ? "已配置 · 待运行"
           : state.loaded
-            ? "待配置凭据"
+            ? "待配置"
             : "检查运行环境";
 
   async function request(path, { method = "GET", body } = {}) {
@@ -136,7 +136,8 @@ export function createAnalysisUI({ onChange, toast, getSymbols }) {
     if (!state.run && run.researchDate) state.researchDate = run.researchDate;
     state.run = run;
     state.activeRunId = ACTIVE.has(run.status) ? run.id : null;
-    if (run.runtime) state.runtime = run.runtime;
+    // Historical reports keep their own model. The runtime panel describes the next run.
+    if (run.runtime && !state.runtime) state.runtime = run.runtime;
     return previous !== JSON.stringify(run);
   }
   function schedule() {
@@ -363,8 +364,8 @@ export function createAnalysisUI({ onChange, toast, getSymbols }) {
       run?.status === "completed" && typeof run.result?.summary === "string";
     let empty = "";
     if (!run)
-      empty = `<div class="analysis-empty"><span class="analysis-empty-mark" aria-hidden="true">◎</span><div><h3>${!state.loaded ? "正在检查研究环境" : state.configured ? "还没有运行真实分析" : "完成本机配置后开始分析"}</h3><p>${state.configured ? "点击运行后，先冻结本轮行情，再由 DeepSeek Harness 生成带证据、反证与数据缺口的中文报告。这里不填充模板结论。" : esc(state.setupMessage)}</p></div></div>`;
-    return `<section class="panel analysis-panel" id="analysis-report"><div class="panel-header"><div><h2 class="panel-title">Agent 研究报告 <span class="badge gray">单轮 · 只读分析</span></h2><p class="panel-kicker">4 指数 + 前 4 只自选 · 最多 8 只 · 仅点击后运行</p></div><span class="badge ${run?.status === "completed" ? "green" : run?.status === "failed" || !state.configured ? "amber" : "gray"}">${esc(runLabel())}</span></div><div class="analysis-body">${dateControls()}${state.error ? `<p class="analysis-error" role="alert">${esc(state.error)}</p>` : ""}${state.offline ? '<p class="analysis-error" role="status">网络已断开，运行状态尚未更新；恢复连接后继续核对。</p>' : ""}${state.loaded && !state.configured && run ? `<p class="analysis-setup">${esc(state.setupMessage)}</p>` : ""}${empty}${run ? `<div class="analysis-run-meta"><span>运行 <code>${esc(run.id)}</code></span><span>开始 ${esc(stamp(run.createdAt))}</span>${run.completedAt ? `<span>结束 ${esc(stamp(run.completedAt))}</span>` : ""}<span>${esc(runtime?.name || "DeepSeek Harness")}${runtime?.version ? ` ${esc(runtime.version)}` : ""} · ${esc(runtime?.model || "模型未标注")}</span></div>${context ? `<div class="analysis-snapshot">${context.researchDate ? `<span>历史研究日期</span><strong>${esc(context.researchDate)}</strong><span>日 K 截止日</span>` : ""}<span>证据采集冻结时间</span><strong>${esc(stamp(context.asOf))}</strong><span>北京时间</span>${universe.length ? `<p>${universe.map(esc).join(" · ")}</p>` : ""}${run.snapshotId ? `<code>${esc(run.snapshotId)}</code>` : ""}</div>` : ""}` : ""}${progressPanel()}${terminalError ? `<div class="analysis-failure"><h3>本轮未生成可用报告</h3><p>${esc(terminalError.message || "分析执行失败，请检查运行环境后重试。")}</p><small>${esc(terminalError.code || "")}</small></div>` : ""}${run?.status === "cancelled" ? '<div class="analysis-failure"><h3>本轮分析已取消</h3><p>未生成新的研究结论。重新运行将冻结新的行情快照。</p></div>' : ""}${run?.status === "completed" && !hasResult ? '<p class="analysis-error">任务已结束，但未返回可展示的完整报告；这里不生成替代结论。</p>' : ""}${resultPanel()}${list(context?.limitations).length ? `<section class="analysis-limitations"><h3>本轮证据边界</h3>${bullets(context.limitations, "")}</section>` : ""}${evidencePanel()}</div><div class="analysis-panel-footer"><p>每轮冻结独立快照。追加或删除自选不改变已有报告；重新运行取当前清单的前 4 只。</p><div class="row"><button class="btn" data-analysis="status" ${state.statusLoading || state.offline ? "disabled" : ""}>${state.statusLoading ? "检查中…" : !state.configured ? "检查配置" : "同步状态"}</button>${actions()}</div></div></section>`;
+      empty = `<div class="analysis-empty"><span class="analysis-empty-mark" aria-hidden="true">◎</span><div><h3>${!state.loaded ? "正在检查研究环境" : state.configured ? "还没有运行真实分析" : "完成本机配置后开始分析"}</h3><p>${state.configured ? "点击运行后，先冻结本轮行情，再由 Codex CLI 生成带证据、反证与数据缺口的中文报告。这里不填充模板结论。" : esc(state.setupMessage)}</p></div></div>`;
+    return `<section class="panel analysis-panel" id="analysis-report"><div class="panel-header"><div><h2 class="panel-title">Agent 研究报告 <span class="badge gray">单轮 · 只读分析</span></h2><p class="panel-kicker">4 指数 + 前 4 只自选 · 最多 8 只 · 仅点击后运行</p></div><span class="badge ${run?.status === "completed" ? "green" : run?.status === "failed" || !state.configured ? "amber" : "gray"}">${esc(runLabel())}</span></div><div class="analysis-body">${dateControls()}${state.error ? `<p class="analysis-error" role="alert">${esc(state.error)}</p>` : ""}${state.offline ? '<p class="analysis-error" role="status">网络已断开，运行状态尚未更新；恢复连接后继续核对。</p>' : ""}${state.loaded && !state.configured && run ? `<p class="analysis-setup">${esc(state.setupMessage)}</p>` : ""}${empty}${run ? `<div class="analysis-run-meta"><span>运行 <code>${esc(run.id)}</code></span><span>开始 ${esc(stamp(run.createdAt))}</span>${run.completedAt ? `<span>结束 ${esc(stamp(run.completedAt))}</span>` : ""}<span>${esc(runtime?.name || "Codex CLI")}${runtime?.version ? ` ${esc(runtime.version)}` : ""} · ${esc(runtime?.model || "模型未标注")}${runtime?.reasoningEffort ? ` · ${esc(runtime.reasoningEffort)}` : ""}</span></div>${context ? `<div class="analysis-snapshot">${context.researchDate ? `<span>历史研究日期</span><strong>${esc(context.researchDate)}</strong><span>日 K 截止日</span>` : ""}<span>证据采集冻结时间</span><strong>${esc(stamp(context.asOf))}</strong><span>北京时间</span>${universe.length ? `<p>${universe.map(esc).join(" · ")}</p>` : ""}${run.snapshotId ? `<code>${esc(run.snapshotId)}</code>` : ""}</div>` : ""}` : ""}${progressPanel()}${terminalError ? `<div class="analysis-failure"><h3>本轮未生成可用报告</h3><p>${esc(terminalError.message || "分析执行失败，请检查运行环境后重试。")}</p><small>${esc(terminalError.code || "")}</small></div>` : ""}${run?.status === "cancelled" ? '<div class="analysis-failure"><h3>本轮分析已取消</h3><p>未生成新的研究结论。重新运行将冻结新的行情快照。</p></div>' : ""}${run?.status === "completed" && !hasResult ? '<p class="analysis-error">任务已结束，但未返回可展示的完整报告；这里不生成替代结论。</p>' : ""}${resultPanel()}${list(context?.limitations).length ? `<section class="analysis-limitations"><h3>本轮证据边界</h3>${bullets(context.limitations, "")}</section>` : ""}${evidencePanel()}</div><div class="analysis-panel-footer"><p>每轮冻结独立快照。追加或删除自选不改变已有报告；重新运行取当前清单的前 4 只。</p><div class="row"><button class="btn" data-analysis="status" ${state.statusLoading || state.offline ? "disabled" : ""}>${state.statusLoading ? "检查中…" : !state.configured ? "检查配置" : "同步状态"}</button>${actions()}</div></div></section>`;
   }
   function dateControls() {
     const yesterday = new Date(Date.now() + 8 * 3600_000 - 86400_000).toISOString().slice(0, 10);
@@ -385,10 +386,10 @@ export function createAnalysisUI({ onChange, toast, getSymbols }) {
   function sourcePanel() {
     const completed =
       state.run?.status === "completed" && Boolean(state.run.result);
-    return `<section class="panel market-next"><div class="panel-body"><div class="wb-cap">分析流程</div><h3>先有事实，再有判断</h3><p>${state.activeRunId ? "本轮真实分析正在进行，报告将保留冻结时点与证据引用。" : completed ? "本轮真实报告已返回。结论仅覆盖冻结样本，行情更新不会自动重跑模型。" : state.configured ? "DeepSeek Harness 已配置，可手动运行真实分析；尚未得到本轮成功报告。" : state.loaded ? "真实分析通道已接入，等待本机运行凭据。当前没有模板分析结果。" : "正在检查本机 DeepSeek Harness 配置与最近任务。"}</p><div class="market-pipeline"><span class="badge green">01 行情</span><span>→</span><span class="badge ${completed ? "green" : "gray"}">02 研究</span><span>→</span><span class="badge gray">03 只读</span></div><button class="text-button" data-analysis="report">查看分析面板</button></div></section>`;
+    return `<section class="panel market-next"><div class="panel-body"><div class="wb-cap">分析流程</div><h3>先有事实，再有判断</h3><p>${state.activeRunId ? "本轮真实分析正在进行，报告将保留冻结时点与证据引用。" : completed ? "本轮真实报告已返回。结论仅覆盖冻结样本，行情更新不会自动重跑模型。" : state.configured ? "Codex CLI 已配置，可手动运行真实分析；尚未得到本轮成功报告。" : state.loaded ? "真实分析通道已接入，等待本项目的 Codex CLI 登录。当前没有模板分析结果。" : "正在检查本机 Codex CLI 配置与最近任务。"}</p><div class="market-pipeline"><span class="badge green">01 行情</span><span>→</span><span class="badge ${completed ? "green" : "gray"}">02 研究</span><span>→</span><span class="badge gray">03 只读</span></div><button class="text-button" data-analysis="report">查看分析面板</button></div></section>`;
   }
   function runtimeMarkup() {
-    return `<span class="badge ${state.configured ? "green" : "amber"}">${esc(runLabel())}</span><p class="analysis-runtime-copy">真实分析通道已接入本机 DeepSeek Harness。${state.configured ? "运行环境已配置；只有点击“运行一轮分析”才会提交新的模型任务。" : esc(state.setupMessage)}</p><dl class="market-facts"><div><dt>运行时</dt><dd>${esc(state.runtime?.name || "DeepSeek Harness")}</dd></div><div><dt>版本</dt><dd>${esc(state.runtime?.version || "待检测")}</dd></div><div><dt>模型</dt><dd>${esc(state.runtime?.model || "待配置")}</dd></div><div><dt>最近任务</dt><dd>${esc(state.run?.id || "尚无任务")}</dd></div></dl><p>每轮分析：冻结行情 → 读取证据 → 模型研究与反证 → 结构与证据引用校验后展示。报告仅给出 WATCH / WAIT，不创建委托。</p>`;
+    return `<span class="badge ${state.configured ? "green" : "amber"}">${esc(runLabel())}</span><p class="analysis-runtime-copy">真实分析通道已接入本机 Codex CLI。${state.configured ? "点击“运行一轮分析”会使用 ChatGPT 订阅额度。" : esc(state.setupMessage)}</p><dl class="market-facts"><div><dt>运行时</dt><dd>${esc(state.runtime?.name || "Codex CLI")}</dd></div><div><dt>版本</dt><dd>${esc(state.runtime?.version || "待检测")}</dd></div><div><dt>模型</dt><dd>${esc(state.runtime?.model || "待配置")}${state.runtime?.reasoningEffort ? ` · ${esc(state.runtime.reasoningEffort)}` : ""}</dd></div><div><dt>最近任务</dt><dd>${esc(state.run?.id || "尚无任务")}</dd></div></dl><p>每轮分析：冻结行情 → 读取证据 → 模型研究与反证 → 结构与证据引用校验后展示。报告仅给出 WATCH / WAIT，不创建委托。</p>`;
   }
 
   document.addEventListener("click", (event) => {
@@ -458,10 +459,10 @@ export function createAnalysisUI({ onChange, toast, getSymbols }) {
         : state.run?.status === "completed"
           ? "真实报告已返回"
           : state.configured
-            ? "Harness 已配置 · 待运行"
+            ? "Codex CLI 已配置 · 待运行"
             : state.loaded
-              ? "Harness 待配置"
-              : "检查 Harness 配置",
+              ? "Codex CLI 待配置"
+              : "检查 Codex CLI 配置",
     setActive(active) {
       state.active = active;
       if (!state.loaded && !state.statusLoading) refreshStatus();

@@ -7,14 +7,19 @@ import type { E4Addendum } from "#evolution/config.ts";
 const PER_MTOK = 1_000_000;
 const COST_TOL = 1e-9;
 
+// Stable ledger identity, kept independent of future CLI defaults so old runs replay at their original cost.
+export const SUBSCRIPTION_MODEL = "gpt-6.3-astra";
+
 /**
- * CNY cost of `usage` at `model`'s prices: input, output and cache-read tokens each at their own price per million.
+ * Incremental API spend in CNY. Codex uses a subscription, so its runs consume quota but add no project API cost.
+ * Historical API models use the signed prices for input, output and cache-read tokens per million.
  * Reasoning tokens are not charged separately (taken to be part of the output count). Null when the model has no price
- * (prices are filled in at signing; an empty table prices nothing) or a price or count is not a finite non-negative number.
+ * or a price or count is not a finite non-negative number.
  */
 export function costOf(usage: LlmUsage, model: string, prices: E4Addendum["llm"]["prices"]): number | null {
-  if (!Object.hasOwn(prices, model)) return null;
-  const p = prices[model]!;
+  const p = model === SUBSCRIPTION_MODEL ? { inputPerMTok: 0, outputPerMTok: 0, cacheReadPerMTok: 0 }
+    : Object.hasOwn(prices, model) ? prices[model] : null;
+  if (!p) return null;
   const parts: [number, number][] = [
     [usage.inputTokens, p.inputPerMTok], [usage.outputTokens, p.outputPerMTok], [usage.cacheReadTokens, p.cacheReadPerMTok],
   ];

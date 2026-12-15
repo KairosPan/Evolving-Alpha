@@ -14,6 +14,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadAnalysisConfiguration } from "../analysis-config.mjs";
+import { safeErrors } from "../analysis-service.mjs";
 import { runHarnessLines } from "../harness/runner.mjs";
 import { groupByLines, isMainGroup } from "../line-groups.mjs";
 import { lineOf } from "../line-ledger.mjs";
@@ -115,7 +116,7 @@ async function main(argv) {
   }
   const config = await loadAnalysisConfiguration();
   if (!config.configured) {
-    console.log(`模型没法跑：${config.code}`);
+    console.log(`模型没法跑，${config.setupMessage}`);
     process.exitCode = 1;
     return;
   }
@@ -123,11 +124,11 @@ async function main(argv) {
   let result;
   try {
     result = await runHarnessLines({
-      evidence, apiKey: config.apiKey, runDirectory: join(root, "runs", run),
-      dshCliPath: config.cliPath, model: config.runtime?.model,
+      evidence, runDirectory: join(root, "runs", run),
+      model: config.runtime?.model,
     });
   } catch (error) {
-    console.log(`模型这一轮没成：${error?.code ?? error?.message ?? error}`);
+    console.log(`模型这一轮没成，${safeErrors[error?.code] ?? safeErrors.HARNESS_FAILED}`);
     console.log(`这一轮的目录：${join(root, "runs", run)}`);
     process.exitCode = 1;
     return;

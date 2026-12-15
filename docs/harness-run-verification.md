@@ -1,4 +1,6 @@
-# Harness 真实行情运行验收
+# 历史记录 · DeepSeek Harness 真实行情运行验收
+
+本页保存迁移前的结果。当前运行方式与合成样本验收见 [Codex CLI 接入说明](codex-integration.md)。
 
 此次验收使用官方 `@deepseek-ai/dsh@0.2.0-rc.2` 的 headless launcher、`deepseek-flash` 和本机已有 DeepSeek 凭据。没有使用合成行情或替代模型输出。
 

@@ -63,7 +63,8 @@
       "enum": [
         "low",
         "medium",
-        "high"
+        "high",
+        "ultra"
       ]
     },
     "maxSteps": {

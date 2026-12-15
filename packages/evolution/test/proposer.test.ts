@@ -271,7 +271,14 @@ test("carry: a draft naming a hidden-role, malformed or off-calendar date is rej
 
 // ---- budget ----
 
-test("costOf prices usage per million tokens; an unpriced model has no cost", () => {
+test("the subscription adds no API spend, independent of historical prices, but still checks token counts", () => {
+  const usage = { inputTokens: 1000, outputTokens: 500, cacheReadTokens: 30, reasoningTokens: 50 };
+  assert.equal(costOf(usage, "gpt-6.3-astra", {}), 0);
+  assert.equal(costOf(usage, "gpt-6.3-astra", { "deepseek-flash": { inputPerMTok: 1, outputPerMTok: 2, cacheReadPerMTok: 0.1 } }), 0);
+  assert.equal(costOf({ ...usage, inputTokens: -1 }, "gpt-6.3-astra", {}), null);
+});
+
+test("costOf prices usage per million tokens; an unpriced historical model has unknown cost", () => {
   const prices = { "deepseek-flash": { inputPerMTok: 1, outputPerMTok: 2, cacheReadPerMTok: 0.1 } };
   assert.equal(costOf({ inputTokens: 1_000_000, outputTokens: 500_000, cacheReadTokens: 0, reasoningTokens: 0 }, "deepseek-flash", prices), 2);
   assert.equal(costOf({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 2_000_000, reasoningTokens: 0 }, "deepseek-flash", prices), 0.2);
