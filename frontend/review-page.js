@@ -110,6 +110,9 @@ const GONE = "已不在名单";
 const DELETED = "题材已删掉。";
 const DELETE_NO_ANSWER = "没删掉，网络不通。稍后再试。";
 const NOT_DELETED = "没删掉，稍后再试。";
+const UNDONE = "已撤回。";
+const NOT_UNDONE = "没撤回，稍后再试。";
+const UNDO_NO_ANSWER = "没撤回，网络不通。稍后再试。";
 
 // A theme's 删, or 已不在名单 once it is off the list. `list`: { themeIds } the
 // ids on the list now (null while not known: then nothing is offered),
@@ -130,14 +133,15 @@ const chip = (stock) => `<span>${esc(nameOf(stock))}${finite(stock?.streak) && s
 function tagOf(line, closed) {
   if (line.outcome === "added") return ["is-added", "已加进名单"];
   if (line.outcome === "listed") return ["is-listed", `已在名单：${line.themeName ?? ""}`];
-  if (line.outcome === "refused" || line.outcome === "held") return ["is-left", "没放下"];
+  if (line.outcome === "candidate") return ["is-wait", "候选，等模型认"];
+  if (line.outcome === "refused" || line.outcome === "held" || line.outcome === "noRoom") return ["is-left", "没放下"];
   if (line.outcome === "capped") return ["is-left", "今天加满了"];
   if (line.outcome === "waiting") return ["is-wait", closed ? "等收盘复盘时加" : "等下一次检查"];
   return null;
 }
 function noteOf(line) {
   if (line.outcome === "listed" && list(line.shared).length) return `题材里已有 ${line.shared.join("、")}。`;
-  if (line.outcome === "refused" && isText(line.reason)) return line.reason;
+  if ((line.outcome === "refused" || line.outcome === "noRoom") && isText(line.reason)) return line.reason;
   if (line.outcome === "held") return "前面已经放不下，这个没有再试。";
   return "";
 }
@@ -146,7 +150,7 @@ function lineHtml(line, closed, themeList) {
   const tag = tagOf(line, closed);
   const rest = list(line.members).filter((member) => member?.symbol !== line.leader?.symbol);
   const note = noteOf(line);
-  return `<article class="rv-line"><div class="rv-line-head"><b>${esc(line.industry)}</b><span>${esc(`涨停 ${line.limitUpCount} 家`)}</span>` +
+  return `<article class="rv-line"><div class="rv-line-head"><b>${esc(line.name ?? line.industry)}</b><span>${esc(`涨停 ${line.limitUpCount} 家`)}</span>` +
     (tag ? `<span class="rv-tag ${tag[0]}">${esc(tag[1])}</span>` : "") +
     (line.outcome === "added" ? themeControl(line.themeId, line.themeName ?? line.industry, themeList) : "") + "</div>" +
     (line.leader ? `<p class="rv-lead">领涨 <b>${esc(nameOf(line.leader))}</b> ${esc(boards(line.leader.streak))}</p>` : "") +
@@ -154,12 +158,15 @@ function lineHtml(line, closed, themeList) {
     (note ? `<p class="wb-cap">${esc(note)}</p>` : "") + "</article>";
 }
 const strongText = (group) => `${group.industry} ${group.limitUpCount} 家${group.leader ? `（领涨 ${nameOf(group.leader)} ${boards(group.leader.streak)}）` : ""}`;
+// A review grouped by industry (the reasons were out of reach) says so above its lines; a record without a basis is an old one and says nothing.
+const INDUSTRY_NOTE = "涨停原因暂时拿不到，这次是按行业分的，没有动名单。";
 function linesHtml(record, themeList) {
   const lines = list(record.lines);
   const strongest = list(record.strongest).slice(0, 3);
   const body = lines.length ? lines.map((line) => lineHtml(line, record.closed === true, themeList)).join("")
     : '<p class="rv-none">没有够线的主线。</p>' + (strongest.length ? `<p class="wb-cap">${esc(`涨停最多的：${strongest.map(strongText).join("、")}`)}</p>` : "");
-  return `<section class="rv-lines"><h2>主线</h2>${body}</section>`;
+  const basis = record.basis === "industry" ? `<p class="wb-cap rv-basis">${INDUSTRY_NOTE}</p>` : "";
+  return `<section class="rv-lines"><h2>主线</h2>${basis}${body}</section>`;
 }
 
 // The streaks of the day, highest first, one row a height.
@@ -186,9 +193,39 @@ function themesHtml(themes, themeList) {
   return `<section class="rv-themes"><h2>名单里的题材</h2>${rows.join("") || '<p class="wb-empty">名单里没有题材。</p>'}</section>`;
 }
 
+// What the agent changed that day, each with an undo; `undo`: { armed, undoing } the change asking once more / being undone.
+const UNDO_LABEL = "撤回";
+const UNDO_CONFIRM = "确定撤回？再点一次";
+const UNDOING = "正在撤回…";
+const BY_WORDS = { rule: "规则", model: "模型", owner: "你" };
+function undoControl(change, undo) {
+  if (change.undone === true) return '<span class="rv-gone">已撤回</span>';
+  if (change.canUndo !== true || !isText(change.id)) return "";
+  const undoing = undo.undoing === change.id, armed = !undoing && undo.armed === change.id;
+  return `<button type="button" class="wb-pill rv-del" data-review="undo-change" data-change-id="${esc(change.id)}"${undoing ? " disabled" : ""}>` +
+    `${undoing ? UNDOING : armed ? UNDO_CONFIRM : UNDO_LABEL}</button>`;
+}
+function changesHtml(changes, model, undo) {
+  const rows = list(changes).map((change) => {
+    const title = change.by === "model" && isText(change.run) ? ` title="${esc(`第 ${change.run} 轮，底稿在 .runtime/lines/${change.run}/`)}"` : "";
+    return `<div class="rv-change"><span class="n">${esc(clockOf(change.at))}</span><span class="rv-change-text">${esc(change.text)}</span>` +
+      `<small${title}>${esc(BY_WORDS[change.by] ?? "")}</small>${undoControl(change, undo)}</div>`;
+  });
+  const runs = !model ? "" : model.enabled === false ? "模型关着：只按涨停原因分，不起名。"
+    : finite(model.runs) && finite(model.max) ? `模型今天跑了 ${model.runs} 轮，最多 ${model.max} 轮。` : "";
+  return `<section class="rv-changes"><h2>agent 改了什么</h2>${rows.join("") || '<p class="wb-empty">这一天 agent 没有改动。</p>'}` +
+    (runs ? `<p class="wb-cap">${esc(runs)}</p>` : "") + "</section>";
+}
+
 // A folded part, drawn open when the user left it open (`opened`, the keys of the open ones).
 // What the review rests on, as the service words it at the end of its text (daily-review-service.mjs NOTE).
 const CAVEAT = "这段复盘只看了涨停池：分组是行情源给的行业，不是概念题材；消息面没有查，催化要另外核对。只描述行情，不是买卖建议。";
+
+// The closing words, by what the lines were grouped by (daily-review-service.mjs NOTES); a record without a basis keeps CAVEAT.
+const CAVEATS = {
+  reason: "这段复盘按同花顺的涨停原因把股票归到线上；线的名字和催化是模型读消息栏认的，可能有错，每次改动都记在“agent 改了什么”里。只描述行情，不是买卖建议。",
+  industry: `${INDUSTRY_NOTE}只描述行情，不是买卖建议。`,
+};
 
 const fold = (key, summary, body, opened) =>
   `<details class="rv-fold" data-fold="${key}"${opened.has(key) ? " open" : ""}><summary>${esc(summary)}</summary>${body}</details>`;
@@ -202,8 +239,11 @@ const fold = (key, summary, body, opened) =>
  * `open`: the folds the user left open ("why", "figures", "looks", "text").
  * `themeIds`: the ids on the theme list now (null while not known), `armed`
  * the theme whose 删 asks once more, `deleting` the one being deleted.
+ * `changes` and `model`: what the agent changed that day and its model's runs
+ * (from the review answer); `undoArmed`/`undoing`: the change whose 撤回 asks
+ * once more / is being undone.
  */
-export function reviewPageHtml({ days = [], selected = null, today = null, day = null, review = null, failed = false, reviewFailed = false, open = [], themeIds = null, armed = null, deleting = null } = {}) {
+export function reviewPageHtml({ days = [], selected = null, today = null, day = null, review = null, failed = false, reviewFailed = false, open = [], themeIds = null, armed = null, deleting = null, changes = [], model = null, undoArmed = null, undoing = null } = {}) {
   const strip = dayStripHtml(days, selected ?? days[0] ?? null, today);
   if (!day) return `${strip}<p class="wb-empty">${failed ? "复盘这次没读到，稍后再试。" : "正在读取复盘。"}</p>`;
   const stale = failed ? '<p class="wb-warn"><span>复盘这次没读到，下面是上一次读到的。</span></p>' : "";
@@ -215,8 +255,8 @@ export function reviewPageHtml({ days = [], selected = null, today = null, day =
   const cut = structured && record.truncated === true
     ? `<p class="wb-warn rv-cut"><span>${esc(`涨停的太多，这里只看了前 ${record.received} 只。`)}</span></p>` : "";
   const middle = structured
-    ? `${cut}<div class="wb-two rv-two">${linesHtml(record, themeList)}<div>${ladderHtml(record.ladder)}${themesHtml(record.themes, themeList)}</div></div>` +
-      `<p class="wb-cap rv-caveat">${esc(CAVEAT)}</p>`
+    ? `${cut}<div class="wb-two rv-two">${linesHtml(record, themeList)}<div>${ladderHtml(record.ladder)}${themesHtml(record.themes, themeList)}${changesHtml(changes, model, { armed: undoArmed, undoing })}</div></div>` +
+      `<p class="wb-cap rv-caveat">${esc(CAVEATS[record.basis] ?? CAVEAT)}</p>`
     : isText(record?.text) ? `<p class="day-review-text">${esc(record.text)}</p>` : "";
   const opened = new Set(open);
   const snap = day.board?.snapshot;
@@ -243,7 +283,7 @@ export function reviewPageHtml({ days = [], selected = null, today = null, day =
 export function createReviewPage({ onChange, timers = globalThis, getToken, toast = () => {}, onThemesChanged = () => {} }) {
   // `open`: the folds the user opened, kept open when the page is drawn again (today's every 20 s).
   // `themeIds`: the ids on the list now, null until read; `armed`/`deleting`: a theme's 删 in progress.
-  const state = { active: false, today: null, days: [], selected: null, day: null, review: null, failed: false, reviewFailed: false, open: new Set(), themeIds: null, armed: null, deleting: null };
+  const state = { active: false, today: null, days: [], selected: null, day: null, review: null, failed: false, reviewFailed: false, open: new Set(), themeIds: null, armed: null, deleting: null, undoArmed: null, undoing: null };
   let timer, readId = 0;
   const shownDate = () => state.selected ?? state.days[0] ?? null;
 
@@ -338,6 +378,37 @@ export function createReviewPage({ onChange, timers = globalThis, getToken, toas
     onChange();
   }
 
+  // 撤回 works like 删: the first click asks, the next single click sends the
+  // change's id; while one is out, 撤回 does nothing. A refusal is said in the server's words.
+  async function undoChange(id, again) {
+    if (!isText(id) || state.undoing) return;
+    if (state.undoArmed !== id) {
+      state.undoArmed = id;
+      onChange();
+      return;
+    }
+    if (again) return;
+    state.undoArmed = null;
+    state.undoing = id;
+    onChange();
+    let result = null;
+    try {
+      result = await writeJson("POST", "/api/lines/undo", { id }, { getToken });
+    } catch {
+      // No answer, or a token that could not be read.
+    }
+    state.undoing = null;
+    if (result?.ok) {
+      toast(UNDONE);
+      onChange();
+      onThemesChanged();
+      readDay();
+      return;
+    }
+    toast(result ? result.message ?? NOT_UNDONE : UNDO_NO_ANSWER);
+    onChange();
+  }
+
   document.addEventListener("click", (event) => {
     if (!state.active) return;
     const el = event.target?.closest?.("[data-review]");
@@ -345,9 +416,14 @@ export function createReviewPage({ onChange, timers = globalThis, getToken, toas
       removeTheme(el.dataset.themeId, event.detail > 1);
       return;
     }
-    // Any other click puts an armed 删 back.
-    if (state.armed) {
+    if (el?.dataset.review === "undo-change") {
+      undoChange(el.dataset.changeId, event.detail > 1);
+      return;
+    }
+    // Any other click puts an armed 删 or 撤回 back.
+    if (state.armed || state.undoArmed) {
       state.armed = null;
+      state.undoArmed = null;
       onChange();
     }
     if (el?.dataset.review !== "day") return;
@@ -371,7 +447,7 @@ export function createReviewPage({ onChange, timers = globalThis, getToken, toas
   }, true);
 
   return {
-    render: () => reviewPageHtml({ ...state, open: [...state.open] }),
+    render: () => reviewPageHtml({ ...state, open: [...state.open], changes: state.review?.changes, model: state.review?.model }),
     setActive(active) {
       if (state.active === active) return;
       state.active = active;
