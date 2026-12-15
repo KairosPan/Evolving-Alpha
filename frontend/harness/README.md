@@ -24,10 +24,24 @@
 
 只保留冻结输入、结构化分析、预算计数和经过白名单投影的事件。原始 reasoning、模型自由文本、工具输入/结果流和 provider stderr 不进入 UI 事件或磁盘日志。官方会话仅在本轮进程内存中，未加载 session persistence 或上传插件。取消/超时终止进程；没有有效提交或没有官方完成事件时，不返回成功报告。
 
+## 给线起名的一套工具
+
+`runHarnessLines({evidence, apiKey, signal, onEvent, runDirectory})` 用同一个官方启动器跑另一份 profile `lunhui-lines`（`lines.patch.yml` + `lines-plugin.mjs`），给涨停池里的候选线起名或归线。`evidence` 是 `buildNamingEvidence`（`../line-naming.mjs`）冻结好的证据，原文写进私有目录的 `evidence.json`；返回经 `validateNaming` 再核一遍的 `output`、`harness`（版本、模型、步数、工具调用数）、安全事件 `events` 和 `artifacts.directory`。失败的 code 和分析那套相同，回答不合格是 `INVALID_ANALYSIS`。
+
+| 工具 | 读什么、做什么 |
+|---|---|
+| `read_lines_evidence` | 只读本轮冻结的证据（`evidence.json` 原文）；无参数 |
+| `read_lines_rules` | 只读 `evidence.rules`、`NAMING_HINT` 和一个格式示例；无参数 |
+| `submit_lines` | 接收 JSON 字符串；`validateNaming` 通过才写 `output.json` 并用 `concludeTurn()` 结束本轮；不通过把 `[SCHEMA/REFERENCE/TEXT] 原因` 回给模型 |
+
+格式示例用本轮证据里的第一条候选线拼出来（判成 `generic`），里面的编号都是证据里真有的；它只写了一条候选线，照抄会因为别的候选线没回答而被拒。证据里一条候选线都没有时，示例是三个空数组。
+
+预算和分析那套一样：6 个模型 step、10 次工具调用、最多 180 秒；没读过两只读工具不许提交，提交过后什么工具都不能再调。metrics 只记计数和拒绝的类别，不记回答原文。隔离方式也一样：独占的私有目录、独立 `DSH_HOME`、密钥只走子进程环境，profile 里没有 shell、MCP、插件管理和上传；事件只放行这三只工具的名字。两套的建目录、起子进程、收事件、超时和取消在 `runner.mjs` 里是同一段代码。
+
 验证：
 
 ```sh
-node --test harness/runner.test.mjs
+node --test harness/runner.test.mjs harness/lines-runner.test.mjs
 ```
 
 测试包括官方 launcher 无凭据启动、真实插件注册、目录复用拒绝、证据/结构拒绝、提交结束本轮、事件脱敏、模型步骤预算和预取消。无凭据烟测在 provider 发网络请求前失败，不产生模型调用。正式真实行情运行由应用服务提供密钥并发起；测试夹具不冒充真实行情。
