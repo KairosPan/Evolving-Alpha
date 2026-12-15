@@ -40,13 +40,24 @@ test("the limit-up pool keeps quotable codes once, with industries from the book
   assert.deepEqual(pool, {
     total: 7, received: 5, truncated: true, quoteDate: null,
     stocks: [
-      { symbol: "sh600173", name: "卧龙新能", changePercent: 10.01, streak: 2, brokenCount: 1, firstSealTime: 93043, lastSealTime: null, boardType: null, reason: null, industry: "电网设备", reasons: [] },
-      { symbol: "sz300215", name: "电科院", changePercent: 20, streak: 1, brokenCount: 2, firstSealTime: 93043, lastSealTime: 103000, boardType: "换手板", reason: "特高压+电力检测", industry: "其他", reasons: ["特高压", "电力检测"] },
+      { symbol: "sh600173", name: "卧龙新能", changePercent: 10.01, streak: 2, brokenCount: 1, firstSealTime: 93043, lastSealTime: null, boardType: null, reason: null, industry: "电网设备", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null },
+      { symbol: "sz300215", name: "电科院", changePercent: 20, streak: 1, brokenCount: 2, firstSealTime: 93043, lastSealTime: 103000, boardType: "换手板", reason: "特高压+电力检测", industry: "其他", reasons: ["特高压", "电力检测"], turnoverPercent: null, sealAmount: null, floatCap: null },
     ],
   });
   assert.deepEqual(parseThsLimitUpPool({ status_code: 0, data: null }), { total: 0, received: 0, truncated: false, quoteDate: null, stocks: [] });
   assert.throws(() => parseThsLimitUpPool({ status_code: 1 }), { code: "PROVIDER_FORMAT" });
   assert.throws(() => parseThsLimitUpPool({ status_code: 0, data: { info: "x" } }), { code: "PROVIDER_FORMAT" });
+});
+
+test("the limit-up pool reads turnover, seal amount and float cap, and nulls what is not a number", () => {
+  const row = (extra) => ({ code: "600173", name: "卧龙新能", change_rate: 10.01, high_days: "首板", open_num: 0,
+    first_limit_up_time: "1796972067", last_limit_up_time: "1796972067", limit_up_type: "换手板", reason_type: "电网设备", ...extra });
+  const pool = parseThsLimitUpPool({ status_code: 0, data: { info: [
+    row({ turnover_rate: 13.9996, order_amount: 8775885.0, currency_value: 3294629100.0 }),
+    row({ code: "300215", turnover_rate: "13.9", order_amount: -1, currency_value: null }),
+  ], page: { total: 2 } } });
+  assert.deepEqual(pool.stocks.map((s) => [s.turnoverPercent, s.sealAmount, s.floatCap]),
+    [[13.9996, 8775885, 3294629100], [null, null, null]]);
 });
 
 test("the limit-down and 炸板 pools are counts and codes", () => {

@@ -92,6 +92,10 @@ export function parseLimitUpPool(payload) {
       industry: label(item.hybk) ?? "其他",
       // Eastmoney's pool has no limit-up reasons.
       reasons: [],
+      // Nor does it give turnover, seal amount or float cap.
+      turnoverPercent: null,
+      sealAmount: null,
+      floatCap: null,
     });
   }
   const received = data.pool.length;

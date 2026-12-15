@@ -107,6 +107,9 @@ export function reasonTags(text) {
   return tags;
 }
 
+// A finite number of at least 0, else null (turnover, seal amount, float cap).
+const amountOf = (value) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
+
 /**
  * The limit-up pool, in the shape of limit-up-provider's parseLimitUpPool:
  * { total, received, truncated, quoteDate: null, stocks: [{ symbol, name,
@@ -139,6 +142,9 @@ export function parseThsLimitUpPool(payload, { industryOf = () => null } = {}) {
       reason: reasonOf(item.reason_type),
       industry: label(industryOf(symbol)) ?? UNLABELLED,
       reasons: reasonTags(item.reason_type),
+      turnoverPercent: amountOf(item.turnover_rate),
+      sealAmount: amountOf(item.order_amount),
+      floatCap: amountOf(item.currency_value),
     });
   }
   return { total, received: rows.length, truncated: total > rows.length, quoteDate: null, stocks };

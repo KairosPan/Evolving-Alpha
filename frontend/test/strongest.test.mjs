@@ -57,7 +57,7 @@ test("no calendar: say so instead of guessing a date", async () => {
 test("the parser keeps every listed field and tolerates extra or missing optional ones", () => {
   const { stocks } = parseLimitUpPool(payload);
   assert.deepEqual(stocks[1], {
-    symbol: "sz002268", name: "乙", changePercent: 10.02, streak: 3, brokenCount: 1, firstSealTime: 93000, lastSealTime: 101500, boardType: null, industry: "IT服务", reasons: [],
+    symbol: "sz002268", name: "乙", changePercent: 10.02, streak: 3, brokenCount: 1, firstSealTime: 93000, lastSealTime: 101500, boardType: null, industry: "IT服务", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null,
   });
   const odd = parseLimitUpPool({ rc: 0, extra: true, data: { tc: 9, qdate: 20261204, pool: [
     { c: "600001", m: 1, n: "缺行业", zdp: 10, lbc: 1, zbc: 0, fbt: 93000, p: 1000, zttj: { days: 1, ct: 1 } },
@@ -79,12 +79,12 @@ test("the parser keeps every listed field and tolerates extra or missing optiona
   assert.equal(odd.received, 14);
   assert.equal(odd.truncated, false);
   assert.deepEqual(odd.stocks, [
-    { symbol: "sh600001", name: "缺行业", changePercent: 10, streak: 1, brokenCount: 0, firstSealTime: 93000, lastSealTime: null, boardType: null, industry: "其他", reasons: [] },
-    { symbol: "sh600002", name: "空行业", changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [] },
-    { symbol: "sh600003", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [] },
-    { symbol: "sh600004", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [] },
-    { symbol: "sh600005", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [] },
-    { symbol: "sh600006", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [] },
+    { symbol: "sh600001", name: "缺行业", changePercent: 10, streak: 1, brokenCount: 0, firstSealTime: 93000, lastSealTime: null, boardType: null, industry: "其他", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null },
+    { symbol: "sh600002", name: "空行业", changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null },
+    { symbol: "sh600003", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null },
+    { symbol: "sh600004", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null },
+    { symbol: "sh600005", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null },
+    { symbol: "sh600006", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null },
   ]);
 });
 
@@ -286,7 +286,9 @@ test("a fresh result carries its date, time received, count and groups", async (
   assert.equal(snap.sourceDate, null);
   const dated = createStrongestService({ now: at("2026-12-04T10:00:00+08:00"), fetchPoolImpl: async () => parseLimitUpPool({ data: { ...payload.data, qdate: 20261203 } }) });
   assert.equal((await dated.snapshot()).sourceDate, "2026-12-03");
-  assert.deepEqual(snap.groups, rankIndustries(parseLimitUpPool(payload).stocks));
+  // The service copies a fixed list of fields; turnover, seal amount and float cap stay behind.
+  const kept = parseLimitUpPool(payload).stocks.map(({ turnoverPercent, sealAmount, floatCap, ...rest }) => rest);
+  assert.deepEqual(snap.groups, rankIndustries(kept));
   snap.groups.length = 0;
   assert.equal((await service.snapshot()).groups.length, 2, "a caller cannot change the cached result");
 });
