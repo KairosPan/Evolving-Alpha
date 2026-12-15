@@ -235,3 +235,55 @@ test("recent limit-ups come from the closed days of the day book", () => {
   assert.equal(recent.size, 1);
   assert.equal(recentLimitUps({ dayBook: null, date: "2026-12-14", state }).size, 0);
 });
+
+test("ready says whether a run could start, with request's reasons in request's order, and starts nothing", async (t) => {
+  const off = (await setup(t, { enabled: false })).model;
+  assert.deepEqual(await off.ready("close"), { ok: false, reason: "模型关着。" });
+  assert.deepEqual(off.status().last, { at: NOW, kind: "close", status: "skipped", reason: "模型关着。" });
+  const noKey = (await setup(t, { configure: async () => ({ configured: false, code: "MISSING_CREDENTIAL" }) })).model;
+  assert.deepEqual(await noKey.ready("close"), { ok: false, reason: "没配 DeepSeek 密钥。" });
+  const { model, calls, store } = await setup(t);
+  assert.deepEqual(await model.ready("intraday"), { ok: true });
+  assert.equal(model.status().last, null, "a yes leaves no answer behind");
+  for (let i = 0; i < 3; i += 1) await model.request({ kind: "intraday", evidence });
+  assert.deepEqual(await model.ready("intraday"), { ok: false, reason: "今天盘中起名已经 3 轮。" });
+  assert.deepEqual(await model.ready("close"), { ok: true });
+  assert.equal(calls.length, 3);
+  assert.equal(store.readJson(COUNT_FILE).runs, 3, "ready counts nothing");
+  // While a run is going, ready says busy before anything else.
+  let release;
+  const slow = await setup(t, { runLines: () => new Promise((res) => { release = () => res({ output: OUTPUT }); }) });
+  const going = slow.model.request({ kind: "close", evidence });
+  await new Promise((res) => setTimeout(res, 10));
+  assert.deepEqual(await slow.model.ready("close"), { ok: false, reason: "上一轮还在跑。" });
+  release();
+  await going;
+  await assert.rejects(() => model.ready("other"), TypeError);
+});
+
+test("the namer gathers nothing when the model is not ready", async () => {
+  const logs = [];
+  const read = { news: 0, rules: 0, request: 0 };
+  const namer = createNamer({
+    model: { ready: async () => ({ ok: false, reason: "模型关着。" }), request: async () => { read.request += 1; return { status: "skipped", reason: "x" }; } },
+    lines: () => ({ decide: async () => ({ applied: 0, refused: [] }) }),
+    news: async () => { read.news += 1; return []; },
+    rules: async () => { read.rules += 1; return []; },
+    log: (m) => logs.push(m),
+  });
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [group("量子", 5, 2)] });
+  assert.deepEqual(read, { news: 0, rules: 0, request: 0 });
+  assert.deepEqual(logs, ["起名这轮没用上模型（收盘后）：模型关着。"]);
+});
+
+test("the namer hands the news reader the candidates and the state", async () => {
+  let seen;
+  const candidates = [group("量子", 5, 2)];
+  const namer = createNamer({
+    model: { ready: async () => ({ ok: true }), request: async () => ({ status: "skipped", reason: "x" }) },
+    lines: () => ({ decide: async () => ({ applied: 0, refused: [] }) }),
+    news: async (date, context) => { seen = { date, ...context }; return []; },
+  });
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates });
+  assert.deepEqual([seen.date, seen.candidates, seen.state], ["2026-12-14", candidates, STATE]);
+});

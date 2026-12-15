@@ -677,5 +677,13 @@ export function createNewsService({
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
-  return { view, attentionFor, ingest, inboxKey, keyMatches, knock };
+  /**
+   * The entries already kept, newest first, as copies: no source is asked and
+   * nobody's tracked list (holdings, watchlist, signals) is read.
+   */
+  function kept() {
+    return loaded().items.slice().sort(byTimeDesc).map((item) => structuredClone(item));
+  }
+
+  return { view, kept, attentionFor, ingest, inboxKey, keyMatches, knock };
 }

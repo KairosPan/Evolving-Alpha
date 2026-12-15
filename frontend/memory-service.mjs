@@ -111,6 +111,11 @@ export function createMemoryService({ store, now = () => new Date(), root = REPO
       };
     },
 
+    /** The owner's rules in force, without the book, cards or judgments. */
+    rules() {
+      return foldRules(records().records).rules.map(({ id, recordedAt, text }) => ({ id, recordedAt, text }));
+    },
+
     recordRule(input) {
       const plan = planRule(records().records, input, clock(), targets());
       if (!plan.duplicate) store.appendLine(RULES_FILE, plan.record);

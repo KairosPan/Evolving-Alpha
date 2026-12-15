@@ -158,6 +158,9 @@ export function createWorkbenchServer({
   // listens (a no-op once it has records). Off unless asked for, so a server
   // built in a test never writes a ledger on its own.
   bootLines = false,
+  // Where the naming model's runs go (one folder a run, deleted after 45
+  // days): a folder of its own.
+  linesRunDir = LINES_RUN_DIR,
   mode,
   // The evolution tab's 今天 and 改动 (evolution-service.mjs).
   evolutionPages,
@@ -342,18 +345,35 @@ export function createWorkbenchServer({
       enabled = false;
     }
     return (lineModel = createLineModel({
-      store: workbenchStore(), directory: LINES_RUN_DIR, enabled, now, log: (line) => console.log(line),
+      store: workbenchStore(), directory: linesRunDir, enabled, now, log: (line) => console.log(line),
     }));
   };
-  // What the namer reads besides the pool: the flashes and the KOLs' posts of
-  // the news tab, and the text of the owner's rules in force. Only these
+  // What the namer reads besides the pool: the KOLs' posts and the flashes
+  // the news tab already holds (nothing is fetched, nobody's tracked list is
+  // read), and the text of the owner's rules in force. A flash is kept only
+  // when it mentions a theme's name, a line's name or tag, or a candidate's
+  // tag: flashes kept because they name a held stock stay out. Only these
   // fields are handed on; the holdings, trades and cash never are.
-  const namerNews = async () =>
-    ((await newsService().view()).items ?? [])
-      .filter((item) => item?.kind === "flash" || item?.kind === "kol")
+  function namerWords(candidates) {
+    const words = new Set(themesService().list().map((theme) => theme.name));
+    const state = lineService().state();
+    for (const line of state.lines.values()) if (line.mergedInto === null) words.add(line.name);
+    for (const bound of state.tags.values()) words.add(bound.tag);
+    for (const group of Array.isArray(candidates) ? candidates : []) words.add(group?.tag);
+    return [...words].filter((word) => typeof word === "string" && [...word.trim()].length >= 2).map((word) => word.trim());
+  }
+  const namerNews = async (date, { candidates } = {}) => {
+    const words = namerWords(candidates);
+    const mentions = (item) => words.some((word) => String(item.title ?? "").includes(word) || String(item.summary ?? "").includes(word));
+    return newsService().kept()
+      .filter((item) => item?.kind === "kol" || (item?.kind === "flash" && mentions(item)))
       .map(({ kind, time, source, title, summary, url }) => ({ kind, time, source, title, summary, url }));
-  const namerRules = async () =>
-    (memoryService().view().rules ?? []).map((rule) => rule?.text).filter((text) => typeof text === "string");
+  };
+  const namerRules = async () => {
+    const memory = memoryService();
+    const rules = typeof memory.rules === "function" ? memory.rules() : memory.view().rules;
+    return (rules ?? []).map((rule) => rule?.text).filter((text) => typeof text === "string");
+  };
   // One lines service per server, on lines.jsonl in the data directory.
   const lineService = () => {
     if (lines) return lines;
@@ -801,7 +821,14 @@ export function createWorkbenchServer({
             if (error instanceof RangeError) throw badRequest(error.message);
             throw error;
           }
-          json(res, 200, { ...day, changes: lineService().changes(date), model: lineModelService().status() });
+          // The changes are an extra: when they cannot be read, the day is answered without them.
+          let changes = [];
+          try {
+            changes = lineService().changes(date);
+          } catch (error) {
+            console.error(`${date} 的改动没读出来：${error?.message ?? error}`);
+          }
+          json(res, 200, { ...day, changes, model: lineModelService().status() });
         },
       },
     },

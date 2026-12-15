@@ -9,8 +9,9 @@
 // made by the runner, which writes evidence.json and output.json there);
 // directories older than keepDays (by mtime) are removed at each request.
 //
-// createNamer builds the evidence, asks the model, and hands the answer to the
-// lines service as decisions by "model" with the run id that produced it.
+// createNamer asks the model whether it could run now (ready), and only then
+// builds the evidence, asks the model, and hands the answer to the lines
+// service as decisions by "model" with the run id that produced it.
 import { randomUUID } from "node:crypto";
 import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -122,21 +123,25 @@ export function createLineModel({
     }
   }
 
-  async function requestNow(kind, evidence) {
-    await removeOld();
-    if (!enabled) return { status: "skipped", reason: OFF };
-    const blocked = capReason(kind, count());
-    if (blocked) return { status: "skipped", reason: blocked };
+  // The configuration, or why it cannot be used ({ config } | { reason }).
+  async function configured() {
     let config;
     try {
       config = await configure();
     } catch {
       config = { configured: false, code: "CONFIG_INVALID" };
     }
-    if (!config?.configured) {
-      const reason = config?.code === "MISSING_CREDENTIAL" || !safeErrors[config?.code] ? NO_KEY : safeErrors[config.code];
-      return { status: "skipped", reason };
-    }
+    if (config?.configured) return { config };
+    return { reason: config?.code === "MISSING_CREDENTIAL" || !safeErrors[config?.code] ? NO_KEY : safeErrors[config.code] };
+  }
+
+  async function requestNow(kind, evidence) {
+    await removeOld();
+    if (!enabled) return { status: "skipped", reason: OFF };
+    const blocked = capReason(kind, count());
+    if (blocked) return { status: "skipped", reason: blocked };
+    const { config, reason } = await configured();
+    if (reason) return { status: "skipped", reason };
     const first = await attempt(kind, evidence, config);
     if (first.output !== undefined) return { status: "done", run: first.run, output: first.output };
     // Once more, if today's runs allow it.
@@ -146,9 +151,27 @@ export function createLineModel({
     return { status: "failed", run: second.run, reason: safeErrors[second.error?.code] ?? NOT_RUN };
   }
 
+  const checkKind = (kind) => {
+    if (kind !== "intraday" && kind !== "close") throw new TypeError("line model request kind must be intraday or close");
+  };
+
   return {
+    /**
+     * Whether a request of this kind could start now, before any evidence is
+     * built: the same checks as request, in the same order (busy, switch, cap,
+     * key). { ok: true } or { ok: false, reason }; a "no" is kept as the last
+     * answer, as a skipped request would be. It starts and counts nothing.
+     */
+    async ready(kind) {
+      checkKind(kind);
+      let reason = busy ? BUSY : !enabled ? OFF : capReason(kind, count());
+      if (!reason) reason = (await configured()).reason ?? null;
+      if (!reason) return { ok: true };
+      finish(kind, { status: "skipped", reason });
+      return { ok: false, reason };
+    },
     async request({ kind, evidence }) {
-      if (kind !== "intraday" && kind !== "close") throw new TypeError("line model request kind must be intraday or close");
+      checkKind(kind);
       if (busy) return finish(kind, { status: "skipped", reason: BUSY });
       busy = true;
       try {
@@ -210,11 +233,19 @@ export function createNamer({
   return {
     async name({ kind, date, at, candidates, state }) {
       if (!Array.isArray(candidates) || candidates.length === 0) return;
+      // Nothing is gathered (news, rules) while the model could not run anyway.
+      if (typeof model.ready === "function") {
+        const ready = await model.ready(kind);
+        if (!ready?.ok) {
+          log(`起名这轮没用上模型（${kind === "intraday" ? "盘中" : "收盘后"}）：${ready?.reason}`);
+          return;
+        }
+      }
       const evidence = buildNamingEvidence({
         date, at, state,
         candidates: [...candidates].sort(strength),
         recent: recent(date, state) ?? new Map(),
-        news: await gather("消息", () => news(date)),
+        news: await gather("消息", () => news(date, { candidates, state })),
         rules: await gather("规矩", () => rules()),
       });
       const answer = await model.request({ kind, evidence });

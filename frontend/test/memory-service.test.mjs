@@ -92,6 +92,8 @@ test("a rule recorded is in the next view, newest first; a void takes it out", (
   assert.equal(service.voidRule(a.record.id, { opId: VOP }).duplicate, true);
   v = service.view();
   assert.deepEqual(v.rules.map((r) => r.id), [b.record.id]);
+  // The rules alone, without the book.
+  assert.deepEqual(service.rules(), [{ id: b.record.id, recordedAt: v.rules[0].recordedAt, text: "第二条" }]);
   assert.equal(readFileSync(join(dir, "memory.jsonl"), "utf8").trim().split("\n").length, 3);
 });
 

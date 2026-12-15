@@ -47,7 +47,8 @@ function fakeLines({ undo = async () => {} } = {}) {
     changes: (date) => { seen.changes.push(date); return [{ id: "r1", at: "2026-12-07T07:00:00.000Z", by: "rule", run: null, text: "新建题材“量子科技”", undone: false, canUndo: true }]; },
   };
 }
-const fakeModel = (status = { enabled: true, date: "2026-12-07", runs: 2, max: 8, last: null }) => ({ status: () => status, request: async () => ({ status: "skipped", reason: "x" }) });
+const fakeModel = (status = { enabled: true, date: "2026-12-07", runs: 2, max: 8, last: null }) =>
+  ({ status: () => status, ready: async () => ({ ok: true }), request: async () => ({ status: "skipped", reason: "x" }) });
 
 test("an undo needs the token and the record's id", async (t) => {
   const lines = fakeLines();
@@ -192,36 +193,81 @@ test("a LUNHUI_LINES_MODEL that cannot be read turns the model off and says why,
   assert.equal((await on.call("GET", "/api/lines")).data.model.enabled, true);
 });
 
-test("the namer the server builds reads the flash and KOL news and the owner's rules, nothing of the holdings", async (t) => {
+// Monday's pool, three limit-ups of a tag no line has: a candidate the close hands to the namer.
+const CANDIDATE_POOL = {
+  total: 3, received: 3, truncated: false, quoteDate: "2026-12-07",
+  stocks: ["sz000555", "sz002195", "sz003005"].map((symbol, i) =>
+    ({ symbol, name: `名${i}`, changePercent: 10, streak: i === 0 ? 3 : 1, brokenCount: 0, firstSealTime: 93000 + i, industry: "IT服务Ⅱ", reasons: ["新题材"] })),
+};
+const MONDAY_EVENING = () => new Date("2026-12-07T08:00:00Z"); // Monday 16:00 in Beijing, after the close
+
+test("the namer the server builds reads the kept news (KOL posts, flashes on the lines' words) and the rules, nothing of the holdings", async (t) => {
   const store = await tempStore(t);
+  const cache = await tempStore(t);
+  cache.writeJson("news.json", { v: 1, sources: {}, items: [
+    { id: "a", kind: "flash", time: "2026-12-07 10:00", source: "财联社", title: "新题材迎来政策支持", summary: "摘要", url: "https://example.com/a", about: [] },
+    { id: "h", kind: "flash", time: "2026-12-07 10:30", source: "财联社", title: "平安银行发布公告", summary: "", url: null, about: ["sz000001"] },
+    { id: "b", kind: "kol", time: "2026-12-07 11:00", source: "淘股吧·某人", title: "帖子一", summary: "", url: null, author: "某人" },
+    { id: "c", kind: "announcement", time: "2026-12-07 12:00", source: "公告", title: "新题材公司公告", summary: "", url: null },
+  ] });
   const logged = [];
   t.mock.method(console, "log", (...args) => logged.push(args.join(" ")));
-  const stocks = ["sz000555", "sz002195", "sz003005"].map((symbol, i) =>
-    ({ symbol, name: `名${i}`, changePercent: 10, streak: i === 0 ? 3 : 1, brokenCount: 0, firstSealTime: 93000 + i, industry: "IT服务Ⅱ", reasons: ["新题材"] }));
-  const pool = { total: 3, received: 3, truncated: false, quoteDate: "2026-12-07", stocks };
   const asked = [];
   const lineModel = { ...fakeModel(), request: async (input) => { asked.push(input); return { status: "skipped", reason: "模型关着。" }; } };
-  const news = { view: async () => ({ items: [
-    { id: "a", kind: "flash", time: "2026-12-07 10:00", source: "财联社", title: "快讯一", summary: "摘要", url: "https://example.com/a", about: ["sz600000"] },
-    { id: "b", kind: "kol", time: "2026-12-07 11:00", source: "淘股吧·某人", title: "帖子一", summary: "", url: null, author: "某人" },
-    { id: "c", kind: "announcement", time: "2026-12-07 12:00", source: "公告", title: "持仓股公告", summary: "", url: null },
-  ] }) };
-  const memory = { view: () => ({ rules: [{ id: "m1", text: "退潮不接力", stages: [] }, { id: "m2", text: "只做主线龙头", stages: [] }] }) };
-  const holdings = { view: async () => { throw new Error("the namer must not read the holdings"); } };
+  const memory = { rules: () => [{ id: "m1", text: "退潮不接力" }, { id: "m2", text: "只做主线龙头" }], view: () => { throw new Error("the namer reads the rules only"); } };
+  let holdingsRead = 0;
+  const holdings = { view: async () => { holdingsRead += 1; throw new Error("the namer must not read the holdings"); } };
   const { call } = await serve(t, {
-    store, lineModel, news, memory, holdings,
-    poolFetchers: { up: async () => pool, market: NO_POOLS.market },
-    now: () => new Date("2026-12-07T08:00:00Z"), // Monday 16:00 in Beijing, after the close
+    store, cache, lineModel, memory, holdings,
+    poolFetchers: { up: async () => CANDIDATE_POOL, market: NO_POOLS.market }, now: MONDAY_EVENING,
   });
-  const ran = await call("POST", "/api/review/run");
-  assert.equal(ran.status, 200);
+  assert.equal((await call("POST", "/api/review/run")).status, 200);
   for (let i = 0; i < 100 && asked.length === 0; i++) await new Promise((res) => setTimeout(res, 10));
   assert.equal(asked.length, 1, "the day's candidate was handed to the model");
   const { kind, evidence } = asked[0];
   assert.equal(kind, "close");
   assert.deepEqual(evidence.candidates.map((c) => [c.tag, c.limitUpCount]), [["新题材", 3]]);
-  assert.deepEqual(evidence.news.map((n) => n.title), ["帖子一", "快讯一"]);
+  assert.deepEqual(evidence.news.map((n) => n.title), ["帖子一", "新题材迎来政策支持"], "the flash naming only a held stock stays out");
   assert.deepEqual(Object.keys(evidence.news[1]).sort(), ["id", "source", "summary", "time", "title", "url"]);
   assert.deepEqual(evidence.rules, ["退潮不接力", "只做主线龙头"]);
   assert.deepEqual(Object.keys(evidence).sort(), ["at", "candidates", "date", "lines", "news", "rules", "v"]);
+  assert.equal(holdingsRead, 0, "nothing read the holdings");
+});
+
+test("with the model off, a candidate handed over reads no news, no rules and no holdings", async (t) => {
+  const saved = process.env.LUNHUI_LINES_MODEL;
+  t.after(() => (saved === undefined ? delete process.env.LUNHUI_LINES_MODEL : (process.env.LUNHUI_LINES_MODEL = saved)));
+  process.env.LUNHUI_LINES_MODEL = "off";
+  const tmp = await mkdtemp(join(tmpdir(), "lines-runs-"));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const logged = [];
+  t.mock.method(console, "log", (...args) => logged.push(args.join(" ")));
+  const read = { news: 0, rules: 0, holdings: 0 };
+  const news = { view: async () => { read.news += 1; return { items: [] }; }, kept: () => { read.news += 1; return []; } };
+  const memory = { view: () => { read.rules += 1; return { rules: [] }; }, rules: () => { read.rules += 1; return []; } };
+  const holdings = { view: async () => { read.holdings += 1; return { positions: [] }; } };
+  const { call } = await serve(t, {
+    store: await tempStore(t), news, memory, holdings, linesRunDir: tmp,
+    poolFetchers: { up: async () => CANDIDATE_POOL, market: NO_POOLS.market }, now: MONDAY_EVENING,
+  });
+  assert.equal((await call("POST", "/api/review/run")).status, 200);
+  let model;
+  for (let i = 0; i < 100 && !model?.last; i++) {
+    model = (await call("GET", "/api/lines")).data.model;
+    if (!model.last) await new Promise((res) => setTimeout(res, 10));
+  }
+  assert.deepEqual([model.enabled, model.last?.status, model.last?.reason, model.runs], [false, "skipped", "模型关着。", 0]);
+  assert.deepEqual(read, { news: 0, rules: 0, holdings: 0 });
+  assert.ok(logged.some((line) => line.includes("起名这轮没用上模型（收盘后）：模型关着。")));
+});
+
+test("a day's changes that cannot be read leave the day answered without them", async (t) => {
+  const logged = [];
+  t.mock.method(console, "error", (...args) => logged.push(args.join(" ")));
+  const lines = { ...fakeLines(), changes: () => { throw new Error("账本读不了"); } };
+  const review = { status: () => ({}), reviewOf: (date) => ({ date, review: null, live: null }), start() {}, stop() {} };
+  const { call } = await serve(t, { review, lines, lineModel: fakeModel() });
+  const day = await call("GET", "/api/review/2026-12-07");
+  assert.deepEqual([day.status, day.data.changes, day.data.model.runs], [200, [], 2]);
+  assert.ok(logged.some((line) => line.includes("账本读不了")));
 });

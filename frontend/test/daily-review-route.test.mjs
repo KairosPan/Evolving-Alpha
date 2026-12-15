@@ -154,7 +154,7 @@ test("GET /api/review/<date> answers that day's review; a date that is not a day
     },
     start() {}, stop() {},
   };
-  const { call } = await serve(t, { review });
+  const { call } = await serve(t, { review, store: await tempStore(t) });
   const ok = await call("GET", "/api/review/2026-12-07");
   assert.deepEqual([ok.status, ok.data.review.headline], [200, "主线：通用设备"]);
   // With nothing in the lines ledger the day has no changes; the model's count starts at 0.
