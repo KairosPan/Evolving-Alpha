@@ -668,3 +668,67 @@ test("kept: the entries already held, newest first, without asking any source or
   assert.equal(service.kept()[0].title, "帖子", "the copies are the caller's");
   assert.equal(trackedAsked, 0);
 });
+
+// ---- the service's own timer and the flash archive ----
+
+const noKols = { tgb: async () => [], feed: async () => [] };
+
+test("every flash read goes to the archive, kept or not", async () => {
+  const added = [];
+  const service = createNewsService({ cache: storeOf(), store: null, now: () => new Date("2026-12-15T02:00:00Z"),
+    tracked: async () => ({ symbols: [], words: ["量子"], themes: [] }),
+    archive: { add: (entries) => { added.push(...entries.map((e) => e.id)); return entries.length; } },
+    fetchers: { ...noKols, flash: async () => [{ id: "f1", time: "2026-12-15 10:00", title: "量子大会开幕", summary: "" }, { id: "f2", time: "2026-12-15 10:01", title: "白酒走弱", summary: "" }], announcements: async () => [] } });
+  await service.pull();
+  assert.deepEqual(added, ["f1", "f2"]);
+  assert.deepEqual(service.kept().map((item) => item.id), ["f1"]);
+});
+
+test("pull asks nothing a second time inside a source's interval, and never throws", async () => {
+  let asks = 0;
+  const service = createNewsService({ cache: storeOf(), store: null, now: () => new Date("2026-12-15T02:00:00Z"),
+    tracked: async () => { throw new Error("名单读不了"); },
+    fetchers: { ...noKols, flash: async () => { asks += 1; throw new Error("没回应"); }, announcements: async () => [] } });
+  await service.pull();
+  await service.pull();
+  assert.equal(asks, 1);
+});
+
+test("a source's interval survives a restart: a new service on the same cache does not ask again", async () => {
+  const cache = storeOf();
+  let asks = 0;
+  const build = () => createNewsService({ cache, store: null, now: () => new Date("2026-12-15T02:00:00Z"), getPhase: () => ({ phase: "mid" }),
+    tracked: async () => ({ symbols: [], words: [], themes: [] }),
+    fetchers: { ...noKols, flash: async () => { asks += 1; return []; }, announcements: async () => [] } });
+  await build().pull();
+  await build().pull();
+  assert.equal(asks, 1);
+});
+
+test("an archive that throws does not stop the flash source", async () => {
+  const service = createNewsService({ cache: storeOf(), store: null, now: () => new Date("2026-12-15T02:00:00Z"),
+    tracked: async () => ({ symbols: [], words: ["量子"], themes: [] }),
+    archive: { add: () => { throw new Error("坏了"); } },
+    fetchers: { ...noKols, flash: async () => [{ id: "f1", time: "2026-12-15 10:00", title: "量子大会开幕", summary: "" }], announcements: async () => [] } });
+  await service.pull();
+  assert.deepEqual(service.kept().map((item) => item.id), ["f1"]);
+});
+
+test("the timer pulls at once, then every 5 minutes in the session and every 30 outside it; stop cancels", async () => {
+  const delays = [];
+  let run = null, phase = "mid";
+  const service = createNewsService({ cache: storeOf(), store: null, now: () => new Date("2026-12-15T02:00:00Z"),
+    tracked: async () => ({ symbols: [], words: [], themes: [] }), getPhase: () => ({ phase }),
+    fetchers: { ...noKols, flash: async () => [], announcements: async () => [] },
+    setTimer: (fn, ms) => { delays.push(ms); run = fn; return delays.length; }, clearTimer: () => { run = null; } });
+  service.start();
+  service.start();
+  assert.deepEqual(delays, [0], "started once");
+  await run();
+  assert.deepEqual(delays, [0, 300_000]);
+  phase = "post";
+  await run();
+  assert.deepEqual(delays, [0, 300_000, 1_800_000]);
+  service.stop();
+  assert.equal(run, null);
+});
