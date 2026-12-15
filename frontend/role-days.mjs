@@ -24,6 +24,10 @@ const timeOrNull = (value) => (Number.isSafeInteger(value) && value >= 0 ? value
 
 const reasonsOf = (stock) => (Array.isArray(stock?.reasons) ? stock.reasons.filter((tag) => typeof tag === "string" && tag) : []);
 
+// An empty pool has nothing to give reasons to (complete as it is); otherwise
+// at least one stock must have a reason, or the source gave none at all.
+const poolCarriesReasons = (stocks) => stocks.length === 0 || stocks.some((stock) => reasonsOf(stock).length > 0);
+
 /**
  * A day record from the three pools: { up: { symbol: { s, b, f, l, t } },
  * broken: [symbol], down: [symbol], totals: { up, broken, down }, truncated }.
@@ -55,7 +59,7 @@ export function dayRecordOf({ up, broken, down }) {
     totals: { up: count(up?.total) ?? Object.keys(ups).length, broken: count(broken?.total) ?? symbols(broken).length, down: count(down?.total) ?? symbols(down).length },
     truncated: up?.truncated === true,
   };
-  if (stocks.every((stock) => Array.isArray(stock?.reasons))) record.reasons = true;
+  if (poolCarriesReasons(stocks)) record.reasons = true;
   return record;
 }
 
@@ -123,8 +127,15 @@ export function createDayBook({
       write();
       return false;
     }
+    const stocks = Array.isArray(pool?.stocks) ? pool.stocks : [];
+    if (!poolCarriesReasons(stocks)) {
+      // No reasons came back (a fallback source, a dropped field): same as a failed ask.
+      retryAt = now().getTime() + retryMs;
+      log(`轨迹回补 ${date} 补原因：这次没带原因，先停一会儿`);
+      return false;
+    }
     const record = load().days[date];
-    const byStock = new Map((Array.isArray(pool?.stocks) ? pool.stocks : []).map((stock) => [stock?.symbol, reasonsOf(stock)]));
+    const byStock = new Map(stocks.map((stock) => [stock?.symbol, reasonsOf(stock)]));
     for (const [symbol, entry] of Object.entries(record.up)) {
       const r = byStock.get(symbol);
       if (r?.length) entry.r = r;
@@ -150,8 +161,8 @@ export function createDayBook({
         write();
         return;
       }
-      // A day asked now has had its one chance at reasons, whatever the pool carried.
-      load().days[date] = { ...dayRecordOf(pools), reasons: true };
+      // Kept even without reasons (streaks and times are useful); it is topped up later.
+      load().days[date] = dayRecordOf(pools);
       write();
       log(`轨迹回补 ${date} 已存（累计问了 ${load().asked} 次）`);
     }
