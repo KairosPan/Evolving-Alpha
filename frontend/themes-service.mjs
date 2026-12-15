@@ -9,6 +9,13 @@
 // reasons name this theme by ("量子", "密码"). The market page finds the
 // theme's limit-ups off its list by them (role-tracks.mjs, outsideOf); a
 // theme without them is compared within its list.
+//
+// A theme may also carry its ignition (起爆日, 2026-12-15): { date, driver },
+// the day the theme itself took off and what drove it that day (a day the
+// whole market rose on something else is not it), and catalysts: what came
+// after, [{ date, text }]. The market page counts every member's gain from
+// the close before the ignition day. Both are written by whoever reviews the
+// theme, never worked out from prices.
 import { CORE_GROUPS } from "./core-sector-config.mjs";
 import { isSectorStockSymbol, MAX_SECTOR_GROUPS, MAX_SECTOR_RESOURCES } from "./core-sector-service.mjs";
 
@@ -20,6 +27,9 @@ const MAX_FOLLOWERS = 12;
 const MAX_NAME = 12;
 const MAX_WORDS = 6;
 const MAX_WORD = 8;
+const MAX_DRIVER = 160;
+const MAX_CATALYSTS = 8;
+const MAX_CATALYST = 120;
 const INDEX_RE = /^BK\d{4}$/;
 const LEADER_ROLE = "龙头";
 const FOLLOWER_ROLE = "同题材观察";
@@ -36,6 +46,8 @@ export const THEME_KEYS = Object.freeze([
   "universeNote",
   "sources",
   "reasonWords",
+  "ignition",
+  "catalysts",
 ]);
 const INDEX_KEYS = ["symbol", "name", "source"];
 const MEMBER_KEYS = ["symbol", "name", "role"];
@@ -105,10 +117,30 @@ function wordsProblem(words) {
   return ok ? null : `涨停原因的关键词最多 ${MAX_WORDS} 个，每个 2 到 ${MAX_WORD} 个字，不带空格和加号，不重复。`;
 }
 
+const isDate = (value) => {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
+};
+const isLine = (value, max) => typeof value === "string" && value === value.trim() && value !== "" && [...value].length <= max && !/[\r\n]/.test(value);
+
+function ignitionProblem(ignition) {
+  if (ignition === undefined || ignition === null) return null;
+  const ok = isPlainObject(ignition) && hasOnly(ignition, ["date", "driver"]) && isDate(ignition.date) && isLine(ignition.driver, MAX_DRIVER);
+  return ok ? null : `起爆日要有日期（例如 2026-11-30）和当天的驱动（一句话，最多 ${MAX_DRIVER} 个字）。`;
+}
+
+function catalystsProblem(catalysts) {
+  if (catalysts === undefined) return null;
+  const ok = Array.isArray(catalysts) && catalysts.length <= MAX_CATALYSTS &&
+    catalysts.every((item) => isPlainObject(item) && hasOnly(item, ["date", "text"]) && isDate(item.date) && isLine(item.text, MAX_CATALYST));
+  return ok ? null : `后面的催化最多 ${MAX_CATALYSTS} 条，每条要有日期和一句话（最多 ${MAX_CATALYST} 个字）。`;
+}
+
 // Why a theme breaks the rules, or null when it keeps them. An input may
 // leave out member names and roles, the index name and source, description,
-// universeNote, sources and reasonWords; a saved theme (`complete`) leaves out
-// only sources and reasonWords.
+// universeNote, sources, reasonWords, ignition and catalysts; a saved theme
+// (`complete`) leaves out only those last four.
 function problem(theme, complete) {
   if (!isPlainObject(theme)) return "题材要是一个对象。";
   if (!hasOnly(theme, THEME_KEYS)) return `题材只能带这些内容：${THEME_KEYS.join("、")}。`;
@@ -119,7 +151,8 @@ function problem(theme, complete) {
   if (fieldProblem(theme.description, complete, (text) => typeof text === "string") ||
       fieldProblem(theme.universeNote, complete, (text) => typeof text === "string"))
     return "题材说明要是文字。";
-  return indexProblem(theme.index, complete) ?? membersProblem(theme, complete) ?? sourcesProblem(theme.sources) ?? wordsProblem(theme.reasonWords);
+  return indexProblem(theme.index, complete) ?? membersProblem(theme, complete) ?? sourcesProblem(theme.sources) ?? wordsProblem(theme.reasonWords) ??
+    ignitionProblem(theme.ignition) ?? catalystsProblem(theme.catalysts);
 }
 
 // Daily-bar series the sector board needs for a list: each stock and each
@@ -192,8 +225,8 @@ export function createThemesService({ store, seed = CORE_GROUPS, resolveNames = 
 
     // Adds a theme, or replaces the one with the same id in its place. A
     // replaced theme keeps what the input leaves out: its description,
-    // universeNote, sources and reasonWords (an empty list takes the words
-    // away); the saved name and role of each code it
+    // universeNote, sources, reasonWords (an empty list takes the words
+    // away), ignition and catalysts; the saved name and role of each code it
     // still has (a code moved between leaders and followers takes the new
     // list's default role); the index name while the index code is unchanged.
     async upsert(input) {
@@ -244,6 +277,11 @@ export function createThemesService({ store, seed = CORE_GROUPS, resolveNames = 
       if (sources) theme.sources = sources.map(({ label, url }) => ({ label, url }));
       const words = input.reasonWords ?? old?.reasonWords;
       if (words?.length) theme.reasonWords = [...words];
+      // null takes the ignition away; an empty list, the catalysts.
+      const ignition = input.ignition === undefined ? old?.ignition : input.ignition;
+      if (ignition) theme.ignition = { date: ignition.date, driver: ignition.driver };
+      const catalysts = input.catalysts ?? old?.catalysts;
+      if (catalysts?.length) theme.catalysts = catalysts.map(({ date, text }) => ({ date, text })).sort((a, b) => a.date.localeCompare(b.date));
       if (old) themes[at] = theme;
       else themes.push(theme);
       const count = resourceCount(themes);

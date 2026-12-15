@@ -351,6 +351,9 @@ export function createMarketBoardService({
       // leaders only when it has none. Each with its track, today's facts
       // and, with identities, its events.
       const identities = hasIdentities([...theme.cores, ...theme.followers]);
+      // The theme's ignition day and what drove it, as whoever reviewed it wrote: every gain is counted from it.
+      const ignition = isText(theme.ignition?.date) && isText(theme.ignition.driver) ? { date: theme.ignition.date, driver: theme.ignition.driver } : null;
+      const since = ignition?.date ?? null;
       const once = new Set();
       const listedMembers = (identities ? [...theme.cores, ...theme.followers] : theme.cores)
         .filter(({ symbol }) => !once.has(symbol) && once.add(symbol));
@@ -365,7 +368,7 @@ export function createMarketBoardService({
         const short = !identities ? (AUTO_THEME_RE.test(theme.id) ? "领涨" : "龙头")
           : label === "同题材观察" ? "" : label || (leaders.has(symbol) ? "龙头" : "");
         const days = window ? daysOf(symbol, {
-          dates: window.dates, bars: barsOf.get(symbol) ?? [], records, quote: todayQuote(symbol),
+          dates: window.dates, bars: barsOf.get(symbol) ?? [], records, quote: todayQuote(symbol), since,
           poolEntry: todayPool ? todayPool.get(symbol) : null,
         }) : [];
         return { symbol, name: nameOf(symbol, name), role: typeof role === "string" ? role : "", short, days };
@@ -386,6 +389,8 @@ export function createMarketBoardService({
         breadth,
         identities,
         track: window && { dates: window.dates, live: window.live },
+        ignition,
+        catalysts: Array.isArray(theme.catalysts) ? theme.catalysts.filter((item) => isText(item?.date) && isText(item.text)).map(({ date, text }) => ({ date, text })) : [],
         // What the events were compared among: the theme's words, and the
         // days compared within the list only (no reasons for the day).
         compare: identities && window ? { words, listOnly: window.dates.filter((date) => !outside.has(date)) } : null,
@@ -395,6 +400,8 @@ export function createMarketBoardService({
           held: own.get(symbol)?.kind === "holding",
           cells: days.map(cellOf),
           evidence: evidenceOf(days, { live: window?.live === true }),
+          // How far it has risen since the theme's ignition day, to today.
+          gain: finite(days.at(-1)?.gain) ? { since: days.at(-1).since, percent: days.at(-1).gain } : null,
           events: events.get(symbol) ?? [],
         })),
         // A 龙 that sealed yesterday and has not today: is it still that?

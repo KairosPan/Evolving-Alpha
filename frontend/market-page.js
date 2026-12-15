@@ -32,7 +32,7 @@ const SECTORS_IN_FULL = new Set(["fresh", "cached"]);
 const NO_THEMES = '还没有题材。加一个题材，或者去"今天最强的"里点关注。';
 const POOL_DOWN = "涨停池暂时拿不到。";
 const ROLE_NOTE = "事件是行情算出来的，身份是你定的。P 号是《轮回》原文的段落。";
-const TRACK_NOTE = "题材和身份是你自己定的名单。没分身份的题材，你定的标龙头，自动复盘加的标领涨。轨迹是近 11 个交易日，今天那一格盘中跟着涨停池更新。";
+const TRACK_NOTE = "题材和身份是你自己定的名单。没分身份的题材，你定的标龙头，自动复盘加的标领涨。轨迹是近 11 个交易日，今天那一格盘中跟着涨停池更新。名字下面的“起爆以来”，从题材起爆日的前一天收盘算到现在，全题材一个起点；起爆日是配着当天的驱动定的，没定起爆日的题材不比涨幅。";
 // What a theme's events were compared among (the board's `compare`).
 const NO_WORDS = "这个题材没设涨停原因的关键词，先后只在名单里比。";
 const ALL_LIST = "这几天还没有涨停原因，先后只在名单里比。";
@@ -377,6 +377,16 @@ export function createMarketPage({
     return days.length >= list(theme.track?.dates).length ? ALL_LIST
       : `${days.map(md).join("、")} 没有当天的涨停原因，只在名单里比；其余各天比的是同题材的全部涨停。`;
   }
+  // How far a stock has risen since the theme's ignition day: "11-30 起爆以来 +110%".
+  const gainText = (gain) => (isText(gain?.since) && finite(gain.percent) ? `${md(gain.since)} 起爆以来 ${pct(gain.percent, 0)}` : "");
+  // When the theme took off and what drove it that day, then what came after.
+  function ignitionLines(theme) {
+    const { ignition } = theme;
+    if (!isText(ignition?.date) || !isText(ignition.driver)) return "";
+    const later = list(theme.catalysts).filter((item) => isText(item?.date) && isText(item.text));
+    return `<p class="wb-cap"><strong>${esc(`${md(ignition.date)} 起爆`)}</strong>${esc(`：${ignition.driver}`)}</p>` +
+      (later.length ? `<p class="wb-cap">${esc(`之后：${later.map((item) => `${md(item.date)} ${item.text}`).join("；")}`)}</p>` : "");
+  }
   // Why a stock is what the owner calls it: the events the market shows, by date.
   const why = (theme, row) =>
     `<div class="role-why"><p class="role-why-title">${esc(`${row.name}为什么是${row.short}`)}</p><div class="role-events">${list(row.events).map((event) =>
@@ -393,7 +403,7 @@ export function createMarketPage({
     const pill = isText(row.short) ? `<span class="role-pill is-${look}">${esc(row.short)}</span>` : "";
     const expand = events.length ? `aria-expanded="${state.open === key}"` : `aria-pressed="${picked}"`;
     return `<div class="role-row"><button type="button" class="role-name" data-market-page="select" data-theme-id="${esc(theme.id)}" data-symbol="${esc(row.symbol)}" ${expand}>` +
-      `<span>${pill}<strong>${esc(row.name)}</strong>${events.length ? CHEVRON : ""}</span>${small([row.evidence, row.held ? "持仓" : ""])}</button>` +
+      `<span>${pill}<strong>${esc(row.name)}</strong>${events.length ? CHEVRON : ""}</span>${small([row.evidence, gainText(row.gain), row.held ? "持仓" : ""])}</button>` +
       `<div>${price(row.last)}</div><div${cls(tone(change))}>${pct(change)}${flag(row)}</div>${track(row, dates)}</div>` +
       (events.length && state.open === key ? why(theme, row) : "");
   }
@@ -415,7 +425,7 @@ export function createMarketPage({
     const picked = selected ? selectedLeader(theme)?.symbol : null;
     return `<div class="theme-head"><button type="button" data-market-page="select" data-theme-id="${esc(theme.id)}" aria-pressed="${selected}">${esc(theme.name)}</button>${index}` +
       `${breadth ? `<span>${esc(breadth)}</span>` : ""}<button type="button" class="wb-pill" data-market-page="edit-theme" data-theme-id="${esc(theme.id)}" aria-label="改${esc(theme.name)}">改</button></div>` +
-      roleAsk(theme) +
+      ignitionLines(theme) + roleAsk(theme) +
       (tracked ? `<div class="track-head"><div><span class="n">${esc(md(dates[0]))}</span><span>${esc(lastDay)}</span></div></div>` : "") +
       `${rows.map((row) => memberRow(theme, row, tracked ? dates : [], row.symbol === picked)).join("")}${theme.yours.map(ownRow).join("")}`;
   }

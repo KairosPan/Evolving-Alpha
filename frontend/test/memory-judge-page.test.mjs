@@ -40,7 +40,7 @@ test("labels look as on the market page", () => {
 
 test("the judgment page: name, the counted span, four buttons, the gap line, the caveat, not reviewed yet", () => {
   const html = memoryPageHtml(view(), ui("judge"));
-  assert.match(html, /<h1>龙头还是跟风<\/h1><p>给一个题材里的每只股票定身份。出处 31 段，跨四章。<\/p>/);
+  assert.match(html, /<h1>龙头还是跟风<\/h1><p>给一个题材里的每只股票定身份。出处 32 段，跨四章。<\/p>/);
   const buttons = [...html.matchAll(/<a class="mem-jbtn" href="([^"]+)"([^>]*)>([\s\S]*?)<\/a>/g)].map((m) => [m[1], /aria-current/.test(m[2]), text(m[3])]);
   assert.deepEqual(buttons, [
     ["#memory/judge/who-leads", true, "龙头还是跟风"], ["#memory/judge/pullback-or-retreat", false, "回踩还是退潮 还没整理"],
@@ -49,7 +49,7 @@ test("the judgment page: name, the counted span, four buttons, the gap line, the
   assert.match(html, /书里的话没有检验过，不是系统给的买卖建议。/);
   assert.match(html, /<p class="mem-note">这一条还没经你核对。<\/p>/);
   assert.deepEqual([...html.matchAll(/<section class="mem-jgroup"><h2>([^<]+)<span class="n">([^<]+)<\/span>/g)].map((m) => [m[1], m[2]]),
-    [["先看什么", "4 条"], ["每种身份怎么认", "8 种"], ["断板了、题材走到哪一步", "3 条"]]);
+    [["先看什么", "5 条"], ["每种身份怎么认", "8 种"], ["断板了、题材走到哪一步", "3 条"]]);
   assert.equal(html.split('class="mem-gaptag"').length - 1, 8, "总龙 卡位 补涨龙 活口 当天的龙, 先看什么 2, 断板了 1–2");
   assert.match(html, /<span class="mem-role is-solid">总龙<\/span>/);
   assert.match(html, /<span class="mem-role is-line">补涨龙<\/span>/);

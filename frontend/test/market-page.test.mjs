@@ -915,11 +915,12 @@ function rolesBoard() {
   board.session = { isOpen: false, date: "2026-12-14" };
   Object.assign(board.themes[0], {
     id: "quantum", name: "量子科技", identities: true, track: { dates: DATES, live: false },
+    ignition: { date: "2026-11-30", driver: "传闻和审查小组" }, catalysts: [{ date: "2026-12-01", text: "论文发布" }, { date: "2026-12-02", text: "联合声明" }],
     yours: [],
     members: [
       member("sz002268", "电科网安", "总龙", "solid",
         [{ k: "up", n: 1 }, none, none, { k: "up", n: 1 }, { k: "one", n: 2 }, { k: "up", n: 3 }, { k: "up", n: 4 }, { k: "up", n: 5 }, none, none, none],
-        { leader: true, evidence: "5 连板后第 3 天", events: [{ name: "大跌还能板", date: "2026-12-04", fact: "全场 37 家涨停、57 家跌停，它一字；只算活下来", para: "" }] }),
+        { leader: true, evidence: "5 连板后第 3 天", gain: { since: "2026-11-30", percent: 110.4 }, events: [{ name: "大跌还能板", date: "2026-12-04", fact: "全场 37 家涨停、57 家跌停，它一字；只算活下来", para: "" }] }),
       member("sz002017", "东信和平", "补涨龙", "line",
         [none, none, none, { k: "up", n: 1 }, { k: "touch" }, none, none, { k: "up", n: 1 }, { k: "up", n: 2 }, { k: "up", n: 3 }, none], { evidence: "3 连板后今天断板" }),
       member("sh603232", "格尔软件", "前龙头", "plain", [...Array(10).fill(none), { k: "down" }], { evidence: "12-08 断板，今天跌停" }),
@@ -933,7 +934,7 @@ test("a theme with identities lists every member with its label, track and today
   const f = fixture(t, routes({ board: rolesBoard() }));
   f.page.setActive(true); await settle();
   const html = f.page.render();
-  assert.match(html, /<span class="role-pill is-solid">总龙<\/span><strong>电科网安<\/strong><svg class="role-more"[\s\S]*<small>5 连板后第 3 天<\/small>/);
+  assert.match(html, /<span class="role-pill is-solid">总龙<\/span><strong>电科网安<\/strong><svg class="role-more"[\s\S]*<small>5 连板后第 3 天，11-30 起爆以来 \+110%<\/small>/);
   assert.match(html, /<span class="role-pill is-line">补涨龙<\/span><strong>东信和平<\/strong><\/span><small>3 连板后今天断板<\/small>/);
   assert.match(html, /<span class="role-pill is-plain">前龙头<\/span><strong>格尔软件/);
   // Above the tracks: the first day and 今天; under the list: the legend.
@@ -944,6 +945,9 @@ test("a theme with identities lists every member with its label, track and today
   assert.match(html, /<span class="cell is-down is-today">跌<\/span>/);
   assert.match(html, /class="track-legend"[\s\S]*第几板，连着算[\s\S]*一字板[\s\S]*碰过板没封住[\s\S]*跌停[\s\S]*没板/);
   assert.match(html, /没分身份的题材，你定的标龙头，自动复盘加的标领涨。/);
+  assert.match(html, /名字下面的“起爆以来”，从题材起爆日的前一天收盘算到现在，全题材一个起点/);
+  // Under the theme's name: when it took off and what drove it, then what came after.
+  assert.match(html, /<p class="wb-cap"><strong>11-30 起爆<\/strong>：传闻和审查小组<\/p><p class="wb-cap">之后：12-01 论文发布；12-02 联合声明<\/p>/);
   // The right column follows the first member until another is picked.
   assert.match(html, /<h2>电科网安 日 K<\/h2><p class="wb-cap">量子科技的总龙，5 连板后第 3 天<\/p>/);
 });

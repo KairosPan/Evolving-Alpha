@@ -156,21 +156,21 @@ test("reading: a missing directory or file is fine, a broken one is named, unkno
   assert.deepEqual(read.problems, ["判法文件 extra.json 不在名单里，没有读。"]);
 });
 
-test("the real file: no problems, 31 paragraphs over four chapters, 11 gaps, one ask", () => {
+test("the real file: no problems, 32 paragraphs over four chapters, 11 gaps, one ask", () => {
   const realBook = readBook(REPO_ROOT);
   const { files, problems } = readJudgmentFiles(REPO_ROOT);
   assert.deepEqual(problems, []);
   const data = files.get("who-leads");
   assert.deepEqual(checkJudgmentFile("who-leads.json", data, realBook), []);
-  assert.deepEqual(sourceSpan(data), { paragraphs: 31, chapters: ["大周期", "情绪周期", "龙头与接力", "预期"] });
+  assert.deepEqual(sourceSpan(data), { paragraphs: 32, chapters: ["大周期", "情绪周期", "龙头与接力", "预期"] });
   assert.equal(data.reviewedOn, null);
   assert.equal(data.gaps.length, 11);
   assert.deepEqual(data.gaps.map((g) => g.with), [...Array(8).fill("memory"), ...Array(3).fill("workbench")]);
   assert.equal(data.asks.length, 1);
   assert.equal(data.relatedRules.length, 2);
   const items = data.groups.flatMap((g) => g.items);
-  assert.equal(items.length, 15);
-  assert.equal(Math.max(...items.map((i) => [...i.text].length)), 105, "总龙 is the longest, 105 characters");
+  assert.equal(items.length, 16);
+  assert.equal(Math.max(...items.map((i) => [...i.text].length)), 126, "总龙 is the longest, 126 characters");
   const w = buildJudgments(realBook, files, [])[0];
   assert.ok(w.gaps.every((g) => g.status === "open"));
   const touched = (id) => w.gaps.filter((g) => g.items.includes(id)).map((g) => g.n);

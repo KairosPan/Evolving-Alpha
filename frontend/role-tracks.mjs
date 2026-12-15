@@ -14,7 +14,17 @@
 // - a broken run is read by the market's stage of that day (the mode tab's
 //   closing look): only in 退潮 does the book's "switch direction" (P0403)
 //   apply; in 回踩 it is a pullback (P0431); the event says which it was;
-// - who was first, who cut in and who helped are compared among all of the
+// - the truest mark of a dragon is how far it has risen: every stock's gain
+//   is counted from the close before the theme's ignition day (起爆日, kept
+//   in the theme with what drove it; themes-service.mjs) to the day's close,
+//   and the one of the list that has risen most is 涨幅第一 on the day it
+//   takes that place (P1616). A theme without an ignition day has no gains.
+//   The gain needs daily closes, so it is compared within the list;
+// - who leads a day is told by height first, then by time (P1616): the
+//   highest board of the theme's limit-ups is 身位最高, and among several at
+//   one height the one that sealed first; an early seal at a lower height is
+//   only 同身位最早. On a day of first boards alone the earliest is 最先上板;
+// - who led, who cut in and who helped are compared among all of the
 //   theme's limit-ups of the day, on and off the list, where the day's record
 //   carries Tonghuashun's reasons and the theme has words to find them by
 //   (outsideOf); the other days are compared within the list, and say so.
@@ -47,7 +57,9 @@ const MANY_DOWN = 10;
 /** The paragraph of 《轮回》 each event points to. */
 export const PARAGRAPHS = Object.freeze({
   firstUp: "P1614",
-  firstPromoted: "P1248",
+  highest: "P1616",
+  gainTop: "P1616",
+  sameHeightFirst: "P1615",
   turnover: "P0177",
   weakToStrong: "P0773",
   assist: "P1206",
@@ -106,7 +118,10 @@ export const hasIdentities = (members) => members.some((member) => isIdentity(sh
 /**
  * One stock's days, oldest first, from LEAD_DAYS before the window to its
  * last date (today). Each: { date, known, sealed, streak, one, touched, down,
- * downIntraday, first, last, broken, change, volume, previousVolume, inWindow }.
+ * downIntraday, first, last, broken, change, volume, previousVolume, inWindow,
+ * since, gain }: `gain` the rise in % from the close before `since` (the
+ * theme's ignition day, an option) to this day's close (today: to the last
+ * price); null without an ignition day, before it, or with no close before it.
  *
  * - `dates`: the window, oldest first; the last one is today.
  * - `bars`: the stock's daily bars, { date, close, volumeShares }, oldest first.
@@ -115,7 +130,7 @@ export const hasIdentities = (members) => members.some((member) => isIdentity(sh
  *   ({ streak, brokenCount, firstSealTime, lastSealTime, boardType }), or
  *   undefined when it is not sealed, or null when there is no pool for today.
  */
-export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = null, poolEntry = null }) {
+export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = null, poolEntry = null, since = null }) {
   const today = dates.at(-1);
   const pct = limitPercent(symbol);
   const byDate = new Map();
@@ -159,16 +174,22 @@ export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = 
       broken: entry ? (entry.brokenCount ?? entry.b ?? null) : null,
       sourceStreak: entry?.streak ?? entry?.s ?? null,
       change: priced ? (close / previousClose - 1) * 100 : null,
+      close: finite(close) && close > 0 ? close : null,
+      previousClose: finite(previousClose) && previousClose > 0 ? previousClose : null,
       volume: finite(volume) ? volume : null,
       previousVolume: isToday && live ? usable.find((bar) => bar.date === dates.at(-2))?.volumeShares ?? null : daily?.previous?.volumeShares ?? null,
     });
   }
   // Consecutive sealed closes. The first day read takes the pool's own count.
+  // And the gain since the theme's ignition day: from the close before it.
+  const base = typeof since === "string" ? usable.findLast((bar) => bar.date < since)?.close ?? null : null;
   days.forEach((day, i) => {
     const prior = days[i - 1];
     day.streak = !day.sealed ? 0 : prior ? (prior.sealed ? prior.streak + 1 : 1) : day.sourceStreak ?? 1;
     day.previousStreak = prior?.streak ?? 0;
     day.previousLast = prior?.sealed ? prior.last : null;
+    day.gain = finite(base) && day.date >= since && finite(day.close) ? (day.close / base - 1) * 100 : null;
+    day.since = day.gain === null ? null : since;
   });
   return days.filter((day) => day.inWindow);
 }
@@ -291,6 +312,8 @@ export function eventsOf(members, { records = new Map(), live = false, stages = 
   const dragon = members.find((member) => member.short === "总龙") ?? null;
   const dates = members[0]?.days.map((day) => day.date) ?? [];
   const today = dates.at(-1);
+  // Who of the list had risen most since the ignition day, the day before.
+  let ahead = null;
 
   dates.forEach((date, at) => {
     const record = records.get(date);
@@ -307,25 +330,56 @@ export function eventsOf(members, { records = new Map(), live = false, stages = 
     const timed = (list) => list.filter(({ day }) => Number.isSafeInteger(day.first)).sort((a, b) => a.day.first - b.day.first);
     // The one that sealed strictly before the others: a tie (two 一字) has no first.
     const firstOf = (list) => (list.length >= 2 && list[0].day.first < list[1].day.first ? list[0].member : null);
-    const firstBoards = timed(sealed.filter(({ day }) => day.streak === 1));
     const promoted = sealed.filter(({ day }) => day.streak >= 2);
-    const promotedTimed = timed(promoted);
-    const listSealed = sealed.filter(({ member }) => !member.outside).length;
-    const count = (list) => (whole ? `同题材 ${list.length} 只` : `名单里 ${list.length} 只`);
+    // With the theme's limit-ups off the list counted in, how many are the list's.
+    const ofList = (list) => (whole ? `（名单里 ${list.filter(({ member }) => !member.outside).length} 只）` : "");
     const settled = !(live && date === today);
+    // 涨幅第一: the member that has risen most since the ignition day, on
+    // the day it takes that place (the first day told apart says who holds it).
+    const risen = on.filter(({ day }) => finite(day.gain)).sort((a, b) => b.day.gain - a.day.gain);
+    if (settled && risen.length >= 2 && risen[0].day.gain > risen[1].day.gain) {
+      const { member, day } = risen[0];
+      if (member !== ahead) {
+        const passed = ahead && risen.find((row) => row.member === ahead);
+        add(member.symbol, date, "涨幅第一", `${md(day.since)} 起爆以来 ${signed(day.gain)}，名单里最大${passed ? `；超过${ahead.name}（${signed(passed.day.gain)}）` : ""}`, "gainTop");
+      }
+      ahead = member;
+    }
+    // Who leads the day: height first, then time. Of the highest boards the
+    // one alone, or the one that sealed first, is 身位最高 (最先上板 on a
+    // day of first boards only); the first to seal at a lower height that
+    // several share is 同身位最早. A tie in time leads nobody.
+    const byHeight = new Map();
+    for (const row of sealed) byHeight.set(row.day.streak, [...(byHeight.get(row.day.streak) ?? []), row]);
+    const top = Math.max(0, ...byHeight.keys());
+    const lead = new Map();
+    for (const [streak, rows] of byHeight) {
+      if (rows.length === 1) {
+        if (streak === top && sealed.length >= 2)
+          lead.set(rows[0].member, { name: "身位最高", tail: `${scope} ${sealed.length} 只涨停里身位最高${ofList(sealed)}`, key: "highest" });
+        continue;
+      }
+      const first = firstOf(timed(rows));
+      if (!first) continue;
+      if (streak !== top) lead.set(first, { name: "同身位最早", tail: `${scope}同是${streak === 1 ? "首板" : ` ${streak} 板`}的 ${rows.length} 只里最早${ofList(rows)}`, key: "sameHeightFirst" });
+      else if (streak === 1) lead.set(first, { name: "最先上板", tail: `${scope}首板 ${rows.length} 只里最早${ofList(rows)}`, key: "firstUp" });
+      else lead.set(first, { name: "身位最高", tail: `${scope}身位最高的 ${rows.length} 只里最早封板${ofList(rows)}`, key: "highest" });
+    }
 
     for (const { member, day } of on) {
       const { symbol } = member;
       const time = hhmm(day.first);
-      if (day.sealed && day.streak === 1) {
-        if (firstOf(firstBoards) === member)
-          add(symbol, date, "最先上板", `首板 ${time} 封板${day.broken > 0 ? `，炸 ${day.broken} 次` : "，一次封死"}；${count(sealed)}涨停${whole ? `（名单里 ${listSealed} 只）` : ""}，它第一个`, "firstUp");
-        else if (day.one) add(symbol, date, "首板", "一字", null);
+      const led = lead.get(member);
+      if (led) {
+        const head = day.streak === 1
+          ? `首板${day.one ? "一字" : time ? ` ${time} 封板${day.broken > 0 ? `，炸 ${day.broken} 次` : "，一次封死"}` : ""}`
+          : `${day.streak} 板${day.one ? "一字" : time ? ` ${time} 封板` : ""}`;
+        add(symbol, date, led.name, `${head}；${led.tail}`, led.key);
+      } else if (day.sealed && day.streak === 1) {
+        if (day.one) add(symbol, date, "首板", "一字", null);
         else if (time) add(symbol, date, "首板", `${time} 封板${day.broken > 0 ? `，炸 ${day.broken} 次${hhmm(day.last) ? `，${hhmm(day.last)} 封住` : ""}` : ""}`, null);
         else add(symbol, date, "首板", "收在涨停", null);
       }
-      if (day.sealed && day.streak >= 2 && firstOf(promotedTimed) === member)
-        add(symbol, date, "最先晋级", `${day.streak} 板 ${time} 封板；${scope}晋级的 ${promoted.length} 只里第一个`, "firstPromoted");
       if (day.sealed && totals && totals.down > totals.up)
         add(symbol, date, "大跌还能板", `全场 ${totals.up} 家涨停、${totals.down} 家跌停，它${day.one ? "一字" : time ? ` ${time} 封板` : "封板"}；只算活下来`, null);
       if (day.sealed && day.streak >= 2 && day.broken > 0 && settled && finite(day.volume) && finite(day.previousVolume) && day.previousVolume > 0 &&

@@ -105,9 +105,11 @@ test("the whole board: every field the page reads; the index as the sector servi
     // No identities: the leaders alone, labelled 龙头; no day, so no track.
     identities: false,
     track: null,
+    ignition: null,
+    catalysts: [],
     compare: null,
     members: [{ symbol: "sh603278", name: "大业股份", role: "龙头", short: "龙头", tone: "solid", leader: true, last: 10, changePercent: 1,
-      quality: "current", qualityLabel: "实时", held: false, cells: [], evidence: "", events: [] }],
+      quality: "current", qualityLabel: "实时", held: false, cells: [], evidence: "", gain: null, events: [] }],
     alert: null,
     leaders: [{ symbol: "sh603278", name: "大业股份", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", streakText: "4 连板后开板", relativePercent: 3.9, held: false }],
     yours: [
@@ -667,6 +669,7 @@ test("without an injected board the route builds one from the server's own servi
 
 test("a theme with identities lists every member with its track; today from the pool and the quote; a broken 龙 is asked about", async () => {
   const roleThemes = { list: () => [{ id: "quantum", name: "量子科技", index: null, reasonWords: ["量子"],
+    ignition: { date: "2026-12-09", driver: "当天题材自己的消息" }, catalysts: [{ date: "2026-12-10", text: "后面的消息" }],
     cores: [{ symbol: "sz002268", name: "电科网安", role: "总龙" }],
     followers: [{ symbol: "sz002017", name: "东信和平", role: "补涨龙，12-09 分歧日首板" }, { symbol: "sh603232", name: "格尔软件", role: "前龙头，被卡位" }, { symbol: "sh600198", name: "大唐电信", role: "同题材观察" }] },
     // A theme the daily review added: its leader is 领涨, not 龙头.
@@ -715,14 +718,24 @@ test("a theme with identities lists every member with its track; today from the 
   assert.deepEqual(theme.members[1].cells.slice(-4), [{ k: "up", n: 1 }, { k: "up", n: 2 }, { k: "up", n: 3 }, { k: "none" }]);
   assert.equal(theme.members[0].evidence, "首板，09:30 首封，炸 1 次");
   assert.equal(theme.members[1].evidence, "3 连板后今天断板");
+  // The theme's ignition day and what came after pass through; every gain is counted from the close before that day:
+  // three boards and a flat day; three days of +1% and a board today.
+  assert.deepEqual([theme.ignition, theme.catalysts], [{ date: "2026-12-09", driver: "当天题材自己的消息" }, [{ date: "2026-12-10", text: "后面的消息" }]]);
+  assert.deepEqual([theme.members[1].gain.since, Math.round(theme.members[1].gain.percent * 10) / 10], ["2026-12-09", 33.1]);
+  assert.deepEqual([theme.members[0].gain.since, Math.round(theme.members[0].gain.percent * 10) / 10], ["2026-12-09", 13.4]);
+  assert.equal(theme.members[3].gain, null, "no daily closes: no gain");
+  assert.equal(theme.members[1].events.find((e) => e.name === "涨幅第一")?.fact, "12-09 起爆以来 +10.0%，名单里最大");
   // The broken run is read by the stage the mode tab closed the day with.
   assert.deepEqual(theme.members[1].events.find((e) => e.name === "断板" && e.date === "2026-12-14"),
     { name: "断板", date: "2026-12-14", fact: "3 连板后断板，全天没碰板，收 0.0%；模式栏那天判退潮", para: "P0403" });
   // 12-11 has the day's reasons: it is compared among the theme's limit-ups, on and off the list; the other days within the list.
   assert.deepEqual(theme.compare, { words: ["量子"], listOnly: [...dates.slice(0, -1), "2026-12-14"] });
-  assert.equal(theme.members[1].events.find((e) => e.name === "最先晋级")?.fact, "3 板 10:00 封板；同题材晋级的 2 只里第一个");
+  // Height first: its third board is the highest of the theme's two limit-ups that day.
+  assert.equal(theme.members[1].events.find((e) => e.name === "身位最高")?.fact, "3 板 10:00 封板；同题材 2 只涨停里身位最高（名单里 1 只）");
   const added = board.themes[1];
   assert.deepEqual([added.identities, added.compare, added.members.map((m) => [m.name, m.short, m.tone])], [false, null, [["甲", "领涨", "plain"]]]);
+  // A theme without an ignition day has none to show, and no gains.
+  assert.deepEqual([added.ignition, added.catalysts, added.members[0].gain], [null, [], null]);
   // A held member says so on its row and is not listed again as the owner's.
   assert.equal(theme.members[1].held, true);
   assert.deepEqual(theme.yours, []);

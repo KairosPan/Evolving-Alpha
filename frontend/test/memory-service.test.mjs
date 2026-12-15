@@ -157,12 +157,12 @@ test("in-app ids the book does not hold are not counted, so left never goes nega
 const OP3 = "00000000-0000-4000-8000-000000000003";
 const OP4 = "00000000-0000-4000-8000-000000000004";
 
-test("view gives the four judgments; the real who-leads: 31 paragraphs over four chapters, 11 gaps waiting", () => {
+test("view gives the four judgments; the real who-leads: 32 paragraphs over four chapters, 11 gaps waiting", () => {
   const v = make(REPO_ROOT).service.view();
   assert.deepEqual(v.problems, []);
   assert.deepEqual(v.judgments.map((j) => [j.id, j.ready]), [["who-leads", true], ["pullback-or-retreat", false], ["mainline-over", false], ["turning-point", false]]);
   const w = v.judgments[0];
-  assert.deepEqual(w.span, { paragraphs: 31, chapters: ["大周期", "情绪周期", "龙头与接力", "预期"] });
+  assert.deepEqual(w.span, { paragraphs: 32, chapters: ["大周期", "情绪周期", "龙头与接力", "预期"] });
   assert.equal(w.reviewedOn, null);
   assert.equal(w.gaps.length, 11);
   assert.ok(w.gaps.every((g) => g.status === "open" && g.rule === null));
