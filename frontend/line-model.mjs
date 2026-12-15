@@ -1,0 +1,231 @@
+// When the naming model may run, and how its answers land.
+//
+// createLineModel keeps the daily cap: a count in the data store
+// (line-model.json, { v: 1, date, runs, intraday }, date = Beijing date, reset
+// on a new day). Every call of runLines is a run and is counted before it
+// starts, a retry too; a skipped request starts nothing and counts nothing.
+// One request at a time per model: a second one while a run is going is
+// skipped. Each try gets its own run id and directory (directory/<run>/,
+// made by the runner, which writes evidence.json and output.json there);
+// directories older than keepDays (by mtime) are removed at each request.
+//
+// createNamer builds the evidence, asks the model, and hands the answer to the
+// lines service as decisions by "model" with the run id that produced it.
+import { randomUUID } from "node:crypto";
+import { lstat, readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { loadAnalysisConfiguration } from "./analysis-config.mjs";
+import { safeErrors } from "./analysis-service.mjs";
+import { runHarnessLines } from "./harness/runner.mjs";
+import { buildNamingEvidence, decisionsOf } from "./line-naming.mjs";
+import { lineCounts } from "./line-groups.mjs";
+import { previousTradingDates } from "./market-calendar.mjs";
+
+export const COUNT_FILE = "line-model.json";
+const DAY_MS = 86_400_000;
+const RECENT_DAYS = 5;
+const OFF = "模型关着。";
+const NO_KEY = "没配 DeepSeek 密钥。";
+const BUSY = "上一轮还在跑。";
+const NOT_RUN = "模型这一轮没跑成。";
+
+const BEIJING_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
+
+/** LUNHUI_LINES_MODEL: unset, "" or "on" → true; "off" → false; anything else is refused. */
+export function parseLinesModelSwitch(value) {
+  if (value === undefined || value === null || value === "" || value === "on") return true;
+  if (value === "off") return false;
+  throw new RangeError("LUNHUI_LINES_MODEL 只能写 on 或 off。");
+}
+
+export function createLineModel({
+  store,
+  directory,
+  enabled = true,
+  configure = loadAnalysisConfiguration,
+  runLines = runHarnessLines,
+  now = () => new Date(),
+  newId = randomUUID,
+  maxRunsPerDay = 8,
+  maxIntradayPerDay = 3,
+  keepDays = 45,
+  log = () => {},
+}) {
+  let busy = false;
+  let last = null;
+  const today = () => BEIJING_DATE.format(now());
+
+  function count() {
+    const date = today();
+    let saved = null;
+    try {
+      saved = store.readJson(COUNT_FILE, null);
+    } catch (error) {
+      log(`模型的轮数记录读不懂，从 0 算：${error?.message ?? error}`);
+    }
+    if (saved?.v !== 1 || saved.date !== date) return { v: 1, date, runs: 0, intraday: 0 };
+    const n = (x) => (Number.isSafeInteger(x) && x >= 0 ? x : 0);
+    return { v: 1, date, runs: n(saved.runs), intraday: n(saved.intraday) };
+  }
+
+  // Why a run of this kind may not start now, or null.
+  function capReason(kind, c) {
+    if (c.runs >= maxRunsPerDay) return `今天模型已经跑满 ${maxRunsPerDay} 轮。`;
+    if (kind === "intraday" && c.intraday >= maxIntradayPerDay) return `今天盘中起名已经 ${maxIntradayPerDay} 轮。`;
+    return null;
+  }
+
+  async function removeOld() {
+    let entries;
+    try {
+      entries = await readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if (error.code !== "ENOENT") log(`旧的模型目录没清：${error?.message ?? error}`);
+      return;
+    }
+    const cutoff = now().getTime() - keepDays * DAY_MS;
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const path = join(directory, entry.name);
+      try {
+        const info = await lstat(path);
+        if (info.isDirectory() && info.mtimeMs < cutoff) await rm(path, { recursive: true, force: true });
+      } catch (error) {
+        log(`旧的模型目录 ${entry.name} 没删掉：${error?.message ?? error}`);
+      }
+    }
+  }
+
+  const finish = (kind, answer) => {
+    last = { at: now().toISOString(), kind, status: answer.status, reason: answer.reason ?? null };
+    return answer;
+  };
+
+  async function attempt(kind, evidence, config) {
+    const c = count();
+    const blocked = capReason(kind, c);
+    if (blocked) return { blocked };
+    store.writeJson(COUNT_FILE, { ...c, runs: c.runs + 1, intraday: c.intraday + (kind === "intraday" ? 1 : 0) });
+    const run = String(newId());
+    try {
+      const result = await runLines({
+        evidence,
+        apiKey: config.apiKey,
+        runDirectory: join(directory, run),
+        dshCliPath: config.cliPath,
+        model: config.runtime?.model,
+      });
+      return { run, output: result.output };
+    } catch (error) {
+      log(`起名的模型这一轮没成（${run}）：${error?.code ?? error?.message ?? error}`);
+      return { run, error };
+    }
+  }
+
+  async function requestNow(kind, evidence) {
+    await removeOld();
+    if (!enabled) return { status: "skipped", reason: OFF };
+    const blocked = capReason(kind, count());
+    if (blocked) return { status: "skipped", reason: blocked };
+    let config;
+    try {
+      config = await configure();
+    } catch {
+      config = { configured: false, code: "CONFIG_INVALID" };
+    }
+    if (!config?.configured) {
+      const reason = config?.code === "MISSING_CREDENTIAL" || !safeErrors[config?.code] ? NO_KEY : safeErrors[config.code];
+      return { status: "skipped", reason };
+    }
+    const first = await attempt(kind, evidence, config);
+    if (first.output !== undefined) return { status: "done", run: first.run, output: first.output };
+    // Once more, if today's runs allow it.
+    const second = await attempt(kind, evidence, config);
+    if (second.blocked) return { status: "failed", run: first.run, reason: safeErrors[first.error?.code] ?? NOT_RUN };
+    if (second.output !== undefined) return { status: "done", run: second.run, output: second.output };
+    return { status: "failed", run: second.run, reason: safeErrors[second.error?.code] ?? NOT_RUN };
+  }
+
+  return {
+    async request({ kind, evidence }) {
+      if (kind !== "intraday" && kind !== "close") throw new TypeError("line model request kind must be intraday or close");
+      if (busy) return finish(kind, { status: "skipped", reason: BUSY });
+      busy = true;
+      try {
+        return finish(kind, await requestNow(kind, evidence));
+      } finally {
+        busy = false;
+      }
+    },
+    status() {
+      const c = count();
+      return { enabled, date: c.date, runs: c.runs, max: maxRunsPerDay, last };
+    },
+  };
+}
+
+/**
+ * Limit-ups per line on the last RECENT_DAYS closed trading days before `date`,
+ * from the day book: Map<lineId, [{ date, limitUps }]>, newest day first. A day
+ * not kept, or kept without reasons, is left out; a line appears only when it
+ * had a limit-up on one of the days. The server passes
+ * `(date, state) => recentLimitUps({ dayBook, date, state })` to createNamer.
+ */
+export function recentLimitUps({ dayBook, date, state, previousTradingDatesImpl = previousTradingDates, days = RECENT_DAYS }) {
+  const out = new Map();
+  if (!dayBook) return out;
+  const kept = dayBook.days();
+  const counted = [];
+  for (const day of previousTradingDatesImpl(date, days)) {
+    if (!dayBook.reasonsOf(day) || !kept.get(day)) continue;
+    counted.push({ day, counts: lineCounts(kept.get(day).up, state) });
+  }
+  const ids = new Set(counted.flatMap(({ counts }) => [...counts.keys()]));
+  for (const id of ids) out.set(id, counted.map(({ day, counts }) => ({ date: day, limitUps: counts.get(id) ?? 0 })));
+  return out;
+}
+
+// Strongest first: more limit-ups, then the longer leader streak.
+const strength = (a, b) => (b.limitUpCount ?? 0) - (a.limitUpCount ?? 0) || (b.leader?.streak ?? 0) - (a.leader?.streak ?? 0);
+const shortLineId = () => randomUUID().replaceAll("-", "").slice(0, 12);
+
+export function createNamer({
+  model,
+  lines,
+  news = async () => [],
+  rules = async () => [],
+  recent = () => new Map(),
+  newId = shortLineId,
+  log = () => {},
+}) {
+  async function gather(what, fn) {
+    try {
+      const value = await fn();
+      return Array.isArray(value) ? value : [];
+    } catch (error) {
+      log(`起名用的${what}没取到：${error?.message ?? error}`);
+      return [];
+    }
+  }
+  return {
+    async name({ kind, date, at, candidates, state }) {
+      if (!Array.isArray(candidates) || candidates.length === 0) return;
+      const evidence = buildNamingEvidence({
+        date, at, state,
+        candidates: [...candidates].sort(strength),
+        recent: recent(date, state) ?? new Map(),
+        news: await gather("消息", () => news(date)),
+        rules: await gather("规矩", () => rules()),
+      });
+      const answer = await model.request({ kind, evidence });
+      if (answer.status !== "done") {
+        log(`起名这轮没用上模型（${kind === "intraday" ? "盘中" : "收盘后"}）：${answer.reason}`);
+        return;
+      }
+      const decisions = decisionsOf(answer.output, evidence, { newId });
+      const why = kind === "intraday" ? "盘中起名" : "收盘后起名";
+      const { refused } = await lines().decide(decisions, { by: "model", run: answer.run, why });
+      for (const r of refused) log(`模型的决定账本没收（${answer.run}）：${r.reason}`);
+    },
+  };
+}

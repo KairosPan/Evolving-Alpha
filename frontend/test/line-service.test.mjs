@@ -7,6 +7,7 @@ import { createStore } from "../workbench-store.mjs";
 import { createThemesService } from "../themes-service.mjs";
 import { LEDGER_FILE } from "../line-ledger.mjs";
 import { createLineService } from "../line-service.mjs";
+import { createNamer } from "../line-model.mjs";
 
 const NOW = "2026-12-14T03:00:00.000Z";
 const T1 = "2026-12-14T02:00:00.000Z";
@@ -399,4 +400,59 @@ test("an owner theme of a merged line moves to the line it went into", async (t)
   assert.deepEqual(lines.state().themes.get("mine"), { lineId: "l1", owner: "owner" });
   assert.equal(themes.list().length, 1);
   assert.ok(lines.changes(DATE).some((c) => c.text === "题材“我的算力”改挂到“国产算力”这条线上"));
+});
+
+// The namer of line-model.mjs on a fake model: the lines service is handed over by a getter.
+function modelNamer(output, asked = []) {
+  let service = null;
+  const model = { request: async (input) => { asked.push(input); return { status: "done", run: "run-1", output }; } };
+  const namer = createNamer({ model, lines: () => service, newId: () => "a1b2c3d4e5f6" });
+  return { namer, asked, attach: (lines) => { service = lines; } };
+}
+// Four stocks carry DeepSeek概念, the fifth another tag.
+const FOUR = new Map([...DEEPSEEK].map(([symbol, tags]) => [symbol, symbol === "sh603496" ? ["游戏"] : tags]));
+
+test("named by the model, a candidate becomes a line with its theme at the next look", async (t) => {
+  const output = { candidates: [
+    { id: "c1", decision: "continues", lineId: "l1", events: [], tags: ["DeepSeek概念"], why: "和国产算力是同一批股票", evidence: ["c1", "l:l1"] },
+  ], merges: [], renames: [] };
+  const wired = modelNamer(output);
+  const { lines, themes } = await setup(t, { namer: wired.namer, reasons: FOUR });
+  wired.attach(lines);
+  await lines.decide([line("l1", "国产算力")], OWNER);
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  const look2 = await lines.look({ date: DATE, stocks: POOL, at: T2 });
+  assert.ok(look2.lines.some((l) => l.candidate && l.tag === "DeepSeek概念"));
+  await lines.settled();
+  assert.equal(wired.asked.length, 1);
+  assert.equal(wired.asked[0].kind, "intraday");
+  assert.deepEqual(wired.asked[0].evidence.candidates.map((c) => c.tag), ["DeepSeek概念"]);
+  const look3 = await lines.look({ date: DATE, stocks: POOL, at: T3 });
+  const named = look3.lines.find((l) => l.lineId === "l1");
+  assert.equal(named.members.length, 4);
+  assert.equal(named.outcome, "added");
+  assert.equal(look3.lines.some((l) => l.candidate && l.tag === "DeepSeek概念"), false);
+  assert.ok(themes.list().some((x) => x.id === "line-l1"));
+  const bound = lines.changes(DATE).find((c) => c.text === "标签“DeepSeek概念”归到“国产算力”");
+  assert.equal(bound.by, "model");
+  assert.equal(bound.run, "run-1");
+});
+
+test("a line the model makes gets a short id and its theme at the next look", async (t) => {
+  const output = { candidates: [
+    { id: "c1", decision: "new", name: "国产算力", catalyst: "国产大模型带动算力", events: [], tags: ["DeepSeek概念"], why: "新的一批", evidence: ["c1"] },
+  ], merges: [], renames: [] };
+  const wired = modelNamer(output);
+  const { lines, themes } = await setup(t, { namer: wired.namer, reasons: FOUR });
+  wired.attach(lines);
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  await lines.look({ date: DATE, stocks: POOL, at: T2 });
+  await lines.settled();
+  assert.equal(lines.state().lines.get("a1b2c3d4e5f6").name, "国产算力");
+  const look3 = await lines.look({ date: DATE, stocks: POOL, at: T3 });
+  const made = look3.lines.find((l) => l.lineId === "a1b2c3d4e5f6");
+  assert.equal(made.outcome, "added");
+  assert.equal(made.themeId, "line-a1b2c3d4e5f6");
+  assert.ok(themes.list().some((x) => x.id === "line-a1b2c3d4e5f6" && x.name === "国产算力"));
+  assert.ok(lines.changes(DATE).some((c) => c.text === "新建一条线：国产算力" && c.by === "model" && c.run === "run-1"));
 });
