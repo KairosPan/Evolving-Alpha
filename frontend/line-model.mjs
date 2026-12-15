@@ -21,7 +21,7 @@ import { safeErrors } from "./analysis-service.mjs";
 import { runHarnessLines } from "./harness/runner.mjs";
 import { buildNamingEvidence, decisionsOf } from "./line-naming.mjs";
 import { lineCounts } from "./line-groups.mjs";
-import { lineOf } from "./line-ledger.mjs";
+import { ROUND_WHY, lineOf } from "./line-ledger.mjs";
 import { previousTradingDates } from "./market-calendar.mjs";
 
 export const COUNT_FILE = "line-model.json";
@@ -329,7 +329,8 @@ export function createNamer({
         return;
       }
       const decisions = decisionsOf(answer.output, evidence, { newId });
-      const why = kind === "intraday" ? "盘中起名" : "收盘后起名";
+      // Each decision carries the model's own reason; which round it was stands in for one that has none.
+      const why = kind === "intraday" ? ROUND_WHY.intraday : ROUND_WHY.close;
       // Filed under the day named, not the day the model ran (a review the morning after).
       const { refused } = await lines().decide(decisions, { by: "model", run: answer.run, why, day: date });
       for (const r of refused) log(`模型的决定账本没收（${answer.run}）：${r.reason}`);

@@ -272,8 +272,12 @@ function linksOf(ids, evidence) {
  * Turn a checked answer into ledger decisions: creates, binds, generics,
  * renames, merges. `newId()` is called once per new line, its result is the
  * line id as it is. Links are filled in from the news cited, never from the model.
+ * Each decision carries the reason and the evidence the model gave for it
+ * (`why`, `evidence`: the candidate's, for what was decided about a
+ * candidate), so the ledger can keep them with the record.
  */
 export function decisionsOf(output, evidence, { newId }) {
+  const said = (from) => ({ why: isText(from.why) ? from.why : "", evidence: Array.isArray(from.evidence) ? [...from.evidence] : [] });
   const creates = [];
   const binds = [];
   const generics = [];
@@ -285,7 +289,7 @@ export function decisionsOf(output, evidence, { newId }) {
   const seen = new Set();
   for (const c of output.candidates) {
     if (c.decision === "generic") {
-      generics.push({ kind: "tag.generic", tag: candidateOf.get(c.id).tag });
+      generics.push({ kind: "tag.generic", tag: candidateOf.get(c.id).tag, ...said(c) });
       continue;
     }
     let lineId = !lineIds.has(c.lineId) && newLineOf.has(c.lineId) ? newLineOf.get(c.lineId) : c.lineId;
@@ -295,16 +299,16 @@ export function decisionsOf(output, evidence, { newId }) {
       creates.push({ kind: "line.create", line: {
         id: lineId, name: c.name, catalyst: c.catalyst, events: c.events.map((e) => ({ date: e.date, what: e.what, evidence: [...e.evidence] })),
         links: linksOf(cited, evidence), pending: false,
-      } });
+      }, ...said(c) });
     }
     for (const tag of c.tags) {
       if (seen.has(tagKey(tag))) continue;
       seen.add(tagKey(tag));
-      binds.push({ kind: "tag.bind", tag, lineId });
+      binds.push({ kind: "tag.bind", tag, lineId, ...said(c) });
     }
   }
-  const renames = output.renames.map((r) => ({ kind: "line.rename", lineId: r.lineId, name: r.name }));
-  const merges = output.merges.map((m) => ({ kind: "line.merge", from: m.from, into: m.into }));
+  const renames = output.renames.map((r) => ({ kind: "line.rename", lineId: r.lineId, name: r.name, ...said(r) }));
+  const merges = output.merges.map((m) => ({ kind: "line.merge", from: m.from, into: m.into, ...said(m) }));
   return [...creates, ...binds, ...generics, ...renames, ...merges];
 }
 

@@ -134,6 +134,10 @@ function tagOf(line, closed) {
   if (line.outcome === "added") return ["is-added", "已加进名单"];
   if (line.outcome === "listed") return ["is-listed", `已在名单：${line.themeName ?? ""}`];
   if (line.outcome === "candidate") return ["is-wait", "候选，等模型认"];
+  // A candidate the model answered after the review was made (the server reads it again from the lines ledger).
+  if (line.outcome === "named") return ["is-wait", `模型认成：${line.lineName ?? ""}`];
+  if (line.outcome === "generic") return ["is-left", "标签太泛，不成线"];
+  if (line.outcome === "fixed") return ["is-left", "你撤回过，模型不再认"];
   if (line.outcome === "refused" || line.outcome === "held" || line.outcome === "noRoom") return ["is-left", "没放下"];
   if (line.outcome === "capped") return ["is-left", "今天加满了"];
   if (line.outcome === "waiting") return ["is-wait", closed ? "等收盘复盘时加" : "等下一次检查"];
@@ -141,6 +145,8 @@ function tagOf(line, closed) {
 }
 function noteOf(line) {
   if (line.outcome === "listed" && list(line.shared).length) return `题材里已有 ${line.shared.join("、")}。`;
+  if (line.outcome === "named") return "名单里没有它的题材。";
+  if (line.outcome === "fixed") return "这个标签的归属你撤回过，agent 不能再改。";
   if ((line.outcome === "refused" || line.outcome === "noRoom") && isText(line.reason)) return line.reason;
   if (line.outcome === "held") return "前面已经放不下，这个没有再试。";
   return "";
@@ -194,6 +200,7 @@ function themesHtml(themes, themeList) {
 }
 
 // What the agent changed that day, each with an undo; `undo`: { armed, undoing } the change asking once more / being undone.
+// Under a change of the model's, the reason it gave for it (`why`), when the server has one.
 const UNDO_LABEL = "撤回";
 const UNDO_CONFIRM = "确定撤回？再点一次";
 const UNDOING = "正在撤回…";
@@ -208,7 +215,8 @@ function undoControl(change, undo) {
 function changesHtml(changes, model, undo) {
   const rows = list(changes).map((change) => {
     const title = change.by === "model" && isText(change.run) ? ` title="${esc(`第 ${change.run} 轮，底稿在 .runtime/lines/${change.run}/`)}"` : "";
-    return `<div class="rv-change"><span class="n">${esc(clockOf(change.at))}</span><span class="rv-change-text">${esc(change.text)}</span>` +
+    const why = isText(change.why) ? `<small class="rv-change-why">${esc(`理由：${change.why}`)}</small>` : "";
+    return `<div class="rv-change"><span class="n">${esc(clockOf(change.at))}</span><span class="rv-change-text">${esc(change.text)}${why}</span>` +
       `<small${title}>${esc(BY_WORDS[change.by] ?? "")}</small>${undoControl(change, undo)}</div>`;
   });
   const runs = !model ? "" : model.enabled === false ? "模型关着：只按涨停原因分，不起名。"

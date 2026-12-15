@@ -873,3 +873,76 @@ test("a day's own review is read by its date, for the 复盘 tab", async (t) => 
   assert.deepEqual(service.reviewOf("2026-12-04"), { date: "2026-12-04", review: null, live: null });
   assert.throws(() => service.reviewOf("2026-02-30"), RangeError);
 });
+
+// The model answers after the day's review is saved: what it decided about a
+// candidate is read from the lines ledger whenever the review is shown.
+const CANDIDATE_POOL = () => poolOf(MONDAY, tagged(MONDAY_STOCKS, "计算机设", ["DeepSeek概念"]));
+const BY_MODEL = { by: "model", run: "run-1", why: "收盘后起名" };
+const newLine = (id, name) => ({ kind: "line.create", line: { id, name, catalyst: "", events: [], links: [], pending: false } });
+
+test("a candidate the model names after the review was saved reads as named from then on, and the saved line is left as it was", async (t) => {
+  const { service, lines, reviews } = await setup(t, { pool: CANDIDATE_POOL() });
+  const made = (await service.tick()).review;
+  assert.equal(made.headline, "有新主线等模型认：DeepSeek概念");
+  const saved = readFileSync(reviews, "utf8");
+  await lines.decide([newLine("l1", "国产算力"), { kind: "tag.bind", tag: "DeepSeek概念", lineId: "l1" }], BY_MODEL);
+  for (const review of [service.status().review, service.reviewOf(MONDAY).review]) {
+    assert.deepEqual(review.lines.map((l) => [l.name, l.outcome, l.lineId, l.lineName]), [["DeepSeek概念", "named", "l1", "国产算力"]]);
+    assert.equal(review.headline, "模型认了主线：国产算力，名单里没有它的题材");
+    assert.match(review.text, /1\. DeepSeek概念：涨停 5 家，领涨 电科网安（3 连板）。模型认成了“国产算力”这条线，名单里没有它的题材。/);
+    assert.doesNotMatch(review.text, /等模型起名/);
+  }
+  assert.equal(readFileSync(reviews, "utf8"), saved, "the file keeps the review as it was made");
+});
+
+test("named onto a line whose theme is on the list, the candidate reads as listed", async (t) => {
+  const { service, lines } = await setup(t, { pool: CANDIDATE_POOL() });
+  await lines.bootstrap(); // the list's 国产算力 gets its line
+  assert.equal((await service.tick()).review.headline, "有新主线等模型认：DeepSeek概念");
+  await lines.decide([{ kind: "tag.bind", tag: "DeepSeek概念", lineId: lines.state().themes.get("compute").lineId }], BY_MODEL);
+  const { review } = service.status();
+  assert.deepEqual(review.lines.map((l) => [l.outcome, l.themeId, l.themeName]), [["listed", "compute", "国产算力"]]);
+  assert.equal(review.headline, "主线已在名单里：国产算力");
+  assert.match(review.text, /1\. DeepSeek概念：涨停 5 家，领涨 电科网安（3 连板）。已在名单里（题材“国产算力”）。/);
+});
+
+test("a candidate whose tag the model finds too wide is no main line any more", async (t) => {
+  const { service, lines } = await setup(t, { pool: CANDIDATE_POOL() });
+  await service.tick();
+  await lines.decide([{ kind: "tag.generic", tag: "DeepSeek概念" }], BY_MODEL);
+  const { review } = service.status();
+  assert.deepEqual(review.lines.map((l) => [l.name, l.outcome]), [["DeepSeek概念", "generic"]]);
+  assert.equal(review.headline, "够主线的标签太泛，不成线：DeepSeek概念");
+  assert.match(review.text, /1\. DeepSeek概念：涨停 5 家，领涨 电科网安（3 连板）。模型看过，“DeepSeek概念”这个标签太泛，不成线。/);
+});
+
+test("a candidate named between two looks of the session reads as named at once", async (t) => {
+  const { service, lines } = await session(t, { stocks: tagged([...QUIET, ...NEW_LINE], "IT服务Ⅱ", ["DeepSeek概念"]) });
+  assert.equal((await service.tick()).live.headline, "有新主线等模型认：DeepSeek概念");
+  await lines.decide([newLine("l1", "国产算力"), { kind: "tag.bind", tag: "DeepSeek概念", lineId: "l1" }], BY_MODEL);
+  const { live } = service.status();
+  assert.deepEqual(live.lines.map((l) => [l.outcome, l.lineName]), [["named", "国产算力"]]);
+  assert.equal(live.headline, "模型认了主线：国产算力，名单里没有它的题材");
+  assert.equal(service.reviewOf(TUESDAY).live.headline, "模型认了主线：国产算力，名单里没有它的题材");
+});
+
+test("when the candidates cannot be read again the review is shown as it was made", async (t) => {
+  const { build, lines } = await setup(t, { pool: CANDIDATE_POOL() });
+  const service = build({ lines: { ...lines, recheck: () => { throw new Error("名单读不出来"); } } });
+  await service.tick();
+  await lines.decide([newLine("l1", "国产算力"), { kind: "tag.bind", tag: "DeepSeek概念", lineId: "l1" }], BY_MODEL);
+  assert.equal(service.status().review.headline, "有新主线等模型认：DeepSeek概念");
+  assert.equal(service.reviewOf(MONDAY).review.lines[0].outcome, "candidate");
+});
+
+test("a candidate whose naming the owner undid says so, not that it waits for the model", async (t) => {
+  const { service, lines } = await setup(t, { pool: CANDIDATE_POOL() });
+  await service.tick();
+  await lines.decide([newLine("l1", "国产算力"), { kind: "tag.bind", tag: "DeepSeek概念", lineId: "l1" }], BY_MODEL);
+  await lines.undo(lines.changes(MONDAY).find((c) => c.text === "标签“DeepSeek概念”归到“国产算力”").id);
+  const { review } = service.status();
+  assert.deepEqual(review.lines.map((l) => [l.name, l.outcome]), [["DeepSeek概念", "fixed"]]);
+  assert.equal(review.headline, "有主线的标签你撤回过，没有归到线上：DeepSeek概念");
+  assert.match(review.text, /1\. DeepSeek概念：涨停 5 家，领涨 电科网安（3 连板）。“DeepSeek概念”的归属你撤回过，agent 不能再改，所以没有归到线上。/);
+  assert.doesNotMatch(review.text, /等模型/);
+});

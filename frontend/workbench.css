@@ -2168,6 +2168,13 @@ details:not(.panel details) > summary {
 .rv-change-text {
   flex: 1 1 14em;
 }
+/* The model's reason for the change, on its own line under the sentence. */
+.rv-change-why {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink3);
+  font-size: 13px;
+}
 .rv-change > small {
   color: var(--ink3);
   font-size: 13px;

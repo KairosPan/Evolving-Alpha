@@ -148,7 +148,26 @@ test("a rename turns into a line.rename decision", () => {
   const a = good();
   a.renames = [{ lineId: "l2", name: "新名字", why: "认出来了", evidence: ["l:l2"] }];
   const out = decisionsOf(validateNaming(a, EVIDENCE), EVIDENCE, { newId: () => "x" });
-  assert.deepEqual(out.at(-1), { kind: "line.rename", lineId: "l2", name: "新名字" });
+  assert.deepEqual(out.at(-1), { kind: "line.rename", lineId: "l2", name: "新名字", why: "认出来了", evidence: ["l:l2"] });
+});
+
+test("every decision carries the reason and the evidence the model gave for it", () => {
+  const a = good();
+  a.candidates[1] = { id: "c2", decision: "new", name: "量子科技", catalyst: "量子催化", events: [{ date: "2026-12-13", what: "消息", evidence: ["n2"] }], tags: ["量子科技"], why: "新题材", evidence: ["c2", "n2"] };
+  a.renames = [{ lineId: "l2", name: "新名字", why: "认出来了", evidence: ["l:l2"] }];
+  a.merges = [{ from: "l2", into: "l1", why: "同一个", evidence: ["l:l1", "l:l2"] }];
+  const decisions = decisionsOf(validateNaming(a, EVIDENCE), EVIDENCE, { newId: () => "q1" });
+  assert.deepEqual(decisions.map((d) => [d.kind, d.tag ?? d.line?.name ?? d.name ?? d.from, d.why, d.evidence]), [
+    ["line.create", "量子科技", "新题材", ["c2", "n2"]],
+    ["tag.bind", "DeepSeek概念", "和国产算力是同一批股票", ["c1", "l:l1", "n1"]],
+    ["tag.bind", "智算云服务", "和国产算力是同一批股票", ["c1", "l:l1", "n1"]],
+    ["tag.bind", "量子科技", "新题材", ["c2", "n2"]],
+    ["line.rename", "新名字", "认出来了", ["l:l2"]],
+    ["line.merge", "l2", "同一个", ["l:l1", "l:l2"]],
+  ]);
+  // A tag found too wide keeps the reason it was found so.
+  const generic = decisionsOf(validateNaming(good(), EVIDENCE), EVIDENCE, { newId: () => "x" }).at(-1);
+  assert.deepEqual([generic.kind, generic.tag, generic.why, generic.evidence], ["tag.generic", "量子科技", "太泛", []]);
 });
 
 test("the evidence is cut to eight candidates, twenty members, sixty news items of the last three days", () => {
