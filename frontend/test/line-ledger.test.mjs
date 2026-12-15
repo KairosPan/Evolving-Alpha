@@ -1,0 +1,247 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { LEDGER_FILE, MAX_LINE_NAME, tagKey, foldLedger, lineOf, planDecision, planUndo } from "../line-ledger.mjs";
+
+const meta = (n, extra = {}) => ({ id: `r${n}`, at: `2026-12-14T01:4${n}:00.000Z`, by: "model", run: "run1", why: "同一条线", evidence: ["c1"], ...extra });
+const apply = (records, decision, m) => { const p = planDecision(foldLedger(records), decision, m); assert.ok(p.record, JSON.stringify(p)); return [...records, p.record]; };
+const undo = (records, targetId, m) => { const p = planUndo(foldLedger(records), records, targetId, m); assert.ok(p.record, JSON.stringify(p)); return [...records, p.record]; };
+const line = (id, name, extra = {}) => ({ kind: "line.create", line: { id, name, catalyst: "", events: [], links: [], pending: false, ...extra } });
+const twoLines = () => apply(apply([], line("l1", "国产算力"), meta(1)), line("l2", "算力租赁"), meta(2));
+
+test("constants", () => {
+  assert.equal(LEDGER_FILE, "lines.jsonl");
+  assert.equal(MAX_LINE_NAME, 12);
+});
+
+test("tagKey folds width, spaces and case", () => {
+  assert.equal(tagKey("DeepSeek概念"), tagKey("ｄeepseek 概念"));
+  assert.equal(tagKey(" 算 力　"), "算力");
+  assert.equal(tagKey(null), "");
+});
+
+test("a tag bound to a line is found under any spelling", () => {
+  let r = apply([], line("l1", "国产算力"), meta(1));
+  r = apply(r, { kind: "tag.bind", tag: "DeepSeek概念", lineId: "l1" }, meta(2));
+  const s = foldLedger(r);
+  assert.equal(s.tags.get(tagKey("ｄeepseek 概念")).lineId, "l1");
+  assert.equal(s.tags.get(tagKey("ｄeepseek 概念")).tag, "DeepSeek概念");
+  assert.deepEqual(planDecision(s, { kind: "tag.bind", tag: "deepseek概念", lineId: "l1" }, meta(3)), { noop: true });
+});
+
+test("a record carries the meta, the decision and what it takes to describe and undo it", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "tag.bind", tag: "算力", lineId: "l1" }, meta(3));
+  const p = planDecision(foldLedger(r), { kind: "tag.bind", tag: "算力", lineId: "l2" }, meta(4));
+  assert.deepEqual(p.record, {
+    v: 1, id: "r4", at: "2026-12-14T01:44:00.000Z", by: "model", run: "run1", why: "同一条线", evidence: ["c1"],
+    kind: "tag.bind", tag: "算力", lineId: "l2", lineName: "算力租赁",
+    before: { lineId: "l1", generic: false },
+  });
+});
+
+test("a merged line answers as the one it went into", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "line.merge", from: "l2", into: "l1" }, meta(3));
+  const s = foldLedger(r);
+  assert.equal(lineOf(s, "l2").id, "l1");
+  assert.equal(lineOf(s, "l1").id, "l1");
+  assert.equal(s.lines.get("l2").mergedInto, "l1");
+  assert.equal(lineOf(s, "nope"), null);
+  assert.equal(r.at(-1).fromName, "算力租赁");
+  assert.equal(r.at(-1).intoName, "国产算力");
+  // a tag bound to the merged line now counts as bound to the one it went into
+  assert.deepEqual(planDecision(s, { kind: "line.merge", from: "l1", into: "l2" }, meta(4)), { noop: true });
+});
+
+test("undoing a binding puts the tag back and fixes it", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "tag.bind", tag: "算力", lineId: "l1" }, meta(3));
+  r = apply(r, { kind: "tag.bind", tag: "算力", lineId: "l2" }, meta(4));
+  r = undo(r, "r4", meta(5, { by: "owner" }));
+  const s = foldLedger(r);
+  assert.equal(s.tags.get(tagKey("算力")).lineId, "l1");
+  assert.ok(s.fixed.has(tagKey("算力")));
+  assert.ok(s.undone.has("r4"));
+  assert.equal(planDecision(s, { kind: "tag.bind", tag: "算力", lineId: "l2" }, meta(9)).refused, "这个标签的归属你撤回过，agent 不能再改。");
+  assert.equal(planDecision(s, { kind: "tag.generic", tag: "算力" }, meta(9)).refused, "这个标签的归属你撤回过，agent 不能再改。");
+  assert.ok(planDecision(s, { kind: "tag.bind", tag: "算力", lineId: "l2" }, meta(9, { by: "owner" })).record);
+});
+
+test("undoing a first binding unbinds the tag", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "tag.bind", tag: "算力", lineId: "l1" }, meta(3));
+  r = undo(r, "r3", meta(4, { by: "owner" }));
+  const s = foldLedger(r);
+  assert.equal(s.tags.has(tagKey("算力")), false);
+  assert.ok(s.fixed.has(tagKey("算力")));
+});
+
+test("a generic tag leaves its line, and undoing it brings the binding back", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "tag.bind", tag: "浙江国资", lineId: "l1" }, meta(3));
+  r = apply(r, { kind: "tag.generic", tag: "浙江国资" }, meta(4));
+  let s = foldLedger(r);
+  assert.equal(s.tags.has(tagKey("浙江国资")), false);
+  assert.equal(s.generic.get(tagKey("浙江国资")), "浙江国资");
+  assert.deepEqual(planDecision(s, { kind: "tag.generic", tag: "浙江 国资" }, meta(5)), { noop: true });
+  r = undo(r, "r4", meta(5, { by: "owner" }));
+  s = foldLedger(r);
+  assert.equal(s.generic.has(tagKey("浙江国资")), false);
+  assert.equal(s.tags.get(tagKey("浙江国资")).lineId, "l1");
+  assert.ok(s.fixed.has(tagKey("浙江国资")));
+});
+
+test("undoing a merge splits the lines and fixes the pair", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "line.merge", from: "l2", into: "l1" }, meta(3));
+  r = undo(r, "r3", meta(4, { by: "owner" }));
+  const s = foldLedger(r);
+  assert.equal(lineOf(s, "l2").id, "l2");
+  assert.equal(s.lines.get("l2").mergedInto, null);
+  assert.ok(s.fixedMerges.has("l2>l1"));
+  assert.equal(planDecision(s, { kind: "line.merge", from: "l2", into: "l1" }, meta(5)).refused, "这两条线你拆开过，agent 不能再并。");
+  assert.equal(planDecision(s, { kind: "line.merge", from: "l1", into: "l2" }, meta(5)).refused, "这两条线你拆开过，agent 不能再并。");
+  assert.ok(planDecision(s, { kind: "line.merge", from: "l2", into: "l1" }, meta(5, { by: "owner" })).record);
+});
+
+test("a rename confirms a pending line, and undoing it brings both back", () => {
+  let r = apply([], line("l1", "IT服务Ⅱ", { pending: true }), meta(1));
+  let s = foldLedger(r);
+  assert.equal(s.lines.get("l1").pending, true);
+  r = apply(r, { kind: "line.rename", lineId: "l1", name: " 国产算力 " }, meta(2));
+  s = foldLedger(r);
+  assert.equal(s.lines.get("l1").name, "国产算力");
+  assert.equal(s.lines.get("l1").pending, false);
+  assert.deepEqual(r.at(-1).before, { name: "IT服务Ⅱ", pending: true });
+  assert.deepEqual(planDecision(s, { kind: "line.rename", lineId: "l1", name: "国产算力" }, meta(3)), { noop: true });
+  r = undo(r, "r2", meta(3, { by: "owner" }));
+  s = foldLedger(r);
+  assert.equal(s.lines.get("l1").name, "IT服务Ⅱ");
+  assert.equal(s.lines.get("l1").pending, true);
+});
+
+test("a catalyst update is undone to what it was", () => {
+  let r = apply([], line("l1", "国产算力", { catalyst: "旧的" }), meta(1));
+  const events = [{ date: "2026-12-12", what: "发布会", evidence: ["c2"] }];
+  const links = [{ label: "公告", url: "https://example.com/a" }];
+  r = apply(r, { kind: "line.catalyst", lineId: "l1", catalyst: "新的", events, links }, meta(2));
+  let s = foldLedger(r);
+  assert.equal(s.lines.get("l1").catalyst, "新的");
+  assert.deepEqual(s.lines.get("l1").events, events);
+  assert.deepEqual(s.lines.get("l1").links, links);
+  assert.deepEqual(planDecision(s, { kind: "line.catalyst", lineId: "l1", catalyst: "新的", events, links }, meta(3)), { noop: true });
+  r = undo(r, "r2", meta(3, { by: "owner" }));
+  s = foldLedger(r);
+  assert.equal(s.lines.get("l1").catalyst, "旧的");
+  assert.deepEqual(s.lines.get("l1").events, []);
+});
+
+test("undoing a new line takes it and its tags away", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "tag.bind", tag: "算力", lineId: "l2" }, meta(3));
+  r = undo(r, "r2", meta(4, { by: "owner" }));
+  const s = foldLedger(r);
+  assert.equal(s.lines.has("l2"), false);
+  assert.equal(s.tags.has(tagKey("算力")), false);
+  assert.equal(planDecision(s, { kind: "tag.bind", tag: "算力", lineId: "l2" }, meta(5)).refused, "没有这条线。");
+});
+
+test("a theme link says who keeps it, and undoing it goes back", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "theme.link", themeId: "t1", lineId: "l1", owner: "agent" }, meta(3));
+  r = apply(r, { kind: "theme.link", themeId: "t1", lineId: "l1", owner: "owner" }, meta(4));
+  let s = foldLedger(r);
+  assert.deepEqual(s.themes.get("t1"), { lineId: "l1", owner: "owner" });
+  assert.deepEqual(planDecision(s, { kind: "theme.link", themeId: "t1", lineId: "l1", owner: "owner" }, meta(5)), { noop: true });
+  r = undo(r, "r4", meta(5, { by: "owner" }));
+  s = foldLedger(r);
+  assert.deepEqual(s.themes.get("t1"), { lineId: "l1", owner: "agent" });
+  r = undo(r, "r3", meta(6, { by: "owner" }));
+  assert.equal(foldLedger(r).themes.has("t1"), false);
+});
+
+test("undoing a theme change hands the theme to the owner", () => {
+  let r = twoLines();
+  const before = { id: "t1", name: "国产算力", members: ["000001"] };
+  const after = { id: "t1", name: "国产算力", members: ["000001", "000002"] };
+  r = apply(r, { kind: "theme.change", themeId: "t1", lineId: "l1", action: "create", before: null, after: before }, meta(3));
+  let s = foldLedger(r);
+  assert.deepEqual(s.themes.get("t1"), { lineId: "l1", owner: "agent" });
+  assert.deepEqual(s.last.get("t1"), before);
+  r = apply(r, { kind: "theme.change", themeId: "t1", lineId: "l1", action: "members", before, after }, meta(4));
+  s = foldLedger(r);
+  assert.deepEqual(s.last.get("t1"), after);
+  r = undo(r, "r4", meta(5, { by: "owner" }));
+  s = foldLedger(r);
+  assert.equal(s.themes.get("t1").owner, "owner");
+  assert.deepEqual(s.last.get("t1"), before);
+});
+
+test("retiring a theme leaves its ownership and empties what the agent last wrote", () => {
+  let r = twoLines();
+  const theme = { id: "t1", name: "游戏" };
+  r = apply(r, { kind: "theme.change", themeId: "t1", lineId: "l1", action: "create", before: null, after: theme }, meta(3));
+  r = apply(r, { kind: "theme.change", themeId: "t1", lineId: "l1", action: "retire", before: theme, after: null }, meta(4));
+  const s = foldLedger(r);
+  assert.deepEqual(s.themes.get("t1"), { lineId: "l1", owner: "agent" });
+  assert.equal(s.last.get("t1"), null);
+  assert.equal(s.last.has("t1"), true);
+});
+
+test("a name of 13 characters is refused", () => {
+  const s = foldLedger(twoLines());
+  const refused = "线的名字要有 1 到 12 个字。";
+  assert.equal(planDecision(s, line("l3", "一二三四五六七八九十一二三"), meta(3)).refused, refused);
+  assert.equal(planDecision(s, line("l3", "  "), meta(3)).refused, refused);
+  assert.equal(planDecision(s, { kind: "line.rename", lineId: "l1", name: "一二三四五六七八九十一二三" }, meta(3)).refused, refused);
+  assert.ok(planDecision(s, line("l3", "一二三四五六七八九十一二"), meta(3)).record);
+});
+
+test("a missing line is refused", () => {
+  const s = foldLedger(twoLines());
+  const refused = "没有这条线。";
+  assert.equal(planDecision(s, { kind: "line.rename", lineId: "l9", name: "x" }, meta(3)).refused, refused);
+  assert.equal(planDecision(s, { kind: "line.catalyst", lineId: "l9", catalyst: "", events: [], links: [] }, meta(3)).refused, refused);
+  assert.equal(planDecision(s, { kind: "line.merge", from: "l9", into: "l1" }, meta(3)).refused, refused);
+  assert.equal(planDecision(s, { kind: "tag.bind", tag: "算力", lineId: "l9" }, meta(3)).refused, refused);
+  assert.equal(planDecision(s, { kind: "theme.link", themeId: "t1", lineId: "l9", owner: "agent" }, meta(3)).refused, refused);
+});
+
+test("a decision the ledger cannot read is refused, and so is a line id already taken", () => {
+  const s = foldLedger(twoLines());
+  assert.equal(planDecision(s, { kind: "line.paint" }, meta(3)).refused, "这个决定看不懂。");
+  assert.equal(planDecision(s, { kind: "tag.bind", tag: " ", lineId: "l1" }, meta(3)).refused, "这个决定看不懂。");
+  assert.equal(planDecision(s, null, meta(3)).refused, "这个决定看不懂。");
+  assert.equal(planDecision(s, line("l1", "别的"), meta(3)).refused, "这条线已经有了。");
+});
+
+test("a record undone once cannot be undone again, nor can an undo", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "tag.bind", tag: "算力", lineId: "l1" }, meta(3));
+  r = undo(r, "r3", meta(4, { by: "owner" }));
+  const s = foldLedger(r);
+  assert.deepEqual(planUndo(s, r, "r3", meta(5)), { refused: "这一条已经撤回过了。" });
+  assert.deepEqual(planUndo(s, r, "r4", meta(5)), { refused: "这一条已经撤回过了。" });
+  assert.deepEqual(planUndo(s, r, "r99", meta(5)), { refused: "没有这条记录。" });
+  assert.deepEqual(r.at(-1), { v: 1, id: "r4", at: "2026-12-14T01:44:00.000Z", by: "owner", run: "run1", why: "同一条线", evidence: ["c1"], kind: "undo", target: "r3" });
+});
+
+test("lines that are not records of this version are skipped", () => {
+  assert.doesNotThrow(() => foldLedger([{ v: 2 }, "x", null, 7, [], { v: 1, kind: "line.paint", id: "z" }]));
+  const r = twoLines();
+  const s = foldLedger([{ v: 2, kind: "line.create", id: "q", line: { id: "l9", name: "x" } }, null, ...r, { v: 1, id: "u", kind: "undo", target: "nope" }, "junk"]);
+  assert.deepEqual([...s.lines.keys()], ["l1", "l2"]);
+  assert.equal(s.undone.size, 0);
+  // a repeated record id counts once
+  const again = foldLedger([...r, { ...r[1], line: { ...r[1].line, name: "别的" } }]);
+  assert.equal(again.lines.get("l2").name, "算力租赁");
+});
+
+test("folding is deterministic and does not share objects with the records", () => {
+  let r = apply([], line("l1", "国产算力", { events: [{ date: "2026-12-12", what: "x", evidence: [] }] }), meta(1));
+  const a = foldLedger(r);
+  a.lines.get("l1").events.push({ date: "x", what: "y", evidence: [] });
+  const b = foldLedger(r);
+  assert.equal(b.lines.get("l1").events.length, 1);
+  assert.deepEqual(foldLedger(r), b);
+});
