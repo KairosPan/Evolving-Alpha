@@ -31,6 +31,14 @@ const INTERVALS = {
   announcements: { mid: 3 * MINUTE, other: 15 * MINUTE },
   kol: { mid: 20 * MINUTE, other: 30 * MINUTE },
 };
+// How many pages of fifty a pull of the flashes may ask to join up with the pull before.
+const MAX_FLASH_PAGES = 8;
+// "flash:5282170" -> 5282170: Sina numbers its flashes upward; null for any other id.
+const flashNumber = (id) => {
+  const match = typeof id === "string" ? /^flash:(\d+)$/.exec(id) : null;
+  return match ? Number(match[1]) : null;
+};
+const flashNumbers = (entries) => entries.map((entry) => flashNumber(entry?.id)).filter((n) => n !== null);
 const MAX_KOLS = 12;
 const MAX_WORDS = 30;
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -345,6 +353,8 @@ export function createNewsService({
   xueqiuChrome = () => null,
   // The flash archive (flash-archive.mjs): every flash read goes in, kept or not.
   archive = null,
+  maxFlashPages = MAX_FLASH_PAGES,
+  log = () => {},
   setTimer = setTimeout,
   clearTimer = clearTimeout,
 }) {
@@ -450,6 +460,59 @@ export function createNewsService({
     return promise;
   }
 
+  // The newest flash number the archive is known to hold without a hole behind
+  // it: what a pull must reach back to. undefined until first asked (then the
+  // archive's own newest), null when there is nothing to join up with.
+  let flashFloor;
+  /**
+   * The flashes of a pull. The first page is what the tab needs: when it fails,
+   * the pull fails. With an archive, older pages are asked too, one by one,
+   * until a page reaches the floor (or the feed ends, or `maxFlashPages` pages
+   * were asked: then the hole is given up on, and said). Fifty flashes is about
+   * a quarter of an hour after the close, and pulls are half an hour apart.
+   * An older page that fails leaves the floor where it was, so the next pull
+   * reaches back again. Everything read goes to the archive.
+   */
+  async function readFlashes() {
+    const first = await read.flash({ page: 1 });
+    if (!archive) return first;
+    if (flashFloor === undefined) {
+      let held = [];
+      try { held = typeof archive.latest === "function" ? archive.latest() : []; } catch { /* nothing to join up with */ }
+      const numbers = flashNumbers(held);
+      flashFloor = numbers.length ? Math.max(...numbers) : null;
+    }
+    // A page whose numbers cannot be read says nothing: it is taken as reaching.
+    const reaches = (entries) => {
+      const numbers = flashNumbers(entries);
+      return flashFloor === null || !numbers.length || Math.min(...numbers) <= flashFloor;
+    };
+    const all = [...first];
+    const seen = new Set(first.map((entry) => entry.id));
+    let joined = reaches(first), page = 1, failed = false;
+    while (!joined && page < maxFlashPages) {
+      page += 1;
+      let more;
+      try {
+        more = (await read.flash({ page })).filter((entry) => !seen.has(entry.id));
+      } catch {
+        failed = true;
+        break;
+      }
+      if (!more.length) { joined = true; break; } // the feed has no more
+      for (const entry of more) seen.add(entry.id);
+      all.push(...more);
+      joined = reaches(more);
+    }
+    try { archive.add(all); } catch { /* the archive never stops the tab */ }
+    if (!failed) {
+      if (!joined) log(`快讯存档没接上：往前翻了 ${maxFlashPages} 页还没到上次存的那条，中间的没有存下。`);
+      const numbers = flashNumbers(all);
+      if (numbers.length) flashFloor = Math.max(flashFloor ?? -Infinity, ...numbers);
+    }
+    return all;
+  }
+
   function startRefreshes(settings, who) {
     const jobs = [];
     const codes = who.symbols.map((item) => item.symbol);
@@ -458,10 +521,7 @@ export function createNewsService({
     jobs.push(refresh("flash", "flash", async () => {
       const kept = [];
       const notNow = new Set();
-      const flashes = await read.flash();
-      if (archive) {
-        try { archive.add(flashes); } catch { /* the archive never stops the tab */ }
-      }
+      const flashes = await readFlashes();
       for (const entry of flashes) {
         const { about, words } = match(entry.text ?? `${entry.title} ${entry.summary}`);
         if (words.length) kept.push({ ...entry, about, words });

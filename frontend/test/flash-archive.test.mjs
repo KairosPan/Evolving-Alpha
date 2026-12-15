@@ -113,3 +113,15 @@ test("a read error other than damaged JSON is not remembered as an empty day", (
   deny = false;
   assert.deepEqual(archive.find({ dates: ["2026-12-14"], words: ["量子"] }).map((item) => item.id), ["k"]);
 });
+
+test("latest gives the newest day that holds anything, as a copy", () => {
+  const store = memoryStore();
+  const archive = createFlashArchive({ getStore: () => store, now: () => new Date("2026-12-15T03:00:00Z") });
+  assert.deepEqual(archive.latest(), []);
+  archive.add([flash("flash:7", "2026-12-14 20:00", "昨晚的"), flash("flash:9", "2026-12-15 09:31", "今天的"), flash("flash:8", "2026-12-15 09:30", "今天早一点的")]);
+  assert.deepEqual(archive.latest().map((item) => item.id), ["flash:9", "flash:8"]);
+  archive.latest().length = 0;
+  assert.equal(archive.latest().length, 2, "the caller gets a copy");
+  const broken = createFlashArchive({ getStore: () => { throw new Error("x"); } });
+  assert.deepEqual(broken.latest(), []);
+});

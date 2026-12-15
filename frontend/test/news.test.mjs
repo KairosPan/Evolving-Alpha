@@ -732,3 +732,110 @@ test("the timer pulls at once, then every 5 minutes in the session and every 30 
   service.stop();
   assert.equal(run, null);
 });
+
+// ---- the flash archive joins up with the pull before ----
+
+import { createFlashArchive } from "../flash-archive.mjs";
+import { fetchFlash } from "../news-sources.mjs";
+
+const archiveStore = () => {
+  const files = new Map();
+  return { files, readJson: (name, fallback) => (files.has(name) ? structuredClone(files.get(name)) : fallback),
+    writeJson: (name, value) => { files.set(name, structuredClone(value)); },
+    names: (prefix) => [...files.keys()].filter((name) => name.startsWith(prefix)).sort() };
+};
+const headline = (n) => ({ id: `flash:${n}`, kind: "flash", source: "新浪7×24", time: `2026-12-15 ${String(10 + Math.floor(n / 60)).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}`, title: `标题${n}`, summary: "", text: `标题${n}`, url: null, about: [] });
+// A feed of headlines 1..top, newest first, 50 a page, as Sina pages it.
+const feedOf = (state, asked, failOn = () => false) => async ({ page = 1 } = {}) => {
+  asked.push(page);
+  if (failOn(page)) throw new Error("快讯数据源暂不可用。");
+  const out = [];
+  for (let n = state.top - (page - 1) * 50; n > state.top - page * 50 && n >= 1; n--) out.push(headline(n));
+  return out;
+};
+function archiving({ top, kept = [], failOn, pages } = {}) {
+  const store = archiveStore();
+  const archive = createFlashArchive({ getStore: () => store, now: () => new Date("2026-12-15T04:00:00Z") });
+  archive.add(kept.map(headline));
+  const state = { top }, asked = [], logs = [];
+  const clock = { time: new Date("2026-12-15T04:00:00Z") };
+  const service = createNewsService({
+    cache: storeOf(), store: null, now: () => clock.time, getPhase: () => ({ phase: "mid" }), archive, log: (line) => logs.push(line),
+    tracked: async () => ({ symbols: [], words: ["标题120"], themes: [] }),
+    fetchers: { flash: feedOf(state, asked, failOn), announcements: async () => [], tgb: async () => [], feed: async () => [] },
+    ...(pages ? { maxFlashPages: pages } : {}),
+  });
+  const ids = () => archive.latest().map((item) => Number(item.id.slice(6))).sort((a, b) => a - b);
+  const next = async (minutes = 2) => { clock.time = new Date(clock.time.getTime() + minutes * 60_000); asked.length = 0; await service.pull(); };
+  return { service, archive, state, asked, logs, ids, next };
+}
+const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+test("fetchFlash asks for the page it is told to, the first by default", async () => {
+  const urls = [];
+  const fetchImpl = async (url) => { urls.push(String(url)); return new Response(JSON.stringify({ result: { data: { feed: { list: [] } } } }), { headers: { "content-type": "application/json" } }); };
+  await fetchFlash({ fetchImpl });
+  await fetchFlash({ fetchImpl, page: 3 });
+  assert.deepEqual(urls.map((url) => new URL(url).searchParams.get("page")), ["1", "3"]);
+  await assert.rejects(() => fetchFlash({ fetchImpl, page: 0 }), RangeError);
+});
+
+test("a pull reaches back page by page until it joins up with what the archive held", async () => {
+  // Kept up to headline 100; since then 150 more came: three pages of fifty and one that reaches the kept ones.
+  const { service, asked, ids } = archiving({ top: 250, kept: range(51, 100) });
+  await service.pull();
+  assert.deepEqual(asked, [1, 2, 3, 4]);
+  assert.deepEqual(ids(), range(51, 250), "nothing between is missing");
+  assert.deepEqual(service.kept().map((item) => item.id), ["flash:120"], "the tab keeps what names a tracked word, from an older page too");
+});
+
+test("a pull whose first page already reaches the kept headlines asks one page; an empty archive has nothing to join", async () => {
+  const joined = archiving({ top: 130, kept: range(51, 100) });
+  await joined.service.pull();
+  assert.deepEqual(joined.asked, [1]);
+  assert.deepEqual(joined.ids(), range(51, 130));
+  const fresh = archiving({ top: 500 });
+  await fresh.service.pull();
+  assert.deepEqual(fresh.asked, [1]);
+  assert.deepEqual(fresh.ids(), range(451, 500));
+});
+
+test("after a pull that joined, the next reaches back only to that pull", async () => {
+  const { service, state, asked, ids, next } = archiving({ top: 130, kept: range(51, 100) });
+  await service.pull();
+  state.top = 250; // 120 more by the next pull
+  await next();
+  assert.deepEqual(asked, [1, 2, 3], "to headline 130, not to 100");
+  assert.deepEqual(ids(), range(51, 250));
+});
+
+test("an older page that does not come keeps what came and the tab working; the next pull reaches back again", async () => {
+  let down = true;
+  const { service, asked, ids, next } = archiving({ top: 250, kept: range(51, 100), failOn: (page) => down && page === 3 });
+  await service.pull();
+  assert.deepEqual(asked, [1, 2, 3]);
+  assert.deepEqual(ids(), [...range(51, 100), ...range(151, 250)], "a hole of fifty for now");
+  assert.deepEqual((await service.view()).sources.find((row) => row.id === "flash").status, "ok", "the first page came: the source is fine");
+  down = false;
+  await next();
+  assert.deepEqual(asked, [1, 2, 3, 4], "back to headline 100 again, though 250 is kept");
+  assert.deepEqual(ids(), range(51, 250), "the hole is filled");
+});
+
+test("a gap longer than the pages a pull may ask is given up on, said once, and not reached for again", async () => {
+  const { service, asked, logs, ids, next } = archiving({ top: 1000, kept: range(51, 100), pages: 3 });
+  await service.pull();
+  assert.deepEqual(asked, [1, 2, 3]);
+  assert.deepEqual(ids(), [...range(51, 100), ...range(851, 1000)]);
+  assert.deepEqual(logs, ["快讯存档没接上：往前翻了 3 页还没到上次存的那条，中间的没有存下。"]);
+  await next();
+  assert.deepEqual(asked, [1]);
+  assert.equal(logs.length, 1);
+});
+
+test("a first page that fails is a failed source as before, and asks no other page", async () => {
+  const { service, asked } = archiving({ top: 250, kept: range(51, 100), failOn: (page) => page === 1 });
+  await service.pull();
+  assert.deepEqual(asked, [1]);
+  assert.equal((await service.view()).sources.find((row) => row.id === "flash").status, "failed");
+});
