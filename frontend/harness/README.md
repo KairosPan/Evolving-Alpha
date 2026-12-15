@@ -1,47 +1,36 @@
-# 轮回只读 Harness 适配器
+# 轮回工作台的 Codex CLI 适配器
 
-通过 [DeepSeek 官方 Harness](https://www.deepseek.com/en/harness/) 的 `@deepseek-ai/dsh@0.2.0-rc.2` 启动器运行。本目录没有实现或代替模型 API 客户端：官方 `dsh-llm-deepseek-api-key`、`dsh-agent-loop`、`dsh-tools` 和 `dsh-headless` 执行实际模型循环。模型默认 `deepseek-flash`，模型请求发送到固定官方 Messages API 根地址。
+在仓库根目录运行 `npm ci`，再用 `npm run codex:login` 登录 ChatGPT 订阅账户。`npm run codex:status` 只检查本项目的登录。模型固定为 `gpt-6.3-astra`，推理强度为 `ultra`。未登录或配置不符合隔离要求时停止，不读取 API Key，也不借用桌面版登录。
 
-`runHarnessAnalysis({snapshot, context, apiKey, signal, onEvent, runDirectory})` 创建独占私有目录，调用 `dsh --profile lunhui-analysis --json -`，返回独立校验后的 `analysis`、版本/模型/会话/计数 `harness`、安全事件 `events` 和本地 artifact 路径。`context` 由上层 `buildAnalysisContext` 产生；`runDirectory` 必须尚不存在。该函数不获取密钥、不请求行情，也不会恢复既有会话。
+[共享运行时](../../apps/research-worker/lib/codex-runtime.mjs) 通过标准输入输出启动项目锁定的 `codex app-server`，使用独立的 `~/.local/share/evolving-alpha/codex`。工作台保留每一轮的冻结证据和经过校验的结果。运行目录中不存放登录信息。前端与模型没有任意文件名或命令参数入口。
 
-可选 `onWorkerStarted({pid})` 必须完成后才向子进程释放模型任务，供服务持久化进程锁；回调拒绝时终止子进程并返回 `STORAGE_FAILED`，不开始模型分析。
+## 单轮分析
 
-配置使用官方 [profile patch 扩展机制](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/boot/app-boot)，从空 tree 组合最少服务。实现以本机 npm rc.2 发布物源码核实，主分支文档可能领先于此版本。
+`runHarnessAnalysis({ snapshot, context, signal, onEvent, onWorkerStarted, runDirectory })` 要求提供新的私有目录。宿主将行情与 `buildAnalysisContext` 的证据分别写入 `snapshot.json` 和 `context.json`。历史研究仅包含截止研究日期的历史日线，不向模型提供后来的报价。
 
-| 工具 | 输入和权限 |
+| 工具 | 约束 |
 |---|---|
-| `read_market_snapshot` | 只读本轮冻结行情；无参数、无网络 |
-| `read_strategy_context` | 只读本轮证据、来源时间、轮回策略限制、完整输出 schema/hint |
-| `submit_analysis` | 接收 JSON 字符串；独立验证后只写固定分析文件，并用官方 `concludeTurn()` 结束本轮 |
+| `read_market_snapshot` | 只返回本轮冻结行情 |
+| `read_strategy_context` | 返回可引用证据、策略限制、输出格式、核对提示和示例 |
+| `submit_analysis` | 接收一个 JSON 字符串，检查证券、引用、时间口径和只读研究范围 |
 
-事实核对提示要求每个数字和日期可回溯、逐日核对趋势、准确解释“前收”，并区分历史事实与待验证假设。策略工具额外返回同一证据内最近最多 8 对相邻可用收盘记录的确定性涨跌计算，保留复权口径和来源 evidence ID；明确不验证交易日连续性，不补日期或价格，也不改变原 context、snapshotId 或契约。提示与算术辅助能减少措辞错误，不能保证模型自由文本的全部事实正确。
+策略工具提供同一证据中最近最多 8 对相邻可用收盘记录的涨跌计算，保留原证据编号和复权口径。它不补缺失日期，也不证明交易日连续。模型需区分前收与收盘、区间净变化与逐日趋势、历史事实与未来假设。校验错误会反馈给模型以便有限次修正。结构与引用校验仍需配合人工事实核对。
 
-策略工具提供经同一校验器验证、引用本轮首条证据的最小格式示例，明确要求重写而非照抄。提交失败向模型返回字段级错误与固定修复提示；本地 metrics 最多保留 10 条固定分类 `SCHEMA/REFERENCE/TIME_SCOPE/UNSUPPORTED_SCOPE/EXECUTION_CONTENT/BYTE_LIMIT/OTHER`，不保存失败报告正文或错误原文。
+## 题材归线
 
-独立 `DSH_HOME` 不加载用户 profile、settings 或全局 credentials。密钥只随子进程环境传递，不写入参数、配置或 artifact。环境不继承代理、自定义 API 地址、`NODE_OPTIONS` 等变量。明确不加载 base bundle、shell、MCP、插件管理、交易接口、遥测、session log 上传、package inventory 上传。三个工具无用户可选路径，模型无法发起额外网络请求；这是一份严格减少能力的工具配置，不是操作系统级恶意插件沙箱。
+`runHarnessLines({ evidence, signal, onEvent, runDirectory })` 接收 `buildNamingEvidence` 生成的证据，单独写入 `evidence.json`。自动触发条件、开关与每日上限见[工作台说明](../README.md#收盘后自动复盘)。
 
-上限为 6 个模型 step、10 次工具调用、每次响应 8192 token、总时限最多 180 秒。provider 重试设为 0；没有后台定时器或自动重跑。成功提交结束本轮，无额外润色调用。外部服务负责请求排队、行情采集和开始/取消操作。
-
-只保留冻结输入、结构化分析、预算计数和经过白名单投影的事件。原始 reasoning、模型自由文本、工具输入/结果流和 provider stderr 不进入 UI 事件或磁盘日志。官方会话仅在本轮进程内存中，未加载 session persistence 或上传插件。取消/超时终止进程；没有有效提交或没有官方完成事件时，不返回成功报告。
-
-## 给线起名的一套工具
-
-`runHarnessLines({evidence, apiKey, signal, onEvent, runDirectory})` 用同一个官方启动器跑另一份 profile `lunhui-lines`（`lines.patch.yml` + `lines-plugin.mjs`），给涨停池里的候选线起名或归线。`evidence` 是 `buildNamingEvidence`（`../line-naming.mjs`）冻结好的证据，原文写进私有目录的 `evidence.json`；返回经 `validateNaming` 再核一遍的 `output`、`harness`（版本、模型、步数、工具调用数）、安全事件 `events` 和 `artifacts.directory`。失败的 code 和分析那套相同，回答不合格是 `INVALID_ANALYSIS`。
-
-| 工具 | 读什么、做什么 |
+| 工具 | 约束 |
 |---|---|
-| `read_lines_evidence` | 只读本轮冻结的证据（`evidence.json` 原文）；无参数 |
-| `read_lines_rules` | 只读 `evidence.rules`、`NAMING_HINT` 和一个格式示例；无参数 |
-| `submit_lines` | 接收 JSON 字符串；`validateNaming` 通过才写 `output.json` 并用 `concludeTurn()` 结束本轮；不通过把 `[SCHEMA/REFERENCE/TEXT] 原因` 回给模型 |
+| `read_lines_evidence` | 返回本轮候选线、已有线和相关消息的冻结副本 |
+| `read_lines_rules` | 返回归线规则、格式要求及根据实际候选编号生成的示例 |
+| `submit_lines` | 接收一个 JSON 字符串，检查证据引用和命名限制，拒绝照搬示例理由 |
 
-格式示例用本轮证据里的第一条候选线拼出来（判成 `generic`），里面的编号都是证据里真有的；它的理由是 `EXAMPLE_WHY`（`line-naming.mjs`），`validateNaming` 拒收任何带这句理由的回答（插件和宿主复核都拒），所以只有一条候选线时照抄也过不了。证据里一条候选线都没有时，示例是三个空数组。
+## 校验、取消与留档
 
-预算和分析那套一样：6 个模型 step、10 次工具调用、最多 180 秒；没读过两只读工具不许提交，提交过后什么工具都不能再调。metrics 只记计数和拒绝的类别，不记回答原文。隔离方式也一样：独占的私有目录、独立 `DSH_HOME`、密钥只走子进程环境，profile 里没有 shell、MCP、插件管理和上传；事件只放行这三只工具的名字。两套的建目录、起子进程、收事件、超时和取消在 `runner.mjs` 里是同一段代码。
+- 每轮先读取两个不同的只读工具，才能提交。提交通过后，宿主拒绝进一步调用。工具只使用本轮输入。行情名称、消息正文和其他外部文本均按数据处理。
+- 一轮最多 6 个模型响应、10 次工具调用，截止时间最多 180 秒。单轮分析由服务预留 20 秒给行情采集等操作。服务在发送任务前等待 `onWorkerStarted({ pid })` 持久化进程锁，失败时不释放任务。
+- 每轮输入合计最多 256 KiB，格式化输出最多 32 KiB。私有目录权限为 0700，文件为 0600。宿主先在内存暂存已通过工具校验的回答，收到完成确认、复核预算，并用调用方的证据再次校验后才生成 `analysis.json` 或 `output.json`。中断、超时或提交缺失均不能产生可用报告。
+- `harness.json` 记录模型、推理强度、版本、会话标识、时间与计数。共享运行时写入脱敏的 `events.json` 与 `metrics.json`。工作台不会把原始推理、工具参数或 CLI 诊断全文写进进度或报告。
 
-验证：
-
-```sh
-node --test harness/runner.test.mjs harness/lines-runner.test.mjs
-```
-
-测试包括官方 launcher 无凭据启动、真实插件注册、目录复用拒绝、证据/结构拒绝、提交结束本轮、事件脱敏、模型步骤预算和预取消。无凭据烟测在 provider 发网络请求前失败，不产生模型调用。正式真实行情运行由应用服务提供密钥并发起；测试夹具不冒充真实行情。
+在 `frontend/` 运行 `node --test harness/*.test.mjs`。测试使用注入的离线执行器，直接调用生产工具并验证拒绝、预算和落盘逻辑，不使用订阅额度。

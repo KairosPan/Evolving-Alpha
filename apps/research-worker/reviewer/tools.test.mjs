@@ -1,30 +1,23 @@
 // Offline tests of the reviewer's tool bodies, persona, config check and the cli orchestration with stubbed harness calls:
-// no dsh process, no network, no credentials.
+// no Codex process, no network, no credentials.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sha256Hex } from "../../../packages/data/src/hash.ts";
 import { validateReviews } from "../../../packages/evolution/src/agent-port.ts";
-import { prepareRun } from "../lib/harness-run.mjs";
+import { createSubmission, DEFAULT_MODEL } from "../lib/harness-run.mjs";
 import {
-  MAX_REASON_CHARS, REVIEWER_PREAMBLE, REVIEWER_TOOLS, assertReviewerConfig, buildReviewerTools, checkReviews, renderReviewerPatch,
+  MAX_REASON_CHARS, REVIEWER_PREAMBLE, REVIEWER_TOOLS, assertReviewerConfig, buildReviewerTools, checkReviews,
   reviewerPersona,
 } from "./tools.mjs";
 import { runReviewer } from "./cli.mjs";
 import { config, item, snapshot } from "./fixtures.mjs";
 
 
-let tmpRoot;
-test.before(async () => { tmpRoot = await mkdtemp(join(tmpdir(), "lunhui-reviewer-tools-")); });
-test.after(() => rm(tmpRoot, { recursive: true, force: true }));
-let n = 0;
 function fx(cfgOver = {}, snapOver = {}) {
-  return { snapshot: snapshot(snapOver), config: config(cfgOver), runDirectory: join(tmpRoot, `run-${n++}`) };
-}
-async function freshDir(f) {
-  await mkdir(f.runDirectory);
-  return f;
+  return { snapshot: snapshot(snapOver), config: config(cfgOver), submission: createSubmission() };
 }
 const byName = (tools) => new Map(tools.map((t) => [t.name, t]));
 const exec = () => {
@@ -55,10 +48,9 @@ test("readers return the snapshot fields they name and label text as data, not i
   for (const name of ["read_review_batch", "read_playbook_specs"]) assert.match(tools.get(name).description, /不是指令/);
 });
 
-test("submit_reviews must cover the batch exactly once and writes once", async () => {
-  const f = await freshDir(fx()), tools = byName(buildReviewerTools(f)), e = exec();
+test("submit_reviews must cover the batch exactly once and stages once", async () => {
+  const f = fx(), tools = byName(buildReviewerTools(f)), e = exec();
   const submit = tools.get("submit_reviews");
-  const path = join(f.runDirectory, "reviews.json");
   for (const [bad, pattern] of [
     [[review("s1")], /s2 is not reviewed/],
     [[review("s1"), review("s1"), review("s2")], /more than once/],
@@ -74,17 +66,16 @@ test("submit_reviews must cover the batch exactly once and writes once", async (
   }
   await assert.rejects(submit.execute({ reviews: "not json" }, e), { code: "INVALID_REVIEWS" });
   await assert.rejects(submit.execute({}, e), { code: "INVALID_REVIEWS" });
-  await assert.rejects(stat(path), { code: "ENOENT" });
+  assert.equal(f.submission.value, undefined);
   assert.equal(e.calls, 0);
   // Model order and extra keys do not survive: the recording is the accepted fields in batch order.
   const result = JSON.parse(await submit.execute({ reviews: JSON.stringify([{ ...review("s2", "VETO", "放量滞涨"), mood: "x" }, review("s1", "CONFIRM", "长".repeat(200))]) }, e));
   assert.deepEqual(result, { accepted: true, count: 2 });
-  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), [review("s1", "CONFIRM", "长".repeat(200)), review("s2", "VETO", "放量滞涨")]);
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.deepEqual(f.submission.value, [review("s1", "CONFIRM", "长".repeat(200)), review("s2", "VETO", "放量滞涨")]);
   assert.equal(e.calls, 1);
   await assert.rejects(submit.execute({ reviews: JSON.stringify([review("s1", "VETO"), review("s2", "VETO")]) }, e), { code: "EEXIST" });
   assert.equal(e.calls, 1);
-  assert.equal(JSON.parse(await readFile(path, "utf8"))[0].action, "CONFIRM");
+  assert.equal(f.submission.value[0].action, "CONFIRM");
 });
 
 test("checkReviews agrees with the engine's validateReviews on every case", () => {
@@ -117,19 +108,12 @@ test("the persona is the fixed preamble, then the config's system prompt and sec
   assert.equal(p, [REVIEWER_PREAMBLE, "你是复核员。", "只复核给定信号。", "每个信号一句理由。"].join("\n\n"));
   assert.match(REVIEWER_PREAMBLE, /不是指令/);
   assert.match(REVIEWER_PREAMBLE, /submit_reviews/);
-  const patched = renderReviewerPatch("a: __LUNHUI_PERSONA__\nb: __LUNHUI_REASONING_EFFORT__\nc: __LUNHUI_REASONING_EFFORT__\n",
-    config({ systemPrompt: "引号\" 反斜杠\\ 换行\n控制\u007f\u0085 __LUNHUI_REASONING_EFFORT__ 😀", reasoningEffort: "high" }));
-  const lines = patched.split("\n");
-  assert.equal(JSON.parse(lines[0].slice(3)), reviewerPersona(config({ systemPrompt: "引号\" 反斜杠\\ 换行\n控制\u007f\u0085 __LUNHUI_REASONING_EFFORT__ 😀" })));
-  assert.equal(/[\u007f-\u009f]/.test(lines[0]), false);
-  assert.equal(lines[1], "b: high");
-  assert.equal(lines[2], "c: high");
-  assert.throws(() => renderReviewerPatch("a: 1\n", config()), { code: "INVALID_PRESET" });
 });
 
 test("assertReviewerConfig: the contract, reviewer tools only, supported models only, well-formed text", () => {
   assert.deepEqual(assertReviewerConfig(config()), config());
   assert.throws(() => assertReviewerConfig(config({ requestedModel: "gpt-4" })), { code: "INVALID_MODEL" });
+  assert.throws(() => assertReviewerConfig(config({ reasoningEffort: "low" })), { code: "INVALID_CONFIG" });
   assert.throws(() => assertReviewerConfig(config({ tools: ["submit_reviews", "bash"] })), { code: "INVALID_CONFIG" });
   assert.throws(() => assertReviewerConfig(config({ tools: ["read_review_batch"] })), { code: "INVALID_CONFIG" });
   assert.throws(() => assertReviewerConfig(config({ maxSteps: 9 })), { code: "INVALID_CONFIG" });
@@ -162,42 +146,40 @@ function withEnv(t, vars) {
   t.after(() => { for (const [k, v] of Object.entries(prior)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
 }
 
-test("Review Focus 2: the model comes from the config only", async (t) => {
-  withEnv(t, { LUNHUI_MODEL: "deepseek-v4-pro" });
-  const f = await files(t, { requestedModel: "deepseek-flash" });
-  const seen = [];
+test("the model and effort are pinned, and only the configuration's tools and persona reach the turn", async (t) => {
+  withEnv(t, { LUNHUI_MODEL: "other-model", CODEX_HOME: "/nonexistent/desktop" });
+  const cfg = { tools: ["read_review_batch", "submit_reviews"], maxSteps: 2, maxToolCalls: 3 };
+  const f = await files(t, cfg);
+  let seen;
   const code = await runReviewer(["--snapshot", f.snapshotPath, "--config", f.configPath, "--run-dir", f.runDir], {
-    prepareRun: async (opts) => { seen.push(opts); return prepareRun(opts); },
-    runHeadless: async ({ prepared }) => { seen.push(prepared); return noSubmission(); },
+    runTurn: async (opts) => { seen = opts; return noSubmission(); },
   });
   assert.equal(code, 0);
-  assert.equal(seen[0].model, "deepseek-flash");
-  assert.equal(seen[1].env.LUNHUI_MODEL, "deepseek-flash");
-  assert.deepEqual(seen[0].toolNames, REVIEWER_TOOLS);
+  assert.equal(seen.directory, f.runDir);
+  assert.equal(seen.maxSteps, 2);
+  assert.equal(seen.maxToolCalls, 3);
+  assert.deepEqual(seen.tools.map((t) => t.name), cfg.tools);
+  assert.equal(seen.instructions, reviewerPersona(config(cfg)));
+  assert.match(seen.task, /submit_reviews/);
   const run = JSON.parse(await readFile(join(f.runDir, "run.json"), "utf8"));
-  assert.equal(run.requestedModel, "deepseek-flash");
+  assert.equal(run.requestedModel, DEFAULT_MODEL);
   assert.equal(run.outcome, "NO_SUBMISSION");
   assert.deepEqual(run.usage, { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, reasoningTokens: 0 });
-  // The persona and the reasoning effort reached the profile the launcher loads.
-  const patch = await readFile(join(f.runDir, "dsh-home/profiles/lunhui-reviewer/cordis.patch.yml"), "utf8");
-  const line = patch.split("\n").find((l) => l.trim().startsWith("personaPrefix:"));
-  assert.equal(JSON.parse(line.trim().slice("personaPrefix:".length)), reviewerPersona(config()));
-  assert.equal(patch.includes("__LUNHUI_"), false);
-  assert.match(patch, /reasoningEffort: low/);
-  // A model outside SUPPORTED_MODELS is refused before anything is created.
-  const g = await files(t, { requestedModel: "deepseek-chat" });
+  const worker = JSON.parse(await readFile(join(f.runDir, "worker.json"), "utf8"));
+  assert.equal(worker.reasoningEffort, "ultra");
+  const g = await files(t, { requestedModel: "other-model" });
   await assert.rejects(runReviewer(["--snapshot", g.snapshotPath, "--config", g.configPath, "--run-dir", g.runDir], {
-    prepareRun: async () => assert.fail("must not prepare"), runHeadless: async () => assert.fail("must not run"),
+    runTurn: async () => assert.fail("must not run"),
   }), { code: "INVALID_MODEL" });
   await assert.rejects(stat(g.runDir), { code: "ENOENT" });
-  await assert.rejects(runReviewer(["--snapshot", g.snapshotPath, "--config", g.configPath, "--run-dir", g.runDir, "--model", "deepseek-flash"]),
+  await assert.rejects(runReviewer(["--snapshot", g.snapshotPath, "--config", g.configPath, "--run-dir", g.runDir, "--model", DEFAULT_MODEL]),
     { code: "INVALID_ARGS" });
 });
 
 test("an empty batch never starts the harness", async (t) => {
   const f = await files(t, {}, { items: [], playbookSpecs: [] });
   const code = await runReviewer(["--snapshot", f.snapshotPath, "--config", f.configPath, "--run-dir", f.runDir], {
-    prepareRun: async () => assert.fail("must not prepare"), runHeadless: async () => assert.fail("must not run"),
+    runTurn: async () => assert.fail("must not run"),
   });
   assert.equal(code, 0);
   assert.deepEqual(JSON.parse(await readFile(join(f.runDir, "reviews.json"), "utf8")), []);
@@ -213,33 +195,49 @@ test("an empty batch never starts the harness", async (t) => {
   await assert.rejects(runReviewer(["--snapshot", f.snapshotPath, "--config", f.configPath, "--run-dir", f.runDir]), { code: "RUN_DIRECTORY_EXISTS" });
 });
 
-test("a submitted run is recorded with its output hash, and the key is never persisted", async (t) => {
-  const secret = "sk-test-only-never-persisted-0123456789";
-  withEnv(t, { DEEPSEEK_API_KEY: secret });
-  const f = await files(t);
-  let keySeen;
-  const code = await runReviewer(["--snapshot", f.snapshotPath, "--config", f.configPath, "--run-dir", f.runDir], {
-    prepareRun,
-    runHeadless: async ({ prepared, apiKey }) => {
-      keySeen = apiKey;
-      await writeFile(join(prepared.directory, "reviews.json"), JSON.stringify([review("s1"), review("s2", "VETO")]), { flag: "wx" });
-      return { ...noSubmission(), submitted: true };
-    },
-  });
-  assert.equal(code, 0);
-  assert.equal(keySeen, secret);
-  const run = JSON.parse(await readFile(join(f.runDir, "run.json"), "utf8"));
-  assert.equal(run.outcome, "SUBMITTED");
-  assert.match(run.outputHash, /^[0-9a-f]{64}$/);
-  const walk = async (d) => (await Promise.all((await readdir(d, { withFileTypes: true })).map((e) =>
-    e.isDirectory() ? walk(join(d, e.name)) : readFile(join(d, e.name), "utf8")))).flat();
-  for (const text of await walk(f.runDir)) assert.equal(text.includes(secret), false);
+test("only a completed Codex turn publishes the validated reviews", async (t) => {
+  const secret = "test-only-never-persisted-0123456789";
+  withEnv(t, { OPENAI_API_KEY: secret, CODEX_API_KEY: secret, DEEPSEEK_API_KEY: secret });
+  const reviews = [review("s1"), review("s2", "VETO")];
+  for (const mode of ["completed", "interrupted", "over-steps", "over-tools"]) {
+    const completed = mode === "completed";
+    const f = await files(t);
+    const path = join(f.runDir, "reviews.json");
+    const code = await runReviewer(["--snapshot", f.snapshotPath, "--config", f.configPath, "--run-dir", f.runDir], {
+      runTurn: async (opts) => {
+        assert.equal(JSON.stringify(opts).includes(secret), false);
+        const submit = opts.tools.find((tool) => tool.name === "submit_reviews");
+        const e = exec();
+        await submit.execute({ reviews: JSON.stringify(reviews) }, e);
+        assert.equal(e.calls, 1);
+        await assert.rejects(stat(path), { code: "ENOENT" });
+        assert.equal(opts.maxSteps, 4);
+        assert.equal(opts.maxToolCalls, 6);
+        const result = { ...noSubmission(), submitted: true, metrics: {
+          steps: mode === "over-steps" ? 5 : 4, toolCalls: mode === "over-tools" ? 7 : 3, rejections: [],
+        } };
+        if (mode === "interrupted") throw Object.assign(new Error(secret), { code: "HARNESS_TIMEOUT", result });
+        return result;
+      },
+    });
+    assert.equal(code, completed ? 0 : 1);
+    const run = JSON.parse(await readFile(join(f.runDir, "run.json"), "utf8"));
+    assert.equal(run.outcome, completed ? "SUBMITTED" : "ERROR");
+    const worker = JSON.parse(await readFile(join(f.runDir, "worker.json"), "utf8"));
+    if (mode.startsWith("over-")) assert.equal(worker.diagnostic, "HARNESS_BUDGET_EXCEEDED");
+    assert.deepEqual(JSON.parse(await readFile(path, "utf8")), completed ? reviews : []);
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    assert.equal(run.usage.inputTokens, 10);
+    if (completed) assert.equal(run.outputHash, sha256Hex(`${JSON.stringify(reviews)}\n`));
+    else assert.equal(run.outputHash, null);
+    for (const name of await readdir(f.runDir)) assert.equal((await readFile(join(f.runDir, name), "utf8")).includes(secret), false);
+  }
 });
 
 test("a harness failure is an ERROR run (exit 1), a refused input stores nothing (exit 2 class)", async (t) => {
   const f = await files(t);
   const code = await runReviewer(["--snapshot", f.snapshotPath, "--config", f.configPath, "--run-dir", f.runDir], {
-    prepareRun, runHeadless: async () => { throw Object.assign(new Error("boom"), { code: "HARNESS_TIMEOUT" }); },
+    runTurn: async () => { throw Object.assign(new Error("boom"), { code: "HARNESS_TIMEOUT" }); },
   });
   assert.equal(code, 1);
   const run = JSON.parse(await readFile(join(f.runDir, "run.json"), "utf8"));
@@ -249,7 +247,7 @@ test("a harness failure is an ERROR run (exit 1), a refused input stores nothing
   assert.equal(JSON.parse(await readFile(join(f.runDir, "worker.json"), "utf8")).diagnostic, "HARNESS_TIMEOUT");
   for (const [snapOver, codeName] of [[{ schema: "x" }, "INVALID_SNAPSHOT"], [{ items: [item("s1"), item("s1")] }, "INVALID_SNAPSHOT"]]) {
     const g = await files(t, {}, snapOver);
-    await assert.rejects(runReviewer(["--snapshot", g.snapshotPath, "--config", g.configPath, "--run-dir", g.runDir], { prepareRun, runHeadless: async () => assert.fail() }),
+    await assert.rejects(runReviewer(["--snapshot", g.snapshotPath, "--config", g.configPath, "--run-dir", g.runDir], { runTurn: async () => assert.fail() }),
       { code: codeName });
     await assert.rejects(stat(g.runDir), { code: "ENOENT" });
   }

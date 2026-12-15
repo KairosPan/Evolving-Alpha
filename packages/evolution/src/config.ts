@@ -79,7 +79,7 @@ export function addendumHash(a: E3Addendum | E4Addendum | E5Addendum): string {
   return sha256Hex(canonicalJson(a));
 }
 
-/** E4 plan decisions 1, 7, 9, 10 and 11. `prices` stays empty until the user fills it in at signing. */
+/** E4 decisions 1, 7, 9, 10 and 11. Only historical API models require entries in the signed price table. */
 export function e4AddendumInitial(parentAddendumHash: string): E4Addendum {
   return {
     id: "r1-e4", parentAddendumHash,

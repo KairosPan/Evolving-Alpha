@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, readFile, writeFile, chmod } from "node:fs/promises";
+import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAnalysisService } from "../analysis-service.mjs";
@@ -8,16 +8,18 @@ import { loadAnalysisConfiguration } from "../analysis-config.mjs";
 import { createWorkbenchServer } from "../server.mjs";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 const at = "2026-10-12T10:00:00.000Z";
 const runtime = {
-  name: "DeepSeek Harness",
-  version: "0.2.0-rc.2",
-  model: "deepseek-flash",
+  name: "Codex CLI",
+  version: "0.177.4",
+  model: "gpt-6.3-astra",
+  reasoningEffort: "ultra",
+  provider: "chatgpt-subscription",
 };
 const config = {
   configured: true,
-  apiKey: "test-secret-never-serialize",
+  privateData: "test-secret-never-serialize",
   runtime,
   setupMessage: "configured",
 };
@@ -117,12 +119,14 @@ test("freezes evidence, validates output, persists and restores without exposing
   assert.equal(done.result.conclusion, "WATCH");
   assert.ok(done.snapshotId.startsWith("snap_"));
   assert.equal(done.runtime.sessionId, "test-session");
+  assert.equal(done.runtime.provider, "chatgpt-subscription");
+  assert.equal(done.runtime.reasoningEffort, "ultra");
   const status = await service.status();
-  assert.equal(JSON.stringify(status).includes(config.apiKey), false);
+  assert.equal(JSON.stringify(status).includes(config.privateData), false);
   assert.equal(JSON.stringify(status).includes("executionOwner"), false);
   assert.equal(
     (await readFile(join(directory, "latest.json"), "utf8")).includes(
-      config.apiKey,
+      config.privateData,
     ),
     false,
   );
@@ -342,7 +346,7 @@ test("malformed model output fails closed and provider errors never expose secre
   assert.equal(bad.error.code, "INVALID_ANALYSIS");
   const other = await fixture(t, {
     runHarness: async () => {
-      throw new Error(config.apiKey);
+      throw new Error(config.privateData);
     },
   });
   const failure = await finished(
@@ -350,7 +354,7 @@ test("malformed model output fails closed and provider errors never expose secre
     (await other.service.start({ symbols: ["sh600519"] })).id,
   );
   assert.equal(failure.status, "failed");
-  assert.equal(JSON.stringify(failure).includes(config.apiKey), false);
+  assert.equal(JSON.stringify(failure).includes(config.privateData), false);
 });
 test("expired execution aborts the worker and is reported as timeout", async (t) => {
   const { service } = await fixture(t, {
@@ -369,37 +373,66 @@ test("expired execution aborts the worker and is reported as timeout", async (t)
   assert.equal(done.status, "failed");
   assert.equal(done.error.code, "HARNESS_TIMEOUT");
 });
-test("configuration only reads designated DeepSeek reference and respects launch env", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "lunhui-config-test-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  await writeFile(
-    join(directory, ".env.local"),
-    "DEEPSEEK_API_KEY=local-test-key\n",
-  );
-  const c = await loadAnalysisConfiguration({
-    directory,
-    home: directory,
-    env: { DEEPSEEK_API_KEY: "launch-test-key" },
+test("configuration exposes only the pinned subscription runtime, with no key fallback", async () => {
+  const config = await loadAnalysisConfiguration({
+    checkLogin: () => ({ cliPath: "/not-public", home: "/not-public", version: runtime.version }),
   });
-  assert.equal(c.configured, true);
-  assert.equal(c.apiKey, "launch-test-key");
-  assert.equal(c.credentialSource, "environment");
-  const local = await loadAnalysisConfiguration({
-    directory,
-    home: directory,
-    env: {},
-  });
-  assert.equal(local.apiKey, "local-test-key");
-  assert.equal(local.credentialSource, "local-env");
-  const invalid = await loadAnalysisConfiguration({
-    directory,
-    home: directory,
-    env: { DEEPSEEK_API_KEY: "test", LUNHUI_DEEPSEEK_MODEL: "invalid-model" },
-  });
-  assert.equal(invalid.configured, false);
-  assert.equal(invalid.code, "CONFIG_INVALID");
+  assert.equal(config.configured, true);
+  assert.deepEqual(config.runtime, runtime);
+  assert.equal(config.credentialSource, runtime.provider);
+  assert.doesNotMatch(JSON.stringify(config), /not-public|apiKey|auth.json/i);
+
+  for (const code of ["MISSING_CREDENTIAL", "HARNESS_NOT_INSTALLED", "HARNESS_VERSION_MISMATCH", "CONFIG_INVALID", "UNEXPECTED"]) {
+    const refused = await loadAnalysisConfiguration({
+      checkLogin: async () => { throw Object.assign(new Error("sentinel"), { code }); },
+    });
+    assert.equal(refused.configured, false);
+    assert.equal(refused.code, code === "UNEXPECTED" ? "CONFIG_INVALID" : code);
+    assert.doesNotMatch(JSON.stringify(refused), /sentinel/);
+    if (code === "MISSING_CREDENTIAL") assert.match(refused.setupMessage, /npm run codex:login/);
+    if (code.startsWith("HARNESS_")) {
+      assert.match(refused.setupMessage, /npm ci/);
+      assert.equal(refused.runtime.version, null);
+    }
+  }
 });
-test("HTTP boundary requires token and same origin before paid run, keeps secrets and source files private", async (t) => {
+
+test("the real login check ignores inherited API keys and a parent Codex home", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "lunhui-codex-empty-home-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const moduleUrl = new URL("../analysis-config.mjs", import.meta.url);
+  const status = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e",
+    `import { loadAnalysisConfiguration } from ${JSON.stringify(moduleUrl.href)};
+     console.log(JSON.stringify(await loadAnalysisConfiguration()));`,
+  ], {
+    env: {
+      HOME: home, CODEX_HOME: join(home, "sentinel"),
+      DEEPSEEK_API_KEY: "sentinel", OPENAI_API_KEY: "sentinel", CODEX_API_KEY: "sentinel",
+    },
+    encoding: "utf8",
+  }));
+  assert.equal(status.configured, false);
+  assert.equal(status.code, "MISSING_CREDENTIAL");
+  assert.match(status.setupMessage, /npm run codex:login/);
+  assert.doesNotMatch(JSON.stringify(status), /sentinel/);
+});
+
+test("model input gets only frozen research, model, deadline and lifecycle hooks", async (t) => {
+  let request;
+  const { service } = await fixture(t, {
+    runHarness: async (options) => {
+      request = options;
+      return { analysis: report(options.context) };
+    },
+  });
+  const run = await service.start({ symbols: ["sh600519"] });
+  assert.equal((await finished(service, run.id)).status, "completed");
+  assert.deepEqual(Object.keys(request).sort(), [
+    "context", "model", "onEvent", "onWorkerStarted", "runDirectory", "signal", "snapshot", "timeoutMs",
+  ]);
+  assert.equal(request.model, runtime.model);
+});
+test("HTTP boundary requires token and same origin before subscription run, keeps secrets and source files private", async (t) => {
   let starts = 0;
   const analysis = {
     status: async () => ({ configured: true, runtime }),
@@ -620,7 +653,7 @@ test("terminal storage failure exposes only STORAGE_FAILED and never a successfu
               (permanent && data.status === "failed"))
           ) {
             failures++;
-            throw new Error(config.apiKey);
+            throw new Error(config.privateData);
           }
           return writeFile(file, value, options);
         },
@@ -634,7 +667,7 @@ test("terminal storage failure exposes only STORAGE_FAILED and never a successfu
     assert.equal(done.error.code, "STORAGE_FAILED");
     assert.equal(done.result, undefined);
     assert.ok(failures >= 1);
-    assert.equal(JSON.stringify(done).includes(config.apiKey), false);
+    assert.equal(JSON.stringify(done).includes(config.privateData), false);
     if (!permanent)
       assert.equal(
         JSON.parse(await readFile(join(directory, "latest.json"), "utf8")).error

@@ -9,7 +9,7 @@ import { foldLedger, planDecision } from "../line-ledger.mjs";
 
 // 2026-12-14 11:00 Beijing.
 const NOW = "2026-12-14T03:00:00.000Z";
-const CONFIG = { configured: true, apiKey: "test-key", cliPath: "/fake/dsh", runtime: { model: "deepseek-flash" } };
+const CONFIG = { configured: true, runtime: { model: "gpt-6.3-astra" } };
 const evidence = { v: 1, date: "2026-12-14", at: NOW, candidates: [], lines: [], news: [], rules: [] };
 const OUTPUT = { candidates: [], merges: [], renames: [] };
 const failure = (code) => Object.assign(new Error(code), { code });
@@ -52,12 +52,11 @@ test("a failed run is tried once more, and both tries count", async (t) => {
   const answer = await model.request({ kind: "close", evidence });
   assert.deepEqual(answer, { status: "done", run: "run-2", output: OUTPUT });
   assert.equal(model.status().runs, 2);
-  // Each try has its own run directory under the model's directory; the key and model go along.
+  // Each try has its own run directory under the model's directory; no login information is passed.
   assert.deepEqual(calls.map((c) => c.runDirectory), [join(directory, "run-1"), join(directory, "run-2")]);
   assert.equal(calls[0].evidence, evidence);
-  assert.equal(calls[0].apiKey, "test-key");
-  assert.equal(calls[0].dshCliPath, "/fake/dsh");
-  assert.equal(calls[0].model, "deepseek-flash");
+  assert.deepEqual(Object.keys(calls[0]).sort(), ["evidence", "model", "runDirectory"]);
+  assert.equal(calls[0].model, "gpt-6.3-astra");
 });
 
 test("two failures answer failed with words for people", async (t) => {
@@ -77,12 +76,12 @@ test("no second try when the day's runs are used up", async (t) => {
   const { model, calls, store } = await setup(t, { runLines: () => { throw failure("HARNESS_FAILED"); } });
   store.writeJson(COUNT_FILE, { v: 1, date: "2026-12-14", runs: 7, intraday: 0 });
   const answer = await model.request({ kind: "close", evidence });
-  assert.deepEqual(answer, { status: "failed", run: "run-1", reason: "Harness 本轮执行失败，请检查本机凭据、网络或模型可用性后重试。" });
+  assert.deepEqual(answer, { status: "failed", run: "run-1", reason: "Codex CLI 执行失败，请检查项目登录状态、网络和模型可用性。" });
   assert.equal(calls.length, 1);
   assert.equal(model.status().runs, 8);
 });
 
-test("switched off or without a key nothing is started", async (t) => {
+test("switched off or without a login nothing is started", async (t) => {
   {
     const { model, calls, store } = await setup(t, { enabled: false });
     assert.deepEqual(await model.request({ kind: "close", evidence }), { status: "skipped", reason: "模型关着。" });
@@ -91,7 +90,7 @@ test("switched off or without a key nothing is started", async (t) => {
     assert.equal(model.status().enabled, false);
   }
   const { model, calls } = await setup(t, { configure: async () => ({ configured: false, code: "MISSING_CREDENTIAL", setupMessage: "x" }) });
-  assert.deepEqual(await model.request({ kind: "intraday", evidence }), { status: "skipped", reason: "没配 DeepSeek 密钥。" });
+  assert.deepEqual(await model.request({ kind: "intraday", evidence }), { status: "skipped", reason: "本项目的 Codex CLI 尚未登录。" });
   assert.equal(calls.length, 0);
   assert.equal(model.status().runs, 0);
 });
@@ -129,7 +128,7 @@ test("run directories older than 45 days are removed", async (t) => {
   const day = 86_400_000;
   const at = (days) => new Date(Date.parse(NOW) - days * day);
   for (const [name, age] of [["old", 46], ["recent", 44]]) {
-    await mkdir(join(directory, name, "dsh-home"), { recursive: true });
+    await mkdir(join(directory, name, "nested"), { recursive: true });
     await writeFile(join(directory, name, "output.json"), "{}");
     await utimes(join(directory, name), at(age), at(age));
   }
@@ -268,8 +267,8 @@ test("ready says whether a run could start, with request's reasons in request's 
   const off = (await setup(t, { enabled: false })).model;
   assert.deepEqual(await off.ready("close"), { ok: false, reason: "模型关着。" });
   assert.deepEqual(off.status().last, { at: NOW, kind: "close", status: "skipped", reason: "模型关着。" });
-  const noKey = (await setup(t, { configure: async () => ({ configured: false, code: "MISSING_CREDENTIAL" }) })).model;
-  assert.deepEqual(await noKey.ready("close"), { ok: false, reason: "没配 DeepSeek 密钥。" });
+  const noLogin = (await setup(t, { configure: async () => ({ configured: false, code: "MISSING_CREDENTIAL" }) })).model;
+  assert.deepEqual(await noLogin.ready("close"), { ok: false, reason: "本项目的 Codex CLI 尚未登录。" });
   const { model, calls, store } = await setup(t);
   assert.deepEqual(await model.ready("intraday"), { ok: true });
   assert.equal(model.status().last, null, "a yes leaves no answer behind");

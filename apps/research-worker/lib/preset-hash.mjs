@@ -1,5 +1,5 @@
 // The proposer and reviewer preset hashes, shared by the worker (cli.mjs) and the engine (packages/evolution/src/cli.ts imports this file
-// in-process), so the two can never drift. Pure: node:fs and node:crypto only, no dsh, no ajv, no network.
+// in-process), so the two can never drift. No CLI, credentials, external packages or network needed.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -8,16 +8,17 @@ import { fileURLToPath } from "node:url";
 /** The repository root this file belongs to. */
 export const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
-/**
- * Every file that changes what the model sees or what is accepted, in hash order (documented in SPIKE.md), as
- * [name, path relative to the repository root]: the profile patch, the plugin, the tools (which hold the task text), the run
- * library (env, timeout, event projection), the rulebook passages, and the two contracts the submission is validated against.
- */
-export const PRESET_FILE_PATHS = Object.freeze([
-  ["cordis.patch.yml", "apps/research-worker/proposer/cordis.patch.yml"],
-  ["plugin.mjs", "apps/research-worker/proposer/plugin.mjs"],
-  ["tools.mjs", "apps/research-worker/proposer/tools.mjs"],
+const runtimeFiles = [
   ["lib/harness-run.mjs", "apps/research-worker/lib/harness-run.mjs"],
+  ["lib/codex-home.mjs", "apps/research-worker/lib/codex-home.mjs"],
+  ["lib/codex-runtime.mjs", "apps/research-worker/lib/codex-runtime.mjs"],
+];
+
+/** Files that affect the proposal task, the model's tools, or the recording, in hash order. */
+export const PRESET_FILE_PATHS = Object.freeze([
+  ["cli.mjs", "apps/research-worker/proposer/cli.mjs"],
+  ["tools.mjs", "apps/research-worker/proposer/tools.mjs"],
+  ...runtimeFiles,
   ["references/lunhui/extracted.txt", "references/lunhui/extracted.txt"],
   ["contracts/proposal-draft.schema.json", "contracts/proposal-draft.schema.json"],
   ["contracts/proposal.schema.json", "contracts/proposal.schema.json"],
@@ -34,16 +35,11 @@ export function presetHashOf(files = presetFiles()) {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 
-/**
- * The reviewer preset's files, in hash order (documented in reviewer/README.md): the profile patch (with its persona and
- * reasoning-effort slots), the plugin (guard and budgets), the tools (preamble, task text, tool bodies, the reviews check,
- * the persona rendering), the run library, and the agent-config contract the config is checked against.
- */
+/** Files that define the reviewer, in hash order, plus the agent configuration hash below. */
 export const REVIEWER_PRESET_FILE_PATHS = Object.freeze([
-  ["cordis.patch.yml", "apps/research-worker/reviewer/cordis.patch.yml"],
-  ["plugin.mjs", "apps/research-worker/reviewer/plugin.mjs"],
+  ["cli.mjs", "apps/research-worker/reviewer/cli.mjs"],
   ["tools.mjs", "apps/research-worker/reviewer/tools.mjs"],
-  ["lib/harness-run.mjs", "apps/research-worker/lib/harness-run.mjs"],
+  ...runtimeFiles,
   ["contracts/agent-config.schema.json", "contracts/agent-config.schema.json"],
 ].map((entry) => Object.freeze(entry)));
 

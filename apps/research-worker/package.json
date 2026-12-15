@@ -3,15 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Minimal official DeepSeek Harness presets for the Lunhui evolution loop (offline tests need no credentials)",
+  "description": "Lunhui proposal and review workers for the isolated Codex CLI",
   "scripts": {
-    "test": "node --test proposer/*.test.mjs reviewer/*.test.mjs"
+    "test": "node --test lib/*.test.mjs proposer/*.test.mjs reviewer/*.test.mjs"
   },
   "engines": {
     "node": ">=22.18"
   },
   "dependencies": {
-    "@deepseek-ai/dsh": "0.2.0-rc.2",
     "ajv": "8.20.0"
   }
 }

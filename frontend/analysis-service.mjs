@@ -13,7 +13,7 @@ import {
   buildAnalysisContext,
   validateAnalysis,
 } from "./analysis-contract.mjs";
-import { loadAnalysisConfiguration } from "./analysis-config.mjs";
+import { CODEX_RUNTIME, loadAnalysisConfiguration, setupErrors } from "./analysis-config.mjs";
 import { DEFAULT_SYMBOLS, validateSymbols } from "./market-service.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -21,25 +21,17 @@ const activeStates = new Set(["queued", "collecting", "running"]);
 const failure = (code, message, httpStatus = 400) =>
   Object.assign(new Error(message), { code, httpStatus });
 export const safeErrors = {
-  MISSING_CREDENTIAL: "未配置 DeepSeek 凭据，请在本机配置后重试。",
-  CONFIG_INVALID: "本机 Harness 配置不可用，请检查设置。",
-  HARNESS_UNAVAILABLE: "官方 Harness 依赖不可用，请运行 npm ci。",
+  ...setupErrors,
   NO_MARKET_DATA: "未取得可用的真实报价，本轮未调用模型。",
   INVALID_ANALYSIS: "模型报告未通过证据或输出契约校验，本轮没有有效分析结果。",
   HARNESS_TIMEOUT: "分析超过时间预算，已停止本轮运行。",
   CANCELLED: "本轮分析已取消。",
-  HARNESS_FAILED:
-    "Harness 本轮执行失败，请检查本机凭据、网络或模型可用性后重试。",
-  HARNESS_AUTH_ERROR: "DeepSeek 认证失败，请检查本机凭据。",
-  HARNESS_RATE_LIMIT: "DeepSeek 服务限流或额度不足，请稍后检查账户后重试。",
-  HARNESS_AUTH_FAILED: "DeepSeek 认证失败，请检查本机凭据。",
-  HARNESS_BALANCE_REQUIRED: "DeepSeek 账户额度不足，本轮没有生成有效报告。",
-  HARNESS_RATE_LIMITED: "DeepSeek 服务限流，请稍后重试。",
-  HARNESS_NOT_INSTALLED:
-    "未找到固定版本的官方 Harness，请在 frontend 执行 npm ci。",
-  HARNESS_VERSION_MISMATCH:
-    "Harness 版本与本项目锁定版本不匹配，请执行 npm ci。",
-  HARNESS_INCOMPLETE: "Harness 未确认研究轮次完成，本轮结果未被接受。",
+  HARNESS_FAILED: "Codex CLI 执行失败，请检查项目登录状态、网络和模型可用性。",
+  HARNESS_AUTH_FAILED: "订阅认证失败，请在仓库根目录运行 npm run codex:login 重新登录。",
+  HARNESS_RATE_LIMITED: "Codex 已限流或订阅额度不足，请稍后重试。",
+  INVALID_MODEL: "无法使用指定的 Codex 模型或推理强度，本轮已停止。",
+  HARNESS_INCOMPLETE: "Codex 未完成有效提交，本轮结果未被接受。",
+  HARNESS_OUTPUT_LIMIT: "Codex 输出超过本轮大小限制，未生成有效报告。",
   HARNESS_BUDGET_EXCEEDED: "本轮已超过步骤或工具调用预算，未生成有效报告。",
   INVALID_CONTEXT: "行情证据未通过快照契约校验，本轮未调用模型。",
   INTERRUPTED: "服务重启中断了上一轮分析，未自动重新调用模型。",
@@ -86,10 +78,8 @@ export function createAnalysisService({
     return copy;
   };
   const runtimeOnly = (config) => ({
-    name: "DeepSeek Harness",
+    ...CODEX_RUNTIME,
     version: config.runtime?.version || null,
-    model: config.runtime?.model || "deepseek-flash",
-    provider: "deepseek-official",
   });
   const busy = () =>
     failure(
@@ -562,10 +552,8 @@ export function createAnalysisService({
       const output = await invoke({
         snapshot,
         context,
-        apiKey: config.apiKey,
         signal: controller.signal,
         runDirectory: join(directory, run.id, "harness"),
-        dshCliPath: config.cliPath,
         model: config.runtime.model,
         timeoutMs: Math.max(1000, timeoutMs - 20000),
         onWorkerStarted: ({ pid }) => recordWorker(run, pid),
@@ -576,13 +564,13 @@ export function createAnalysisService({
             progress(
               run,
               "tool",
-              `Harness 工具调用：${["read_market_snapshot", "read_strategy_context", "submit_analysis"].includes(event.tool || event.name || event.toolName) ? event.tool || event.name || event.toolName : "证据工具"}`,
+              `Codex 调用工具 ${["read_market_snapshot", "read_strategy_context", "submit_analysis"].includes(event.tool || event.name || event.toolName) ? event.tool || event.name || event.toolName : "证据工具"}`,
             );
           else if (type === "session")
             progress(
               run,
               "harness",
-              "官方 Harness 会话已启动，正在基于冻结证据分析。",
+              "Codex CLI 会话已启动，正在基于冻结证据分析。",
             );
         },
       });

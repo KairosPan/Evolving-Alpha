@@ -16,9 +16,9 @@
     }
   ],
   "tools": ["read_review_batch", "read_playbook_specs", "submit_reviews"],
-  "requestedModel": "deepseek-flash",
+  "requestedModel": "gpt-6.3-astra",
   "modelCutoff": null,
-  "reasoningEffort": "low",
+  "reasoningEffort": "ultra",
   "maxSteps": 4,
   "maxToolCalls": 6
 }

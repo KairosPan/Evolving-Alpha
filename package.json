@@ -35,9 +35,12 @@
     "freeze-addendum-e4": "node packages/evolution/scripts/freeze-addendum-e4.ts",
     "freeze-addendum-e5": "node packages/evolution/scripts/freeze-addendum-e5.ts",
     "drill:e4:sweep": "node packages/evolution/sim/sweep-e4.ts",
-    "drill:e5:sweep": "node packages/evolution/sim/sweep-e5.ts"
+    "drill:e5:sweep": "node packages/evolution/sim/sweep-e5.ts",
+    "codex:login": "node apps/research-worker/codex.mjs login",
+    "codex:status": "node apps/research-worker/codex.mjs status"
   },
   "dependencies": {
+    "@openai/codex": "0.177.4",
     "ajv": "8.20.0"
   },
   "devDependencies": {

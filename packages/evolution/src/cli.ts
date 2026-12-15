@@ -8,16 +8,16 @@
 // The LLM proposer (E4 Task 13): every daily wires the namespace's recordings (<namespace>/llm/<inputHash>/) under the
 // pin in force that day: a PROPOSER_PIN notice on the ledger (preset hash, computed in-process from the worker's preset
 // files, and model). The first daily writes it; `repin --by <name> [--model m]` writes a new one from the next trading
-// day. No subprocess starts unless `daily --live-proposer` has DEEPSEEK_API_KEY, an unchanged preset, a signed price for
-// the model, room in the daily budget and no earlier attempt that day; it then runs the worker once, BEFORE the day's
-// segment is written. Any refusal or worker failure is a notice in that segment. `verify` re-reads recordings under the
+// day. A live proposer needs an isolated Codex subscription login, an unchanged preset, room in the signed daily
+// budget and no earlier attempt that day. It runs once, BEFORE the day's segment is written.
+// Any refusal or worker failure is a notice in that segment. `verify` re-reads recordings under the
 // ledger's pins and never runs the worker. `propose --file <draft.json> --by <name>` writes a human proposal (source
 // HUMAN) as a manual segment before the next day's segment, which judges it at G0.
 // The agent phase (E5 Task 7): when the day needs one (the agent layer is on, or an agent-scope proposal is in G1/G2) the
 // main segment leaves its ExecutionRef out and `daily` then writes `<date>.agent.jsonl` (stepAgentPhase) after it. Such a
 // day needs a signed r1-e5 (refused before anything is written otherwise). No reviewer process starts unless
 // `daily --live-agent`: then, in the signed budget order, the incumbent reviewer runs when its recording is missing (it
-// needs DEEPSEEK_API_KEY and a signed price unless the batch is empty; the budget never stops it) and each G2 agent
+// needs an isolated subscription login unless the batch is empty; the budget never stops it) and each G2 agent
 // challenger's forward review runs only when the day's spend plus its ceiling fits the budget; every run happens BEFORE
 // the agent segment is written and is stored under <namespace>/llm/agent/<configHash>/<snapshotHash>/. A refusal or a
 // worker failure is an AgentUnavailable in the agent segment. A crash between the two segments is resumed by running
@@ -62,7 +62,8 @@ import {
 } from "#evolution/proposer.ts";
 import type { ProposerInput, ProposerPin, ProposerPort, ProposerSetup, Recording } from "#evolution/proposer.ts";
 import { REPO_ROOT, presetFiles, presetHashOf, reviewerPresetHashOf } from "../../../apps/research-worker/lib/preset-hash.mjs";
-import { canSpend, costOf } from "#evolution/llm-budget.ts";
+import { DEFAULT_MODEL, HARNESS_VERSION, REASONING_EFFORT, checkCodexLogin } from "../../../apps/research-worker/lib/codex-runtime.mjs";
+import { canSpend, costOf, spentOn } from "#evolution/llm-budget.ts";
 import { buildProposal } from "#evolution/proposals.ts";
 import { VersionError } from "#evolution/versions.ts";
 import { daysBefore, LOOKBACK_DAYS, pinStore, runnerPorts, sensitivityRows } from "#evolution/runner-ports.ts";
@@ -75,7 +76,6 @@ import { snapshotHash } from "#evolution/agent-snapshot.ts";
 import type { AgentSnapshot } from "#evolution/agent-snapshot.ts";
 import { SHADOW_EXECUTION } from "#evolution/execution-port.ts";
 import { proposerInputHash } from "#evolution/proposer.ts";
-import { spentOn } from "#evolution/llm-budget.ts";
 import type { DailyStore } from "#data/store.ts";
 import { foldVersions } from "#evolution/versions.ts";
 import { bestEffortSensitivity, driftReport, isoWeekRange, sensitivityPath } from "#evolution/weekly-report.ts";
@@ -238,10 +238,6 @@ const out = (v: unknown): void => { process.stdout.write(typeof v === "string" ?
 const workerCli = (): string => process.env["LUNHUI_PROPOSER_CLI"] ?? fileURLToPath(new URL("../../../apps/research-worker/proposer/cli.mjs", import.meta.url));
 const llmDir = (store: string, namespace: string): string => join(baseDir(store, namespace), RECORDING_DIR);
 const runsDir = (store: string, namespace: string): string => join(baseDir(store, namespace), "llm-runs");
-const DEFAULT_MODEL = "deepseek-flash";
-/** The worker's own limits (plugin.mjs MAX_STEPS, cordis.patch.yml maxTokens): the upper bound of one run's cost. */
-const WORKER_MAX_STEPS = 8, WORKER_MAX_OUTPUT_TOKENS = 8192;
-
 /**
  * The preset hash of the worker files as they are now, computed in-process with the worker's own function
  * (apps/research-worker/lib/preset-hash.mjs): no process is started. LUNHUI_PRESET_ROOT exists only so tests can hash a
@@ -249,12 +245,32 @@ const WORKER_MAX_STEPS = 8, WORKER_MAX_OUTPUT_TOKENS = 8192;
  */
 const presetHashNow = (): string => presetHashOf(presetFiles(process.env["LUNHUI_PRESET_ROOT"] ?? REPO_ROOT));
 
-/** A child environment with only what the worker needs: PATH and LANG, plus the key for a real run. */
-function workerEnv(key: string): NodeJS.ProcessEnv {
+/** Codex resolves its own isolated login. Never forward credentials, desktop settings or model overrides. */
+function workerEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const k of ["PATH", "LANG"]) if (process.env[k] !== undefined) env[k] = process.env[k];
-  env["DEEPSEEK_API_KEY"] = key;
+  for (const k of ["PATH", "LANG", "HOME"]) if (process.env[k] !== undefined) env[k] = process.env[k];
   return env;
+}
+
+/** Called only for an explicit live request that needs a model. No raw login errors cross the CLI boundary. */
+function codexProblem(): "NO_CREDENTIAL" | "WORKER_REFUSED" | null {
+  try {
+    checkCodexLogin();
+    return null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "MISSING_CREDENTIAL" ? "NO_CREDENTIAL" : "WORKER_REFUSED";
+  }
+}
+
+/** Historical configs can replay without being silently run with a different model or effort. */
+const liveReviewer = (cfg: AgentConfig): boolean => cfg.requestedModel === DEFAULT_MODEL && cfg.reasoningEffort === REASONING_EFFORT;
+
+/** A new recording must identify the pinned CLI and effort. Never apply this check to archived runs. */
+function checkWorker(raw: unknown, run: Recording["run"], empty: boolean): void {
+  const worker = raw as { harness?: unknown; reasoningEffort?: unknown } | null;
+  const expected = empty ? worker?.harness === "NOT_STARTED" : worker?.harness === "Codex CLI" && worker.reasoningEffort === REASONING_EFFORT;
+  if (!expected || run.harnessVersion !== HARNESS_VERSION || run.requestedModel !== DEFAULT_MODEL)
+    throw new Error("unexpected Codex worker identity");
 }
 
 /** Writes a manual segment holding one PROPOSER_PIN notice after the last segment of `lastDate`. */
@@ -278,38 +294,21 @@ function insideGitWorkTree(path: string): boolean {
 }
 
 /**
- * Upper bound of one run's cost: every step reads at most the whole input (one token per character) and writes at most
- * maxTokens. Null without a price for the model.
- */
-function runCostCeiling(input: ProposerInput, model: string, prices: EvolutionConfig["addendum4"]["llm"]["prices"]): number | null {
-  const chars = JSON.stringify(input).length;
-  return costOf({ inputTokens: WORKER_MAX_STEPS * chars, outputTokens: WORKER_MAX_STEPS * WORKER_MAX_OUTPUT_TOKENS, cacheReadTokens: 0, reasoningTokens: 0 }, model, prices);
-}
-
-/**
- * One live proposer run for `input` (no recording exists), or the refusal code. Refused, with no process started: no
- * DEEPSEEK_API_KEY (PROPOSER_NO_CREDENTIAL); the preset files no longer hash to the pin in force (PROPOSER_PRESET_CHANGED:
- * run `repin`); no signed price for the pinned model (LLM_NO_PRICE); an earlier attempt of the same day left a trace in
- * <namespace>/llm-runs (its spend is unknown, so no second run that day), or the day's spend plus the run's ceiling exceeds
- * the budget (LLM_BUDGET). Otherwise the worker runs once in a fresh private directory under <namespace>/llm-runs (its
- * input file and run directory stay there: the day's spend marker; the run's dsh-home holds model prose). Exit 0/1 with
- * a readable recording that checks: input.json, drafts.json and run.json are copied into <namespace>/llm/<inputHash>/
- * (atomically), with run.costCny = costOf(usage, requestedModel, prices) when worker.json says the usage is complete
- * (else null). Anything else — exit 2 (refused before launching), a crash, a timeout, missing or unreadable files, a
- * recording that fails checkRecording — stores nothing and is PROPOSER_WORKER_REFUSED; the day is written either way.
+ * A live proposer needs the pinned Codex profile and an isolated login. Subscription calls add no project API
+ * spend, but still honor a zero daily budget, earlier spend, reservations, and any unknown attempt that day.
+ * Record the attempt before spawning, then copy only validated output into <namespace>/llm/<inputHash>/.
+ * A refused worker, crash, timeout or unreadable recording never blocks the day's segment.
  */
 function liveRun(i: { store: string; namespace: string; date: IsoDate; inputHash: string; input: ProposerInput; pin: ProposerPin; cfg: EvolutionConfig; records: readonly LedgerRecord[];
   /** E5 decision 4: the ceilings of today's agent work ranked before the proposer in r1-e5's budget order (0 without). */
   reserved: number }): string | null {
-  const key = process.env["DEEPSEEK_API_KEY"];
-  if (key === undefined || key === "") return PROPOSER_NO_CREDENTIAL;
-  if (presetHashNow() !== i.pin.presetHash) return PROPOSER_PRESET_CHANGED;
+  if (i.pin.requestedModel !== DEFAULT_MODEL || presetHashNow() !== i.pin.presetHash) return PROPOSER_PRESET_CHANGED;
   const { prices, dailyBudgetCny } = i.cfg.addendum4.llm;
-  const ceiling = runCostCeiling(i.input, i.pin.requestedModel, prices);
-  if (ceiling === null) return LLM_NO_PRICE;
   const work = runsDir(i.store, i.namespace);
   const triedToday = existsSync(work) && readdirSync(work).some((f) => f.startsWith(`${i.date}-`));
-  if (triedToday || !canSpend(i.records, i.date, ceiling + i.reserved, dailyBudgetCny)) return LLM_BUDGET;
+  if (triedToday || dailyBudgetCny <= 0 || !canSpend(i.records, i.date, i.reserved, dailyBudgetCny)) return LLM_BUDGET;
+  const problem = codexProblem();
+  if (problem !== null) return problem === "NO_CREDENTIAL" ? PROPOSER_NO_CREDENTIAL : PROPOSER_WORKER_REFUSED;
 
   mkdirSync(work, { recursive: true, mode: 0o700 });
   const stamp = `${i.date}-${i.inputHash.slice(0, 16)}-${process.pid}-${Date.now()}`;
@@ -317,19 +316,19 @@ function liveRun(i: { store: string; namespace: string; date: IsoDate; inputHash
   // Written before the spawn and kept: a retry of the same day sees it and refuses (LLM_BUDGET).
   writeFileSync(inputPath, JSON.stringify(i.input), { mode: 0o600, flag: "wx" });
   const r = spawnSync(process.execPath, [workerCli(), "--input", inputPath, "--run-dir", runDir, "--model", i.pin.requestedModel], {
-    env: workerEnv(key), encoding: "utf8", timeout: 15 * 60_000,
+    env: workerEnv(), stdio: "ignore", timeout: 15 * 60_000,
   });
-  process.stderr.write(r.stderr ?? "");
   if (r.error !== undefined || (r.status !== 0 && r.status !== 1)) return PROPOSER_WORKER_REFUSED;
 
   let rec: Recording;
   try {
     const read = (f: string): unknown => JSON.parse(readFileSync(join(runDir, f), "utf8"));
-    const worker = read("worker.json") as { usageComplete?: unknown };
     const run = read("run.json") as Recording["run"];
+    checkWorker(read("worker.json"), run, false);
+    if (run.requestedModel !== i.pin.requestedModel || run.presetHash !== i.pin.presetHash) throw new Error("the run does not match its pin");
     rec = checkRecording({
       input: read("input.json") as ProposerInput, drafts: read("drafts.json"),
-      run: { ...run, costCny: worker.usageComplete === true ? costOf(run.usage, run.requestedModel, prices) : null },
+      run: { ...run, costCny: costOf(run.usage, run.requestedModel, prices) },
     }, i.inputHash);
     validateEvent({ type: "LlmRunRecorded", payload: llmRunEvent(rec, i.date, i.inputHash) });
   } catch (e) {
@@ -389,14 +388,6 @@ function refuseIfAgentPending(dir: string, records: readonly LedgerRecord[]): vo
   }
 }
 
-/** A reviewer child environment: PATH and LANG, plus the key for a real run (never LUNHUI_MODEL: the model is the config's). */
-function reviewerEnv(key: string | null): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const k of ["PATH", "LANG"]) if (process.env[k] !== undefined) env[k] = process.env[k];
-  if (key !== null) env["DEEPSEEK_API_KEY"] = key;
-  return env;
-}
-
 interface RunTrace { stored: boolean; agent: { agentConfigHash: string; snapshotHash: string; role: string; proposalId: string | null } | null }
 
 /**
@@ -425,11 +416,11 @@ function runTraces(store: string, namespace: string, date: IsoDate): RunTrace[] 
  * `agent-run/1` input file, the snapshot and config files, the run directory) is kept under <namespace>/llm-runs. Exit 0/1
  * with a recording that checks — its input hashes to the snapshot, an AGENT run of that input, the configuration's model,
  * presetHash = reviewerPresetHashOf(agentConfigHash) computed in-process — is copied (input.json, reviews.json, run.json)
- * atomically into <namespace>/llm/agent/<configHash>/<snapshotHash>/, with run.costCny = 0 for an empty batch, else
- * costOf(usage) when worker.json says the usage is complete (else null). Anything else stores nothing: ERROR.
+ * atomically into <namespace>/llm/agent/<configHash>/<snapshotHash>/. Empty batches and subscription runs have
+ * zero incremental API spend. An unusable recording stores nothing.
  */
 function liveReview(i: { store: string; namespace: string; date: IsoDate; job: Pick<AgentJob, "agentConfigHash" | "role" | "proposalId" | "config">; snapshot: AgentSnapshot;
-  hash: string; key: string | null; cfg: EvolutionConfig; tag?: string; into?: string; stampPrefix?: string }):
+  hash: string; cfg: EvolutionConfig; tag?: string; into?: string; stampPrefix?: string }):
   { ok: true; costCny: number | null } | { ok: false; skip: AgentSkip } {
   const work = runsDir(i.store, i.namespace);
   mkdirSync(work, { recursive: true, mode: 0o700 });
@@ -442,24 +433,22 @@ function liveReview(i: { store: string; namespace: string; date: IsoDate; job: P
   writeFileSync(snapPath, JSON.stringify(i.snapshot), { mode: 0o600, flag: "wx" });
   writeFileSync(cfgPath, JSON.stringify(i.job.config), { mode: 0o600, flag: "wx" });
   const r = spawnSync(process.execPath, [reviewerCli(), "--snapshot", snapPath, "--config", cfgPath, "--run-dir", runDir], {
-    env: reviewerEnv(i.key), encoding: "utf8", timeout: 15 * 60_000,
+    env: workerEnv(), stdio: "ignore", timeout: 15 * 60_000,
   });
-  // The reviewer's stderr is passed through with the key's value masked, so it can never be echoed.
-  process.stderr.write(i.key === null ? (r.stderr ?? "") : (r.stderr ?? "").split(i.key).join("[redacted]"));
   if (r.error !== undefined || (r.status !== 0 && r.status !== 1)) return { ok: false, skip: { reason: "ERROR", detail: "WORKER_REFUSED" } };
   let input: unknown, reviews: unknown, run: AgentRecordingRun;
   try {
     const read = (f: string): unknown => JSON.parse(readFileSync(join(runDir, f), "utf8"));
     input = read("input.json");
     reviews = read("reviews.json");
-    const worker = read("worker.json") as { usageComplete?: unknown };
     const raw = read("run.json") as AgentRecordingRun;
+    checkWorker(read("worker.json"), raw, i.snapshot.items.length === 0);
     if (snapshotHash(input as AgentSnapshot) !== i.hash) throw new Error("its input is not the snapshot");
     if (raw.role !== "AGENT" || raw.inputHash !== i.hash) throw new Error("it is not an AGENT run of the snapshot");
     if (raw.requestedModel !== i.job.config.requestedModel) throw new Error("it requested another model than the configuration's");
     if (raw.presetHash !== reviewerPresetHashOf(i.job.agentConfigHash)) throw new Error("its preset hash is not the reviewer preset's for this configuration");
     const prices = i.cfg.addendum4.llm.prices;
-    run = { ...raw, costCny: i.snapshot.items.length === 0 ? 0 : worker.usageComplete === true ? costOf(raw.usage, raw.requestedModel, prices) : null };
+    run = { ...raw, costCny: i.snapshot.items.length === 0 ? 0 : costOf(raw.usage, raw.requestedModel, prices) };
     validateEvent({ type: "LlmRunRecorded", payload: { ...run, date: i.date, recording: `${AGENT_LLM_DIR}/${agentRecordingPath(i.job.agentConfigHash, i.hash)}` } });
   } catch (e) {
     process.stderr.write(`reviewer: no usable recording (${(e as Error).message.split("\n")[0]})\n`);
@@ -483,10 +472,10 @@ type AgentRecordingRun = Omit<LlmRunRecorded, "date" | "recording">;
 
 /**
  * The agent phase of `date` (its main segment is on disk, without an ExecutionRef). With `live`, first the live runs, in
- * r1-e5's budget order: the incumbent always (a missing recording runs unless the batch is non-empty and there is no key
+ * r1-e5's budget order: the incumbent always (a missing recording runs unless the batch is non-empty and there is no login
  * (NO_CREDENTIAL) or no signed price (BUDGET, LLM_NO_PRICE), or an earlier attempt of the same day left a trace without a
  * recording (ERROR, ALREADY_TRIED)); then each G2 challenger's forward review only while the day's spend (ledger, runs
- * stored so far, any unrecorded trace = unknown) plus its ceiling fits the budget (BUDGET otherwise), and with a key unless
+ * stored so far, any unrecorded trace = unknown) plus its ceiling fits the budget (BUDGET otherwise), and with a login unless
  * its batch is empty. Then stepAgentPhase writes the agent segment.
  */
 function runAgentPhase(i: { store: string; namespace: string; date: IsoDate; cfg: EvolutionConfig; records: readonly LedgerRecord[]; live: boolean }): { head: string; events: LedgerEvent[] } {
@@ -495,7 +484,6 @@ function runAgentPhase(i: { store: string; namespace: string; date: IsoDate; cfg
   const skips = new Map<string, AgentSkip>();
   if (i.live) {
     const work = agentWork(i.records, i.date, i.cfg, ports.store);
-    const key = process.env["DEEPSEEK_API_KEY"] === undefined || process.env["DEEPSEEK_API_KEY"] === "" ? null : process.env["DEEPSEEK_API_KEY"]!;
     const { prices, dailyBudgetCny } = i.cfg.addendum4.llm;
     const traces = runTraces(i.store, i.namespace, i.date);
     let spent = traces.some((t) => !t.stored) ? Number.POSITIVE_INFINITY : spentOn(i.records, i.date);
@@ -515,19 +503,22 @@ function runAgentPhase(i: { store: string; namespace: string; date: IsoDate; cfg
       const ceiling = reviewCeiling(work.snapshot, job.config, prices);
       const tried = traces.some((t) => t.agent !== null && !t.stored && t.agent.agentConfigHash === job.agentConfigHash && t.agent.snapshotHash === work.snapshotHash);
       let skip: AgentSkip | null = null;
-      if (job.kind === "INCUMBENT") {
+      if (!liveReviewer(job.config)) {
+        skip = { reason: "ERROR", detail: "UNSUPPORTED_CONFIG" };
+      } else if (job.kind === "INCUMBENT") {
         if (tried) skip = { reason: "ERROR", detail: "ALREADY_TRIED" };
-        else if (!empty && key === null) skip = { reason: "NO_CREDENTIAL", detail: null };
         else if (ceiling === null) skip = { reason: "BUDGET", detail: "LLM_NO_PRICE" };
       } else if (ceiling === null) {
         skip = { reason: "BUDGET", detail: "LLM_NO_PRICE" };
-      } else if (tried || !(spent + ceiling <= dailyBudgetCny + 1e-9)) {
+      } else if (tried || (!empty && dailyBudgetCny <= 0) || !(spent + ceiling <= dailyBudgetCny + 1e-9)) {
         skip = { reason: "BUDGET", detail: null };
-      } else if (!empty && key === null) {
-        skip = { reason: "NO_CREDENTIAL", detail: null };
+      }
+      if (skip === null && !empty) {
+        const problem = codexProblem();
+        if (problem !== null) skip = problem === "NO_CREDENTIAL" ? { reason: "NO_CREDENTIAL", detail: null } : { reason: "ERROR", detail: problem };
       }
       if (skip === null) {
-        const r = liveReview({ store: i.store, namespace: i.namespace, date: i.date, job, snapshot: work.snapshot, hash: work.snapshotHash, key: empty ? null : key, cfg: i.cfg });
+        const r = liveReview({ store: i.store, namespace: i.namespace, date: i.date, job, snapshot: work.snapshot, hash: work.snapshotHash, cfg: i.cfg });
         if (r.ok) spent += r.costCny ?? Number.POSITIVE_INFINITY;
         else skip = r.skip;
       }
@@ -543,9 +534,9 @@ function runAgentPhase(i: { store: string; namespace: string; date: IsoDate; cfg
  * (archiveReplayPlan: every snapshot of the clean sealed weeks before its submission). Without --live it only reports what
  * is ledgered, stored and missing. With --live it records the missing ones, as daily records the agent phase: refused in a
  * store inside a git work tree; capture (the archived snapshot, checked against its hash) → call (liveReview: the reviewer
- * preset hash computed in-process, the key passed only to the child and masked in its stderr, never printed) → record; each
+ * preset hash computed in-process, login checked only for non-empty batches) → record; each
  * run only while the day's spend — the ledger's for the last runner day, plus any trace under llm-runs without a stored
- * recording (unknown: no more runs) — plus its ceiling fits r1-e4's daily budget, with a signed price and a key. The runs
+ * recording (unknown: no more runs) — plus its ceiling fits r1-e4's daily budget, with an isolated subscription login. The runs
  * are written as a manual segment of the last runner day (AGENT_ARCHIVE_REVIEWS, then an LlmRunRecorded per stored
  * recording, so the spend is on the ledger at once): a worker that fails is an AGENT_ARCHIVE_UNAVAILABLE notice (that day
  * is unavailable in G1, never retried), never a thrown error. A recording stored by a run whose segment was never written
@@ -589,7 +580,6 @@ function agentG1(argv: string[]): void {
     out({ proposalId, planned: plan.length, ledgered: plan.length - todo.length, stored: todo.filter((x) => stored(x.snapshotHash)).length, missing: todo.filter((x) => !stored(x.snapshotHash)).length });
     return;
   }
-  const key = process.env["DEEPSEEK_API_KEY"] === undefined || process.env["DEEPSEEK_API_KEY"] === "" ? null : process.env["DEEPSEEK_API_KEY"]!;
   const { prices, dailyBudgetCny } = cfg.addendum4.llm;
   const traces = runTraces(store, namespace, L);
   let spent = traces.some((t) => !t.stored) ? Number.POSITIVE_INFINITY : spentOn(records, L);
@@ -632,11 +622,13 @@ function agentG1(argv: string[]): void {
     const ceiling = reviewCeiling(snapshot, acfg, prices);
     const tried = traces.some((t) => t.agent !== null && !t.stored && t.agent.agentConfigHash === hash && t.agent.snapshotHash === x.snapshotHash);
     if (tried) { unavailable(x.snapshotHash, "ALREADY_TRIED"); continue; }
+    if (!liveReviewer(acfg)) { stopped = "UNSUPPORTED_CONFIG"; continue; }
     if (ceiling === null) { stopped = LLM_NO_PRICE; continue; }
-    if (key === null) { stopped = "NO_CREDENTIAL"; continue; }
-    if (!(spent + ceiling <= dailyBudgetCny + 1e-9)) { stopped = LLM_BUDGET; continue; }
+    if ((snapshot.items.length > 0 && dailyBudgetCny <= 0) || !(spent + ceiling <= dailyBudgetCny + 1e-9)) { stopped = LLM_BUDGET; continue; }
+    stopped = snapshot.items.length === 0 ? null : codexProblem();
+    if (stopped !== null) continue;
     // Call, then record.
-    const r = liveReview({ store, namespace, date: L, job: { agentConfigHash: hash, role: "CHALLENGER", proposalId, config: acfg }, snapshot, hash: x.snapshotHash, key, cfg, tag: "archive" });
+    const r = liveReview({ store, namespace, date: L, job: { agentConfigHash: hash, role: "CHALLENGER", proposalId, config: acfg }, snapshot, hash: x.snapshotHash, cfg, tag: "archive" });
     if (r.ok) record(x.snapshotHash);
     else {
       unavailable(x.snapshotHash, r.skip.detail ?? r.skip.reason);
@@ -665,9 +657,9 @@ const rerunDir = (store: string, namespace: string, date: IsoDate): string => jo
  * experiment: it appends nothing to the evolution ledger, so it touches no gate, no day score and nothing verify reads, and
  * its recordings go to <namespace>/llm/agent-rerun/<date>/, never into llm/agent/. Without --live it only reports the
  * reruns already stored. With --live (refused inside a git work tree) each missing run goes capture (the archived
- * snapshot, checked against its hash) → call (liveReview: the reviewer preset hash computed in-process, the key only in
- * the child's environment and masked in its stderr, never printed) → record, under the live-safety rules of daily: a signed
- * price and a key unless the batch is empty, no earlier unrecorded attempt, and canSpend on the snapshot's day with the
+ * snapshot, checked against its hash) → call (liveReview, with the reviewer preset hash computed in-process) → record,
+ * under the live-safety rules of daily: a subscription login unless the batch is empty, no earlier unrecorded attempt,
+ * and canSpend on the snapshot's day with the
  * day's ledgered spend, the reruns stored for that day and any unrecorded rerun trace (unknown spend) counted. A worker
  * that fails is a failure line in <date>/failures.jsonl and in the output, never a thrown error.
  */
@@ -717,7 +709,6 @@ function agentRerun(argv: string[]): void {
   let stopped: string | null = null;
   if (values.live) {
     const cfg = config(store, namespace);
-    const key = process.env["DEEPSEEK_API_KEY"] === undefined || process.env["DEEPSEEK_API_KEY"] === "" ? null : process.env["DEEPSEEK_API_KEY"]!;
     const { prices, dailyBudgetCny } = cfg.addendum4.llm;
     const work = runsDir(store, namespace);
     /** Rerun traces of `date` without a stored recording: spend the ledger does not know (fail closed). */
@@ -733,14 +724,16 @@ function agentRerun(argv: string[]): void {
       if (snapshot === null) { failed(x, "SNAPSHOT_MISSING"); continue; }
       const ceiling = reviewCeiling(snapshot, acfg, prices);
       if (unrecorded(x.date)) { failed(x, "ALREADY_TRIED"); continue; }
+      if (!liveReviewer(acfg)) { stopped = "UNSUPPORTED_CONFIG"; break; }
       if (ceiling === null) { stopped = LLM_NO_PRICE; break; }
-      if (snapshot.items.length > 0 && key === null) { stopped = "NO_CREDENTIAL"; break; }
       // The day's spend: the ledger's, plus the reruns of that day already stored.
       const rerunSpent = storedRerunCost(rerunDir(store, namespace, x.date), hash);
-      if (!canSpend(records, x.date, ceiling + rerunSpent, dailyBudgetCny)) { failed(x, LLM_BUDGET); continue; }
+      if ((snapshot.items.length > 0 && dailyBudgetCny <= 0) || !canSpend(records, x.date, ceiling + rerunSpent, dailyBudgetCny)) { failed(x, LLM_BUDGET); continue; }
+      stopped = snapshot.items.length === 0 ? null : codexProblem();
+      if (stopped !== null) break;
       const r = liveReview({
         store, namespace, date: x.date, job: { agentConfigHash: hash, role: "CHALLENGER", proposalId: null, config: acfg }, snapshot, hash: x.snapshotHash,
-        key: snapshot.items.length === 0 ? null : key, cfg, tag: "rerun", stampPrefix: RERUN_PREFIX, into: join(rerunDir(store, namespace, x.date), agentRecordingPath(hash, x.snapshotHash)),
+        cfg, tag: "rerun", stampPrefix: RERUN_PREFIX, into: join(rerunDir(store, namespace, x.date), agentRecordingPath(hash, x.snapshotHash)),
       });
       if (!r.ok) failed(x, r.skip.detail ?? r.skip.reason);
     }
@@ -836,7 +829,7 @@ function daily(argv: string[]): void {
   });
   const { store, date, namespace } = values;
   if (!store || !isDate(date) || values.model === "") {
-    return fail("usage: daily --store <dir> --date <YYYY-MM-DD> [--dev-ledger <path>] [--namespace main] [--live-proposer] [--live-agent] [--model deepseek-flash]");
+    return fail("usage: daily --store <dir> --date <YYYY-MM-DD> [--dev-ledger <path>] [--namespace main] [--live-proposer] [--live-agent] [--model gpt-6.3-astra]");
   }
   const liveAgent = values["live-agent"];
   if ((values["live-proposer"] || liveAgent) && insideGitWorkTree(store)) {
@@ -890,11 +883,12 @@ function daily(argv: string[]): void {
   // effective today) with the preset hash computed in-process; a different --model needs `repin`.
   let pin = foldPin(records, date);
   if (pin === null) {
+    if (values.model !== undefined && values.model !== DEFAULT_MODEL) return fail(`new proposer pins require --model ${DEFAULT_MODEL}`);
     writePin(dir, records, lastDate, { presetHash: presetHashNow(), requestedModel: values.model ?? DEFAULT_MODEL, by: "daily", effectiveFrom: date });
     records = readSegments(dir).records;
     pin = foldPin(records, date)!;
   } else if (values.model !== undefined && values.model !== pin.requestedModel) {
-    return fail(`namespace ${namespace} is pinned to model ${pin.requestedModel}; run \`repin --model ${values.model} --by <name>\` to change it from the next trading day`);
+    return fail(`namespace ${namespace} is pinned to model ${pin.requestedModel}; run \`repin --model ${DEFAULT_MODEL} --by <name>\` to change it from the next trading day`);
   }
   const base = runnerPorts({ storeDir: store, date, config: cfg, lock, devLedger, workDir: baseDir(store, namespace), genesisDate: genesisDateOf(records) });
   // Capture → live call → record, all before the segment: a trigger day written without a recording has used its
@@ -1114,13 +1108,13 @@ function propose(argv: string[]): void {
 
 /**
  * Re-pins the proposer (after a preset change, or to change the model): a manual segment of the last runner day holding a
- * PROPOSER_PIN notice with the preset hash computed in-process now, `--model` (default: the model in force) and who,
+ * PROPOSER_PIN notice with the preset hash computed in-process now, `--model` (default: the Codex subscription model) and who,
  * effective the next trading day. Earlier days keep their pin, so their recordings still verify.
  */
 function repin(argv: string[]): void {
   const { values } = parseArgs({ args: argv, options: { store: { type: "string" }, model: { type: "string" }, by: { type: "string" }, namespace: { type: "string", default: "main" } } });
   const { store, by, namespace } = values;
-  if (!store || !by || by.trim() === "" || values.model === "") return fail("usage: repin --store <dir> --by <name> [--model deepseek-flash] [--namespace main]");
+  if (!store || !by || by.trim() === "" || values.model === "") return fail("usage: repin --store <dir> --by <name> [--model gpt-6.3-astra] [--namespace main]");
   const dir = segDir(store, namespace);
   const runnerDays = segmentFiles(dir).filter((f) => f.kind === "main");
   const last = runnerDays[runnerDays.length - 1];
@@ -1130,7 +1124,8 @@ function repin(argv: string[]): void {
   if (next === null) return fail(`the calendar has no trading day after ${last.date}; extend d1/calendar.csv`);
   const { records } = readSegments(dir);
   refuseIfAgentPending(dir, records);
-  const pin: ProposerPin = { presetHash: presetHashNow(), requestedModel: values.model ?? foldPin(records, next)?.requestedModel ?? DEFAULT_MODEL, by, effectiveFrom: next };
+  if (values.model !== undefined && values.model !== DEFAULT_MODEL) return fail(`new proposer pins require --model ${DEFAULT_MODEL}`);
+  const pin: ProposerPin = { presetHash: presetHashNow(), requestedModel: DEFAULT_MODEL, by, effectiveFrom: next };
   out({ segment: writePin(dir, records, last.date, pin), ...pin });
 }
 

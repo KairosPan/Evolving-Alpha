@@ -41,14 +41,14 @@ export const AGENT_SNAPSHOT_DIR = "agent-snapshots";
 export const AGENT_LLM_DIR = "llm";
 /** The WARN notice of an unavailable agent; text: canonicalJson({ agentConfigHash, role, proposalId, reason, detail }). */
 export const AGENT_UNAVAILABLE = "AGENT_UNAVAILABLE";
-/** The reviewer's per-step output cap (apps/research-worker/reviewer/cordis.patch.yml maxTokens). */
+/** Historical API reviewer output cap used for replaying budget decisions. */
 export const REVIEWER_MAX_OUTPUT_TOKENS = 8192;
 
 export type AgentRole = "INCUMBENT" | "CHALLENGER";
 /** One agent of a day: its configuration hash, role and (challengers) proposal. */
 export interface AgentWho { agentConfigHash: string; role: AgentRole; proposalId: string | null }
 /**
- * Why the runner made no run for an agent it has no recording of (the runner's circumstance on the day, not data): no key,
+ * Why the runner made no run for an agent it has no recording of (the runner's circumstance on the day, not data): no login,
  * no price or no room in the budget, a worker that refused, crashed or left no usable recording. `detail` is a fixed code
  * (never stderr or a key). verify reads it back from the segment it recomputes.
  */

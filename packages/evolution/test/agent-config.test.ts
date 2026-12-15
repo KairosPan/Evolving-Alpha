@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { DEFAULT_MODEL, REASONING_EFFORT, SUPPORTED_MODELS as LIVE_MODELS } from "../../../apps/research-worker/lib/codex-runtime.mjs";
 import { canonicalJson, sha256Hex } from "#data/hash.ts";
 import type { IsoDate } from "#data/types.ts";
 import type { DataRole, Split } from "#data/split.ts";
@@ -8,7 +8,7 @@ import { ALLOCATION_CONFIG_INITIAL } from "#evaluation/allocation.ts";
 import { STATE_RULES_V1, stateRulesVersion } from "#features/state-rules.ts";
 import type { AgentConfig, LedgerEvent, LedgerRecord, Proposal, ProposalDraft, VersionRegistered } from "#ledger/types.ts";
 import {
-  AgentConfigError, REVIEWER_TOOLS, SUPPORTED_MODELS, agentChannel, agentConfigHash, applyAgentPatch, promptChars, removeSection,
+  AgentConfigError, REVIEWER_TOOLS, SUPPORTED_MODELS, agentChannel, agentConfigHash, applyAgentPatch, assertAgentConfig, promptChars, removeSection,
 } from "#evolution/agent-config.ts";
 import { RISK_POLICY_PAPER_V0, addendumHash, e4AddendumInitial, e5AddendumInitial, testEvolutionConfig } from "#evolution/config.ts";
 import type { E5Addendum } from "#evolution/config.ts";
@@ -236,14 +236,18 @@ test("the subtraction scan adds one prompt-section ablation a month while the ag
   assert.deepEqual(scan(cfg(), 0, [busy]), []);
 });
 
-test("reviewer tools and supported models mirror the worker", () => {
+test("only Codex runs live and previously valid agent models remain replayable", () => {
   assert.deepEqual([...REVIEWER_TOOLS], ["read_review_batch", "read_playbook_specs", "submit_reviews"]);
   assert.ok(Object.isFrozen(REVIEWER_TOOLS) && Object.isFrozen(SUPPORTED_MODELS));
-  // read as text: importing harness-run.mjs is not needed to compare one constant
-  const src = readFileSync(new URL("../../../apps/research-worker/lib/harness-run.mjs", import.meta.url), "utf8");
-  const m = /export const SUPPORTED_MODELS = Object\.freeze\((\[[^\]]*\])\);/.exec(src);
-  assert.ok(m !== null, "harness-run.mjs no longer declares SUPPORTED_MODELS as expected");
-  assert.deepEqual([...SUPPORTED_MODELS], JSON.parse(m[1]!) as string[]);
+  assert.deepEqual(LIVE_MODELS, ["gpt-6.3-astra"]);
+  const codex = cfg({ requestedModel: DEFAULT_MODEL, reasoningEffort: REASONING_EFFORT });
+  assert.deepEqual(assertAgentConfig(codex), codex);
+  assert.throws(() => assertAgentConfig({ ...codex, reasoningEffort: "low" }), /ultra/);
+  for (const requestedModel of ["deepseek-flash", "deepseek-v4-pro"]) {
+    const previous = cfg({ requestedModel });
+    assert.deepEqual(assertAgentConfig(previous), previous);
+    assert.notEqual(agentConfigHash(previous), agentConfigHash(codex));
+  }
 });
 
 test("the E5 addendum carries decisions 4 and 5 and binds to the E4 addendum", () => {

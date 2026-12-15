@@ -1,93 +1,38 @@
-# SPIKE: official dsh 0.2.0-rc.2 for the proposer preset (E4 Task 12, Step 1)
+# 进化提案与 Codex CLI
 
-Date: 2026-11-27. Harness: `@deepseek-ai/dsh@0.2.0-rc.2`, installed with `npm --prefix apps/research-worker install`
-(the same version frontend/ pins). No credential was available or used, and no provider request was made.
+提案和[信号复核](../reviewer/README.md)共用仓库根目录安装的 Codex CLI。运行时固定为 `gpt-6.3-astra` 和 `ultra` 推理强度。两者共用本项目的 ChatGPT 订阅登录，登录目录为 `~/.local/share/evolving-alpha/codex`，与桌面版分开。无需提供 API Key。
 
-## How it was run
+在仓库根目录安装依赖，检查独立登录状态。只有在尚未登录时才需要执行登录命令。
 
-A throwaway profile (outside the repo) with the complete tree of `frontend/harness/cordis.patch.yml` and a temporary
-plugin in place of the business plugin. The plugin registered `ctx.on("*")` and `ctx.on("session/event")` and logged
-event names and data keys only. The launcher ran once with `--profile spike --json "spike"` and a bare environment:
-`PATH`, `LANG`, a private `DSH_HOME`, `DSH_TELEMETRY_DISABLED=1` and `LUNHUI_MODEL=deepseek-flash`, with no
-`DEEPSEEK_API_KEY`.
+```sh
+npm ci
+npm --prefix apps/research-worker ci
+npm run codex:status
+npm run codex:login
+```
 
-Result: exit code 1. On stderr, `dsh: MISSING_CREDENTIAL: llm-deepseek: no API key for provider route "deepseek-official" …`.
-The `turn_end` reason was `{ kind: "error", error: { code: "MISSING_CREDENTIAL" } }`. The refusal happens in the provider
-adapter before any HTTP request.
+## 运行提案
 
-## Findings
+```sh
+node apps/research-worker/proposer/cli.mjs --preset-hash
+node apps/research-worker/proposer/cli.mjs --input <bundle.json> --run-dir <new-directory>
+```
 
-1. **`ctx.on("*")` never fires.** Cordis has no wildcard event. The session feed is `ctx.on("session/event", (session, event) => …)`,
-   which is the same subscription `dsh-headless` uses to build `--json` output. The run saw these events, in order:
-   `agent/inbox/spliced`, `turn/start`, `agent/inbox/spliced`, then `agent/pre-step` with keys
-   `messages, turn, step, signal, agent`, then `step/start`, `system/message`, `user/message`, `request/header`,
-   `request/context` with keys `provider, model, contextWindow, systemPromptUpdate`, then `assistant/attempt` with keys
-   `turn, step, stream`, then `agent/request-error`, `step/end` and `turn/end`.
+第一条命令离线计算预设哈希。第二条会使用订阅额度。输入必须为引擎冻结的 `proposer-input/1`，其中的 `requestedModel` 和 `presetHash` 必须与本次运行一致。如指定 `--model`，只接受 `gpt-6.3-astra`。
 
-2. **Model id returned by the provider: not available. `responseModels` is `null` (decision 12).**
-   - `request/context.model` and `assistant/message.message.source.model` are both the requested model
-     (`request.model` in `dsh-agent-loop`).
-   - The DeepSeek Messages adapter (`dsh-llm-deepseek`, `translate()`) reads only `usage` from `message_start`. It drops
-     the provider's `message.model`. Its `replayState.response.model` is set from the requested `options.model`.
-   - No event, hook or stream chunk carries the model id the provider returned. The worker writes `responseModels: null`
-     and the E4 addendum records this limit (`docs/dsh-integration.md` §6 allows it).
+预设迁移后，检查已有账本的提案模型和哈希。需要切换的账本请通过引擎的 `repin` 命令显式指定 `--model gpt-6.3-astra`，保留既有记录和原始哈希。
 
-3. **`step_end` usage field names.** These come from `dsh-headless` `projectJsonRun` and the adapter's `updateUsage`.
-   The `--json` line is `{"type":"status","phase":"step_end","turn":…,"step":…,"usage":{…}}`, with these usage keys:
-   - `inputTokens` comes from wire `input_tokens`. Under the Anthropic Messages convention it is the uncached input, and
-     dsh's own `totalTokens` formula assumes so. Whether DeepSeek's `/anthropic` endpoint really excludes cache hits from
-     `input_tokens` could not be observed without a key. **Check this on the first live run.** If it does not exclude
-     them, `costOf` charges cache hits twice. That would overstate the cost, which fails closed.
-   - `outputTokens` comes from wire `output_tokens`. It includes thinking/reasoning tokens.
-   - `cacheReadTokens` comes from wire `cache_read_input_tokens`. It is optional.
-   - `cacheWriteTokens` comes from wire `cache_creation_input_tokens`. It is optional.
-   - `totalTokens` is computed as input + output + cacheRead + cacheWrite.
-   - `reasoningTokens` is in the projection's type but is **never set** by the rc.2 DeepSeek adapter.
+## 提案范围与记录
 
-   `usage` is summed over the step's attempts. It is omitted when any attempt reported none, so the step's total is
-   unknowable. The no-credential run's `step_end` had no `usage`.
+- 提案者最多运行 8 步，调用工具 16 次，整轮限时 300 秒。
+- `read_visible_view`、`read_catalog` 和 `read_recent_proposals` 返回冻结视图、目录和近期提案。可用 `search_archive` 检索裁决记录，用 `read_passages` 读取本轮允许引用的段落。
+- `submit_proposals` 接收 JSON 数组字符串。通过草稿契约、数量上限和段落引用检查后，宿主在内存中暂存一次。空数组表示没有足够证据提出新假设。
+- 只有 Codex 确认整轮成功且提交状态一致，才会写入有效 `drafts.json` 和输出哈希。若提交后断线或超时，输出为 `[]`，`run.json` 记录 `ERROR`，`outputHash` 为空。
+- 新运行目录权限为 `0700`，记录文件为 `0600`。目录保留输入、草稿、`run.json` 和 `worker.json`。运行时仅记录筛选过的事件和计数，具体见 [复核记录](../reviewer/README.md)。
+- 退出码 0 对应 `SUBMITTED` 或 `NO_SUBMISSION`，1 对应有记录的 `ERROR`，2 表示拒绝运行或记录未完成。既有运行目录不可复用。
 
-   **Mapping to `LlmUsage` (written to run.json `usage`):**
+## 可复现性
 
-   | LlmUsage field | Comes from |
-   |---|---|
-   | `inputTokens` | Σ `inputTokens` + Σ `cacheWriteTokens` (cache write priced as input; DeepSeek reports none today) |
-   | `outputTokens` | Σ `outputTokens` (reasoning included) |
-   | `cacheReadTokens` | Σ `cacheReadTokens` |
-   | `reasoningTokens` | Σ `reasoningTokens` (0 on rc.2; informational, inside output) |
+引擎和 worker 调用同一份 [preset-hash.mjs](../lib/preset-hash.mjs)。`PRESET_FILE_PATHS` 依次包含提案入口、工具与指令、共用记录和 Codex 运行模块、规则书段落、两份提案契约。预设哈希是按此顺序对 `JSON.stringify([[name, text], …])` 计算的 SHA-256。安装目录和登录信息均不参与哈希。
 
-   This matches `costOf` (`packages/evolution/src/llm-budget.ts`). It charges input, output and cache-read separately, and
-   counts reasoning inside output, so nothing is double-charged or missed. When any `step_end` lacks `usage`, the worker
-   writes `usageComplete: false` to `worker.json`. A cost must then be treated as unknown.
-
-4. **`concludeTurn` behaves the same as in `frontend/harness`.** In `dsh-tools`, `exec.concludeTurn()` adds the execution
-   to `concludingExecutions`. `dsh-agent-loop` `executeToolCalls` then returns `{ concluded: true }`. The step returns
-   `{ kind: "completed" }` and the turn ends with `turn_end` reason `completed`. No further model step is requested.
-   `frontend/harness/plugin.mjs` relies on the same path for `submit_analysis`. The proposer uses it in
-   `submit_proposals`, and the plugin guard also refuses any tool after a submission.
-
-5. Other observations:
-   - The `turn_end` error text, which includes provider and credential messages, is dropped by `safeEvent`. Only
-     `reason: "error"` survives. stderr is reduced to fixed codes (`MISSING_CREDENTIAL`, `AUTH_FAILED`, …).
-   - The profile tree has no `dsh-base`. As a result, `dsh-session-log-deepseek`, `dsh-plugin-package-inventory-deepseek`,
-     the shell, fs, web and MCP plugins, and the plugin manager are never loaded, so no upload toggles are needed.
-     The launcher test asserts that none of them is in the patch.
-
-## Preset hash (`presetHash`)
-
-`cli.mjs --preset-hash` prints the hash. It is `SHA-256(JSON.stringify([[name, text], …]))` over the files below, in
-this fixed order (`PRESET_FILE_PATHS` in `lib/preset-hash.mjs`, shared with the engine, which computes the same hash in-process). Each one changes what the model sees or what is accepted.
-
-1. `proposer/cordis.patch.yml`: the profile tree and the persona.
-2. `proposer/plugin.mjs`: the guard and the budgets.
-3. `proposer/tools.mjs`: the tool bodies, the tool descriptions and the stdin task text.
-4. `lib/harness-run.mjs`: the env whitelist, the timeout and the event projection.
-5. `references/lunhui/extracted.txt`: the passages that `read_passages` returns.
-6. `contracts/proposal-draft.schema.json`: the submission contract.
-7. `contracts/proposal.schema.json`: the contract that the draft contract references.
-
-A change to any of these files changes the hash. Inputs built for the old hash are then refused (`PRESET_MISMATCH`),
-and a recorded run can never be attributed to a different preset. `launcher.test.mjs` checks every file in this list.
-
-The hash does not include the installed `node_modules`. Those are pinned by `package-lock.json` and by the version
-check in `resolveHarnessRuntime`.
+离线测试通过 `npm --prefix apps/research-worker test` 运行，使用临时用户目录和模拟轮次。
