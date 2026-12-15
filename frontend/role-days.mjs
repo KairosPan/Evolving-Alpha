@@ -9,11 +9,17 @@
 // Filling runs in the background, one day at a time, oldest first, with
 // `spacingMs` between asks: three asks a day. A failed ask stops the filling
 // until `retryMs` has passed; a day is kept only once all three answered.
+// A day kept without reasons is topped up (its limit-up pool asked again), at
+// most `topUpsPerFill` days a fill so the gate is not flooded; an answer that
+// still carries no reasons is counted on the day (`rt`) and the filling moves
+// on to the next date; after MAX_TOP_UPS such answers the day is left as it is.
 
 const FILE = "role-days.json";
 const KEEP_DAYS = 40;
 const SPACING_MS = 30_000;
 const RETRY_MS = 30 * 60_000;
+const TOP_UPS_PER_FILL = 5;
+const MAX_TOP_UPS = 3;
 const KINDS = ["up", "broken", "down"];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -66,6 +72,9 @@ export function dayRecordOf({ up, broken, down }) {
 const isRecord = (record) =>
   isObject(record) && isObject(record.up) && Array.isArray(record.broken) && Array.isArray(record.down) && isObject(record.totals);
 
+// A kept day still to be topped up: kept without reasons, and not yet given up on.
+const wantsTopUp = (record) => record.reasons !== true && (count(record.rt) ?? 0) < MAX_TOP_UPS;
+
 /**
  * `getStore()` gives the cache store at each read and write; `fetchDay(kind,
  * dateYmd)` asks one pool ("up", "broken" or "down") of one day (null: no
@@ -81,6 +90,7 @@ export function createDayBook({
   spacingMs = SPACING_MS,
   retryMs = RETRY_MS,
   keep = KEEP_DAYS,
+  topUpsPerFill = TOP_UPS_PER_FILL,
   log = () => {},
 } = {}) {
   let saved = null; // { v, asked, days }
@@ -116,7 +126,9 @@ export function createDayBook({
   }
 
   // A day kept before reasons were stored: ask the limit-up pool alone and
-  // merge the reasons in; the kept streaks and times stay as they were.
+  // merge the reasons in; the kept streaks and times stay as they were. False
+  // when the ask failed (the filling stops); an answer without reasons is
+  // counted on the day and the filling goes on.
   async function topUp(date) {
     let pool;
     try {
@@ -129,13 +141,16 @@ export function createDayBook({
     }
     const stocks = Array.isArray(pool?.stocks) ? pool.stocks : [];
     const record = load().days[date];
-    // The kept day has up stocks, so an empty or reasonless pool is no answer: same as a failed ask.
+    // The kept day has up stocks, so an empty or reasonless pool gives it nothing: counted, and the next date is asked.
     const carries = Object.keys(record.up).length ? stocks.some((stock) => reasonsOf(stock).length > 0) : poolCarriesReasons(stocks);
     if (!carries) {
+      record.rt = (count(record.rt) ?? 0) + 1;
       retryAt = now().getTime() + retryMs;
-      log(`轨迹回补 ${date} 补原因：这次没带原因，先停一会儿`);
+      log(record.rt >= MAX_TOP_UPS
+        ? `轨迹回补 ${date} 补原因：问了 ${record.rt} 次都没带原因，这一天不再补`
+        : `轨迹回补 ${date} 补原因：这次没带原因，先问后面的日子`);
       write();
-      return false;
+      return true;
     }
     const byStock = new Map(stocks.map((stock) => [stock?.symbol, reasonsOf(stock)]));
     for (const [symbol, entry] of Object.entries(record.up)) {
@@ -149,9 +164,13 @@ export function createDayBook({
   }
 
   async function run(dates) {
+    let toppedUp = 0;
     for (const date of dates) {
-      if (load().days[date]) {
-        if (load().days[date].reasons !== true && !(await topUp(date))) return;
+      const kept = load().days[date];
+      if (kept) {
+        if (!wantsTopUp(kept) || toppedUp >= topUpsPerFill) continue;
+        toppedUp += 1;
+        if (!(await topUp(date))) return;
         continue;
       }
       const pools = {};
@@ -183,7 +202,7 @@ export function createDayBook({
     },
     fill(dates) {
       if (!fetchDay || running || now().getTime() < retryAt) return running ?? Promise.resolve();
-      const missing = [...new Set(dates)].filter((date) => DATE_RE.test(date) && load().days[date]?.reasons !== true).sort();
+      const missing = [...new Set(dates)].filter((date) => DATE_RE.test(date) && (!load().days[date] || wantsTopUp(load().days[date]))).sort();
       if (!missing.length) return Promise.resolve();
       running = run(missing).finally(() => { running = null; });
       return running;

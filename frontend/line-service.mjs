@@ -6,8 +6,12 @@
 // undos; changes() says in words what was changed on a Beijing date.
 //
 // Every write goes through one promise chain, so two calls never interleave
-// their reads and appends. The namer is never awaited inside a look: its calls
-// are kept for settled().
+// their reads and appends. The day's reasons are found before a look (or a
+// close) takes its turn, and an ask for them waits askTimeoutMs at most: what
+// the reason book already holds is used and the ask finishes in the background
+// for the next look. So a busy Tonghuashun gate never holds up an undo or a
+// decision. The namer is never awaited inside a look: its calls are kept for
+// settled().
 //
 // Besides the ledger kinds, the file keeps one note the fold skips:
 //   { v: 1, id, at, by: "rule", run: null, why: <reason>, evidence: [], kind: "theme.noRoom", themeId, lineId, name }
@@ -24,6 +28,7 @@ const AGENT_NOTE_RE = /^\d{4}-\d{2}-\d{2} (盘中自动加的|收盘后自动加
 const POOL_URL = "https://data.10jqka.com.cn/datacenterph/limitup/limtupInfo.html";
 const CHANGED_SINCE = "这个题材之后又改过，撤回会盖掉后来的改动。先在行情栏里改它。";
 const CLOSE_MIN_LIMIT_UPS = 3;
+const ASK_TIMEOUT_MS = 5_000;
 const DECIDE_BY = new Set(["model", "owner"]);
 const RULE_ONLY = "题材的归属和改动只由规则来记。";
 const UNREADABLE_RECORD = "这条记录看不懂，没有撤回。";
@@ -102,8 +107,9 @@ function textOf(r, byId) {
 /**
  * @param {object} deps
  *   store: the data store (readLines, appendLine); themes: the themes service;
- *   reasons: the reason book (reasonsFor); dayBook: closed days (reasonsOf,
- *   days) or null; namer: { name(input) } or null (Task 10).
+ *   reasons: the reason book (reasonsFor, knownFor); dayBook: closed days
+ *   (reasonsOf, days) or null; namer: { name(input) } or null (Task 10);
+ *   askTimeoutMs: how long a look waits for an ask of the day's reasons.
  */
 export function createLineService({
   store,
@@ -115,6 +121,7 @@ export function createLineService({
   newId = randomUUID,
   log = () => {},
   namer = null,
+  askTimeoutMs = ASK_TIMEOUT_MS,
 }) {
   let records = null;
   let folded = null;
@@ -168,18 +175,46 @@ export function createLineService({
     if (handed.date !== date) { handed.date = date; handed.intraday.clear(); handed.close.clear(); }
   }
 
+  // Each kind of trouble with the reason ask is logged once a day.
+  const told = new Set();
+  const tellOnce = (key, line) => {
+    if (told.has(key)) return;
+    told.add(key);
+    log(line);
+  };
+  const knownReasons = (date, stocks) => {
+    try {
+      return typeof reasons?.knownFor === "function" ? reasons.knownFor(date, stocks) ?? new Map() : new Map();
+    } catch {
+      return new Map();
+    }
+  };
+
+  // The reason book's answer, waited for askTimeoutMs at most; past that,
+  // what it already holds (the ask goes on and the next look has its answer).
+  async function askReasons(date, stocks) {
+    if (!reasons) return new Map();
+    const late = Symbol("late");
+    let timer;
+    const ask = Promise.resolve().then(() => reasons.reasonsFor(date, stocks));
+    const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve(late), askTimeoutMs); });
+    try {
+      const answer = await Promise.race([ask, deadline]);
+      if (answer !== late) return answer ?? new Map();
+      tellOnce(`slow:${date}`, `涨停原因这次问得慢（${date}），先按已知的分，问到了下次再用`);
+      ask.catch((error) => tellOnce(`failed:${date}`, `涨停原因没取到（${date}）：${error?.message ?? error}`));
+    } catch (error) {
+      tellOnce(`failed:${date}`, `涨停原因没取到（${date}）：${error?.message ?? error}`);
+    } finally {
+      clearTimeout(timer);
+    }
+    return knownReasons(date, stocks);
+  }
+
   // The day's tags by symbol: the closed-day book first, else the reason book;
   // tags the pool's stocks carry themselves count too.
   async function reasonMapOf(date, stocks) {
-    let known = dayBook?.reasonsOf(date) ?? null;
-    if (!known) {
-      try {
-        known = reasons ? await reasons.reasonsFor(date, stocks) : new Map();
-      } catch (error) {
-        log(`涨停原因没取到（${date}）：${error?.message ?? error}`);
-        known = new Map();
-      }
-    }
+    const known = dayBook?.reasonsOf(date) ?? (await askReasons(date, stocks));
     const map = new Map(known ?? []);
     for (const s of stocks) {
       const own = Array.isArray(s.reasons) ? s.reasons.filter((t) => typeof t === "string" && t) : [];
@@ -321,10 +356,8 @@ export function createLineService({
     });
   }
 
-  async function lookNow({ date, stocks, at }) {
+  async function lookNow({ date, pool, tags, at }) {
     const when = isoOf(at);
-    const pool = Array.isArray(stocks) ? stocks : [];
-    const tags = await reasonMapOf(date, pool);
     let s = state();
     const { basis, groups, unlabelled } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
     if (basis !== "reason") {
@@ -363,9 +396,7 @@ export function createLineService({
     return { basis, unlabelled, lines: reviewLines(groups, s, listed, results) };
   }
 
-  async function closeNow({ date, stocks, at }) {
-    const pool = Array.isArray(stocks) ? stocks : [];
-    const tags = await reasonMapOf(date, pool);
+  async function closeNow({ date, pool, tags, at }) {
     const s = state();
     const { basis, groups } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
     if (basis !== "reason") return;
@@ -373,6 +404,13 @@ export function createLineService({
     const ready = groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS && !handed.close.has(g.key));
     for (const g of ready) handed.close.add(g.key);
     startNaming({ kind: "close", date, at: isoOf(at), candidates: ready, state: s });
+  }
+
+  // The input of a look or a close with its pool and the day's tags, found
+  // before it takes its turn in the chain.
+  async function withTags({ date, stocks, at }) {
+    const pool = Array.isArray(stocks) ? stocks : [];
+    return { date, at, pool, tags: await reasonMapOf(date, pool) };
   }
 
   function bootstrapNow() {
@@ -437,8 +475,14 @@ export function createLineService({
   return {
     state,
     bootstrap: () => serial(bootstrapNow),
-    look: (input) => serial(() => lookNow(input)),
-    closeDay: (input) => serial(() => closeNow(input)),
+    look: async (input) => {
+      const ready = await withTags(input);
+      return serial(() => lookNow(ready));
+    },
+    closeDay: async (input) => {
+      const ready = await withTags(input);
+      return serial(() => closeNow(ready));
+    },
     decide: (decisions, m) => serial(() => decideNow(decisions, m)),
     undo: (recordId) => serial(() => undoNow(recordId)),
     changes,

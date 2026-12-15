@@ -83,3 +83,12 @@ test("concurrent calls share one ask; a broken file or store never throws", asyn
   const broken = createReasonBook({ getStore: () => ({ readJson: () => { throw new Error("bad"); }, writeJson: () => { throw new Error("bad"); } }), now: () => new Date(T0) });
   assert.deepEqual([...(await broken.reasonsFor("2026-12-14", [{ symbol: "a", reasons: ["x"] }])).keys()], ["a"]);
 });
+
+test("knownFor answers from what the book holds, without asking", async () => {
+  const store = memoryStore({ v: 1, date: "2026-12-14", askedAt: null, reasons: { a: ["算力"] } });
+  const asks = [];
+  const book = createReasonBook({ getStore: () => store, now: () => new Date(T0), fetchReasons: async (ymd) => { asks.push(ymd); return []; } });
+  assert.deepEqual([...book.knownFor("2026-12-14", [{ symbol: "a" }, { symbol: "b" }])], [["a", ["算力"]]]);
+  assert.equal(book.knownFor("2026-12-15", [{ symbol: "a" }]).size, 0, "another day");
+  assert.deepEqual(asks, []);
+});

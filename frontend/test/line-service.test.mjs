@@ -34,7 +34,7 @@ const theme = (id, name, symbols, description = "") => ({
   followers: [], universeNote: "",
 });
 
-async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer = null, slow = false } = {}) {
+async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer = null, slow = false, reasonBook = null, askTimeoutMs, log } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "line-service-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = createStore({ dir });
@@ -45,9 +45,11 @@ async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer =
   const asked = [];
   const lines = createLineService({
     store, themes, dayBook, namer,
-    reasons: { reasonsFor: async (date, stocks) => { asked.push(date); return new Map([...reasons].filter(([symbol]) => stocks.some((s) => s.symbol === symbol))); } },
+    reasons: reasonBook ?? { reasonsFor: async (date, stocks) => { asked.push(date); return new Map([...reasons].filter(([symbol]) => stocks.some((s) => s.symbol === symbol))); } },
     now: () => new Date(NOW),
     newId: () => `id${++n}`,
+    ...(askTimeoutMs === undefined ? {} : { askTimeoutMs }),
+    ...(log ? { log } : {}),
   });
   const records = () => store.readLines(LEDGER_FILE).records;
   return { store, themes, lines, records, asked };
@@ -470,4 +472,33 @@ test("a line the model makes gets a short id and its theme at the next look", as
   assert.equal(made.themeId, "line-a1b2c3d4e5f6");
   assert.ok(themes.list().some((x) => x.id === "line-a1b2c3d4e5f6" && x.name === "国产算力"));
   assert.ok(lines.changes(DATE).some((c) => c.text === "新建一条线：国产算力" && c.by === "model" && c.run === "run-1"));
+});
+
+// An ask of the day's reasons that never answers (a Tonghuashun gate busy with top-ups).
+const stuckBook = (known = new Map()) => ({
+  reasonsFor: () => new Promise(() => {}),
+  knownFor: (date, stocks) => new Map([...known].filter(([symbol]) => stocks.some((s) => s.symbol === symbol))),
+});
+const within = (promise, ms) => Promise.race([promise, new Promise((resolve, reject) => setTimeout(() => reject(new Error(`not within ${ms} ms`)), ms))]);
+
+test("a look waits for a slow reason ask only so long, then groups by what the book already holds", async (t) => {
+  const logged = [];
+  const { lines } = await setup(t, { reasonBook: stuckBook(DEEPSEEK), askTimeoutMs: 30, log: (line) => logged.push(line) });
+  await namedLine(lines);
+  const look = await within(lines.look({ date: DATE, stocks: POOL, at: T1 }), 1000);
+  assert.equal(look.basis, "reason");
+  assert.equal(look.lines.find((l) => l.lineId === "l1").outcome, "added");
+  await within(lines.look({ date: DATE, stocks: POOL, at: T2 }), 1000);
+  assert.equal(logged.filter((line) => line.includes("涨停原因这次问得慢")).length, 1, "said once a day");
+});
+
+test("an undo is not held up by a look waiting on a slow reason ask", async (t) => {
+  const { lines, themes } = await setup(t, { reasonBook: stuckBook(DEEPSEEK), askTimeoutMs: 300 });
+  await namedLine(lines);
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  const made = lines.changes(DATE).find((c) => c.text === "新建题材“国产算力”");
+  const waiting = lines.look({ date: DATE, stocks: POOL, at: T2 });
+  await within(lines.undo(made.id), 150);
+  assert.equal(themes.list().some((x) => x.id === "line-l1"), false);
+  await waiting;
 });

@@ -17,7 +17,8 @@ const cleanReasons = (value) => (Array.isArray(value) ? value.filter((tag) => ty
  * `getStore()` gives the cache store at each read and write; `fetchReasons(
  * dateYmd)` answers [{ symbol, reasons }] for a day (null: no source).
  * reasonsFor(date, stocks) answers a Map of symbol -> reasons for the asked
- * stocks that have known reasons. It never throws.
+ * stocks that have known reasons. It never throws. knownFor(date, stocks) is
+ * the same answer from what the book already holds, without asking.
  */
 export function createReasonBook({ getStore, fetchReasons = null, now = () => new Date(), minGapMs = MIN_GAP_MS } = {}) {
   let state = null; // { date, askedAt, reasons: { symbol: string[] } }
@@ -96,5 +97,17 @@ export function createReasonBook({ getStore, fetchReasons = null, now = () => ne
     }
   }
 
-  return { reasonsFor };
+  function knownFor(date, stocks) {
+    try {
+      const book = load();
+      const answer = new Map();
+      if (book.date !== date || !Array.isArray(stocks)) return answer;
+      for (const stock of stocks) if (book.reasons[stock?.symbol]) answer.set(stock.symbol, [...book.reasons[stock.symbol]]);
+      return answer;
+    } catch {
+      return new Map();
+    }
+  }
+
+  return { reasonsFor, knownFor };
 }
