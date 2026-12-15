@@ -22,15 +22,20 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
 const timeOrNull = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
 
+const reasonsOf = (stock) => (Array.isArray(stock?.reasons) ? stock.reasons.filter((tag) => typeof tag === "string" && tag) : []);
+
 /**
  * A day record from the three pools: { up: { symbol: { s, b, f, l, t } },
  * broken: [symbol], down: [symbol], totals: { up, broken, down }, truncated }.
  * s the pool's streak, b times the seal broke, f and l the first and last
- * seal (HHMMSS), t the board type (一字板, T字板, 换手板) or null.
+ * seal (HHMMSS), t the board type (一字板, T字板, 换手板) or null, r the
+ * stock's limit-up reasons (left out when it has none). `reasons: true` marks
+ * a record whose limit-up pool was kept with its reasons.
  */
 export function dayRecordOf({ up, broken, down }) {
   const ups = {};
-  for (const stock of Array.isArray(up?.stocks) ? up.stocks : []) {
+  const stocks = Array.isArray(up?.stocks) ? up.stocks : [];
+  for (const stock of stocks) {
     if (typeof stock?.symbol !== "string") continue;
     ups[stock.symbol] = {
       s: Number.isSafeInteger(stock.streak) && stock.streak > 0 ? stock.streak : 1,
@@ -39,15 +44,19 @@ export function dayRecordOf({ up, broken, down }) {
       l: timeOrNull(stock.lastSealTime),
       t: typeof stock.boardType === "string" && stock.boardType ? stock.boardType : null,
     };
+    const r = reasonsOf(stock);
+    if (r.length) ups[stock.symbol].r = r;
   }
   const symbols = (pool) => (Array.isArray(pool?.symbols) ? pool.symbols.filter((symbol) => typeof symbol === "string") : []);
-  return {
+  const record = {
     up: ups,
     broken: symbols(broken),
     down: symbols(down),
     totals: { up: count(up?.total) ?? Object.keys(ups).length, broken: count(broken?.total) ?? symbols(broken).length, down: count(down?.total) ?? symbols(down).length },
     truncated: up?.truncated === true,
   };
+  if (stocks.every((stock) => Array.isArray(stock?.reasons))) record.reasons = true;
+  return record;
 }
 
 const isRecord = (record) =>
@@ -102,9 +111,36 @@ export function createDayBook({
     return fetchDay(kind, date.replaceAll("-", ""));
   }
 
+  // A day kept before reasons were stored: ask the limit-up pool alone and
+  // merge the reasons in; the kept streaks and times stay as they were.
+  async function topUp(date) {
+    let pool;
+    try {
+      pool = await ask("up", date);
+    } catch (error) {
+      retryAt = now().getTime() + retryMs;
+      log(`轨迹回补 ${date} 补原因没取到：${error?.message ?? error}`);
+      write();
+      return false;
+    }
+    const record = load().days[date];
+    const byStock = new Map((Array.isArray(pool?.stocks) ? pool.stocks : []).map((stock) => [stock?.symbol, reasonsOf(stock)]));
+    for (const [symbol, entry] of Object.entries(record.up)) {
+      const r = byStock.get(symbol);
+      if (r?.length) entry.r = r;
+    }
+    record.reasons = true;
+    write();
+    log(`轨迹回补 ${date} 补上了涨停原因`);
+    return true;
+  }
+
   async function run(dates) {
     for (const date of dates) {
-      if (load().days[date]) continue;
+      if (load().days[date]) {
+        if (load().days[date].reasons !== true && !(await topUp(date))) return;
+        continue;
+      }
       const pools = {};
       try {
         for (const kind of KINDS) pools[kind] = await ask(kind, date);
@@ -114,7 +150,8 @@ export function createDayBook({
         write();
         return;
       }
-      load().days[date] = dayRecordOf(pools);
+      // A day asked now has had its one chance at reasons, whatever the pool carried.
+      load().days[date] = { ...dayRecordOf(pools), reasons: true };
       write();
       log(`轨迹回补 ${date} 已存（累计问了 ${load().asked} 次）`);
     }
@@ -124,9 +161,16 @@ export function createDayBook({
     days() {
       return new Map(Object.entries(load().days));
     },
+    // Symbol -> reason tags of a kept day; null when the day is not kept or
+    // was kept without reasons.
+    reasonsOf(date) {
+      const record = load().days[date];
+      if (!record || record.reasons !== true) return null;
+      return new Map(Object.entries(record.up).filter(([, entry]) => Array.isArray(entry.r)).map(([symbol, entry]) => [symbol, [...entry.r]]));
+    },
     fill(dates) {
       if (!fetchDay || running || now().getTime() < retryAt) return running ?? Promise.resolve();
-      const missing = [...new Set(dates)].filter((date) => DATE_RE.test(date) && !load().days[date]).sort();
+      const missing = [...new Set(dates)].filter((date) => DATE_RE.test(date) && load().days[date]?.reasons !== true).sort();
       if (!missing.length) return Promise.resolve();
       running = run(missing).finally(() => { running = null; });
       return running;
