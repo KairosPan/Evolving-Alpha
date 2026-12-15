@@ -4,6 +4,7 @@ import { createMarketBoardService } from "../market-board-service.mjs";
 import { createWorkbenchServer } from "../server.mjs";
 import { createCoreSectorService } from "../core-sector-service.mjs";
 import { INDICES, INDEX_NAMES } from "../market-defaults.js";
+import { getMarketSession, previousTradingDates } from "../market-calendar.mjs";
 
 const themes = { list: () => [{ id: "robotics", name: "机器人", index: { symbol: "BK1090", name: "机器人概念", source: "eastmoney" },
   cores: [{ symbol: "sh603278", name: "大业股份", role: "龙头" }], followers: [{ symbol: "sz002896", name: "中大力德" }, { symbol: "sz002050", name: "三花智控" }] }] };
@@ -111,6 +112,14 @@ test("the whole board: every field the page reads; the index as the sector servi
     members: [{ symbol: "sh603278", name: "大业股份", role: "龙头", short: "龙头", tone: "solid", leader: true, last: 10, changePercent: 1,
       quality: "current", qualityLabel: "实时", held: false, cells: [], evidence: "", gain: null, events: [] }],
     alert: null,
+    // No day, so no table, no candidates, no lead and no alerts.
+    line: null,
+    leadBy: null,
+    lead: null,
+    table: null,
+    candidates: [],
+    candidatesNote: null,
+    alerts: [],
     leaders: [{ symbol: "sh603278", name: "大业股份", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", streakText: "4 连板后开板", relativePercent: 3.9, held: false }],
     yours: [
       { symbol: "sz002896", name: "中大力德", kind: "holding", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", note: "持有 1200 股，浮盈 6.2%" },
@@ -665,6 +674,23 @@ test("without an injected board the route builds one from the server's own servi
   assert.equal(filled.length, 1, "the board asks the day book for the closed days of its window");
 });
 
+test("the route's board takes each theme's line from the lines ledger, merges followed, with its tags", async (t) => {
+  const roleDays = { fill: () => {}, days: () => new Map() };
+  const state = {
+    lines: new Map([["L1", { id: "L1", name: "旧线", mergedInto: "L2" }], ["L2", { id: "L2", name: "机器人", mergedInto: null }]]),
+    tags: new Map([["人形机器人", { tag: "人形机器人", lineId: "L1" }], ["减速器", { tag: "减速器", lineId: "L2" }], ["别的", { tag: "别的", lineId: "L3" }]]),
+    themes: new Map([["robotics", { lineId: "L1", owner: true }]]),
+  };
+  const strongest = { snapshot: async () => ({ date: null, state: "unavailable", groups: [] }) };
+  const base = await start(t, { market, coreSectors, holdings, watchlist, themes, strongest, roleDays, lines: { state: () => state },
+    now: () => new Date("2026-12-14T07:30:00Z") });
+  const board = await (await fetch(`${base}/api/market/board`)).json();
+  assert.deepEqual(board.themes[0].line, { id: "L2", name: "机器人" });
+  const unreadable = await start(t, { market, coreSectors, holdings, watchlist, themes, strongest, roleDays, lines: { state: () => { throw new Error("x"); } },
+    now: () => new Date("2026-12-14T07:30:00Z") });
+  assert.equal((await (await fetch(`${unreadable}/api/market/board`)).json()).themes[0].line, null);
+});
+
 // ---- identities and tracks ----
 
 test("a theme with identities lists every member with its track; today from the pool and the quote; a broken 龙 is asked about", async () => {
@@ -700,7 +726,7 @@ test("a theme with identities lists every member with its track; today from the 
     const price = symbol === "sz002268" ? limit : previousClose;
     return { ...q(symbol, price, 0), previousClose, open: previousClose, high: price, low: previousClose, quality: "close" };
   }) }) };
-  const pool = { date: "2026-12-14", state: "ok", groups: [{ members: [{ symbol: "sz002268", streak: 1, brokenCount: 1, firstSealTime: 93000, lastSealTime: 101500 }] }] };
+  const pool = { date: "2026-12-14", state: "ok", groups: [{ members: [{ symbol: "sz002268", streak: 1, brokenCount: 1, firstSealTime: 93000, lastSealTime: 101500, turnoverPercent: 8.5, sealAmount: 2.5e8, floatCap: 4e9 }] }] };
   const filled = [];
   const board = await build({
     themes: roleThemes, coreSectors: sectors, market: quoted,
@@ -717,6 +743,10 @@ test("a theme with identities lists every member with its track; today from the 
   assert.deepEqual(theme.members.map((m) => [m.name, m.short, m.tone, m.leader]), [["电科网安", "总龙", "solid", true], ["东信和平", "补涨龙", "line", false], ["格尔软件", "前龙头", "plain", false], ["大唐电信", "", "plain", false]]);
   assert.deepEqual(theme.members[1].cells.slice(-4), [{ k: "up", n: 1 }, { k: "up", n: 2 }, { k: "up", n: 3 }, { k: "none" }]);
   assert.equal(theme.members[0].evidence, "首板，09:30 首封，炸 1 次");
+  // Today's turnover and seal amount come off the pool entry into the table's last row.
+  const column = theme.table.columns.findIndex((c) => c.symbol === "sz002268");
+  const todayCell = theme.table.rows.at(-1).cells[column];
+  assert.deepEqual([todayCell.k, todayCell.turnover, todayCell.seal], ["up", 8.5, 2.5e8]);
   assert.equal(theme.members[1].evidence, "3 连板后今天断板");
   // The theme's ignition day and what came after pass through; every gain is counted from the close before that day:
   // three boards and a flat day; three days of +1% and a board today.
@@ -727,7 +757,7 @@ test("a theme with identities lists every member with its track; today from the 
   assert.equal(theme.members[1].events.find((e) => e.name === "涨幅第一")?.fact, "12-09 起爆以来 +10.0%，名单里最大");
   // The broken run is read by the stage the mode tab closed the day with.
   assert.deepEqual(theme.members[1].events.find((e) => e.name === "断板" && e.date === "2026-12-14"),
-    { name: "断板", date: "2026-12-14", fact: "3 连板后断板，全天没碰板，收 0.0%；模式栏那天判退潮", para: "P0403" });
+    { name: "断板", kind: "broke", id: "2026-12-14|sz002017|broke", date: "2026-12-14", fact: "3 连板后断板，全天没碰板，收 0.0%；模式栏那天判退潮", para: "P0403" });
   // 12-11 has the day's reasons: it is compared among the theme's limit-ups, on and off the list; the other days within the list.
   assert.deepEqual(theme.compare, { words: ["量子"], listOnly: [...dates.slice(0, -1), "2026-12-14"] });
   // Height first: its third board is the highest of the theme's two limit-ups that day.
@@ -740,8 +770,9 @@ test("a theme with identities lists every member with its track; today from the 
   assert.equal(theme.members[1].held, true);
   assert.deepEqual(theme.yours, []);
   assert.deepEqual(theme.alert, { symbol: "sz002017", name: "东信和平", short: "补涨龙", date: "2026-12-14", live: false });
-  // After 15:10 the day is over: all eleven days are asked for.
-  assert.deepEqual(filled, [[...dates, "2026-12-14"]]);
+  // After 15:10 the day is over: all forty days of the table are asked for.
+  assert.deepEqual(filled, [[...previousTradingDates("2026-12-14", 39).reverse(), "2026-12-14"]]);
+  assert.deepEqual(filled[0].slice(-11), [...dates, "2026-12-14"]);
 });
 
 test("during the session today is not asked for, and a pool of another day is no pool", async () => {
@@ -751,9 +782,154 @@ test("during the session today is not asked for, and a pool of another day is no
     dayBook: { fill: (days) => { filled.push(days); }, days: () => new Map() },
     now: () => new Date("2026-12-14T10:00:00+08:00"), getSession: () => ({ date: "2026-12-14", expectedQuoteDate: "2026-12-14", status: "morning", isOpen: true }),
   });
-  assert.equal(filled[0].length, 10);
+  assert.equal(filled[0].length, 39);
   assert.equal(filled[0].at(-1), "2026-12-11");
   assert.deepEqual(board.themes[0].track.live, true);
   assert.equal(board.themes[0].identities, false);
   assert.deepEqual(board.themes[0].members.map((m) => m.symbol), ["sh603278"]);
+});
+
+// ---- the board table, candidate ignition days, the rule's lead and the session's alerts ----
+
+const QUANTUM_NO_IGNITION = { id: "quantum", name: "量子科技", index: null, reasonWords: ["量子"],
+  cores: [{ symbol: "sz002268", name: "电科网安", role: "总龙" }],
+  followers: [{ symbol: "sh603232", name: "格尔软件", role: "前龙头" }, { symbol: "sz003029", name: "吉大正元", role: "跟风" }] };
+// How many of the theme's limit-ups each day: five quiet days, then 11-27 one (on a day of 413), 11-30 four, … 12-03 fourteen.
+const QUANTUM_COUNTS = { "2026-11-20": 0, "2026-11-23": 0, "2026-11-24": 0, "2026-11-25": 0, "2026-11-26": 0, "2026-11-27": 1, "2026-11-30": 4,
+  "2026-12-01": 1, "2026-12-02": 2, "2026-12-03": 14, "2026-12-04": 10, "2026-12-07": 8, "2026-12-08": 6, "2026-12-09": 5, "2026-12-10": 4, "2026-12-11": 3, "2026-12-14": 3 };
+const dayRecord = (up, totals = { up: 60, broken: 10, down: 5 }) => ({ up, broken: [], down: [], totals, truncated: false, reasons: true });
+const QUANTUM_RECORDS = new Map(Object.entries(QUANTUM_COUNTS).map(([date, count]) => {
+  const up = { sz000004: { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: "丁", r: "机器人" } };
+  for (let i = 0; i < count; i += 1)
+    up[`sz30${String(i).padStart(4, "0")}`] = { s: 1, b: 0, f: 93100 + i, l: 93100 + i, t: "换手板", n: `量子股${i}`, r: "抗量子密码+信创" };
+  return [date, dayRecord(up, date === "2026-11-27" ? { up: 413, broken: 30, down: 2 } : undefined)];
+}));
+// A theme the agent made: no identity of the book, so its leaders are 领涨.
+const AUTO_THEME = { id: "line-L2", name: "通用设备", index: null, reasonWords: ["通用设备"],
+  cores: [{ symbol: "sh600001", name: "甲", role: "领涨" }, { symbol: "sh600002", name: "乙", role: "领涨" }], followers: [] };
+const AUTO_RECORDS = new Map([
+  ["2026-12-11", dayRecord({ sh600001: { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: "甲", r: "通用设备" } })],
+  ["2026-12-14", dayRecord({ sh600001: { s: 2, b: 0, f: 100000, l: 100000, t: "换手板", n: "甲", r: "通用设备" },
+    sh600002: { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: "乙", r: "通用设备" } })],
+]);
+const noGroups = { snapshot: async () => ({ date: "2026-12-14", cache: { state: "fresh" }, groups: [] }) };
+// A board on the real trading calendar, its clock fixed at `now`, the day records given.
+function setup({ themes: list, records = new Map(), now, headlines = null, lineOf = null, onFill = () => {}, ...rest }) {
+  const service = createMarketBoardService({
+    themes: { list: () => list }, coreSectors: noGroups, market, holdings, watchlist,
+    dayBook: { days: () => records, fill: (dates) => onFill(dates) },
+    now: () => new Date(now), getSession: getMarketSession, headlines, lineOf, ...rest,
+  });
+  return { service };
+}
+// 电科网安 (总龙) sealed on 12-14; today (12-15) it has not.
+async function snapshotOf({ poolDate, quotesStale = false, now }) {
+  const records = new Map([["2026-12-14", dayRecord({ sz002268: { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: "电科网安", r: "量子" } })]]);
+  const quoted = { quotes: async (symbols) => ({ cache: { state: quotesStale ? "stale" : "fresh" }, session: { isOpen: true }, quotes: symbols.map((symbol) => ({
+    ...q(symbol, 10, 0), previousClose: 10, open: 10, high: 10, low: 10, quality: quotesStale ? "stale" : "current" })) }) };
+  const { service } = setup({ themes: [QUANTUM_NO_IGNITION], records, now, market: quoted,
+    strongest: { snapshot: async () => ({ date: poolDate, state: "ok", groups: [{ members: [] }] }) } });
+  return service.snapshot();
+}
+
+test("a theme without an ignition day is given candidate days with the day's headlines, and a table from its round's first day", async () => {
+  const asked = [];
+  const { service } = setup({ themes: [QUANTUM_NO_IGNITION], records: QUANTUM_RECORDS, now: "2026-12-14T07:30:00Z",
+    headlines: (query) => { asked.push(query); return [{ id: "x", time: "2026-11-29 20:00", title: "抗量子密码研究组成立", url: "https://example.test/1" }]; } });
+  const theme = (await service.snapshot()).themes[0];
+  assert.deepEqual(theme.candidates.map((c) => [c.date, c.lineUp, c.why]), [["2026-11-30", 4, "first"], ["2026-12-03", 14, "jump"]]);
+  assert.deepEqual(theme.candidates[0].headlines, [{ time: "2026-11-29 20:00", title: "抗量子密码研究组成立", url: "https://example.test/1" }]);
+  assert.deepEqual(asked[0].dates, ["2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30"]);
+  assert.equal(asked[0].max, 5);
+  assert.equal(asked[0].newest, true, "the nearest headlines to the day, not the oldest");
+  assert.ok(asked[0].words.includes("量子"));
+  assert.ok(asked[0].words.includes("量子股0"), "the names of the line's limit-ups that day");
+  assert.equal(new Set(asked[0].words).size, asked[0].words.length);
+  assert.equal(theme.candidatesNote, null);
+  assert.equal(theme.table.from, "2026-11-27", "the round's first day: the first limit-up after five quiet days");
+  assert.equal(theme.table.rows[0].date, "2026-11-27");
+  assert.equal(theme.line, null);
+});
+
+test("a theme with an ignition day has no candidates, and its table starts on that day", async () => {
+  const { service } = setup({ themes: [{ ...QUANTUM_NO_IGNITION, ignition: { date: "2026-11-30", driver: "抗量子密码" } }], records: QUANTUM_RECORDS, now: "2026-12-14T07:30:00Z" });
+  const theme = (await service.snapshot()).themes[0];
+  assert.deepEqual(theme.candidates, []);
+  assert.equal(theme.candidatesNote, null);
+  assert.equal(theme.table.from, "2026-11-30");
+  assert.equal(theme.table.rows.at(-1).date, "2026-12-14");
+  assert.deepEqual(theme.table.columns, [
+    { symbol: "sz002268", name: "电科网安", short: "总龙" }, { symbol: "sh603232", name: "格尔软件", short: "前龙头" }, { symbol: "sz003029", name: "吉大正元", short: "跟风" }]);
+  assert.equal(theme.table.rows[0].cells.length, 3);
+  assert.deepEqual([theme.leadBy, theme.lead], ["owner", { symbol: "sz002268", name: "电科网安" }]);
+});
+
+test("a theme with no words and no line tags cannot count its own limit-ups, and says so", async () => {
+  const { service } = setup({ themes: [{ ...QUANTUM_NO_IGNITION, reasonWords: undefined }], records: QUANTUM_RECORDS, now: "2026-12-14T07:30:00Z" });
+  const theme = (await service.snapshot()).themes[0];
+  assert.deepEqual(theme.candidates, []);
+  assert.equal(theme.candidatesNote, "这个题材还没有关键词和标签，数不出它自己的涨停。");
+});
+
+test("a round with no day of three limit-ups has no candidates, and says so", async () => {
+  const thin = new Map([...QUANTUM_RECORDS].map(([date, record]) => [date, { ...record,
+    up: Object.fromEntries(Object.entries(record.up).filter(([symbol]) => symbol === "sz000004" || symbol === "sz300000")) }]));
+  // Every day of the forty kept: nothing is still being filled.
+  const full = new Map([...previousTradingDates("2026-12-14", 39), "2026-12-14"].map((date) => [date, thin.get(date) ?? dayRecord({})]));
+  const { service } = setup({ themes: [QUANTUM_NO_IGNITION], records: full, now: "2026-12-14T07:30:00Z" });
+  const theme = (await service.snapshot()).themes[0];
+  assert.deepEqual(theme.candidates, []);
+  assert.equal(theme.candidatesNote, "这一轮还没有哪天涨停满 3 家。");
+});
+
+test("days still to be filled are said, with the day the records reach back to", async () => {
+  const { service } = setup({ themes: [QUANTUM_NO_IGNITION], records: new Map([...QUANTUM_RECORDS].filter(([date]) => date >= "2026-12-09")), now: "2026-12-14T07:30:00Z" });
+  const theme = (await service.snapshot()).themes[0];
+  // 12-09 on: five, four, three, three — the first is a candidate. Drop the counts below three to see the note.
+  assert.equal(theme.candidates[0].date, "2026-12-09");
+  const sparse = new Map([["2026-12-11", dayRecord({})], ["2026-12-14", dayRecord({})]]);
+  const empty = (await setup({ themes: [QUANTUM_NO_IGNITION], records: sparse, now: "2026-12-14T07:30:00Z" }).service.snapshot()).themes[0];
+  assert.equal(empty.candidatesNote, "逐日记录还在回补，已补到 2026-12-11。");
+});
+
+test("the line's tags count as the theme's words; the days are filled forty back", async () => {
+  const filled = [];
+  const { service } = setup({ themes: [{ ...QUANTUM_NO_IGNITION, reasonWords: undefined }], records: QUANTUM_RECORDS, now: "2026-12-14T07:30:00Z",
+    lineOf: () => ({ id: "L1", name: "量子科技", tagKeys: new Set(["抗量子密码"]), tags: ["抗量子密码"] }), onFill: (dates) => filled.push(dates) });
+  const theme = (await service.snapshot()).themes[0];
+  assert.deepEqual(theme.line, { id: "L1", name: "量子科技" });
+  assert.equal(theme.candidates[0].date, "2026-11-30");
+  assert.equal(filled[0].length, 40);
+  assert.equal(filled[0].at(-1), "2026-12-14");
+  // The tracks still draw eleven days.
+  assert.equal(theme.track.dates.length, 11);
+  assert.deepEqual(theme.compare.words, ["抗量子密码"]);
+});
+
+test("a line that cannot be read is no line", async () => {
+  const { service } = setup({ themes: [QUANTUM_NO_IGNITION], records: QUANTUM_RECORDS, now: "2026-12-14T07:30:00Z",
+    lineOf: () => { throw new Error("x"); }, headlines: () => { throw new Error("y"); } });
+  const theme = (await service.snapshot()).themes[0];
+  assert.equal(theme.line, null);
+  assert.deepEqual(theme.candidates[0].headlines, []);
+});
+
+test("with no identity set the lead is the rule's: the highest board, and it is said to be the rule's", async () => {
+  const { service } = setup({ themes: [AUTO_THEME], records: AUTO_RECORDS, now: "2026-12-14T07:30:00Z" });
+  const theme = (await service.snapshot()).themes[0];
+  assert.equal(theme.leadBy, "rule");
+  assert.deepEqual(theme.lead, { symbol: "sh600001", name: "甲" });
+});
+
+test("no limit-up on the last day and no 总龙: no lead", async () => {
+  const { service } = setup({ themes: [AUTO_THEME], records: new Map([["2026-12-11", AUTO_RECORDS.get("2026-12-11")]]), now: "2026-12-14T07:30:00Z" });
+  const theme = (await service.snapshot()).themes[0];
+  assert.deepEqual([theme.leadBy, theme.lead], [null, null]);
+});
+
+test("alerts are given only when today's facts are today's", async () => {
+  const fresh = await snapshotOf({ poolDate: "2026-12-15", now: "2026-12-15T03:00:00Z" });   // 盘中，总龙今天没封板
+  assert.equal(fresh.themes[0].alerts[0].kind, "dragonBroke");
+  const stale = await snapshotOf({ poolDate: "2026-12-14", quotesStale: true, now: "2026-12-15T01:20:00Z" });
+  assert.deepEqual(stale.themes[0].alerts, []);
 });

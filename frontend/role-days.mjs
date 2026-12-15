@@ -48,13 +48,22 @@ const reasonTextOf = (stock) => {
 // at least one stock must have a reason, or the source gave none at all.
 const poolCarriesReasons = (stocks) => stocks.length === 0 || stocks.some((stock) => reasonTextOf(stock) !== null);
 
+// A finite number >= 0, else null: turnover (%), seal amount, float cap.
+const amountOrNull = (value) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
+
+// Same for the three facts (turnover, seal amount, float cap): an empty pool
+// is complete; otherwise at least one stock must carry its turnover.
+const poolCarriesFacts = (stocks) => stocks.length === 0 || stocks.some((stock) => amountOrNull(stock?.turnoverPercent) !== null);
+
 /**
  * A day record from the three pools: { up: { symbol: { s, b, f, l, t } },
  * broken: [symbol], down: [symbol], totals: { up, broken, down }, truncated }.
  * s the pool's streak, b times the seal broke, f and l the first and last
  * seal (HHMMSS), t the board type (一字板, T字板, 换手板) or null; n the name
- * and r the source's reason, each a string or null. `reasons: true` marks a
- * record whose limit-up pool carried reasons.
+ * and r the source's reason, each a string or null; o the turnover (%), a the
+ * seal amount and c the float cap, each a number or null. `reasons: true`
+ * marks a record whose limit-up pool carried reasons, `facts: true` one whose
+ * pool carried the three numbers (an empty pool counts for both).
  */
 export function dayRecordOf({ up, broken, down }) {
   const ups = {};
@@ -69,6 +78,9 @@ export function dayRecordOf({ up, broken, down }) {
       t: typeof stock.boardType === "string" && stock.boardType ? stock.boardType : null,
       n: typeof stock.name === "string" && stock.name ? stock.name : null,
       r: reasonTextOf(stock),
+      o: amountOrNull(stock.turnoverPercent),
+      a: amountOrNull(stock.sealAmount),
+      c: amountOrNull(stock.floatCap),
     };
   }
   const symbols = (pool) => (Array.isArray(pool?.symbols) ? pool.symbols.filter((symbol) => typeof symbol === "string") : []);
@@ -80,14 +92,16 @@ export function dayRecordOf({ up, broken, down }) {
     truncated: up?.truncated === true,
   };
   if (poolCarriesReasons(stocks)) record.reasons = true;
+  if (poolCarriesFacts(stocks)) record.facts = true;
   return record;
 }
 
 const isRecord = (record) =>
   isObject(record) && isObject(record.up) && Array.isArray(record.broken) && Array.isArray(record.down) && isObject(record.totals);
 
-// A kept day still to be topped up: kept without reasons, and not yet given up on.
-const wantsTopUp = (record) => record.reasons !== true && (count(record.rt) ?? 0) < MAX_TOP_UPS;
+// A kept day still to be topped up: kept without reasons or without the three
+// facts, and not yet given up on.
+const wantsTopUp = (record) => (record.reasons !== true || record.facts !== true) && (count(record.rt) ?? 0) < MAX_TOP_UPS;
 
 /**
  * `getStore()` gives the cache store at each read and write; `fetchDay(kind,
@@ -139,42 +153,50 @@ export function createDayBook({
     return fetchDay(kind, date.replaceAll("-", ""));
   }
 
-  // A day kept before reasons were stored: ask the limit-up pool alone and
-  // merge the reasons in; the kept streaks and times stay as they were. False
-  // when the ask failed (the filling stops); an answer without reasons is
-  // counted on the day and the filling goes on.
+  // A day kept before reasons or the three facts were stored: ask the limit-up
+  // pool alone and merge reasons, names and the facts in (what the answer
+  // lacks keeps its old value); the kept streaks and times stay as they were.
+  // False when the ask failed (the filling stops); an answer that leaves
+  // reasons or facts still missing is counted on the day and the filling goes on.
   async function topUp(date) {
     let pool;
     try {
       pool = await ask("up", date);
     } catch (error) {
       retryAt = now().getTime() + retryMs;
-      log(`轨迹回补 ${date} 补原因没取到：${error?.message ?? error}`);
+      log(`轨迹回补 ${date} 补原因和换手封单没取到：${error?.message ?? error}`);
       write();
       return false;
     }
     const stocks = Array.isArray(pool?.stocks) ? pool.stocks : [];
     const record = load().days[date];
-    // The kept day has up stocks, so an empty or reasonless pool gives it nothing: counted, and the next date is asked.
-    const carries = Object.keys(record.up).length ? stocks.some((stock) => reasonTextOf(stock) !== null) : poolCarriesReasons(stocks);
-    if (!carries) {
-      record.rt = (count(record.rt) ?? 0) + 1;
-      retryAt = now().getTime() + retryMs;
-      log(record.rt >= MAX_TOP_UPS
-        ? `轨迹回补 ${date} 补原因：问了 ${record.rt} 次都没带原因，这一天不再补`
-        : `轨迹回补 ${date} 补原因：这次没带原因，先问后面的日子`);
-      write();
-      return true;
-    }
+    // The kept day has up stocks, so an empty pool gives it nothing: counted, and the next date is asked.
+    const kept = Object.keys(record.up).length > 0;
+    const gotReasons = kept ? stocks.some((stock) => reasonTextOf(stock) !== null) : poolCarriesReasons(stocks);
+    const gotFacts = kept ? stocks.some((stock) => amountOrNull(stock?.turnoverPercent) !== null) : poolCarriesFacts(stocks);
     const byStock = new Map(stocks.map((stock) => [stock?.symbol, stock]));
     for (const [symbol, entry] of Object.entries(record.up)) {
       const stock = byStock.get(symbol);
       entry.n = typeof stock?.name === "string" && stock.name ? stock.name : entry.n ?? null;
       entry.r = reasonTextOf(stock) ?? (typeof entry.r === "string" ? entry.r : null);
+      entry.o = amountOrNull(stock?.turnoverPercent) ?? amountOrNull(entry.o);
+      entry.a = amountOrNull(stock?.sealAmount) ?? amountOrNull(entry.a);
+      entry.c = amountOrNull(stock?.floatCap) ?? amountOrNull(entry.c);
     }
-    record.reasons = true;
+    if (gotReasons) record.reasons = true;
+    if (gotFacts) record.facts = true;
+    if (record.reasons !== true || record.facts !== true) {
+      record.rt = (count(record.rt) ?? 0) + 1;
+      retryAt = now().getTime() + retryMs;
+      const missing = [record.reasons !== true ? "原因" : null, record.facts !== true ? "换手、封单和流通市值" : null].filter(Boolean).join("和");
+      log(record.rt >= MAX_TOP_UPS
+        ? `轨迹回补 ${date} 补${missing}：问了 ${record.rt} 次都没带${missing}，这一天不再补`
+        : `轨迹回补 ${date} 补${missing}：这次没带${missing}，先问后面的日子`);
+      write();
+      return true;
+    }
     write();
-    log(`轨迹回补 ${date} 补上了涨停原因`);
+    log(`轨迹回补 ${date} 补上了涨停原因和换手、封单、流通市值`);
     return true;
   }
 

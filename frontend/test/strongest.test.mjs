@@ -57,7 +57,7 @@ test("no calendar: say so instead of guessing a date", async () => {
 test("the parser keeps every listed field and tolerates extra or missing optional ones", () => {
   const { stocks } = parseLimitUpPool(payload);
   assert.deepEqual(stocks[1], {
-    symbol: "sz002268", name: "乙", changePercent: 10.02, streak: 3, brokenCount: 1, firstSealTime: 93000, lastSealTime: 101500, boardType: null, industry: "IT服务", reasons: [],
+    symbol: "sz002268", name: "乙", changePercent: 10.02, streak: 3, brokenCount: 1, firstSealTime: 93000, lastSealTime: 101500, boardType: null, industry: "IT服务", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null,
   });
   const odd = parseLimitUpPool({ rc: 0, extra: true, data: { tc: 9, qdate: 20261204, pool: [
     { c: "600001", m: 1, n: "缺行业", zdp: 10, lbc: 1, zbc: 0, fbt: 93000, p: 1000, zttj: { days: 1, ct: 1 } },
@@ -79,12 +79,12 @@ test("the parser keeps every listed field and tolerates extra or missing optiona
   assert.equal(odd.received, 14);
   assert.equal(odd.truncated, false);
   assert.deepEqual(odd.stocks, [
-    { symbol: "sh600001", name: "缺行业", changePercent: 10, streak: 1, brokenCount: 0, firstSealTime: 93000, lastSealTime: null, boardType: null, industry: "其他", reasons: [] },
-    { symbol: "sh600002", name: "空行业", changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [] },
-    { symbol: "sh600003", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [] },
-    { symbol: "sh600004", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [] },
-    { symbol: "sh600005", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [] },
-    { symbol: "sh600006", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [] },
+    { symbol: "sh600001", name: "缺行业", changePercent: 10, streak: 1, brokenCount: 0, firstSealTime: 93000, lastSealTime: null, boardType: null, industry: "其他", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null },
+    { symbol: "sh600002", name: "空行业", changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null },
+    { symbol: "sh600003", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null },
+    { symbol: "sh600004", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null },
+    { symbol: "sh600005", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null },
+    { symbol: "sh600006", name: null, changePercent: null, streak: 1, brokenCount: 0, firstSealTime: null, lastSealTime: null, boardType: null, industry: "其他", reasons: [], turnoverPercent: null, sealAmount: null, floatCap: null },
   ]);
 });
 
@@ -459,4 +459,21 @@ test("the Eastmoney pool has no reasons, and the service keeps a stock's reasons
   }).snapshot()).groups[0].members[0];
   assert.deepEqual((await first(pool({ reasons: ["算力"] }))).reasons, ["算力"]);
   assert.deepEqual((await first(pool({}))).reasons, []);
+});
+
+test("turnover, seal amount and float cap come through; older shapes and odd values give null", async () => {
+  const stock = (symbol, extra) => ({ symbol, name: symbol, changePercent: 10, streak: 1, brokenCount: 0, firstSealTime: 93000, industry: "行业", ...extra });
+  const pool = { total: 4, received: 4, truncated: false, stocks: [
+    stock("sh600001", { turnoverPercent: 12.5, sealAmount: 3e8, floatCap: 5e9 }),
+    stock("sh600002", {}),
+    stock("sh600003", { turnoverPercent: -1, sealAmount: NaN, floatCap: "5" }),
+    stock("sh600004", { turnoverPercent: 0, sealAmount: 0, floatCap: 0 }),
+  ] };
+  const service = createStrongestService({ now: at("2026-12-04T10:00:00+08:00"), fetchPoolImpl: async () => pool });
+  const members = (await service.snapshot()).groups.flatMap((group) => group.members);
+  const facts = (symbol) => { const m = members.find((x) => x.symbol === symbol); return [m.turnoverPercent, m.sealAmount, m.floatCap]; };
+  assert.deepEqual(facts("sh600001"), [12.5, 3e8, 5e9]);
+  assert.deepEqual(facts("sh600002"), [null, null, null]);
+  assert.deepEqual(facts("sh600003"), [null, null, null]);
+  assert.deepEqual(facts("sh600004"), [0, 0, 0]);
 });

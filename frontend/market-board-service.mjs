@@ -13,6 +13,9 @@ import { INDICES, INDEX_NAMES } from "./market-defaults.js";
 import { streakText } from "./streak.mjs";
 import { getMarketSession, previousTradingDates } from "./market-calendar.mjs";
 import { cellOf, daysOf, eventsOf, evidenceOf, hasIdentities, outsideOf, roleTone, shortRole } from "./role-tracks.mjs";
+import { belongsTo, countsOf, roundStart } from "./line-days.mjs";
+import { ignitionCandidates } from "./line-ignition.mjs";
+import { alertsOf, columnsOf, tableOf } from "./line-table.mjs";
 
 // The most codes market.quotes takes at once. A board's codes fit in one
 // group, so one board is one request to the quote source however many
@@ -36,6 +39,17 @@ const WATCH_NOTE = "自选";
 const DRIFT_INDEX = "sh000001";
 // The tracks: this many trading days, today the last.
 const TRACK_DAYS = 11;
+// The day-by-day table and the theme's own limit-up counts: this many trading days, today the last.
+const TABLE_DAYS = 40;
+// A candidate ignition day's headlines: that day and this many calendar days before it, at most HEADLINES_MAX.
+const HEADLINE_DAYS_BEFORE = 3;
+const HEADLINES_MAX = 5;
+const NOTE_NO_WORDS = "这个题材还没有关键词和标签，数不出它自己的涨停。";
+const NOTE_FILLING = (date) => (date ? `逐日记录还在回补，已补到 ${date}。` : "逐日记录还在回补。");
+const NOTE_NO_DAY = "这一轮还没有哪天涨停满 3 家。";
+const DAY_MS = 86_400_000;
+const calendarDaysBefore = (date, count) => Array.from({ length: count + 1 }, (_, i) =>
+  new Date(Date.parse(`${date}T00:00:00Z`) - (count - i) * DAY_MS).toISOString().slice(0, 10));
 // During the session the board takes a limit-up pool at most this old: it
 // asks again no more often than that (the 今天最强的 view may ask sooner, and
 // the board then has the newer one).
@@ -86,6 +100,9 @@ export function createMarketBoardService({
   // or null), for reading a broken run: a pullback or a retreat.
   stageOf = null,
   now = () => new Date(), getSession = getMarketSession, poolTimeoutMs = POOL_TIMEOUT_MS,
+  // The line a theme is linked to (`lineOf(themeId)`: { id, name, tagKeys, tags } or null),
+  // and the kept flash headlines (`headlines({ dates, words, max })`, synchronous).
+  lineOf = null, headlines = null, tableDays = TABLE_DAYS,
 }) {
   // Never rejects. A failed or unreadable snapshot, or one that answers
   // "unavailable" (the sector service does not throw on an outage: it marks
@@ -184,11 +201,12 @@ export function createMarketBoardService({
     try { session = getSession(now()); } catch { return null; }
     const today = session?.expectedQuoteDate;
     if (typeof today !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(today)) return null;
-    const dates = [...previousTradingDates(today, TRACK_DAYS - 1).reverse(), today];
+    const tableDates = [...previousTradingDates(today, tableDays - 1).reverse(), today];
+    const dates = tableDates.slice(-TRACK_DAYS);
     const onToday = today === session.date;
     const live = onToday && session.status !== "postmarket";
     const done = !onToday || (session.status === "postmarket" && BEIJING_CLOCK.format(now()) >= DAY_DONE_AT);
-    return { dates, today, live, done };
+    return { dates, tableDates, today, live, done };
   }
   // Today's limit-up pool by code, or null when there is none for today
   // (none asked, failed, late, or of another day). Never rejects.
@@ -210,7 +228,7 @@ export function createMarketBoardService({
   function readDays(window) {
     if (!dayBook || !window) return new Map();
     try {
-      dayBook.fill(window.done ? window.dates : window.dates.slice(0, -1));
+      dayBook.fill(window.done ? window.tableDates : window.tableDates.slice(0, -1));
       return dayBook.days();
     } catch {
       return new Map();
@@ -311,6 +329,75 @@ export function createMarketBoardService({
         ? { symbol, name: nameOf(symbol, entry.position.name, memberNames.get(symbol)), kind: "holding", ...quoteOf(symbol), note: holdingNote(entry.position) }
         : { symbol, name: nameOf(symbol, memberNames.get(symbol)), kind: "watch", ...quoteOf(symbol), note: WATCH_NOTE };
 
+    // A theme's line, the lead the rules take, its day-by-day table, its
+    // candidate ignition days and the alerts of the session. In memory only.
+    function linePartsOf({ theme, line, tracked, tagKeys, reasonWords, lineTags, ignition, events, daysFor, todayQuote, window, todayPool }) {
+      const { tableDates, today } = window;
+      const counts = countsOf({ dates: tableDates, records, belongs: belongsTo({ tagKeys, words: reasonWords }) });
+      // Who the rules take as the theme's lead: the owner's 总龙; else, of the
+      // theme's limit-ups on the window's last day (today during the session,
+      // or the last close), the highest board, a tie to the larger gain since
+      // the ignition day.
+      let lead = null;
+      let leadBy = null;
+      const dragon = tracked.find((member) => member.short === "总龙");
+      if (dragon) {
+        lead = { symbol: dragon.symbol, name: dragon.name };
+        leadBy = "owner";
+      } else {
+        const sealed = tracked.map((member) => ({ symbol: member.symbol, name: member.name, day: member.days.at(-1) }))
+          .filter(({ day }) => day?.date === today && day.sealed)
+          .map(({ symbol, name, day }) => ({ symbol, name, streak: day.streak, gain: finite(day.gain) ? day.gain : null }));
+        const listedSymbols = new Set(tracked.map((member) => member.symbol));
+        const record = records.get(today);
+        for (const symbol of counts.at(-1)?.symbols ?? []) {
+          if (listedSymbols.has(symbol)) continue;
+          const entry = record.up[symbol];
+          sealed.push({ symbol, name: realName(entry?.n, symbol) ?? symbol, streak: Number.isSafeInteger(entry?.s) && entry.s > 0 ? entry.s : 1, gain: null });
+        }
+        const best = sealed.reduce((top, row) => (!top || row.streak > top.streak ||
+          (row.streak === top.streak && row.gain !== null && (top.gain === null || row.gain > top.gain)) ? row : top), null);
+        if (best) {
+          lead = { symbol: best.symbol, name: best.name };
+          leadBy = "rule";
+        }
+      }
+      // The table: from the ignition day; without one, from the round's first day; else the tracks' first day.
+      const picked = columnsOf(tracked, events);
+      const columns = picked.map((member) => ({ symbol: member.symbol, name: member.name, short: member.short, days: daysFor(member.symbol, tableDates) }));
+      const from = ignition?.date ?? roundStart(counts) ?? window.dates[0];
+      const table = { ...tableOf({ columns, records, from, dates: tableDates }), columns: picked.map(({ symbol, name, short }) => ({ symbol, name, short })) };
+      // Candidate ignition days, each with the headlines of that day and the three before it.
+      let candidates = [];
+      let candidatesNote = null;
+      if (!ignition) {
+        candidates = ignitionCandidates(counts).map((candidate) => {
+          const names = (counts.find((day) => day.date === candidate.date)?.symbols ?? [])
+            .map((symbol) => records.get(candidate.date)?.up?.[symbol]?.n).filter(isText);
+          const words = [...new Set([...(isText(line?.name) ? [line.name] : []), ...lineTags, ...reasonWords, ...names])];
+          let found = [];
+          try {
+            const answer = headlines ? headlines({ dates: calendarDaysBefore(candidate.date, HEADLINE_DAYS_BEFORE), words, max: HEADLINES_MAX, newest: true }) : [];
+            found = (Array.isArray(answer) ? answer : []).slice(0, HEADLINES_MAX)
+              .filter((item) => isText(item?.title)).map(({ time, title, url }) => ({ time: isText(time) ? time : "", title, url: isText(url) ? url : "" }));
+          } catch { /* no headlines */ }
+          return { ...candidate, headlines: found };
+        });
+        if (!candidates.length) {
+          // The days the book can have by now: today only once it is over.
+          const due = window.done ? counts : counts.slice(0, -1);
+          let reach = null;
+          for (let i = due.length - 1; i >= 0 && due[i].read; i -= 1) reach = due[i].date;
+          candidatesNote = tagKeys.size === 0 && reasonWords.length === 0 ? NOTE_NO_WORDS
+            : due.some((day) => !day.read) ? NOTE_FILLING(reach) : NOTE_NO_DAY;
+        }
+      }
+      // Alerts only when today's facts are today's: today's pool, or a member's quote of today.
+      const fresh = Boolean(todayPool) || tracked.some((member) => todayQuote(member.symbol));
+      const alerts = alertsOf({ members: tracked, live: window.live, fresh });
+      return { line: line ? { id: line.id, name: isText(line.name) ? line.name : "" } : null, lead, leadBy, table, candidates, candidatesNote, alerts };
+    }
+
     const boardThemes = themeList.map((theme) => {
       const group = sectors.groups.get(theme.id);
       const observed = new Map((group?.cores ?? []).map((item) => [item.symbol, item]));
@@ -361,6 +448,10 @@ export function createMarketBoardService({
       const barsOf = new Map([...(group?.cores ?? []), ...(group?.followers ?? [])].map((item) => [item.symbol, Array.isArray(item.bars) ? item.bars : []]));
       // Only a quote of today's session tells today's cell.
       const todayQuote = (symbol) => { const quote = quotes.bySymbol.get(symbol); return quote && TIMELY.has(quote.quality) ? quote : null; };
+      const daysFor = (symbol, dates) => daysOf(symbol, {
+        dates, bars: barsOf.get(symbol) ?? [], records, quote: todayQuote(symbol), since,
+        poolEntry: todayPool ? todayPool.get(symbol) : null,
+      });
       const tracked = listedMembers.map(({ symbol, name, role }) => {
         // Without identities a leader is 龙头, whatever note its role carries;
         // in a theme the daily review added it is 领涨: 龙头 is the owner's to give.
@@ -368,19 +459,27 @@ export function createMarketBoardService({
         const label = shortRole(role);
         const short = !identities ? (AUTO_THEME_RE.test(theme.id) ? "领涨" : "龙头")
           : label === "同题材观察" ? "" : label || (leaders.has(symbol) ? "龙头" : "");
-        const days = window ? daysOf(symbol, {
-          dates: window.dates, bars: barsOf.get(symbol) ?? [], records, quote: todayQuote(symbol), since,
-          poolEntry: todayPool ? todayPool.get(symbol) : null,
-        }) : [];
+        const days = window ? daysFor(symbol, window.dates) : [];
         return { symbol, name: nameOf(symbol, name), role: typeof role === "string" ? role : "", short, days };
       });
+      // The line the theme is linked to, with its tags; none when it cannot be read.
+      let line = null;
+      try {
+        const found = lineOf && window ? lineOf(theme.id) : null;
+        if (found && isText(found.id)) line = found;
+      } catch { /* no line */ }
+      const reasonWords = Array.isArray(theme.reasonWords) ? theme.reasonWords.filter(isText) : [];
+      const lineTags = Array.isArray(line?.tags) ? line.tags.filter(isText) : [];
+      const tagKeys = line?.tagKeys instanceof Set ? line.tagKeys : new Set();
       // The theme's limit-ups off its list, by the words its reasons name it
-      // with: the days that have them are compared among all of them.
-      const words = Array.isArray(theme.reasonWords) ? theme.reasonWords : [];
+      // with (its own words and its line's tags): the days that have them are
+      // compared among all of them.
+      const words = [...new Set([...reasonWords, ...lineTags])];
       const outside = identities && window ? outsideOf({ listed: members, words, dates: window.dates, records }) : new Map();
       const events = identities && window ? eventsOf(tracked, { records, live: window.live, stages, outside }) : new Map();
       // A stock with a row of its own is not listed again as the owner's.
       const rowed = new Set(tracked.map(({ symbol }) => symbol));
+      const lines = window ? linePartsOf({ theme, line, tracked, tagKeys, reasonWords, lineTags, ignition, events, daysFor, todayQuote, window, todayPool }) : null;
       const broke = identities && window
         ? tracked.find(({ short, days }) => roleTone(short) !== "plain" && days.at(-2)?.sealed && days.at(-1) && !days.at(-1).sealed) : null;
       return {
@@ -407,6 +506,13 @@ export function createMarketBoardService({
         })),
         // A 龙 that sealed yesterday and has not today: is it still that?
         alert: broke ? { symbol: broke.symbol, name: broke.name, short: broke.short, date: window.today, live: window.live } : null,
+        line: lines?.line ?? null,
+        leadBy: lines?.leadBy ?? null,
+        lead: lines?.lead ?? null,
+        table: lines?.table ?? null,
+        candidates: lines?.candidates ?? [],
+        candidatesNote: lines?.candidatesNote ?? null,
+        alerts: lines?.alerts ?? [],
         leaders: theme.cores.map(({ symbol, name }) => {
           const item = observed.get(symbol);
           return {
