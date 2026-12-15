@@ -1,0 +1,151 @@
+// What the theme list gets for a line: a pure plan of actions (create, follow
+// the line's members, rename, append, retire, relink) from the ledger state,
+// the day's groups and the current themes. Nothing is written here; the caller
+// applies the actions and records them in the ledger.
+//
+// Action = { kind, themeId, lineId, before, after, why }
+//   before: the theme as it is now (null for a create); after: the whole new
+//   theme (null for retire, noRoom, handEdited and relink).
+//   When one theme gets both `members` and `rename`, the rename's `before` is
+//   the members action's `after`, so the actions apply in order.
+//   relink: the theme stays as it is; `lineId` is the surviving line to move
+//   the owner's theme onto (the caller records a theme.link to it).
+import { lineOf } from "./line-ledger.mjs";
+import { isMainGroup } from "./line-groups.mjs";
+import { isSectorStockSymbol } from "./core-sector-service.mjs";
+import { noRoomReason } from "./themes-service.mjs";
+
+export const QUIET_DAYS = 5;
+const MAX_CORES = 4;
+const MAX_FOLLOWERS = 12;
+const LEADER_ROLE = "龙头";
+const FOLLOWER_ROLE = "同题材观察";
+const UNIVERSE_NOTE = "名单是这条线当天涨停的股票，由 agent 按涨停原因归的；改动都记在复盘栏的“agent 改了什么”里。";
+const FOLLOWERS_FULL = `跟着走的已满 ${MAX_FOLLOWERS} 只。`;
+const COMPARED = ["id", "name", "description", "index", "cores", "followers", "universeNote", "sources"];
+
+export const themeIdOf = (lineId) => `line-${lineId}`;
+
+const isHttps = (url) => {
+  try { return new URL(url).protocol === "https:"; } catch { return false; }
+};
+
+// Members in theme shape: first four leaders, then up to twelve followers.
+function split(members) {
+  return {
+    cores: members.slice(0, MAX_CORES).map((m) => ({ symbol: m.symbol, name: m.name, role: LEADER_ROLE })),
+    followers: members.slice(MAX_CORES, MAX_CORES + MAX_FOLLOWERS).map((m) => ({ symbol: m.symbol, name: m.name, role: FOLLOWER_ROLE })),
+  };
+}
+const usable = (members) => members.filter((m) => isSectorStockSymbol(m.symbol));
+
+/**
+ * The theme a line gets: its limit-up stocks of the day in leader order, the
+ * first four as leaders and the next twelve as followers. `poolSource` and the
+ * line's remembered (https) links are the sources.
+ */
+export function themeForLine(line, group, { poolSource }) {
+  return {
+    id: themeIdOf(line.id),
+    name: line.name,
+    description: line.catalyst,
+    index: null,
+    ...split(usable(group.members)),
+    universeNote: UNIVERSE_NOTE,
+    sources: [poolSource, ...line.links.filter((l) => isHttps(l.url)).map((l) => ({ label: l.label, url: l.url }))],
+  };
+}
+
+// Key-order-free structural form, so only values (and array order) matter.
+function canon(value) {
+  if (Array.isArray(value)) return value.map(canon);
+  if (value !== null && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((k) => [k, canon(value[k])]));
+  return value;
+}
+const pick = (theme) => canon(Object.fromEntries(COMPARED.map((k) => [k, theme[k] ?? null])));
+const handEdited = (theme, last) => JSON.stringify(pick(theme)) !== JSON.stringify(pick(last));
+const membersOf = (theme) => [...theme.cores, ...theme.followers];
+
+/**
+ * Plan what the theme list should do for today's groups.
+ * @param {{ state: object, groups: object[], themes: object[], quiet: (lineId: string) => number, poolSource: object }} input
+ * @returns {object[]} actions, in theme order, creates last
+ */
+export function planThemeSync({ state, groups, themes, quiet, poolSource }) {
+  const actions = [];
+  const byLine = new Map(groups.filter((g) => g.lineId).map((g) => [g.lineId, g]));
+  const haveTheme = new Set();
+  const push = (kind, theme, lineId, after, why) => actions.push({ kind, themeId: theme.id, lineId, before: theme, after, why });
+
+  for (const theme of themes) {
+    const link = state.themes.get(theme.id);
+    if (!link) continue;
+    const line = lineOf(state, link.lineId);
+    if (!line) continue;
+    haveTheme.add(line.id);
+    const agent = link.owner === "agent";
+    if (agent && state.last.get(theme.id) && handEdited(theme, state.last.get(theme.id))) {
+      push("handEdited", theme, line.id, null, "这个题材被你手工改过，agent 不再动它。");
+      continue;
+    }
+    if (state.lines.get(link.lineId)?.mergedInto != null) {
+      if (agent) push("retire", theme, line.id, null, `这条线并进了“${line.name}”。`);
+      else push("relink", theme, line.id, null, `这条线并进了“${line.name}”，题材改挂到它上面。`);
+      continue;
+    }
+    const group = byLine.get(line.id);
+    const others = themes.filter((t) => t.id !== theme.id);
+    if (agent && quiet(line.id) >= QUIET_DAYS && !(group && group.limitUpCount > 0)) {
+      push("retire", theme, line.id, null, `这条线连续 ${QUIET_DAYS} 个交易日没有涨停。`);
+      continue;
+    }
+    if (!group || !isMainGroup(group)) continue;
+    if (agent) {
+      const today = usable(group.members).map((m) => ({ symbol: m.symbol, name: m.name }));
+      const seen = new Set(today.map((m) => m.symbol));
+      const kept = membersOf(theme).filter((m) => !seen.has(m.symbol)).map((m) => ({ symbol: m.symbol, name: m.name }));
+      let current = theme;
+      const next = { ...theme, ...split([...today, ...kept]) };
+      if (JSON.stringify(canon([next.cores, next.followers])) !== JSON.stringify(canon([theme.cores, theme.followers]))) {
+        const reason = noRoomReason(others, next);
+        if (reason !== null) push("noRoom", theme, line.id, null, reason);
+        else {
+          push("members", theme, line.id, next, "按今天这条线涨停的股票，领涨的排前面。");
+          current = next;
+        }
+      }
+      if (line.name !== current.name) {
+        actions.push({ kind: "rename", themeId: theme.id, lineId: line.id, before: current, after: { ...current, name: line.name }, why: `线改名叫“${line.name}”。` });
+      }
+    } else {
+      const have = new Set(membersOf(theme).map((m) => m.symbol));
+      const fresh = usable(group.members).filter((m) => !have.has(m.symbol));
+      if (fresh.length === 0) continue;
+      const room = MAX_FOLLOWERS - theme.followers.length;
+      if (room <= 0) { push("noRoom", theme, line.id, null, FOLLOWERS_FULL); continue; }
+      const added = fresh.slice(0, room).map((m) => ({ symbol: m.symbol, name: m.name, role: FOLLOWER_ROLE }));
+      const next = { ...theme, followers: [...theme.followers, ...added] };
+      const reason = noRoomReason(others, next);
+      if (reason !== null) push("noRoom", theme, line.id, null, reason);
+      else push("append", theme, line.id, next, "今天这条线涨停的股票，追加到跟着走的后面。");
+    }
+  }
+
+  const created = [];
+  for (const group of groups) {
+    if (!group.lineId || group.candidate || !isMainGroup(group)) continue;
+    const line = state.lines.get(group.lineId);
+    if (!line || line.mergedInto !== null) continue;
+    if (haveTheme.has(line.id) || themes.some((t) => t.id === themeIdOf(line.id))) continue;
+    const after = themeForLine(line, group, { poolSource });
+    if (after.cores.length === 0) continue;
+    const reason = noRoomReason([...themes, ...created], after);
+    if (reason !== null) {
+      actions.push({ kind: "noRoom", themeId: after.id, lineId: line.id, before: null, after: null, why: reason });
+      continue;
+    }
+    created.push(after);
+    actions.push({ kind: "create", themeId: after.id, lineId: line.id, before: null, after, why: "这条线是主线，还没有题材。" });
+  }
+  return actions;
+}
