@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cellOf, daysOf, eventsOf, evidenceOf, hasIdentities, hhmm, outsideOf, roleTone, shortRole } from "../role-tracks.mjs";
+import { EVENT_KINDS, cellOf, daysOf, eventsOf, evidenceOf, hasIdentities, hhmm, outsideOf, roleTone, shortRole } from "../role-tracks.mjs";
 
 // Eleven trading days, the last one today.
 const DATES = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14"];
@@ -157,8 +157,8 @@ test("a broken run is read by the stage the mode tab closed that day with: only 
   const { members, records, symbols } = theme();
   const broke = (stages, k) => eventsOf(members, { records, stages: new Map(stages) }).get(symbols[k]).find((e) => e.name === "断板");
   // No stage kept for the day: the event says so, and cites nothing.
-  assert.deepEqual(broke([], "A"), { name: "断板", date: "2026-12-10", fact: "5 连板后断板，收 +4.0%；那天的阶段没有记下来，先分回踩还是退潮", para: "" });
-  assert.deepEqual(broke([["2026-12-10", "发酵"]], "A"), { name: "断板", date: "2026-12-10", fact: "5 连板后断板，收 +4.0%；模式栏那天判发酵，不是退潮", para: "" });
+  assert.deepEqual(broke([], "A"), { name: "断板", kind: "broke", id: "2026-12-10|sz002268|broke", date: "2026-12-10", fact: "5 连板后断板，收 +4.0%；那天的阶段没有记下来，先分回踩还是退潮", para: "" });
+  assert.deepEqual(broke([["2026-12-10", "发酵"]], "A"), { name: "断板", kind: "broke", id: "2026-12-10|sz002268|broke", date: "2026-12-10", fact: "5 连板后断板，收 +4.0%；模式栏那天判发酵，不是退潮", para: "" });
   assert.equal(broke([["2026-12-10", "回踩"]], "A").para, "P0431");
   assert.equal(broke([["2026-12-10", "回踩"]], "A").fact, "5 连板后断板，收 +4.0%；模式栏那天判回踩，不是退潮");
   const retreat = broke([["2026-12-14", "退潮"]], "D");
@@ -306,4 +306,28 @@ test("活口 and 去弱留强 need the list's own stocks and the day's counts", 
   const events = eventsOf(members, { records });
   assert.deepEqual(named(events.get("X")).filter((e) => /活口|被淘汰/.test(e)), ["12-01 活口 P0083", "12-04 被淘汰 P1175"]);
   assert.equal(events.get("X").find((e) => e.name === "被淘汰").fact, "同批 3 只 首板，只有它碰板没封住");
+});
+
+test("every event carries its kind and an id of date, code and kind; a stock has one of a kind a day", () => {
+  const { members, records } = theme();
+  const stages = new Map([["2026-12-10", "回踩"], ["2026-12-14", "退潮"]]);
+  const events = eventsOf(members, { records, stages });
+  const all = [...events].flatMap(([symbol, list]) => list.map((event) => ({ symbol, ...event })));
+  assert.ok(all.length > 0);
+  for (const event of all) {
+    assert.equal(EVENT_KINDS[event.name], event.kind, event.name);
+    assert.equal(event.id, `${event.date}|${event.symbol}|${event.kind}`);
+  }
+  assert.equal(new Set(all.map((event) => event.id)).size, all.length, "ids are unique");
+  assert.ok(all.some((event) => event.kind === "broke"));
+});
+
+test("a day carries the turnover and the seal amount its record has", () => {
+  const records = new Map([["2026-12-14", record({ sz002268: { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", o: 19.2, a: 8775885 } })]]);
+  const day = daysOf("sz002268", { dates: DATES, bars: bars([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "U"]), records }).at(-1);
+  assert.deepEqual([day.turnover, day.seal], [19.2, 8775885]);
+  const pool = daysOf("sz002268", { dates: DATES, bars: bars([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "U"]), poolEntry: { streak: 1, turnoverPercent: 7.5, sealAmount: 1e6 } }).at(-1);
+  assert.deepEqual([pool.turnover, pool.seal], [7.5, 1e6]);
+  const none = daysOf("sz002268", { dates: DATES, bars: bars([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "U"]), poolEntry: { streak: 1, turnoverPercent: "x", sealAmount: NaN } }).at(-1);
+  assert.deepEqual([none.turnover, none.seal], [null, null]);
 });

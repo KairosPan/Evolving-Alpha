@@ -727,7 +727,7 @@ test("a theme with identities lists every member with its track; today from the 
   assert.equal(theme.members[1].events.find((e) => e.name === "涨幅第一")?.fact, "12-09 起爆以来 +10.0%，名单里最大");
   // The broken run is read by the stage the mode tab closed the day with.
   assert.deepEqual(theme.members[1].events.find((e) => e.name === "断板" && e.date === "2026-12-14"),
-    { name: "断板", date: "2026-12-14", fact: "3 连板后断板，全天没碰板，收 0.0%；模式栏那天判退潮", para: "P0403" });
+    { name: "断板", kind: "broke", id: "2026-12-14|sz002017|broke", date: "2026-12-14", fact: "3 连板后断板，全天没碰板，收 0.0%；模式栏那天判退潮", para: "P0403" });
   // 12-11 has the day's reasons: it is compared among the theme's limit-ups, on and off the list; the other days within the list.
   assert.deepEqual(theme.compare, { words: ["量子"], listOnly: [...dates.slice(0, -1), "2026-12-14"] });
   // Height first: its third board is the highest of the theme's two limit-ups that day.
