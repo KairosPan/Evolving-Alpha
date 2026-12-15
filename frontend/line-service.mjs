@@ -1,0 +1,402 @@
+// The lines service: the ledger in lines.jsonl (line-ledger.mjs) put to work.
+// bootstrap() makes a line of every theme on an empty ledger; look() groups a
+// limit-up pool by lines (line-groups.mjs), moves the theme list by the rules
+// (line-themes.mjs) and records each change; closeDay() hands the day's
+// unnamed candidates to the namer; decide() and undo() write decisions and
+// undos; changes() says in words what was changed on a Beijing date.
+//
+// Every write goes through one promise chain, so two calls never interleave
+// their reads and appends. The namer is never awaited inside a look: its calls
+// are kept for settled().
+//
+// Besides the ledger kinds, the file keeps one note the fold skips:
+//   { v: 1, id, at, by: "rule", run: null, why: <reason>, evidence: [], kind: "theme.noRoom", themeId, lineId, name }
+// written at most once a Beijing day per theme (or per line still without one).
+import { randomUUID } from "node:crypto";
+import { LEDGER_FILE, foldLedger, lineOf, planDecision, planUndo } from "./line-ledger.mjs";
+import { groupByLines, isMainGroup, lineCounts } from "./line-groups.mjs";
+import { QUIET_DAYS, planThemeSync } from "./line-themes.mjs";
+import { previousTradingDates } from "./market-calendar.mjs";
+
+const NO_ROOM = "theme.noRoom";
+const BOOT_WHY = "起步";
+const AGENT_NOTE_RE = /^\d{4}-\d{2}-\d{2} (盘中自动加的|收盘后自动加的)：/;
+const POOL_URL = "https://data.10jqka.com.cn/datacenterph/limitup/limtupInfo.html";
+const CHANGED_SINCE = "这个题材之后又改过，撤回会盖掉后来的改动。先在行情栏里改它。";
+const CLOSE_MIN_LIMIT_UPS = 3;
+
+const BEIJING_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
+const beijingDate = (iso) => {
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? BEIJING_DATE.format(ms) : null;
+};
+const isoOf = (at) => new Date(at).toISOString();
+
+// Key-order-free structural form, so only values (and array order) matter.
+function canon(value) {
+  if (Array.isArray(value)) return value.map(canon);
+  if (value !== null && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((k) => [k, canon(value[k])]));
+  return value;
+}
+const sameTheme = (a, b) => JSON.stringify(canon(a ?? null)) === JSON.stringify(canon(b ?? null));
+
+// --- Words for the changes list ---------------------------------------------
+
+const membersOf = (theme) => [...(theme?.cores ?? []), ...(theme?.followers ?? [])];
+const names = (members) => members.map((m) => m.name).join("、");
+
+function themeChangeText(r) {
+  const name = r.after?.name ?? r.before?.name ?? r.themeName ?? r.themeId;
+  switch (r.action) {
+    case "create": return `新建题材“${name}”`;
+    case "rename": return `题材改名：${r.before?.name} → ${r.after?.name}`;
+    case "members": {
+      const had = new Set(membersOf(r.before).map((m) => m.symbol));
+      const has = new Set(membersOf(r.after).map((m) => m.symbol));
+      const parts = [];
+      const added = membersOf(r.after).filter((m) => !had.has(m.symbol));
+      const gone = membersOf(r.before).filter((m) => !has.has(m.symbol));
+      if (added.length) parts.push(`加 ${names(added)}`);
+      if (gone.length) parts.push(`去 ${names(gone)}`);
+      return `题材“${name}”换了成员：${parts.length ? parts.join("；") : "只调了先后"}`;
+    }
+    case "append": {
+      const had = new Set(membersOf(r.before).map((m) => m.symbol));
+      return `给你的题材“${name}”追加：${names(membersOf(r.after).filter((m) => !had.has(m.symbol)))}`;
+    }
+    case "retire": return `撤掉题材“${name}”：${r.why}`;
+    default: return `题材“${name}”改了`;
+  }
+}
+
+function textOf(r, byId) {
+  switch (r.kind) {
+    case "line.create": return `新建一条线：${r.line?.name}`;
+    case "line.rename": return `线改名：${r.before?.name} → ${r.name}`;
+    case "line.catalyst": return `更新了“${r.lineName}”的催化`;
+    case "line.merge": return `把“${r.fromName}”并进“${r.intoName}”`;
+    case "tag.bind": return `标签“${r.tag}”归到“${r.lineName}”`;
+    case "tag.generic": return `标签“${r.tag}”标成泛标签，不成线`;
+    case "theme.link": {
+      const name = r.themeName ?? r.themeId;
+      if (r.before && r.before.lineId !== r.lineId) return `题材“${name}”改挂到“${r.lineName}”这条线上`;
+      return r.owner === "owner" ? `题材“${name}”你改过，以后归你管` : `题材“${name}”交给 agent 管`;
+    }
+    case "theme.change": return themeChangeText(r);
+    case NO_ROOM: return `“${r.name}”没放进名单：${r.why}`;
+    case "undo": {
+      const target = byId.get(r.target);
+      return `撤回：${target ? textOf(target, byId) : "一条记录"}`;
+    }
+    default: return r.kind;
+  }
+}
+
+// --- The service --------------------------------------------------------------
+
+/**
+ * @param {object} deps
+ *   store: the data store (readLines, appendLine); themes: the themes service;
+ *   reasons: the reason book (reasonsFor); dayBook: closed days (reasonsOf,
+ *   days) or null; namer: { name(input) } or null (Task 10).
+ */
+export function createLineService({
+  store,
+  themes,
+  reasons,
+  dayBook = null,
+  previousTradingDatesImpl = previousTradingDates,
+  now = () => new Date(),
+  newId = randomUUID,
+  log = () => {},
+  namer = null,
+}) {
+  let records = null;
+  let folded = null;
+  let chain = Promise.resolve();
+  const naming = new Set();
+  let lastMain = null; // { date, at, keys: Set } of the look before
+  const handed = { date: null, intraday: new Set(), close: new Set() };
+
+  function load() {
+    if (records) return records;
+    const read = store.readLines(LEDGER_FILE);
+    if (read.damaged) log(`线的账本有 ${read.damaged} 行读不懂，跳过了`);
+    records = read.records;
+    return records;
+  }
+  function state() {
+    if (!folded) folded = foldLedger(load());
+    return folded;
+  }
+  function append(record) {
+    store.appendLine(LEDGER_FILE, record);
+    load().push(record);
+    folded = null;
+  }
+  const serial = (fn) => {
+    const result = chain.then(fn);
+    chain = result.catch(() => {});
+    return result;
+  };
+  const meta = (at, by, extra = {}) => ({ id: newId(), at, by, run: extra.run ?? null, why: extra.why ?? "", evidence: extra.evidence ?? [] });
+  // A line id short enough that its theme id (line-<id>) stays within 32 characters.
+  const shortId = () => String(newId()).replaceAll("-", "").slice(0, 12);
+
+  function record(decision, m) {
+    const planned = planDecision(state(), decision, m);
+    if (planned.record) append(planned.record);
+    else if (planned.refused) log(`线的账本没收：${planned.refused}`);
+    return planned;
+  }
+
+  function startNaming(input) {
+    if (!namer || input.candidates.length === 0) return;
+    const call = Promise.resolve()
+      .then(() => namer.name(input))
+      .catch((error) => log(`起名没成（${input.kind}）：${error?.message ?? error}`))
+      .finally(() => naming.delete(call));
+    naming.add(call);
+  }
+
+  function focusDay(date) {
+    if (handed.date !== date) { handed.date = date; handed.intraday.clear(); handed.close.clear(); }
+  }
+
+  // The day's tags by symbol: the closed-day book first, else the reason book;
+  // tags the pool's stocks carry themselves count too.
+  async function reasonMapOf(date, stocks) {
+    let known = dayBook?.reasonsOf(date) ?? null;
+    if (!known) {
+      try { known = reasons ? await reasons.reasonsFor(date, stocks) : new Map(); } catch { known = new Map(); }
+    }
+    const map = new Map(known ?? []);
+    for (const s of stocks) if (Array.isArray(s.reasons) && s.reasons.some((t) => typeof t === "string" && t)) map.set(s.symbol, s.reasons.filter((t) => typeof t === "string" && t));
+    return map;
+  }
+
+  // Closed trading days before `date` in a row without a limit-up on the line,
+  // up to QUIET_DAYS; a day not kept or kept without reasons stops the count.
+  function quietOf(date, s) {
+    const cache = new Map();
+    const days = dayBook ? dayBook.days() : new Map();
+    return (lineId) => {
+      if (cache.has(lineId)) return cache.get(lineId);
+      let quiet = 0;
+      if (dayBook) {
+        for (const day of previousTradingDatesImpl(date, QUIET_DAYS)) {
+          if (!dayBook.reasonsOf(day) || !days.get(day)) break;
+          if ((lineCounts(days.get(day).up, s).get(lineId) ?? 0) > 0) break;
+          quiet += 1;
+        }
+      }
+      cache.set(lineId, quiet);
+      return quiet;
+    };
+  }
+
+  const recordedNoRoom = (themeId, day) =>
+    load().some((r) => r.kind === NO_ROOM && r.themeId === themeId && beijingDate(r.at) === day);
+
+  // Apply the planned actions in order; returns per-line results of this look.
+  async function applyActions(actions, at, s) {
+    const results = new Map(); // lineId -> { added?: theme, noRoom?: reason }
+    const failed = new Set(); // themes whose earlier action did not go through
+    const note = (lineId, value) => results.set(lineId, { ...results.get(lineId), ...value });
+    const day = beijingDate(at);
+    const noRoom = (action, reason) => {
+      note(action.lineId, { noRoom: reason, hasTheme: action.before !== null });
+      if (recordedNoRoom(action.themeId, day)) return;
+      const name = action.before?.name ?? lineOf(state(), action.lineId)?.name ?? action.themeId;
+      append({ v: 1, id: newId(), at, by: "rule", run: null, why: reason, evidence: [], kind: NO_ROOM, themeId: action.themeId, lineId: action.lineId, name });
+    };
+    for (const action of actions) {
+      if (failed.has(action.themeId)) continue;
+      const m = meta(at, "rule", { why: action.why });
+      switch (action.kind) {
+        case "noRoom":
+          noRoom(action, action.why);
+          break;
+        case "handEdited":
+          record({ kind: "theme.link", themeId: action.themeId, themeName: action.before.name, lineId: action.lineId, owner: "owner" }, m);
+          break;
+        case "relink":
+          record({ kind: "theme.link", themeId: action.themeId, themeName: action.before.name, lineId: action.lineId, owner: s.themes.get(action.themeId)?.owner ?? "owner" }, m);
+          break;
+        case "retire":
+          try {
+            themes.remove(action.themeId);
+          } catch (error) {
+            log(`撤题材 ${action.themeId} 没成：${error?.message ?? error}`);
+            failed.add(action.themeId);
+            break;
+          }
+          record({ kind: "theme.change", themeId: action.themeId, themeName: action.before.name, lineId: action.lineId, action: "retire", before: action.before, after: null }, m);
+          break;
+        case "create":
+        case "members":
+        case "rename":
+        case "append": {
+          // An owner's link to this theme (an undone agent theme) keeps the agent off it.
+          if (action.kind === "create" && s.themes.get(action.themeId)?.owner === "owner") break;
+          let saved;
+          try {
+            saved = await themes.upsert(action.after);
+          } catch (error) {
+            failed.add(action.themeId);
+            if (error instanceof RangeError) noRoom(action, error.message);
+            else log(`题材 ${action.themeId} 没存上：${error?.message ?? error}`);
+            break;
+          }
+          record({ kind: "theme.change", themeId: action.themeId, themeName: saved.name, lineId: action.lineId, action: action.kind, before: action.before, after: saved }, m);
+          if (action.kind === "create") note(action.lineId, { added: saved });
+          break;
+        }
+        default:
+          log(`不认识的题材动作：${action.kind}`);
+      }
+    }
+    return results;
+  }
+
+  // The theme a line has on the list now, or null.
+  function themeOfLine(lineId, s, listed) {
+    for (const theme of listed) {
+      const link = s.themes.get(theme.id);
+      if (link && lineOf(s, link.lineId)?.id === lineId) return theme;
+    }
+    return null;
+  }
+
+  function reviewLines(groups, s, listed, results) {
+    return groups.map((group) => {
+      const main = isMainGroup(group);
+      const base = { ...group, main, outcome: "none", themeId: null, themeName: null, reason: null };
+      if (group.candidate) return { ...base, outcome: "candidate" };
+      if (!group.lineId) return base;
+      const result = results.get(group.lineId) ?? {};
+      if (result.added) return { ...base, outcome: "added", themeId: result.added.id, themeName: result.added.name };
+      const theme = themeOfLine(group.lineId, s, listed);
+      if (theme) return { ...base, outcome: "listed", themeId: theme.id, themeName: theme.name, reason: result.noRoom ?? null };
+      if (result.noRoom) return { ...base, outcome: "noRoom", reason: result.noRoom };
+      return base;
+    });
+  }
+
+  async function lookNow({ date, stocks, at }) {
+    const when = isoOf(at);
+    const pool = Array.isArray(stocks) ? stocks : [];
+    const tags = await reasonMapOf(date, pool);
+    let s = state();
+    const { basis, groups, unlabelled } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
+    if (basis !== "reason") {
+      lastMain = null;
+      return { basis, unlabelled, lines: groups.map((g) => ({ ...g, main: isMainGroup(g), outcome: "none", themeId: null, themeName: null, reason: null })) };
+    }
+    let results = new Map();
+    let listed = [];
+    try {
+      listed = themes.list();
+      const actions = planThemeSync({
+        state: s, groups, themes: listed, quiet: quietOf(date, s),
+        poolSource: { label: `同花顺涨停池（${date}）`, url: POOL_URL },
+      });
+      results = await applyActions(actions, when, s);
+      s = state();
+      listed = themes.list();
+    } catch (error) {
+      log(`线的检查没动名单：${error?.message ?? error}`);
+    }
+
+    // Candidates main at this look and the one before (another moment) go to the namer.
+    focusDay(date);
+    const mainCandidates = groups.filter((g) => g.candidate && isMainGroup(g));
+    if (!lastMain || lastMain.at !== when) {
+      const before = lastMain && lastMain.date === date ? lastMain.keys : new Set();
+      const ready = mainCandidates.filter((g) => before.has(g.key) && !handed.intraday.has(g.key));
+      for (const g of ready) handed.intraday.add(g.key);
+      startNaming({ kind: "intraday", date, at: when, candidates: ready, state: s });
+      lastMain = { date, at: when, keys: new Set(mainCandidates.map((g) => g.key)) };
+    }
+    return { basis, unlabelled, lines: reviewLines(groups, s, listed, results) };
+  }
+
+  async function closeNow({ date, stocks, at }) {
+    const pool = Array.isArray(stocks) ? stocks : [];
+    const tags = await reasonMapOf(date, pool);
+    const s = state();
+    const { basis, groups } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
+    if (basis !== "reason") return;
+    focusDay(date);
+    const ready = groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS && !handed.close.has(g.key));
+    for (const g of ready) handed.close.add(g.key);
+    startNaming({ kind: "close", date, at: isoOf(at), candidates: ready, state: s });
+  }
+
+  function bootstrapNow() {
+    if (load().length > 0) return;
+    const at = isoOf(now());
+    for (const theme of themes.list()) {
+      const agent = theme.id.startsWith("auto-") && AGENT_NOTE_RE.test(theme.description ?? "");
+      const lineId = shortId();
+      const made = record({ kind: "line.create", line: { id: lineId, name: theme.name, catalyst: theme.description ?? "", events: [], links: [], pending: agent } }, meta(at, "rule", { why: BOOT_WHY }));
+      if (!made.record) continue;
+      record({ kind: "theme.link", themeId: theme.id, themeName: theme.name, lineId, owner: agent ? "agent" : "owner" }, meta(at, "rule", { why: BOOT_WHY }));
+    }
+  }
+
+  function decideNow(decisions, m) {
+    const at = isoOf(now());
+    let applied = 0;
+    const refused = [];
+    for (const decision of Array.isArray(decisions) ? decisions : []) {
+      const planned = planDecision(state(), decision, meta(at, m?.by, m ?? {}));
+      if (planned.record) { append(planned.record); applied += 1; }
+      else if (planned.refused) refused.push({ decision, reason: planned.refused });
+    }
+    return { applied, refused };
+  }
+
+  async function undoNow(recordId) {
+    const all = load();
+    const m = meta(isoOf(now()), "owner", { why: "撤回" });
+    const planned = planUndo(state(), all, recordId, m);
+    if (planned.refused) throw new RangeError(planned.refused);
+    const target = all.find((r) => r.id === recordId);
+    if (target.kind === "theme.change") {
+      const current = themes.list().find((t) => t.id === target.themeId) ?? null;
+      if (!sameTheme(current, target.after)) throw new RangeError(CHANGED_SINCE);
+      if (target.before === null) themes.remove(target.themeId);
+      else await themes.upsert(target.before);
+    }
+    append(planned.record);
+  }
+
+  function changes(date) {
+    const all = load();
+    const s = state();
+    const byId = new Map(all.map((r) => [r.id, r]));
+    const probe = { id: "probe", at: isoOf(now()), by: "owner" };
+    return all
+      .filter((r) => !(r.by === "rule" && r.why === BOOT_WHY) && beijingDate(r.at) === date)
+      .map((r) => {
+        const undone = s.undone.has(r.id);
+        const canUndo = r.kind !== "undo" && r.kind !== NO_ROOM && !undone && Boolean(planUndo(s, all, r.id, probe).record);
+        return { id: r.id, at: r.at, by: r.by, run: r.run ?? null, text: textOf(r, byId), undone, canUndo };
+      });
+  }
+
+  return {
+    state,
+    bootstrap: () => serial(bootstrapNow),
+    look: (input) => serial(() => lookNow(input)),
+    closeDay: (input) => serial(() => closeNow(input)),
+    decide: (decisions, m) => serial(() => decideNow(decisions, m)),
+    undo: (recordId) => serial(() => undoNow(recordId)),
+    changes,
+    /** Resolves when the namer calls started so far have finished. */
+    async settled() {
+      while (naming.size) await Promise.allSettled([...naming]);
+    },
+  };
+}
