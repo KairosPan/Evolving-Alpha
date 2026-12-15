@@ -14,21 +14,23 @@ const evidence = { v: 1, date: "2026-12-14", at: NOW, candidates: [], lines: [],
 const OUTPUT = { candidates: [], merges: [], renames: [] };
 const failure = (code) => Object.assign(new Error(code), { code });
 
-async function setup(t, { runLines, configure = async () => CONFIG, enabled = true, clock } = {}) {
+async function setup(t, { runLines, runAnswer, configure = async () => CONFIG, enabled = true, clock } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "line-model-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = createStore({ dir: join(dir, "data") });
   const directory = join(dir, "runs");
   const calls = [];
+  const answerCalls = [];
   let n = 0;
   const time = clock ?? { now: new Date(NOW) };
   const model = createLineModel({
     store, directory, enabled, configure,
     runLines: async (input) => { calls.push(input); return runLines ? runLines(input, calls.length) : { output: OUTPUT }; },
+    runAnswer: async (input) => { answerCalls.push(input); return runAnswer ? runAnswer(input, answerCalls.length) : { output: OUTPUT }; },
     now: () => time.now,
     newId: () => `run-${++n}`,
   });
-  return { model, calls, store, directory, time };
+  return { model, calls, answerCalls, store, directory, time };
 }
 
 test("eight runs a day, three of them during the session", async (t) => {
@@ -43,8 +45,8 @@ test("eight runs a day, three of them during the session", async (t) => {
   assert.deepEqual(close.map((a) => a.status), ["done", "done", "done", "done", "done", "skipped"]);
   assert.equal(close[5].reason, "今天模型已经跑满 8 轮。");
   assert.equal(calls.length, 8);
-  assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3 });
-  assert.deepEqual(model.status(), { enabled: true, date: "2026-12-14", runs: 8, max: 8, last: { at: NOW, kind: "close", status: "skipped", reason: "今天模型已经跑满 8 轮。" } });
+  assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3, answers: 0 });
+  assert.deepEqual(model.status(), { enabled: true, date: "2026-12-14", runs: 8, max: 8, answers: 0, maxAnswers: 12, last: { at: NOW, kind: "close", status: "skipped", reason: "今天模型已经跑满 8 轮。" } });
 });
 
 test("a failed run is tried once more, and both tries count", async (t) => {
@@ -120,7 +122,7 @@ test("the count starts again on the next Beijing day", async (t) => {
   clock.now = new Date("2026-12-14T16:00:00.000Z");
   assert.equal(model.status().runs, 0);
   assert.equal((await model.request({ kind: "intraday", evidence })).status, "done");
-  assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-15", runs: 1, intraday: 1 });
+  assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-15", runs: 1, intraday: 1, answers: 0 });
 });
 
 test("run directories older than 45 days are removed", async (t) => {
@@ -375,6 +377,76 @@ test("a count file that cannot be read, or is badly shaped, counts as a full day
     assert.equal(calls.length, 0);
     assert.equal(model.status().runs, 8);
     assert.equal(logged.filter((line) => line.startsWith("模型的轮数记录读不懂，今天先按跑满算")).length, 1, bad);
-    assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3 }, "written as a full day, which a new day resets");
+    assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3, answers: 12 }, "written as a full day, which a new day resets");
   }
+});
+
+const countOf = (store) => store.readJson(COUNT_FILE);
+
+test("an old count file without answers counts zero answers", async (t) => {
+  const { model, store, answerCalls } = await setup(t);
+  store.writeJson(COUNT_FILE, { v: 1, date: "2026-12-14", runs: 3, intraday: 1 });
+  assert.equal(model.status().answers, 0);
+  assert.equal(model.status().runs, 3);
+  assert.deepEqual(await model.ready("answer"), { ok: true });
+  assert.equal((await model.request({ kind: "answer", evidence })).status, "done");
+  assert.equal(answerCalls.length, 1);
+  assert.deepEqual(countOf(store), { v: 1, date: "2026-12-14", runs: 3, intraday: 1, answers: 1 });
+});
+
+test("answers have their own cap of twelve and do not use the naming runs", async (t) => {
+  const { model, calls, answerCalls, store } = await setup(t);
+  for (let i = 0; i < 8; i += 1) assert.equal((await model.request({ kind: "close", evidence })).status, "done");
+  assert.equal((await model.request({ kind: "close", evidence })).status, "skipped");
+  assert.deepEqual(await model.ready("answer"), { ok: true });
+  for (let i = 0; i < 12; i += 1) assert.equal((await model.request({ kind: "answer", evidence })).status, "done");
+  const over = await model.request({ kind: "answer", evidence });
+  assert.deepEqual(over, { status: "skipped", reason: "今天答案已经跑满 12 次。" });
+  assert.equal((await model.ready("answer")).ok, false);
+  assert.equal(calls.length, 8);
+  assert.equal(answerCalls.length, 12);
+  assert.deepEqual(countOf(store), { v: 1, date: "2026-12-14", runs: 8, intraday: 0, answers: 12 });
+  assert.equal(model.status().maxAnswers, 12);
+  // Naming is not touched by the answers either.
+  const fresh = await setup(t);
+  for (let i = 0; i < 12; i += 1) await fresh.model.request({ kind: "answer", evidence });
+  assert.equal((await fresh.model.request({ kind: "close", evidence })).status, "done");
+});
+
+test("the switch turns answers off too", async (t) => {
+  const { model, answerCalls, store } = await setup(t, { enabled: false });
+  assert.deepEqual(await model.ready("answer"), { ok: false, reason: "模型关着。" });
+  assert.deepEqual(await model.request({ kind: "answer", evidence }), { status: "skipped", reason: "模型关着。" });
+  assert.equal(answerCalls.length, 0);
+  assert.equal(store.readJson(COUNT_FILE, null), null);
+});
+
+test("a damaged count file stops answers as well", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "line-model-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const bad of [JSON.stringify({ v: 1, date: "2026-12-14", runs: 0, intraday: 0, answers: "2" }), JSON.stringify({ v: 1, date: "2026-12-14", runs: 0, intraday: 0, answers: -1 }), "{ nope"]) {
+    const store = createStore({ dir });
+    await writeFile(join(dir, COUNT_FILE), bad);
+    const answerCalls = [];
+    const model = createLineModel({
+      store, directory: join(dir, "runs"), configure: async () => CONFIG,
+      runAnswer: async (input) => { answerCalls.push(input); return { output: OUTPUT }; },
+      now: () => new Date(NOW),
+    });
+    const answer = await model.request({ kind: "answer", evidence });
+    assert.equal(answer.status, "skipped", bad);
+    assert.equal(answer.reason, "今天答案已经跑满 12 次。");
+    assert.equal(answerCalls.length, 0);
+    assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3, answers: 12 });
+  }
+});
+
+test("kind answer runs runAnswer, not runLines, and its retry counts as answers", async (t) => {
+  const { model, calls, answerCalls, store } = await setup(t, { runAnswer: (input, n) => { if (n === 1) throw failure("HARNESS_FAILED"); return { output: OUTPUT }; } });
+  assert.deepEqual(await model.request({ kind: "answer", evidence }), { status: "done", run: "run-2", output: OUTPUT });
+  assert.equal(calls.length, 0);
+  assert.equal(answerCalls.length, 2);
+  assert.deepEqual(Object.keys(answerCalls[0]).sort(), ["evidence", "model", "runDirectory"]);
+  assert.deepEqual(countOf(store), { v: 1, date: "2026-12-14", runs: 0, intraday: 0, answers: 2 });
+  await assert.rejects(() => model.ready("other"), TypeError);
 });
