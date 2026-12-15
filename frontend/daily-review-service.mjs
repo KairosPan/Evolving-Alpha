@@ -207,7 +207,8 @@ function themeFor(group, date, id, live = false, source = "eastmoney") {
       ? `${date} 盘中自动加的：这个行业当时涨停 ${group.limitUpCount} 家，领涨 ${withStreak(brief(group.leader))}。`
       : `${date} 收盘后自动加的：这个行业当天涨停 ${group.limitUpCount} 家，领涨 ${withStreak(brief(group.leader))}。`,
     index: null,
-    cores: [members[0]],
+    // 领涨, not 龙头: 龙头 is the owner's to give (settled 2026-12-15).
+    cores: [{ ...members[0], role: "领涨" }],
     followers: members.slice(1, 1 + MAX_FOLLOWERS),
     universeNote: "名单是当天涨停池里这个行业的股票；行业分组是行情源给的，不是人工定的题材。",
     sources: [source === "ths" ? { label: `同花顺涨停池（${date}）`, url: THS_POOL_PAGE } : { label: `东方财富涨停池（${date}）`, url: POOL_PAGE }],

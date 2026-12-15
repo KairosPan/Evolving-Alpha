@@ -9,6 +9,12 @@
 // Filling runs in the background, one day at a time, oldest first, with
 // `spacingMs` between asks: three asks a day. A failed ask stops the filling
 // until `retryMs` has passed; a day is kept only once all three answered.
+//
+// Since 2026-12-15 a record also keeps each limit-up's name and the source's
+// reason for it (`n`, `r`), and says so (`reasons: true`): the market page
+// finds a theme's limit-ups off its list by them. A day kept before that has
+// none; its limit-up pool is asked once more (one ask) and its record keeps
+// the rest as it was.
 
 const FILE = "role-days.json";
 const KEEP_DAYS = 40;
@@ -24,9 +30,10 @@ const timeOrNull = (value) => (Number.isSafeInteger(value) && value >= 0 ? value
 
 /**
  * A day record from the three pools: { up: { symbol: { s, b, f, l, t } },
- * broken: [symbol], down: [symbol], totals: { up, broken, down }, truncated }.
- * s the pool's streak, b times the seal broke, f and l the first and last
- * seal (HHMMSS), t the board type (一字板, T字板, 换手板) or null.
+ * broken: [symbol], down: [symbol], totals: { up, broken, down }, truncated,
+ * reasons: true }. s the pool's streak, b times the seal broke, f and l the
+ * first and last seal (HHMMSS), t the board type (一字板, T字板, 换手板) or
+ * null; n the name and r the source's reason, each a string or null.
  */
 export function dayRecordOf({ up, broken, down }) {
   const ups = {};
@@ -38,6 +45,8 @@ export function dayRecordOf({ up, broken, down }) {
       f: timeOrNull(stock.firstSealTime),
       l: timeOrNull(stock.lastSealTime),
       t: typeof stock.boardType === "string" && stock.boardType ? stock.boardType : null,
+      n: typeof stock.name === "string" && stock.name ? stock.name : null,
+      r: typeof stock.reason === "string" && stock.reason ? stock.reason : null,
     };
   }
   const symbols = (pool) => (Array.isArray(pool?.symbols) ? pool.symbols.filter((symbol) => typeof symbol === "string") : []);
@@ -47,6 +56,7 @@ export function dayRecordOf({ up, broken, down }) {
     down: symbols(down),
     totals: { up: count(up?.total) ?? Object.keys(ups).length, broken: count(broken?.total) ?? symbols(broken).length, down: count(down?.total) ?? symbols(down).length },
     truncated: up?.truncated === true,
+    reasons: true,
   };
 }
 
@@ -104,7 +114,25 @@ export function createDayBook({
 
   async function run(dates) {
     for (const date of dates) {
-      if (load().days[date]) continue;
+      const kept = load().days[date];
+      if (kept?.reasons === true) continue;
+      if (kept) {
+        // Kept before reasons were: the limit-up pool once more, the rest stays.
+        let up;
+        try {
+          up = await ask("up", date);
+        } catch (error) {
+          retryAt = now().getTime() + retryMs;
+          log(`轨迹回补 ${date} 的涨停原因没取到：${error?.message ?? error}`);
+          write();
+          return;
+        }
+        const again = dayRecordOf({ up });
+        load().days[date] = { ...kept, up: again.up, totals: { ...kept.totals, up: again.totals.up }, truncated: again.truncated, reasons: true };
+        write();
+        log(`轨迹回补 ${date} 补上了涨停原因（累计问了 ${load().asked} 次）`);
+        continue;
+      }
       const pools = {};
       try {
         for (const kind of KINDS) pools[kind] = await ask(kind, date);
@@ -126,7 +154,7 @@ export function createDayBook({
     },
     fill(dates) {
       if (!fetchDay || running || now().getTime() < retryAt) return running ?? Promise.resolve();
-      const missing = [...new Set(dates)].filter((date) => DATE_RE.test(date) && !load().days[date]).sort();
+      const missing = [...new Set(dates)].filter((date) => DATE_RE.test(date) && load().days[date]?.reasons !== true).sort();
       if (!missing.length) return Promise.resolve();
       running = run(missing).finally(() => { running = null; });
       return running;

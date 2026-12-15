@@ -12,7 +12,7 @@
 import { INDICES, INDEX_NAMES } from "./market-defaults.js";
 import { streakText } from "./streak.mjs";
 import { getMarketSession, previousTradingDates } from "./market-calendar.mjs";
-import { cellOf, daysOf, eventsOf, evidenceOf, hasIdentities, roleTone, shortRole } from "./role-tracks.mjs";
+import { cellOf, daysOf, eventsOf, evidenceOf, hasIdentities, outsideOf, roleTone, shortRole } from "./role-tracks.mjs";
 
 // The most codes market.quotes takes at once. A board's codes fit in one
 // group, so one board is one request to the quote source however many
@@ -71,6 +71,9 @@ function worstState(a, b) {
   return STATE_RANK[b] > STATE_RANK[a] ? b : a;
 }
 
+// The ids the daily review gives the themes it adds (daily-review-service.mjs).
+const AUTO_THEME_RE = /^auto-\d{8}-/;
+
 export function createMarketBoardService({
   themes, coreSectors, market, holdings, watchlist, mode,
   sectorTimeoutMs = SECTOR_TIMEOUT_MS, quoteGroupSize = QUOTE_GROUP_SIZE,
@@ -78,6 +81,9 @@ export function createMarketBoardService({
   // (role-days.mjs), for the tracks; without them the tracks stand on the
   // quotes and the daily closes alone.
   strongest = null, dayBook = null,
+  // The stage the mode tab closed a day with (`stageOf(date)`: a stage's name
+  // or null), for reading a broken run: a pullback or a retreat.
+  stageOf = null,
   now = () => new Date(), getSession = getMarketSession, poolTimeoutMs = POOL_TIMEOUT_MS,
 }) {
   // Never rejects. A failed or unreadable snapshot, or one that answers
@@ -254,6 +260,14 @@ export function createMarketBoardService({
       poolRead,
     ]);
     const records = readDays(window);
+    const stages = new Map();
+    if (stageOf && window)
+      for (const date of window.dates) {
+        try {
+          const stage = stageOf(date);
+          if (isText(stage)) stages.set(date, stage);
+        } catch { /* a day with no stage */ }
+      }
     // One view of both: the worst state; the session of the first readable response.
     const quotes = !heldQuotes ? knownQuotes : {
       state: worstState(knownQuotes.state, heldQuotes.state),
@@ -344,17 +358,23 @@ export function createMarketBoardService({
       // Only a quote of today's session tells today's cell.
       const todayQuote = (symbol) => { const quote = quotes.bySymbol.get(symbol); return quote && TIMELY.has(quote.quality) ? quote : null; };
       const tracked = listedMembers.map(({ symbol, name, role }) => {
-        // Without identities a leader is 龙头, whatever note its role carries.
+        // Without identities a leader is 龙头, whatever note its role carries;
+        // in a theme the daily review added it is 领涨: 龙头 is the owner's to give.
         // A follower nobody gave an identity (同题材观察, the default) has no label.
         const label = shortRole(role);
-        const short = !identities ? "龙头" : label === "同题材观察" ? "" : label || (leaders.has(symbol) ? "龙头" : "");
+        const short = !identities ? (AUTO_THEME_RE.test(theme.id) ? "领涨" : "龙头")
+          : label === "同题材观察" ? "" : label || (leaders.has(symbol) ? "龙头" : "");
         const days = window ? daysOf(symbol, {
           dates: window.dates, bars: barsOf.get(symbol) ?? [], records, quote: todayQuote(symbol),
           poolEntry: todayPool ? todayPool.get(symbol) : null,
         }) : [];
         return { symbol, name: nameOf(symbol, name), role: typeof role === "string" ? role : "", short, days };
       });
-      const events = identities && window ? eventsOf(tracked, { records, live: window.live }) : new Map();
+      // The theme's limit-ups off its list, by the words its reasons name it
+      // with: the days that have them are compared among all of them.
+      const words = Array.isArray(theme.reasonWords) ? theme.reasonWords : [];
+      const outside = identities && window ? outsideOf({ listed: members, words, dates: window.dates, records }) : new Map();
+      const events = identities && window ? eventsOf(tracked, { records, live: window.live, stages, outside }) : new Map();
       // A stock with a row of its own is not listed again as the owner's.
       const rowed = new Set(tracked.map(({ symbol }) => symbol));
       const broke = identities && window
@@ -366,6 +386,9 @@ export function createMarketBoardService({
         breadth,
         identities,
         track: window && { dates: window.dates, live: window.live },
+        // What the events were compared among: the theme's words, and the
+        // days compared within the list only (no reasons for the day).
+        compare: identities && window ? { words, listOnly: window.dates.filter((date) => !outside.has(date)) } : null,
         members: tracked.map(({ symbol, name, role, short, days }) => ({
           symbol, name, role, short, tone: roleTone(short), leader: leaders.has(symbol),
           ...quoteOf(symbol),

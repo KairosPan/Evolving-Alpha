@@ -119,6 +119,22 @@ test("upsert of an existing theme replaces it in place and keeps the description
   assert.deepEqual(noSources.cores, robotics.cores);
 });
 
+test("a theme may carry the words its limit-up reasons name it by; an edit that leaves them out keeps them", async (t) => {
+  const { themes } = await serviceIn(t);
+  const base = { id: "quantum", name: "量子科技", index: null, cores: [{ symbol: "sz002268", name: "电科网安" }], followers: [] };
+  assert.equal(Object.hasOwn(await themes.upsert(base), "reasonWords"), false);
+  const worded = await themes.upsert({ ...base, reasonWords: ["量子", "密码"] });
+  assert.deepEqual(worded.reasonWords, ["量子", "密码"]);
+  // What the theme editor sends: no words. They stay.
+  assert.deepEqual((await themes.upsert({ ...base, name: "量子" })).reasonWords, ["量子", "密码"]);
+  assert.deepEqual(themes.list().find((theme) => theme.id === "quantum").reasonWords, ["量子", "密码"]);
+  // An empty list takes them away.
+  assert.equal(Object.hasOwn(await themes.upsert({ ...base, reasonWords: [] }), "reasonWords"), false);
+  const reason = /涨停原因的关键词最多 6 个，每个 2 到 8 个字，不带空格和加号，不重复。/;
+  for (const bad of ["量子", ["量"], ["量子", "量子"], ["量子+密码"], ["量 子"], [" 量子"], [1], Array(7).fill(0).map((_, i) => `关键词${i}`), ["一二三四五六七八九"]])
+    await assert.rejects(themes.upsert({ ...base, reasonWords: bad }), reason, JSON.stringify(bad));
+});
+
 test("list() hands out copies: changing one changes neither the seed nor the next list", async (t) => {
   const { themes } = await serviceIn(t);
   const listed = themes.list();

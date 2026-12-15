@@ -32,7 +32,7 @@ test("a first seal time in Unix seconds reads as Beijing HHMMSS", () => {
 test("the limit-up pool keeps quotable codes once, with industries from the book", () => {
   const pool = parseThsLimitUpPool(thsPayload([
     row("600173", "卧龙新能", "2天2板"),
-    row("300215", "电科院", "首板", { open_num: 2, change_rate: 20, last_limit_up_time: "1796783400", limit_up_type: "换手板" }),
+    row("300215", "电科院", "首板", { open_num: 2, change_rate: 20, last_limit_up_time: "1796783400", limit_up_type: "换手板", reason_type: " 特高压+电力检测 " }),
     row("920001", "北交所的", "首板"),
     row("600173", "卧龙新能", "2天2板"),
     "junk",
@@ -40,8 +40,8 @@ test("the limit-up pool keeps quotable codes once, with industries from the book
   assert.deepEqual(pool, {
     total: 7, received: 5, truncated: true, quoteDate: null,
     stocks: [
-      { symbol: "sh600173", name: "卧龙新能", changePercent: 10.01, streak: 2, brokenCount: 1, firstSealTime: 93043, lastSealTime: null, boardType: null, industry: "电网设备" },
-      { symbol: "sz300215", name: "电科院", changePercent: 20, streak: 1, brokenCount: 2, firstSealTime: 93043, lastSealTime: 103000, boardType: "换手板", industry: "其他" },
+      { symbol: "sh600173", name: "卧龙新能", changePercent: 10.01, streak: 2, brokenCount: 1, firstSealTime: 93043, lastSealTime: null, boardType: null, reason: null, industry: "电网设备" },
+      { symbol: "sz300215", name: "电科院", changePercent: 20, streak: 1, brokenCount: 2, firstSealTime: 93043, lastSealTime: 103000, boardType: "换手板", reason: "特高压+电力检测", industry: "其他" },
     ],
   });
   assert.deepEqual(parseThsLimitUpPool({ status_code: 0, data: null }), { total: 0, received: 0, truncated: false, quoteDate: null, stocks: [] });

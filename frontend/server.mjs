@@ -22,6 +22,7 @@ import { createDailyBarReader, createIndustryBook, createPoolSources } from "./s
 import { createDailyReviewService, parseReviewTime } from "./daily-review-service.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createDayBook } from "./role-days.mjs";
+import { closingOf, readLooks } from "./look-log.mjs";
 import { createModeService } from "./mode-service.mjs";
 import { createMarketLooks } from "./market-looks.mjs";
 import { createEvolutionLedger } from "./evolution-ledger.mjs";
@@ -312,6 +313,8 @@ export function createWorkbenchServer({
       mode: modeService(),
       strongest: strongestService(),
       dayBook: roleDayBook(),
+      // The stage the last key look of a day judged, from the look log.
+      stageOf: (date) => closingOf(readLooks(workbenchStore(), date).records)?.stage ?? null,
       now,
     }));
   // Who the news tab follows: the holdings, the watchlist and today's real

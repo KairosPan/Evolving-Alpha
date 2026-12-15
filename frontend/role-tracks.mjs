@@ -7,6 +7,18 @@
 // events the days add up to, each with the book's paragraph. It never decides
 // or changes an identity.
 //
+// What the owner settled on 2026-12-15 (the gaps of the 怎么判 page):
+// - a board on a day of more limit-downs than limit-ups is 大跌还能板: the
+//   stock lived through the day, which is no evidence of a dragon, and the
+//   day is not called 冰点;
+// - a broken run is read by the market's stage of that day (the mode tab's
+//   closing look): only in 退潮 does the book's "switch direction" (P0403)
+//   apply; in 回踩 it is a pullback (P0431); the event says which it was;
+// - who was first, who cut in and who helped are compared among all of the
+//   theme's limit-ups of the day, on and off the list, where the day's record
+//   carries Tonghuashun's reasons and the theme has words to find them by
+//   (outsideOf); the other days are compared within the list, and say so.
+//
 // Where a day's facts come from, best first:
 // - today: the limit-up pool of the day (times, 炸板 count) and the quote
 //   (last, open, high, low, previous close), so it moves with the session;
@@ -36,7 +48,6 @@ const MANY_DOWN = 10;
 export const PARAGRAPHS = Object.freeze({
   firstUp: "P1614",
   firstPromoted: "P1248",
-  iceBoard: "P0174",
   turnover: "P0177",
   weakToStrong: "P0773",
   assist: "P1206",
@@ -44,6 +55,7 @@ export const PARAGRAPHS = Object.freeze({
   cutIn: "P0803",
   cutOut: "P0687",
   broke: "P0403",
+  pullback: "P0431",
   survivor: "P0083",
   weeded: "P1175",
   limitDown: "P1175",
@@ -204,15 +216,76 @@ export function evidenceOf(days, { live = false } = {}) {
 }
 
 /**
+ * A theme's limit-ups off its list, by date: Map date -> [{ member: { symbol,
+ * name, outside: true }, day }], for the dates whose record carries the
+ * source's reasons (role-days.mjs). A stock is the theme's on a day when its
+ * reason of that day has one of the theme's `words`, or when it was the
+ * theme's the day before and sealed again. A day lists those that sealed
+ * (their run counted over the records, day by day; the first record read
+ * takes the pool's own count) and those of the day before that did not seal
+ * again (touched: in the day's 炸板 pool). A theme without words, and a date
+ * without reasons, have no entry: such a day is compared within the list.
+ *
+ * `listed`: the codes on the theme's list; `dates`: the window, oldest first;
+ * `records`: Map date -> day record.
+ */
+export function outsideOf({ listed, words, dates, records }) {
+  const out = new Map();
+  const wanted = (Array.isArray(words) ? words : []).filter((word) => typeof word === "string" && word !== "");
+  if (!wanted.length) return out;
+  const isTheirs = (reason) => typeof reason === "string" && wanted.some((word) => reason.includes(word));
+  let runs = null; // every code sealed the day before -> its run, or null when that day was not read
+  let theirs = null; // the theme's off the list that sealed the day before -> { name, streak }
+  for (const date of dates) {
+    const record = records.get(date);
+    if (!record) { runs = null; theirs = null; continue; }
+    const nowRuns = new Map();
+    for (const [symbol, entry] of Object.entries(record.up))
+      nowRuns.set(symbol, runs ? (runs.get(symbol) ?? 0) + 1 : Number.isSafeInteger(entry?.s) && entry.s > 0 ? entry.s : 1);
+    runs = nowRuns;
+    if (record.reasons !== true) { theirs = null; continue; }
+    const rows = [];
+    const nowTheirs = new Map();
+    for (const [symbol, entry] of Object.entries(record.up)) {
+      if (listed.has(symbol) || !(isTheirs(entry?.r) || theirs?.has(symbol))) continue;
+      const streak = nowRuns.get(symbol);
+      const name = typeof entry?.n === "string" && entry.n ? entry.n : theirs?.get(symbol)?.name ?? symbol;
+      nowTheirs.set(symbol, { name, streak });
+      rows.push({
+        member: { symbol, name, outside: true },
+        day: {
+          sealed: true, streak, previousStreak: streak - 1, one: entry?.t === "一字板", touched: false,
+          first: Number.isSafeInteger(entry?.f) ? entry.f : null, last: Number.isSafeInteger(entry?.l) ? entry.l : null,
+          broken: Number.isSafeInteger(entry?.b) ? entry.b : 0,
+        },
+      });
+    }
+    for (const [symbol, { name, streak }] of theirs ?? []) {
+      if (nowTheirs.has(symbol) || listed.has(symbol)) continue;
+      rows.push({
+        member: { symbol, name, outside: true },
+        day: { sealed: false, streak: 0, previousStreak: streak, one: false, touched: record.broken.includes(symbol), first: null, last: null, broken: null },
+      });
+    }
+    theirs = nowTheirs;
+    out.set(date, rows);
+  }
+  return out;
+}
+
+/**
  * The events of a theme's members over the window, by member, each
  * { name, date, fact, para }: what the days make certain, alone or against
- * the other members of the list (never against stocks outside it).
+ * the theme's other limit-ups of the day.
  *
  * `members`: [{ symbol, name, short, days }] in the theme's order;
- * `records`: Map date -> day record, for the market's counts of a day.
+ * `records`: Map date -> day record, for the market's counts of a day;
+ * `stages`: Map date -> the stage the mode tab closed that day with;
+ * `outside`: Map date -> the theme's limit-ups off the list that day
+ * (outsideOf); a date it does not have is compared within the list only.
  * The dragon (总龙) is the member whose identity is 总龙, if any.
  */
-export function eventsOf(members, { records = new Map(), live = false } = {}) {
+export function eventsOf(members, { records = new Map(), live = false, stages = new Map(), outside = new Map() } = {}) {
   const out = new Map(members.map((member) => [member.symbol, []]));
   const add = (symbol, date, name, fact, key) => out.get(symbol).push({ name, date, fact, para: key ? PARAGRAPHS[key] : "" });
   const dragon = members.find((member) => member.short === "总龙") ?? null;
@@ -223,13 +296,22 @@ export function eventsOf(members, { records = new Map(), live = false } = {}) {
     const record = records.get(date);
     const totals = record?.totals ?? null;
     const on = members.map((member) => ({ member, day: member.days[at] })).filter(({ day }) => day?.date === date);
-    const sealed = on.filter(({ day }) => day.sealed);
+    // The theme's limit-ups off the list that day, and those of the day
+    // before that did not seal again: they are compared with, never listed.
+    const whole = outside.has(date);
+    const off = whole ? outside.get(date) : [];
+    const all = [...on, ...off];
+    const scope = whole ? "同题材" : "名单里";
+    const named = ({ member }) => (member.outside ? `${member.name}（名单外）` : member.name);
+    const sealed = all.filter(({ day }) => day.sealed);
     const timed = (list) => list.filter(({ day }) => Number.isSafeInteger(day.first)).sort((a, b) => a.day.first - b.day.first);
     // The one that sealed strictly before the others: a tie (two 一字) has no first.
     const firstOf = (list) => (list.length >= 2 && list[0].day.first < list[1].day.first ? list[0].member : null);
     const firstBoards = timed(sealed.filter(({ day }) => day.streak === 1));
     const promoted = sealed.filter(({ day }) => day.streak >= 2);
     const promotedTimed = timed(promoted);
+    const listSealed = sealed.filter(({ member }) => !member.outside).length;
+    const count = (list) => (whole ? `同题材 ${list.length} 只` : `名单里 ${list.length} 只`);
     const settled = !(live && date === today);
 
     for (const { member, day } of on) {
@@ -237,15 +319,15 @@ export function eventsOf(members, { records = new Map(), live = false } = {}) {
       const time = hhmm(day.first);
       if (day.sealed && day.streak === 1) {
         if (firstOf(firstBoards) === member)
-          add(symbol, date, "最先上板", `首板 ${time} 封板${day.broken > 0 ? `，炸 ${day.broken} 次` : "，一次封死"}；名单里 ${sealed.length} 只涨停，它第一个`, "firstUp");
+          add(symbol, date, "最先上板", `首板 ${time} 封板${day.broken > 0 ? `，炸 ${day.broken} 次` : "，一次封死"}；${count(sealed)}涨停${whole ? `（名单里 ${listSealed} 只）` : ""}，它第一个`, "firstUp");
         else if (day.one) add(symbol, date, "首板", "一字", null);
         else if (time) add(symbol, date, "首板", `${time} 封板${day.broken > 0 ? `，炸 ${day.broken} 次${hhmm(day.last) ? `，${hhmm(day.last)} 封住` : ""}` : ""}`, null);
         else add(symbol, date, "首板", "收在涨停", null);
       }
       if (day.sealed && day.streak >= 2 && firstOf(promotedTimed) === member)
-        add(symbol, date, "最先晋级", `${day.streak} 板 ${time} 封板；名单里晋级的 ${promoted.length} 只里第一个`, "firstPromoted");
+        add(symbol, date, "最先晋级", `${day.streak} 板 ${time} 封板；${scope}晋级的 ${promoted.length} 只里第一个`, "firstPromoted");
       if (day.sealed && totals && totals.down > totals.up)
-        add(symbol, date, "冰点板", `全场 ${totals.up} 家涨停、${totals.down} 家跌停，它${day.one ? "一字" : time ? ` ${time} 封板` : "封板"}`, "iceBoard");
+        add(symbol, date, "大跌还能板", `全场 ${totals.up} 家涨停、${totals.down} 家跌停，它${day.one ? "一字" : time ? ` ${time} 封板` : "封板"}；只算活下来`, null);
       if (day.sealed && day.streak >= 2 && day.broken > 0 && settled && finite(day.volume) && finite(day.previousVolume) && day.previousVolume > 0 &&
           day.volume >= day.previousVolume * HEAVY_VOLUME)
         add(symbol, date, "换手回封", `${day.streak} 板炸 ${day.broken} 次${hhmm(day.last) ? `，${hhmm(day.last)} 封回` : ""}；量是前一天的 ${Math.round((day.volume / day.previousVolume) * 10) / 10} 倍`, "turnover");
@@ -253,20 +335,27 @@ export function eventsOf(members, { records = new Map(), live = false } = {}) {
       if (day.sealed && !day.one && day.streak >= 2 && Number.isSafeInteger(day.first) && Number.isSafeInteger(day.previousLast) && day.first < day.previousLast)
         add(symbol, date, "弱转强", `${day.streak} 板首封 ${time}，前一天最后封板是 ${hhmm(day.previousLast)}`, "weakToStrong");
       if (day.sealed && day.streak >= 2 && promoted.length === 1 && totals && totals.down >= MANY_DOWN &&
-          on.some(({ member: other, day: d }) => other !== member && d.previousStreak >= 1 && !d.sealed))
-        add(symbol, date, "活口", `${time ? `${time} 封板，` : ""}名单里唯一晋级 ${day.streak} 板；全场 ${totals.down} 家跌停`, "survivor");
+          all.some(({ member: other, day: d }) => other !== member && d.previousStreak >= 1 && !d.sealed))
+        add(symbol, date, "活口", `${time ? `${time} 封板，` : ""}${scope}唯一晋级 ${day.streak} 板；全场 ${totals.down} 家跌停`, "survivor");
     }
 
     // 卡位: a member reaches three boards or more while one at least as high
     // the day before fails the same day.
-    for (const { member, day } of promoted) {
+    // A stock off the list can cut in on a member, or be cut out by one;
+    // only members get the event.
+    // The one cut out gets one event that names everyone who cut in that day.
+    const cutBy = new Map();
+    for (const one of promoted) {
+      const { member, day } = one;
       if (day.streak < 3) continue;
-      const beaten = on.filter(({ member: other, day: d }) => other !== member && !d.sealed && d.previousStreak >= day.previousStreak);
+      const beaten = all.filter(({ member: other, day: d }) => other !== member && !d.sealed && d.previousStreak >= day.previousStreak);
       if (!beaten.length) continue;
-      add(member.symbol, date, "卡位", `${day.streak} 板${hhmm(day.last) ? ` ${hhmm(day.last)} ` : ""}封住；${beaten.map(({ member: m }) => m.name).join("、")}同一天断板`, "cutIn");
-      for (const { member: other, day: d } of beaten)
-        add(other.symbol, date, "被卡位", `${d.previousStreak} 连板后断板${d.touched ? "，碰过板没封住" : ""}；${member.name}封住 ${day.streak} 板`, "cutOut");
+      if (!member.outside)
+        add(member.symbol, date, "卡位", `${day.streak} 板${hhmm(day.last) ? ` ${hhmm(day.last)} ` : ""}封住；${beaten.map(named).join("、")}同一天断板`, "cutIn");
+      for (const loser of beaten) if (!loser.member.outside) cutBy.set(loser, [...(cutBy.get(loser) ?? []), one]);
     }
+    for (const [{ member: other, day: d }, cutters] of cutBy)
+      add(other.symbol, date, "被卡位", `${d.previousStreak} 连板后断板${d.touched ? "，碰过板没封住" : ""}；${cutters.map((one) => `${named(one)}封住 ${one.day.streak} 板`).join("、")}`, "cutOut");
 
     // 助攻: sealed while the dragon was broken open (after its first seal,
     // before its last).
@@ -274,10 +363,10 @@ export function eventsOf(members, { records = new Map(), live = false } = {}) {
     if (dragonDay?.sealed && dragonDay.broken > 0 && Number.isSafeInteger(dragonDay.first) && Number.isSafeInteger(dragonDay.last)) {
       const helpers = sealed.filter(({ member, day }) => member !== dragon && Number.isSafeInteger(day.first) &&
         day.first > dragonDay.first && day.first < dragonDay.last);
-      for (const { member, day } of helpers)
+      for (const { member, day } of helpers.filter(({ member }) => !member.outside))
         add(member.symbol, date, "助攻", `${hhmm(day.first)} 封板，在${dragon.name}封回（${hhmm(dragonDay.last)}）之前${day.broken > 0 ? `；自己也炸过 ${day.broken} 次` : ""}`, "assist");
       if (helpers.length)
-        add(dragon.symbol, date, "有助攻", `炸 ${dragonDay.broken} 次；${helpers.map(({ member }) => member.name).join("、")}先封板，它 ${hhmm(dragonDay.last)} 才封回`, "assisted");
+        add(dragon.symbol, date, "有助攻", `炸 ${dragonDay.broken} 次；${helpers.map(named).join("、")}先封板，它 ${hhmm(dragonDay.last)} 才封回`, "assisted");
     }
 
     for (const { member, day } of on) {
@@ -290,7 +379,11 @@ export function eventsOf(members, { records = new Map(), live = false } = {}) {
       const cut = out.get(symbol).some((event) => event.date === date && event.name === "被卡位");
       if (!day.sealed && day.previousStreak >= 2 && !cut && !weeded && settled) {
         const how = day.touched ? "碰过板没封住" : day.known && (records.has(date) || date === today) ? "全天没碰板" : "";
-        add(symbol, date, "断板", `${day.previousStreak} 连板后断板${how ? `，${how}` : ""}${finite(day.change) ? `，收 ${signed(day.change)}` : ""}`, "broke");
+        // Pullback or retreat first: the book's "switch direction" is for 退潮 only.
+        const stage = stages.get(date);
+        const read = stage === "退潮" ? "；模式栏那天判退潮" : stage ? `；模式栏那天判${stage}，不是退潮` : "；那天的阶段没有记下来，先分回踩还是退潮";
+        add(symbol, date, "断板", `${day.previousStreak} 连板后断板${how ? `，${how}` : ""}${finite(day.change) ? `，收 ${signed(day.change)}` : ""}${read}`,
+          stage === "退潮" ? "broke" : stage === "回踩" ? "pullback" : null);
       }
       if (day.down && settled) add(symbol, date, "跌停", "收在跌停", "limitDown");
       else if (day.downIntraday) add(symbol, date, "盘中跌停", `最低到跌停价${finite(day.change) ? `，${live && date === today ? "现在" : "收"} ${signed(day.change)}` : ""}`, null);

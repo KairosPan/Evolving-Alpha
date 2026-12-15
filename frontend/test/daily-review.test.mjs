@@ -148,7 +148,7 @@ test("the review says the day's lines in plain words, adds only the line the lis
     name: "IT服务Ⅱ",
     description: "2026-12-07 收盘后自动加的：这个行业当天涨停 3 家，领涨 神州信息（3 连板）。",
     index: null,
-    cores: [{ symbol: "sz000555", name: "神州信息", role: "龙头" }],
+    cores: [{ symbol: "sz000555", name: "神州信息", role: "领涨" }],
     followers: [{ symbol: "sz002195", name: "岩山科技", role: "同题材观察" }, { symbol: "sz003005", name: "竞业达", role: "同题材观察" }],
     universeNote: "名单是当天涨停池里这个行业的股票；行业分组是行情源给的，不是人工定的题材。",
     sources: [{ label: "东方财富涨停池（2026-12-07）", url: "https://quote.eastmoney.com/ztb/detail" }],

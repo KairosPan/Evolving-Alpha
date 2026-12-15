@@ -4,6 +4,11 @@
 // never writes. The first upsert or remove writes the whole current list.
 // Codes and the total size follow the sector service's own limits, so every
 // list kept here is one the sector board can show.
+//
+// A theme may carry reasonWords (2026-12-15): the words the limit-up pool's
+// reasons name this theme by ("量子", "密码"). The market page finds the
+// theme's limit-ups off its list by them (role-tracks.mjs, outsideOf); a
+// theme without them is compared within its list.
 import { CORE_GROUPS } from "./core-sector-config.mjs";
 import { isSectorStockSymbol, MAX_SECTOR_GROUPS, MAX_SECTOR_RESOURCES } from "./core-sector-service.mjs";
 
@@ -13,12 +18,14 @@ const MAX_THEMES = MAX_SECTOR_GROUPS;
 const MAX_CORES = 4;
 const MAX_FOLLOWERS = 12;
 const MAX_NAME = 12;
+const MAX_WORDS = 6;
+const MAX_WORD = 8;
 const INDEX_RE = /^BK\d{4}$/;
 const LEADER_ROLE = "龙头";
 const FOLLOWER_ROLE = "同题材观察";
 
 export const THEME_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
-// Every key a theme may carry. Only sources may be absent from a saved one.
+// Every key a theme may carry. Only sources and reasonWords may be absent from a saved one.
 export const THEME_KEYS = Object.freeze([
   "id",
   "name",
@@ -28,6 +35,7 @@ export const THEME_KEYS = Object.freeze([
   "followers",
   "universeNote",
   "sources",
+  "reasonWords",
 ]);
 const INDEX_KEYS = ["symbol", "name", "source"];
 const MEMBER_KEYS = ["symbol", "name", "role"];
@@ -90,9 +98,17 @@ function sourcesProblem(sources) {
   return null;
 }
 
+function wordsProblem(words) {
+  if (words === undefined) return null;
+  const ok = Array.isArray(words) && words.length <= MAX_WORDS && new Set(words).size === words.length &&
+    words.every((word) => typeof word === "string" && word === word.trim() && [...word].length >= 2 && [...word].length <= MAX_WORD && !/[\s+]/.test(word));
+  return ok ? null : `涨停原因的关键词最多 ${MAX_WORDS} 个，每个 2 到 ${MAX_WORD} 个字，不带空格和加号，不重复。`;
+}
+
 // Why a theme breaks the rules, or null when it keeps them. An input may
 // leave out member names and roles, the index name and source, description,
-// universeNote and sources; a saved theme (`complete`) leaves out only sources.
+// universeNote, sources and reasonWords; a saved theme (`complete`) leaves out
+// only sources and reasonWords.
 function problem(theme, complete) {
   if (!isPlainObject(theme)) return "题材要是一个对象。";
   if (!hasOnly(theme, THEME_KEYS)) return `题材只能带这些内容：${THEME_KEYS.join("、")}。`;
@@ -103,7 +119,7 @@ function problem(theme, complete) {
   if (fieldProblem(theme.description, complete, (text) => typeof text === "string") ||
       fieldProblem(theme.universeNote, complete, (text) => typeof text === "string"))
     return "题材说明要是文字。";
-  return indexProblem(theme.index, complete) ?? membersProblem(theme, complete) ?? sourcesProblem(theme.sources);
+  return indexProblem(theme.index, complete) ?? membersProblem(theme, complete) ?? sourcesProblem(theme.sources) ?? wordsProblem(theme.reasonWords);
 }
 
 // Daily-bar series the sector board needs for a list: each stock and each
@@ -176,7 +192,8 @@ export function createThemesService({ store, seed = CORE_GROUPS, resolveNames = 
 
     // Adds a theme, or replaces the one with the same id in its place. A
     // replaced theme keeps what the input leaves out: its description,
-    // universeNote and sources; the saved name and role of each code it
+    // universeNote, sources and reasonWords (an empty list takes the words
+    // away); the saved name and role of each code it
     // still has (a code moved between leaders and followers takes the new
     // list's default role); the index name while the index code is unchanged.
     async upsert(input) {
@@ -225,6 +242,8 @@ export function createThemesService({ store, seed = CORE_GROUPS, resolveNames = 
       };
       const sources = input.sources ?? old?.sources;
       if (sources) theme.sources = sources.map(({ label, url }) => ({ label, url }));
+      const words = input.reasonWords ?? old?.reasonWords;
+      if (words?.length) theme.reasonWords = [...words];
       if (old) themes[at] = theme;
       else themes.push(theme);
       const count = resourceCount(themes);
