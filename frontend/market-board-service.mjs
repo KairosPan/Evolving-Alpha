@@ -377,7 +377,7 @@ export function createMarketBoardService({
           const words = [...new Set([...(isText(line?.name) ? [line.name] : []), ...lineTags, ...reasonWords, ...names])];
           let found = [];
           try {
-            const answer = headlines ? headlines({ dates: calendarDaysBefore(candidate.date, HEADLINE_DAYS_BEFORE), words, max: HEADLINES_MAX }) : [];
+            const answer = headlines ? headlines({ dates: calendarDaysBefore(candidate.date, HEADLINE_DAYS_BEFORE), words, max: HEADLINES_MAX, newest: true }) : [];
             found = (Array.isArray(answer) ? answer : []).slice(0, HEADLINES_MAX)
               .filter((item) => isText(item?.title)).map(({ time, title, url }) => ({ time: isText(time) ? time : "", title, url: isText(url) ? url : "" }));
           } catch { /* no headlines */ }

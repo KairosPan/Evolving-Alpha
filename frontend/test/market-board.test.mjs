@@ -837,6 +837,7 @@ test("a theme without an ignition day is given candidate days with the day's hea
   assert.deepEqual(theme.candidates[0].headlines, [{ time: "2026-11-29 20:00", title: "抗量子密码研究组成立", url: "https://example.test/1" }]);
   assert.deepEqual(asked[0].dates, ["2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30"]);
   assert.equal(asked[0].max, 5);
+  assert.equal(asked[0].newest, true, "the nearest headlines to the day, not the oldest");
   assert.ok(asked[0].words.includes("量子"));
   assert.ok(asked[0].words.includes("量子股0"), "the names of the line's limit-ups that day");
   assert.equal(new Set(asked[0].words).size, asked[0].words.length);

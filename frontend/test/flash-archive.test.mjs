@@ -49,8 +49,9 @@ test("one unreadable day file does not stop the other days", () => {
   const archive = createFlashArchive({ getStore: () => store, now: () => new Date("2026-12-15T03:00:00Z") });
   assert.equal(archive.add([flash("a", "2026-12-14 09:31", "量子大会"), flash("b", "2026-12-15 10:02", "量子新品")]), 2);
   assert.deepEqual(store.files.get("flash-2026-12-14.json").items.map((item) => item.id), ["a"]);
-  assert.deepEqual(archive.find({ dates: ["2026-12-14", "2026-12-15"], words: ["量子"] }).map((item) => item.id), ["b"]);
-  assert.deepEqual(archive.status(), { days: 1, items: 1, oldest: "2026-12-15" });
+  // The damaged day was replaced by what was written, which is what the archive holds from then on.
+  assert.deepEqual(archive.find({ dates: ["2026-12-14", "2026-12-15"], words: ["量子"] }).map((item) => item.id), ["a", "b"]);
+  assert.deepEqual(archive.status(), { days: 2, items: 2, oldest: "2026-12-14" });
 });
 
 test("a day that cannot be read for another reason is not written over", () => {
@@ -69,4 +70,46 @@ test("a flash older than the keep is not archived", () => {
   const archive = createFlashArchive({ getStore: () => store, now: () => new Date("2026-12-15T03:00:00Z"), keepDays: 45 });
   assert.equal(archive.add([flash("old", "2026-10-20 10:00", "旧的"), flash("edge", "2026-10-31 10:00", "边界"), flash("new", "2026-12-15 10:00", "新的")]), 2);
   assert.equal(store.files.has("flash-2026-10-20.json"), false);
+});
+
+test("find with newest keeps the newest matches, still oldest first; the default keeps the oldest", () => {
+  const store = memoryStore();
+  const archive = createFlashArchive({ getStore: () => store, now: () => new Date("2026-12-15T03:00:00Z") });
+  archive.add([flash("a", "2026-12-11 10:00", "量子一"), flash("b", "2026-12-12 10:00", "量子二"), flash("c", "2026-12-13 10:00", "量子三"), flash("d", "2026-12-14 10:00", "量子四")]);
+  const dates = ["2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"];
+  assert.deepEqual(archive.find({ dates, words: ["量子"], max: 2 }).map((item) => item.id), ["a", "b"]);
+  assert.deepEqual(archive.find({ dates, words: ["量子"], max: 2, newest: true }).map((item) => item.id), ["c", "d"]);
+  assert.deepEqual(archive.find({ dates, words: ["量子"], max: 9, newest: true }).map((item) => item.id), ["a", "b", "c", "d"]);
+});
+
+test("a day file is read once however often find asks; add and prune keep what is held current", () => {
+  const store = memoryStore();
+  let reads = [];
+  const read = store.readJson;
+  store.readJson = (name, fallback) => { reads.push(name); return read(name, fallback); };
+  const archive = createFlashArchive({ getStore: () => store, now: () => new Date("2026-12-15T03:00:00Z") });
+  archive.add([flash("a", "2026-12-14 10:00", "量子一")]);
+  reads = [];
+  const ask = () => archive.find({ dates: ["2026-12-13", "2026-12-14"], words: ["量子"] }).map((item) => item.id);
+  assert.deepEqual(ask(), ["a"]);
+  assert.deepEqual(ask(), ["a"]);
+  // The day add() just wrote is already held; only the other one is read, once.
+  assert.deepEqual(reads, ["flash-2026-12-13.json"]);
+  archive.add([flash("b", "2026-12-14 11:00", "量子二")]);
+  assert.deepEqual(ask(), ["a", "b"]);
+  // A caller cannot change what is held.
+  archive.find({ dates: ["2026-12-14"], words: ["量子"] })[0].title = "改了";
+  assert.equal(archive.find({ dates: ["2026-12-14"], words: ["量子"] })[0].title, "量子一");
+});
+
+test("a read error other than damaged JSON is not remembered as an empty day", () => {
+  const store = memoryStore();
+  store.files.set("flash-2026-12-14.json", { v: 1, items: [{ id: "k", time: "2026-12-14 09:00", title: "量子旧闻", url: "" }] });
+  const read = store.readJson;
+  let deny = true;
+  store.readJson = (name, fallback) => { if (deny) throw Object.assign(new Error("denied"), { code: "EACCES" }); return read(name, fallback); };
+  const archive = createFlashArchive({ getStore: () => store, now: () => new Date("2026-12-15T03:00:00Z") });
+  assert.deepEqual(archive.find({ dates: ["2026-12-14"], words: ["量子"] }), []);
+  deny = false;
+  assert.deepEqual(archive.find({ dates: ["2026-12-14"], words: ["量子"] }).map((item) => item.id), ["k"]);
 });

@@ -12,14 +12,24 @@ const shiftDate = (date, days) => new Date(Date.parse(`${date}T00:00:00Z`) + day
 
 export function createFlashArchive({ getStore, now = () => new Date(), keepDays = 45 }) {
   const emptied = new Set();
+  // The days read so far, by file name. This archive is the only writer of flash-*.json,
+  // so what it holds stays current as add() and prune() update it. Never changed by callers.
+  const held = new Map();
   const readDay = (store, date) => {
+    const name = FILE(date);
+    if (held.has(name)) return held.get(name);
     // Damaged JSON counts as empty, so the next write replaces it. Any other read
-    // error (permissions, disk) gives null: the day is left alone, never written over.
+    // error (permissions, disk) gives null: the day is left alone, never written over,
+    // and not remembered, so the next ask tries the file again.
     try {
-      const saved = store.readJson(FILE(date), null);
-      return Array.isArray(saved?.items) ? saved.items : [];
+      const saved = store.readJson(name, null);
+      const items = Array.isArray(saved?.items) ? saved.items : [];
+      held.set(name, items);
+      return items;
     } catch (error) {
-      return error instanceof SyntaxError ? [] : null;
+      if (!(error instanceof SyntaxError)) return null;
+      held.set(name, []);
+      return [];
     }
   };
 
@@ -40,8 +50,9 @@ export function createFlashArchive({ getStore, now = () => new Date(), keepDays 
       let added = 0;
       for (const [date, fresh] of byDay) {
         if (date < cutoffOf()) continue;
-        const items = readDay(store, date);
-        if (!items) continue;
+        const saved = readDay(store, date);
+        if (!saved) continue;
+        const items = [...saved];
         const seen = new Set(items.map((item) => item.id));
         let changed = false;
         for (const item of fresh) {
@@ -51,7 +62,11 @@ export function createFlashArchive({ getStore, now = () => new Date(), keepDays 
           changed = true;
           added += 1;
         }
-        if (changed) store.writeJson(FILE(date), { v: 1, items });
+        if (changed) {
+          held.delete(FILE(date));
+          store.writeJson(FILE(date), { v: 1, items });
+          held.set(FILE(date), items);
+        }
       }
       prune(store);
       return added;
@@ -70,7 +85,11 @@ export function createFlashArchive({ getStore, now = () => new Date(), keepDays 
       try {
         const items = readDay(store, match[1]);
         if (!items) continue;
-        if (items.length) store.writeJson(name, { v: 1, items: [] });
+        if (items.length) {
+          held.delete(name);
+          store.writeJson(name, { v: 1, items: [] });
+          held.set(name, []);
+        }
         emptied.add(name);
       } catch {
         // kept as it is
@@ -78,7 +97,8 @@ export function createFlashArchive({ getStore, now = () => new Date(), keepDays 
     }
   }
 
-  function find({ dates, words, max = 40 } = {}) {
+  // `newest`: when more than `max` match, keep the newest ones (still returned oldest first).
+  function find({ dates, words, max = 40, newest = false } = {}) {
     try {
       const keys = (Array.isArray(words) ? words : []).filter((word) => typeof word === "string" && word.length >= 2);
       if (!keys.length) return [];
@@ -89,7 +109,8 @@ export function createFlashArchive({ getStore, now = () => new Date(), keepDays 
         for (const item of readDay(store, date) ?? []) if (keys.some((word) => item.title.includes(word))) out.push({ id: item.id, time: item.time, title: item.title, url: item.url });
       }
       out.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : a.id < b.id ? -1 : 1));
-      return out.slice(0, Math.max(0, max));
+      const cap = Math.max(0, max);
+      return newest ? out.slice(Math.max(0, out.length - cap)) : out.slice(0, cap);
     } catch {
       return [];
     }
