@@ -13,14 +13,17 @@ const shiftDate = (date, days) => new Date(Date.parse(`${date}T00:00:00Z`) + day
 export function createFlashArchive({ getStore, now = () => new Date(), keepDays = 45 }) {
   const emptied = new Set();
   const readDay = (store, date) => {
-    // A file that cannot be read or parsed counts as empty, so the next write replaces it.
+    // Damaged JSON counts as empty, so the next write replaces it. Any other read
+    // error (permissions, disk) gives null: the day is left alone, never written over.
     try {
       const saved = store.readJson(FILE(date), null);
       return Array.isArray(saved?.items) ? saved.items : [];
-    } catch {
-      return [];
+    } catch (error) {
+      return error instanceof SyntaxError ? [] : null;
     }
   };
+
+  const cutoffOf = () => shiftDate(beijingDate(now()), -keepDays);
 
   function add(entries) {
     try {
@@ -36,7 +39,9 @@ export function createFlashArchive({ getStore, now = () => new Date(), keepDays 
       }
       let added = 0;
       for (const [date, fresh] of byDay) {
+        if (date < cutoffOf()) continue;
         const items = readDay(store, date);
+        if (!items) continue;
         const seen = new Set(items.map((item) => item.id));
         let changed = false;
         for (const item of fresh) {
@@ -58,12 +63,14 @@ export function createFlashArchive({ getStore, now = () => new Date(), keepDays 
   // Files older than keepDays are emptied (the store has no delete); one that is
   // already empty is left alone.
   function prune(store) {
-    const cutoff = shiftDate(beijingDate(now()), -keepDays);
+    const cutoff = cutoffOf();
     for (const name of store.names("flash-")) {
       const match = FILE_RE.exec(name);
       if (!match || match[1] >= cutoff || emptied.has(name)) continue;
       try {
-        if (readDay(store, match[1]).length) store.writeJson(name, { v: 1, items: [] });
+        const items = readDay(store, match[1]);
+        if (!items) continue;
+        if (items.length) store.writeJson(name, { v: 1, items: [] });
         emptied.add(name);
       } catch {
         // kept as it is
@@ -79,7 +86,7 @@ export function createFlashArchive({ getStore, now = () => new Date(), keepDays 
       const out = [];
       for (const date of new Set(Array.isArray(dates) ? dates : [])) {
         if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-        for (const item of readDay(store, date)) if (keys.some((word) => item.title.includes(word))) out.push({ id: item.id, time: item.time, title: item.title, url: item.url });
+        for (const item of readDay(store, date) ?? []) if (keys.some((word) => item.title.includes(word))) out.push({ id: item.id, time: item.time, title: item.title, url: item.url });
       }
       out.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : a.id < b.id ? -1 : 1));
       return out.slice(0, Math.max(0, max));
@@ -97,7 +104,7 @@ export function createFlashArchive({ getStore, now = () => new Date(), keepDays 
       for (const name of store.names("flash-")) {
         const match = FILE_RE.exec(name);
         if (!match) continue;
-        const count = readDay(store, match[1]).length;
+        const count = readDay(store, match[1])?.length ?? 0;
         if (!count) continue;
         days += 1;
         items += count;

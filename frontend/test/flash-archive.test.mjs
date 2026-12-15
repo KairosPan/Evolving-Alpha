@@ -52,3 +52,21 @@ test("one unreadable day file does not stop the other days", () => {
   assert.deepEqual(archive.find({ dates: ["2026-12-14", "2026-12-15"], words: ["量子"] }).map((item) => item.id), ["b"]);
   assert.deepEqual(archive.status(), { days: 1, items: 1, oldest: "2026-12-15" });
 });
+
+test("a day that cannot be read for another reason is not written over", () => {
+  const store = memoryStore();
+  store.files.set("flash-2026-12-14.json", { v: 1, items: [{ id: "keep", time: "2026-12-14 09:00", title: "量子旧闻", url: "" }] });
+  const read = store.readJson;
+  store.readJson = (name, fallback) => { if (name === "flash-2026-12-14.json") throw Object.assign(new Error("denied"), { code: "EACCES" }); return read(name, fallback); };
+  const archive = createFlashArchive({ getStore: () => store, now: () => new Date("2026-12-15T03:00:00Z") });
+  assert.equal(archive.add([flash("a", "2026-12-14 09:31", "量子大会"), flash("b", "2026-12-15 10:02", "量子新品")]), 1);
+  assert.deepEqual(store.files.get("flash-2026-12-14.json").items.map((item) => item.id), ["keep"]);
+  assert.ok(store.files.has("flash-2026-12-15.json"));
+});
+
+test("a flash older than the keep is not archived", () => {
+  const store = memoryStore();
+  const archive = createFlashArchive({ getStore: () => store, now: () => new Date("2026-12-15T03:00:00Z"), keepDays: 45 });
+  assert.equal(archive.add([flash("old", "2026-10-20 10:00", "旧的"), flash("edge", "2026-10-31 10:00", "边界"), flash("new", "2026-12-15 10:00", "新的")]), 2);
+  assert.equal(store.files.has("flash-2026-10-20.json"), false);
+});
