@@ -261,3 +261,38 @@ test("a reason copied from the format example is refused wherever it appears", (
     assert.throws(() => validateNaming(answer, EVIDENCE), (e) => e.category === "TEXT" && e.message === "理由照抄了格式示例，要写你自己的理由。");
   }
 });
+
+// Two candidates over the same stocks: one tag each, both carried by every member.
+const PAIR = [
+  candidate("DeepSeek概念", [stock("sh600797", "浙大网新", 3, ["DeepSeek概念", "智算云服务"]), stock("sz000409", "云鼎科技", 2, ["DeepSeek概念", "智算云服务"])]),
+  candidate("智算云服务", [stock("sh600797", "浙大网新", 3, ["DeepSeek概念", "智算云服务"]), stock("sz000409", "云鼎科技", 2, ["DeepSeek概念", "智算云服务"])]),
+];
+const PAIR_EVIDENCE = buildNamingEvidence({ date: "2026-12-14", at: "2026-12-14T01:40:00.000Z", candidates: PAIR, state: foldLedger([]), news: NEWS });
+const pairAnswer = (second) => ({ candidates: [
+  { id: "c1", decision: "new", name: "智算", catalyst: "智算中心加速建设", events: [], tags: ["DeepSeek概念", "智算云服务"], why: "新题材", evidence: ["c1", "n1"] },
+  { id: "c2", events: [], why: "同一批股票", evidence: ["c1", "c2"], ...second },
+], merges: [], renames: [] });
+
+test("two candidates over the same stocks can go to one new line", () => {
+  const out = validateNaming(pairAnswer({ decision: "continues", lineId: "c1", tags: ["智算云服务"] }), PAIR_EVIDENCE);
+  const decisions = decisionsOf(out, PAIR_EVIDENCE, { newId: () => "q1" });
+  assert.deepEqual(decisions.map((d) => [d.kind, d.tag ?? d.line?.id, d.lineId]),
+    [["line.create", "q1", undefined], ["tag.bind", "DeepSeek概念", "q1"], ["tag.bind", "智算云服务", "q1"]]);
+  let r = [];
+  decisions.forEach((d, i) => { r = apply(r, d, 10 + i); });
+  assert.equal(foldLedger(r).tags.get("智算云服务").lineId, "q1");
+  assert.ok(NAMING_HINT.includes("lineId 写那条 new 的候选线编号"));
+});
+
+test("a candidate may continue only another candidate of the answer that is new", () => {
+  // c2 continues itself, or a candidate not judged new.
+  expectError(() => validateNaming(pairAnswer({ decision: "continues", lineId: "c2", tags: ["智算云服务"] }), PAIR_EVIDENCE), "REFERENCE");
+  const a = pairAnswer({ decision: "new", name: "云", catalyst: "云", tags: ["智算云服务"], evidence: ["c2", "n1"] });
+  a.candidates[0] = { id: "c1", decision: "continues", lineId: "c2", events: [], tags: ["DeepSeek概念"], why: "同一批", evidence: ["c1"] };
+  assert.equal(validateNaming(a, PAIR_EVIDENCE).candidates[0].lineId, "c2", "either order");
+  const generic = pairAnswer({ decision: "generic", tags: [] });
+  generic.candidates[0] = { id: "c1", decision: "continues", lineId: "c2", events: [], tags: ["DeepSeek概念"], why: "同一批", evidence: ["c1"] };
+  expectError(() => validateNaming(generic, PAIR_EVIDENCE), "REFERENCE");
+  // Two new lines claiming the same tag still conflict.
+  expectError(() => validateNaming(pairAnswer({ decision: "new", name: "云", catalyst: "云", tags: ["智算云服务"], evidence: ["c2", "n1"] }), PAIR_EVIDENCE), "REFERENCE");
+});
