@@ -775,6 +775,36 @@ test("a theme with identities lists every member with its track; today from the 
   assert.deepEqual(filled[0].slice(-11), [...dates, "2026-12-14"]);
 });
 
+// Characterization of the missing gain (stage 2B task 0): this pins what the code does today, it is not a statement of what it should do.
+// A member's gain needs today's close. Today's close is the quote's last price only for a timely quote (current, close);
+// otherwise it is today's daily bar, and after the close that bar is not in the cache yet. With neither, the gain is blank
+// for that member alone (role-tracks.mjs daysOf: `close = live ? quote.last : daily?.bar.close ?? null`, then `day.gain` needs a finite close).
+test("gain is null when the close is neither quoted nor in the bars", async () => {
+  const roleThemes = { list: () => [{ id: "quantum", name: "量子科技", index: null, reasonWords: ["量子"],
+    ignition: { date: "2026-12-09", driver: "当天题材自己的消息" },
+    cores: [{ symbol: "sz002268", name: "电科网安", role: "总龙" }],
+    followers: [{ symbol: "sz002017", name: "东信和平", role: "补涨龙" }] }] };
+  // Daily bars stop at 12-11: the close of 12-14 has not been read into the cache.
+  const dates = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"];
+  const bars = dates.map((date, i) => ({ date, close: 10 + i, volumeShares: 1000 }));
+  const sectors = { snapshot: async () => ({ date: "2026-12-11", cache: { state: "fresh" }, groups: [{ id: "quantum", index: null,
+    cores: [{ ...obs("sz002268", 1), bars }], followers: [{ ...obs("sz002017", 1), bars }] }] }) };
+  const boardWith = (quality) => build({
+    themes: roleThemes, coreSectors: sectors,
+    market: { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: false }, quotes: symbols.map((symbol) => (
+      { ...q(symbol, 25, 0), previousClose: 20, open: 20, high: 25, low: 20, quality, qualityLabel: quality })) }) },
+    strongest: { snapshot: async () => ({ date: "2026-12-14", state: "ok", groups: [] }) },
+    dayBook: { fill: () => {}, days: () => new Map() },
+    now: () => new Date("2026-12-14T15:30:00+08:00"), getSession: () => ({ date: "2026-12-14", expectedQuoteDate: "2026-12-14", status: "postmarket", isOpen: false }),
+  });
+  // Control: a timely quote gives today's close, so the gain is counted from the close before the ignition day (12-08: 16).
+  const timely = (await boardWith("close")).themes[0].members;
+  assert.deepEqual(timely.map((m) => [m.gain.since, m.gain.percent]), [["2026-12-09", 56.25], ["2026-12-09", 56.25]]);
+  // A quote whose quality is not timely, and no bar for today: the member has a price but no gain.
+  const late = (await boardWith("stale")).themes[0].members;
+  assert.deepEqual(late.map((m) => m.gain), [null, null]);
+});
+
 test("during the session today is not asked for, and a pool of another day is no pool", async () => {
   const filled = [];
   const board = await build({
