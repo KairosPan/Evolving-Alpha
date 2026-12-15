@@ -1939,6 +1939,32 @@ details:not(.panel details) > summary {
   color: var(--ink3);
   font-size: 14px;
 }
+/* What the agent changed: the time, the sentence, who did it, then 撤回 at the right end. */
+.rv-changes {
+  margin-top: 38px;
+}
+.rv-change {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.rv-change > .n {
+  font-family: var(--din);
+  font-weight: 700;
+}
+.rv-change-text {
+  flex: 1 1 14em;
+}
+.rv-change > small {
+  color: var(--ink3);
+  font-size: 13px;
+}
+.rv-changes .wb-cap {
+  margin-top: 8px;
+}
 
 .rv-rest {
   margin-top: 44px;

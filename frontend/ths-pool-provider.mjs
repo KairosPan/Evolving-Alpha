@@ -91,6 +91,23 @@ function rowsOf(payload, kind) {
 }
 
 /**
+ * The tags of a limit-up reason ("A+B+C"): split on + and the full-width ＋,
+ * each NFKC-normalised with all whitespace removed; empty, over-20-character
+ * or control-character tags dropped; first of each kept; at most 8.
+ */
+export function reasonTags(text) {
+  if (typeof text !== "string") return [];
+  const tags = [];
+  for (const part of text.split(/[+＋]/)) {
+    const tag = part.normalize("NFKC").replace(/\s+/gu, "");
+    if (!tag || [...tag].length > 20 || /\p{Cc}/u.test(tag) || tags.includes(tag)) continue;
+    tags.push(tag);
+    if (tags.length === 8) break;
+  }
+  return tags;
+}
+
+/**
  * The limit-up pool, in the shape of limit-up-provider's parseLimitUpPool:
  * { total, received, truncated, quoteDate: null, stocks: [{ symbol, name,
  * changePercent, streak, brokenCount, firstSealTime, industry }] }. Field map:
@@ -121,6 +138,7 @@ export function parseThsLimitUpPool(payload, { industryOf = () => null } = {}) {
       boardType: label(item.limit_up_type),
       reason: reasonOf(item.reason_type),
       industry: label(industryOf(symbol)) ?? UNLABELLED,
+      reasons: reasonTags(item.reason_type),
     });
   }
   return { total, received: rows.length, truncated: total > rows.length, quoteDate: null, stocks };

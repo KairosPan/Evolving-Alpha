@@ -413,3 +413,157 @@ test("while a delete is out its 删 reads 正在删… and further clicks send n
   await settle();
   assert.match(text(themesOf(f.page.render())), /羊字辈 10 只里涨停 2 只 已不在名单/);
 });
+
+// Task 13: lines by name, candidates, and what the agent changed.
+const NAMED = { ...FULL, basis: "reason", lines: [
+  { name: "国产算力", industry: "国产算力", limitUpCount: 4, leader: stock("sz1", "浙大网新", 3), members: [], outcome: "added", themeId: "line-l1", themeName: "国产算力" },
+  { name: "DeepSeek概念", limitUpCount: 5, leader: stock("sz2", "浙数文化"), members: [], outcome: "candidate", candidate: true },
+  { name: "机器人", limitUpCount: 3, leader: stock("sz3", "某某"), members: [], outcome: "noRoom", reason: "名单满了。" },
+] };
+const CHANGES = [
+  { id: "r1", at: "2026-12-14T01:48:00.000Z", by: "model", run: "run1", text: "标签“DeepSeek概念”归到“国产算力”", undone: false, canUndo: true },
+  { id: "r2", at: "2026-12-14T01:49:00.000Z", by: "rule", run: null, text: "新建题材“国产算力”", undone: true, canUndo: false },
+];
+const changesOf = (html) => part(html, /<section class="rv-changes">[\s\S]*?<\/section>/);
+
+test("a line is shown under its name, a candidate says it waits for the model, no room says so", () => {
+  const html = page({ review: { ...REVIEW_FULL, review: NAMED } });
+  assert.match(html, /<b>国产算力<\/b>/);
+  assert.match(html, /<b>DeepSeek概念<\/b>/);
+  const lines = linesOf(html);
+  assert.match(text(lines[1]), /候选，等模型认/);
+  assert.match(text(lines[2]), /没放下 .*名单满了。/);
+  assert.doesNotMatch(html, /涨停原因暂时拿不到/, "by reason: no industry note above");
+});
+
+test("what the agent changed is listed with an undo for each; Beijing time whatever the browser's zone", () => {
+  const html = page({ changes: CHANGES, model: { enabled: true, runs: 2, max: 8 } });
+  const section = changesOf(html);
+  assert.ok(html.indexOf("名单里的题材") < html.indexOf("agent 改了什么"), "under the list's themes");
+  assert.match(section, /09:48/);
+  assert.match(section, /<button type="button" class="wb-pill rv-del" data-review="undo-change" data-change-id="r1">撤回<\/button>/);
+  assert.match(section, /<small title="第 run1 轮，底稿在 \.runtime\/lines\/run1\/">模型<\/small>/);
+  assert.match(section, /<small>规则<\/small>/);
+  assert.doesNotMatch(section, /data-change-id="r2"/);
+  assert.match(section, /已撤回/);
+  assert.match(text(section), /模型今天跑了 2 轮，最多 8 轮。$/);
+  assert.match(changesOf(page({ changes: [{ ...CHANGES[0], by: "owner", run: null }] })), /<small>你<\/small>/);
+  assert.doesNotMatch(changesOf(page({ changes: [{ ...CHANGES[0], canUndo: false }] })), /<button/);
+});
+
+test("text the model wrote is escaped", () => {
+  const html = page({ changes: [{ ...CHANGES[0], text: "新建一条线：<img src=x onerror=1>" }], review: { ...REVIEW_FULL, review: { ...NAMED, lines: [{ ...NAMED.lines[0], name: "<b>x</b>", themeName: "<i>t</i>" }, { ...NAMED.lines[2], reason: "<script>1</script>" }] } } });
+  assert.match(html, /新建一条线：&lt;img src=x onerror=1&gt;/);
+  assert.match(html, /<b>&lt;b&gt;x&lt;\/b&gt;<\/b>/);
+  assert.match(html, /&lt;script&gt;1&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<img|<script|<i>t/);
+  assert.doesNotMatch(changesOf(page({ changes: [{ ...CHANGES[0], id: 'a"b' }] })), /a"b/);
+});
+
+test("an armed undo asks for the second click; one being undone is disabled", () => {
+  assert.match(changesOf(page({ changes: CHANGES, undoArmed: "r1" })), /data-change-id="r1">确定撤回？再点一次</);
+  assert.match(changesOf(page({ changes: CHANGES, undoing: "r1" })), /data-change-id="r1" disabled>正在撤回…</);
+});
+
+test("no changes says so; a model switched off says so", () => {
+  assert.match(text(changesOf(page({ changes: [], model: { enabled: true, runs: 0, max: 8 } }))), /这一天 agent 没有改动。 模型今天跑了 0 轮，最多 8 轮。/);
+  assert.match(text(changesOf(page({ model: { enabled: false, runs: 0, max: 8 } }))), /模型关着：只按涨停原因分，不起名。/);
+  assert.doesNotMatch(changesOf(page({ model: { enabled: false, runs: 0, max: 8 } })), /跑了/);
+  assert.doesNotMatch(text(changesOf(page())), /模型/, "no model answer, no word about it");
+});
+
+test("a review grouped by industry says the list was left alone; the closing words follow the basis", () => {
+  const industry = page({ review: { ...REVIEW_FULL, review: { ...FULL, basis: "industry" } } });
+  assert.match(part(industry, /<section class="rv-lines">[\s\S]*?<h2>主线<\/h2><p class="wb-cap rv-basis">[^<]*/), /涨停原因暂时拿不到，这次是按行业分的，没有动名单。$/);
+  assert.match(text(part(industry, /<p class="wb-cap rv-caveat">[\s\S]*?<\/p>/)), /^涨停原因暂时拿不到，这次是按行业分的，没有动名单。只描述行情，不是买卖建议。$/);
+  const reason = page({ review: { ...REVIEW_FULL, review: NAMED } });
+  assert.match(text(part(reason, /<p class="wb-cap rv-caveat">[\s\S]*?<\/p>/)), /^这段复盘按同花顺的涨停原因把股票归到线上；.*“agent 改了什么”里。只描述行情，不是买卖建议。$/);
+  assert.doesNotMatch(page(), /rv-basis/, "an old record without a basis shows nothing new");
+  assert.match(page(), /这段复盘只看了涨停池/, "and keeps its old closing words");
+});
+
+const undo = (id) => ({ review: "undo-change", changeId: id });
+function undoFixture(t, answer) {
+  const listeners = new Map(), posts = [], toasts = [], reads = [];
+  let changed = 0;
+  const original = Object.getOwnPropertyDescriptor(globalThis, "document"), fetchOriginal = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+  Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: { addEventListener: (type, fn) => listeners.set(type, [...(listeners.get(type) ?? []), fn]) } });
+  Object.defineProperty(globalThis, "fetch", { configurable: true, writable: true, value: async (url, options = {}) => {
+    const method = options.method ?? "GET";
+    if (method === "POST") posts.push([url, options.headers?.["X-Workbench-Token"], options.headers?.["Content-Type"], options.body]);
+    else if (url.startsWith("/api/review/")) reads.push(url);
+    const reply = method === "POST" ? await answer()
+      : { body: url === "/api/mode/days" ? { today: "2026-12-08", days: ["2026-12-08", "2026-12-07"] }
+        : url === "/api/themes" ? { themes: [] }
+        : url.startsWith("/api/mode/looks/") ? { ...DAY, date: url.slice(-10) } : { ...REVIEW_FULL, date: url.slice(-10), changes: CHANGES, model: { enabled: true, runs: 1, max: 8 } } };
+    const status = reply?.status ?? 200;
+    return { ok: status < 400, status, json: async () => { if (reply?.body === undefined) throw new SyntaxError("no body"); return structuredClone(reply.body); } };
+  } });
+  t.after(() => {
+    original ? Object.defineProperty(globalThis, "document", original) : delete globalThis.document;
+    fetchOriginal ? Object.defineProperty(globalThis, "fetch", fetchOriginal) : delete globalThis.fetch;
+  });
+  const page = createReviewPage({ onChange: () => {}, timers: { setTimeout: () => 0, clearTimeout: () => {} }, getToken: () => "tok", toast: (words) => toasts.push(words), onThemesChanged: () => { changed += 1; } });
+  const click = async (dataset, detail = 1) => {
+    for (const fn of listeners.get("click") ?? []) fn({ target: { closest: (selector) => (selector === "[data-review]" && dataset ? { dataset } : null) }, detail });
+    await settle();
+  };
+  return { page, posts, toasts, reads, click, changed: () => changed, open: async () => { page.setActive(true); await settle(); await click({ review: "day", day: "2026-12-07" }); } };
+}
+
+test("撤回 asks once more, then POSTs the id with the token; the day is read again and the market told", async (t) => {
+  const f = undoFixture(t, () => ({ status: 200, body: { undone: true } }));
+  await f.open();
+  const before = f.reads.length;
+  assert.match(f.page.render(), /data-change-id="r1">撤回</);
+  await f.click(undo("r1"));
+  assert.match(f.page.render(), /data-change-id="r1">确定撤回？再点一次</);
+  assert.equal(f.posts.length, 0, "the first click only asks");
+  await f.click(undo("r1"), 2);
+  assert.equal(f.posts.length, 0, "a double-click's second click does not confirm");
+  await f.click(undo("r1"));
+  assert.deepEqual(f.posts, [["/api/lines/undo", "tok", "application/json", '{"id":"r1"}']]);
+  assert.deepEqual(f.toasts, ["已撤回。"]);
+  assert.equal(f.changed(), 1);
+  assert.ok(f.reads.length > before, "the day was read again");
+});
+
+test("a click elsewhere puts an armed 撤回 back; a refusal is said in the server's words and nothing is told", async (t) => {
+  const f = undoFixture(t, () => ({ status: 400, body: { error: { message: "这一条之后又被改过，不能撤回。" } } }));
+  await f.open();
+  await f.click(undo("r1"));
+  await f.click(null);
+  assert.doesNotMatch(f.page.render(), /确定撤回/);
+  await f.click(undo("r1"));
+  await f.click(undo("r1"));
+  assert.equal(f.posts.length, 1);
+  assert.deepEqual(f.toasts, ["这一条之后又被改过，不能撤回。"]);
+  assert.equal(f.changed(), 0);
+  assert.match(f.page.render(), /data-change-id="r1">撤回</);
+});
+
+test("while an undo is out its button is disabled and further clicks send nothing", async (t) => {
+  let release;
+  const f = undoFixture(t, () => new Promise((resolve) => { release = () => resolve({ status: 200, body: { undone: true } }); }));
+  await f.open();
+  await f.click(undo("r1"));
+  await f.click(undo("r1"));
+  assert.match(f.page.render(), /data-change-id="r1" disabled>正在撤回…</);
+  await f.click(undo("r1"));
+  await f.click(undo("r1"));
+  assert.equal(f.posts.length, 1);
+  release();
+  await settle();
+  assert.doesNotMatch(f.page.render(), /正在撤回/);
+});
+
+test("what the agent changed is shown on a day without a structured review too", () => {
+  const empty = { date: "2026-12-07", review: null, live: null };
+  const shown = reviewPageHtml({ days: ["2026-12-07"], day: { ...DAY, date: "2026-12-07" }, review: empty, changes: CHANGES });
+  assert.match(text(changesOf(shown)), /标签“DeepSeek概念”归到“国产算力”/);
+  const old = { date: "2026-12-07", review: { date: "2026-12-07", headline: "收盘主线：半导体", reviewedAt: "2026-12-07T07:30:00.000Z", text: "旧的复盘原文" }, live: null };
+  const withText = reviewPageHtml({ days: ["2026-12-07"], day: { ...DAY, date: "2026-12-07" }, review: old, changes: CHANGES });
+  assert.match(withText, /旧的复盘原文/);
+  assert.match(withText, /<section class="rv-changes">/);
+  assert.doesNotMatch(reviewPageHtml({ days: ["2026-12-07"], day: { ...DAY, date: "2026-12-07" }, review: empty, changes: [] }), /rv-changes/, "no changes, no section");
+});

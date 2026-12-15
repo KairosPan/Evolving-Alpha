@@ -40,7 +40,8 @@ test("a day kept before reasons were is asked for its limit-up pool once more, a
   await book.fill(["2026-12-04", "2026-12-05"]);
   assert.deepEqual(asks, ["20261204 up", "20261204 up"], "one ask; the day that has reasons is not asked again");
   assert.deepEqual(book.days().get("2026-12-04"), {
-    up: dayRecordOf(pools).up, broken: ["sh603232"], down: ["sz000555"], totals: { up: 37, broken: 12, down: 57 }, truncated: false, reasons: true,
+    up: { sz002268: { s: 2, b: 0, f: 92500, l: 92500, t: "一字板", n: "电科网安", r: "后量子密码+央企背景" } },
+    broken: ["sh603232"], down: ["sz000555"], totals: { up: 36, broken: 12, down: 57 }, truncated: false, reasons: true,
   });
   await book.fill(["2026-12-04"]);
   assert.equal(asks.length, 2);
@@ -97,4 +98,136 @@ test("only the last days are kept; without a source nothing is asked; a damaged 
   assert.equal(idle.days().size, 0);
   const broken = createDayBook({ getStore: () => memoryStore({ v: 1, days: { "2026-12-04": { up: "x" } } }) });
   assert.equal(broken.days().size, 0);
+});
+
+test("a day record keeps each stock's reasons", () => {
+  const record = dayRecordOf({ up: { total: 1, stocks: [{ symbol: "sh600797", streak: 3, brokenCount: 0, firstSealTime: 92500, lastSealTime: 92500, boardType: "一字板", reasons: ["DeepSeek概念", "华为昇腾"] }] }, broken: { symbols: [] }, down: { symbols: [] } });
+  assert.equal(record.up.sh600797.r, "DeepSeek概念+华为昇腾");
+  assert.equal(record.reasons, true);
+  const bare = dayRecordOf({ up: { total: 2, stocks: [{ symbol: "sh600797", streak: 1, reasons: [] }, { symbol: "sz000001", streak: 1, reasons: ["x"] }] }, broken: {}, down: {} });
+  assert.equal(bare.up.sh600797.r, null, "no reasons");
+  assert.equal(bare.up.sz000001.r, "x");
+});
+
+test("a day kept without reasons gets its limit-up pool asked once more, and only that pool", async () => {
+  const old = { up: { sh600797: { s: 3, b: 0, f: 92500, l: 92500, t: "一字板" }, sz000001: { s: 1, b: 0, f: 93000, l: 93000, t: null } }, broken: ["sh603232"], down: [], totals: { up: 2, broken: 1, down: 0 }, truncated: false };
+  const store = memoryStore({ v: 1, asked: 3, days: { "2026-12-11": old } });
+  const asked = [];
+  let clock = 1_000_000, fail = true;
+  const book = createDayBook({
+    getStore: () => store, now: () => new Date(clock), sleep: async () => {}, retryMs: 60_000,
+    fetchDay: async (kind, ymd) => {
+      asked.push([kind, ymd]);
+      if (fail) throw new Error("同花顺没回应");
+      return { total: 2, stocks: [{ symbol: "sh600797", streak: 2, reasons: ["华为昇腾"] }, { symbol: "sz000001", streak: 1, reasons: [] }] };
+    },
+  });
+  assert.equal(book.reasonsOf("2026-12-11"), null);
+  assert.equal(book.reasonsOf("2026-12-10"), null, "a day not kept");
+  await book.fill(["2026-12-11"]);
+  assert.deepEqual(asked, [["up", "20261211"]]);
+  assert.equal(book.reasonsOf("2026-12-11"), null, "a failed top-up leaves the record untouched");
+  assert.deepEqual(book.days().get("2026-12-11"), old);
+  fail = false;
+  await book.fill(["2026-12-11"]);
+  assert.equal(asked.length, 1, "not before the wait is over");
+  clock += 60_000;
+  await book.fill(["2026-12-11"]);
+  assert.deepEqual(asked.at(-1), ["up", "20261211"]);
+  assert.equal(asked.length, 2);
+  assert.deepEqual(book.reasonsOf("2026-12-11").get("sh600797"), ["华为昇腾"]);
+  assert.equal(book.reasonsOf("2026-12-11").has("sz000001"), false);
+  const kept = book.days().get("2026-12-11");
+  assert.equal(kept.up.sh600797.s, 3, "the kept streak stays");
+  assert.equal(kept.up.sh600797.f, 92500);
+  assert.equal(kept.up.sz000001.r, null);
+  assert.deepEqual(kept.broken, ["sh603232"]);
+  await book.fill(["2026-12-11"]);
+  assert.equal(asked.length, 2, "topped up once");
+});
+
+test("a pool without any reasons never marks a day complete", async () => {
+  const bare = { total: 1, stocks: [{ symbol: "sh600797", streak: 2, reasons: [] }] };
+  assert.equal(dayRecordOf({ up: bare, broken: {}, down: {} }).reasons, undefined);
+  assert.equal(dayRecordOf({ up: { total: 0, stocks: [] }, broken: {}, down: {} }).reasons, true, "an empty pool is complete as it is");
+  // A fresh day whose up pool carries no reasons is kept, but reasonsOf says null.
+  const store = memoryStore();
+  const book = createDayBook({ getStore: () => store, sleep: async () => {}, fetchDay: async (kind) => (kind === "up" ? bare : { total: 0, symbols: [] }) });
+  await book.fill(["2026-12-11"]);
+  assert.equal(book.days().get("2026-12-11").up.sh600797.s, 2);
+  assert.equal(book.reasonsOf("2026-12-11"), null);
+  // A top-up that returns no reasons is counted on the day; the wait applies before the next try.
+  const old = { up: { sh600797: { s: 3, b: 0, f: 92500, l: 92500, t: null } }, broken: [], down: [], totals: { up: 1, broken: 0, down: 0 }, truncated: false };
+  let clock = 0, asks = 0;
+  const topped = createDayBook({
+    getStore: () => memoryStore({ v: 1, asked: 0, days: { "2026-12-10": old } }), now: () => new Date(clock), sleep: async () => {}, retryMs: 60_000,
+    fetchDay: async () => { asks += 1; return bare; },
+  });
+  await topped.fill(["2026-12-10"]);
+  assert.equal(asks, 1);
+  assert.deepEqual(topped.days().get("2026-12-10"), { ...old, rt: 1 });
+  assert.equal(topped.reasonsOf("2026-12-10"), null);
+  assert.equal(topped.status().retryAt, 60_000);
+  await topped.fill(["2026-12-10"]);
+  assert.equal(asks, 1, "not before the wait is over");
+});
+
+test("a top-up that returns an empty pool for a day with up stocks gives the day nothing", async () => {
+  const old = { up: { sh600797: { s: 3, b: 0, f: 92500, l: 92500, t: null } }, broken: [], down: [], totals: { up: 1, broken: 0, down: 0 }, truncated: false };
+  const store = memoryStore({ v: 1, asked: 0, days: { "2026-12-10": old } });
+  const book = createDayBook({ getStore: () => store, now: () => new Date(0), sleep: async () => {}, retryMs: 60_000, fetchDay: async () => ({ total: 0, stocks: [] }) });
+  await book.fill(["2026-12-10"]);
+  assert.deepEqual(book.days().get("2026-12-10"), { ...old, rt: 1 });
+  assert.equal(book.reasonsOf("2026-12-10"), null);
+  assert.equal(book.status().retryAt, 60_000);
+});
+
+const bareDay = { up: { sh600797: { s: 3, b: 0, f: 92500, l: 92500, t: null } }, broken: [], down: [], totals: { up: 1, broken: 0, down: 0 }, truncated: false };
+
+test("a day whose top-up keeps coming back without reasons does not hold newer days back, and is given up after three tries", async () => {
+  const store = memoryStore({ v: 1, asked: 0, days: { "2026-12-10": bareDay } });
+  const asked = [];
+  let clock = 0;
+  const book = createDayBook({
+    getStore: () => store, now: () => new Date(clock), sleep: async () => {}, retryMs: 60_000,
+    fetchDay: async (kind, ymd) => {
+      asked.push([kind, ymd]);
+      if (ymd === "20261210") return { total: 1, stocks: [{ symbol: "sh600797", streak: 3, reasons: [] }] };
+      return kind === "up" ? pools.up : pools[kind];
+    },
+  });
+  await book.fill(["2026-12-10", "2026-12-11"]);
+  assert.deepEqual(asked, [["up", "20261210"], ["up", "20261211"], ["broken", "20261211"], ["down", "20261211"]], "the newer day is asked after the reasonless answer");
+  assert.deepEqual(book.reasonsOf("2026-12-11").get("sz002268"), ["后量子密码", "央企背景"]);
+  assert.equal(book.days().get("2026-12-10").rt, 1);
+  for (let i = 0; i < 4; i += 1) { clock += 60_000; await book.fill(["2026-12-10", "2026-12-11"]); }
+  assert.equal(asked.filter(([, ymd]) => ymd === "20261210").length, 3, "three tries, then the day is left");
+  assert.equal(book.days().get("2026-12-10").rt, 3);
+  assert.equal(book.reasonsOf("2026-12-10"), null);
+});
+
+test("a failed top-up ask still stops the filling", async () => {
+  const store = memoryStore({ v: 1, asked: 0, days: { "2026-12-10": bareDay } });
+  const asked = [];
+  const book = createDayBook({
+    getStore: () => store, now: () => new Date(0), sleep: async () => {}, retryMs: 60_000,
+    fetchDay: async (kind, ymd) => { asked.push([kind, ymd]); throw new Error("同花顺没回应"); },
+  });
+  await book.fill(["2026-12-10", "2026-12-11"]);
+  assert.deepEqual(asked, [["up", "20261210"]]);
+  assert.equal("rt" in book.days().get("2026-12-10"), false);
+});
+
+test("one fill tops up at most five days", async () => {
+  const days = Object.fromEntries(["01", "02", "03", "04", "07", "08", "09"].map((d) => [`2026-12-${d}`, structuredClone(bareDay)]));
+  const store = memoryStore({ v: 1, asked: 0, days });
+  const asked = [];
+  const book = createDayBook({
+    getStore: () => store, now: () => new Date(0), sleep: async () => {},
+    fetchDay: async (kind, ymd) => { asked.push(ymd); return { total: 1, stocks: [{ symbol: "sh600797", streak: 3, reasons: ["算力"] }] }; },
+  });
+  await book.fill(Object.keys(days));
+  assert.deepEqual(asked, ["20261201", "20261202", "20261203", "20261204", "20261207"]);
+  await book.fill(Object.keys(days));
+  assert.deepEqual(asked.slice(5), ["20261208", "20261209"], "the rest on the next fill");
 });

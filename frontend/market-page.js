@@ -38,7 +38,8 @@ const NO_WORDS = "这个题材没设涨停原因的关键词，先后只在名�
 const ALL_LIST = "这几天还没有涨停原因，先后只在名单里比。";
 const ALL_THEME = "先后比的是当天同题材的全部涨停，按同花顺的涨停原因找。";
 // The ids the daily review gives the themes it adds.
-const AUTO_THEME_RE = /^auto-\d{8}-/;
+// Themes the agent made: the old daily review's (auto-日期-序号) and a line's (line-线的编号).
+const AUTO_THEME_RE = /^(?:auto-\d{8}-|line-)/;
 // "先不动" on a 断板 question holds for the day it was asked on.
 const ASKED_KEY = "lunhui.market.roleAsked";
 const CHEVRON = '<svg class="role-more" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"></path></svg>';

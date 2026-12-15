@@ -1,0 +1,381 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createStore } from "../workbench-store.mjs";
+import { COUNT_FILE, createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf, parseLinesModelSwitch, recentLimitUps } from "../line-model.mjs";
+import { foldLedger, planDecision } from "../line-ledger.mjs";
+
+// 2026-12-14 11:00 Beijing.
+const NOW = "2026-12-14T03:00:00.000Z";
+const CONFIG = { configured: true, apiKey: "test-key", cliPath: "/fake/dsh", runtime: { model: "deepseek-flash" } };
+const evidence = { v: 1, date: "2026-12-14", at: NOW, candidates: [], lines: [], news: [], rules: [] };
+const OUTPUT = { candidates: [], merges: [], renames: [] };
+const failure = (code) => Object.assign(new Error(code), { code });
+
+async function setup(t, { runLines, configure = async () => CONFIG, enabled = true, clock } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "line-model-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = createStore({ dir: join(dir, "data") });
+  const directory = join(dir, "runs");
+  const calls = [];
+  let n = 0;
+  const time = clock ?? { now: new Date(NOW) };
+  const model = createLineModel({
+    store, directory, enabled, configure,
+    runLines: async (input) => { calls.push(input); return runLines ? runLines(input, calls.length) : { output: OUTPUT }; },
+    now: () => time.now,
+    newId: () => `run-${++n}`,
+  });
+  return { model, calls, store, directory, time };
+}
+
+test("eight runs a day, three of them during the session", async (t) => {
+  const { model, calls, store } = await setup(t);
+  for (let i = 0; i < 3; i += 1) assert.equal((await model.request({ kind: "intraday", evidence })).status, "done");
+  const fourth = await model.request({ kind: "intraday", evidence });
+  assert.equal(fourth.status, "skipped");
+  assert.equal(fourth.reason, "今天盘中起名已经 3 轮。");
+  assert.deepEqual(model.status().last, { at: NOW, kind: "intraday", status: "skipped", reason: "今天盘中起名已经 3 轮。" });
+  const close = [];
+  for (let i = 0; i < 6; i += 1) close.push(await model.request({ kind: "close", evidence }));
+  assert.deepEqual(close.map((a) => a.status), ["done", "done", "done", "done", "done", "skipped"]);
+  assert.equal(close[5].reason, "今天模型已经跑满 8 轮。");
+  assert.equal(calls.length, 8);
+  assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3 });
+  assert.deepEqual(model.status(), { enabled: true, date: "2026-12-14", runs: 8, max: 8, last: { at: NOW, kind: "close", status: "skipped", reason: "今天模型已经跑满 8 轮。" } });
+});
+
+test("a failed run is tried once more, and both tries count", async (t) => {
+  const { model, calls, directory } = await setup(t, { runLines: (input, n) => { if (n === 1) throw failure("HARNESS_FAILED"); return { output: OUTPUT }; } });
+  const answer = await model.request({ kind: "close", evidence });
+  assert.deepEqual(answer, { status: "done", run: "run-2", output: OUTPUT });
+  assert.equal(model.status().runs, 2);
+  // Each try has its own run directory under the model's directory; the key and model go along.
+  assert.deepEqual(calls.map((c) => c.runDirectory), [join(directory, "run-1"), join(directory, "run-2")]);
+  assert.equal(calls[0].evidence, evidence);
+  assert.equal(calls[0].apiKey, "test-key");
+  assert.equal(calls[0].dshCliPath, "/fake/dsh");
+  assert.equal(calls[0].model, "deepseek-flash");
+});
+
+test("two failures answer failed with words for people", async (t) => {
+  {
+    const { model, calls } = await setup(t, { runLines: () => { throw failure("HARNESS_TIMEOUT"); } });
+    const answer = await model.request({ kind: "close", evidence });
+    assert.deepEqual(answer, { status: "failed", run: "run-2", reason: "分析超过时间预算，已停止本轮运行。" });
+    assert.equal(calls.length, 2);
+    assert.equal(model.status().runs, 2);
+    assert.equal(model.status().last.status, "failed");
+  }
+  const { model } = await setup(t, { runLines: () => { throw new Error("odd"); } });
+  assert.deepEqual(await model.request({ kind: "close", evidence }), { status: "failed", run: "run-2", reason: "模型这一轮没跑成。" });
+});
+
+test("no second try when the day's runs are used up", async (t) => {
+  const { model, calls, store } = await setup(t, { runLines: () => { throw failure("HARNESS_FAILED"); } });
+  store.writeJson(COUNT_FILE, { v: 1, date: "2026-12-14", runs: 7, intraday: 0 });
+  const answer = await model.request({ kind: "close", evidence });
+  assert.deepEqual(answer, { status: "failed", run: "run-1", reason: "Harness 本轮执行失败，请检查本机凭据、网络或模型可用性后重试。" });
+  assert.equal(calls.length, 1);
+  assert.equal(model.status().runs, 8);
+});
+
+test("switched off or without a key nothing is started", async (t) => {
+  {
+    const { model, calls, store } = await setup(t, { enabled: false });
+    assert.deepEqual(await model.request({ kind: "close", evidence }), { status: "skipped", reason: "模型关着。" });
+    assert.equal(calls.length, 0);
+    assert.equal(store.readJson(COUNT_FILE, null), null);
+    assert.equal(model.status().enabled, false);
+  }
+  const { model, calls } = await setup(t, { configure: async () => ({ configured: false, code: "MISSING_CREDENTIAL", setupMessage: "x" }) });
+  assert.deepEqual(await model.request({ kind: "intraday", evidence }), { status: "skipped", reason: "没配 DeepSeek 密钥。" });
+  assert.equal(calls.length, 0);
+  assert.equal(model.status().runs, 0);
+});
+
+test("a second request while one runs is skipped", async (t) => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const { model, calls } = await setup(t, { runLines: async () => { await gate; return { output: OUTPUT }; } });
+  const first = model.request({ kind: "close", evidence });
+  while (calls.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(await model.request({ kind: "close", evidence }), { status: "skipped", reason: "上一轮还在跑。" });
+  release();
+  assert.equal((await first).status, "done");
+  assert.equal(calls.length, 1);
+  assert.equal((await model.request({ kind: "close", evidence })).status, "done");
+});
+
+test("the count starts again on the next Beijing day", async (t) => {
+  const clock = { now: new Date(NOW) };
+  const { model, store } = await setup(t, { clock });
+  for (let i = 0; i < 3; i += 1) await model.request({ kind: "intraday", evidence });
+  assert.equal((await model.request({ kind: "intraday", evidence })).status, "skipped");
+  // 2026-12-14 23:59 Beijing is still the same day.
+  clock.now = new Date("2026-12-14T15:59:00.000Z");
+  assert.equal((await model.request({ kind: "intraday", evidence })).status, "skipped");
+  // 2026-12-15 00:00 Beijing.
+  clock.now = new Date("2026-12-14T16:00:00.000Z");
+  assert.equal(model.status().runs, 0);
+  assert.equal((await model.request({ kind: "intraday", evidence })).status, "done");
+  assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-15", runs: 1, intraday: 1 });
+});
+
+test("run directories older than 45 days are removed", async (t) => {
+  const { model, directory } = await setup(t);
+  const day = 86_400_000;
+  const at = (days) => new Date(Date.parse(NOW) - days * day);
+  for (const [name, age] of [["old", 46], ["recent", 44]]) {
+    await mkdir(join(directory, name, "dsh-home"), { recursive: true });
+    await writeFile(join(directory, name, "output.json"), "{}");
+    await utimes(join(directory, name), at(age), at(age));
+  }
+  await writeFile(join(directory, "note.txt"), "x");
+  await utimes(join(directory, "note.txt"), at(90), at(90));
+  // Removed at every request, even one that starts nothing.
+  const off = createLineModel({ store: createStore({ dir: join(directory, "..", "data") }), directory, enabled: false, now: () => new Date(NOW) });
+  assert.equal((await off.request({ kind: "close", evidence })).reason, "模型关着。");
+  assert.deepEqual((await readdir(directory)).sort(), ["note.txt", "recent"]);
+  assert.equal((await model.request({ kind: "close", evidence })).status, "done");
+  assert.deepEqual((await readdir(directory)).sort(), ["note.txt", "recent"]);
+});
+
+test("parseLinesModelSwitch reads on, off and nothing", () => {
+  assert.equal(parseLinesModelSwitch(undefined), true);
+  assert.equal(parseLinesModelSwitch(""), true);
+  assert.equal(parseLinesModelSwitch("on"), true);
+  assert.equal(parseLinesModelSwitch("off"), false);
+  for (const bad of ["ON", "yes", "0", " off"]) {
+    assert.throws(() => parseLinesModelSwitch(bad), (e) => e instanceof RangeError && e.message === "LUNHUI_LINES_MODEL 只能写 on 或 off。");
+  }
+});
+
+// --- The namer ---------------------------------------------------------------
+
+const member = (symbol, name, streak) => ({ symbol, name, streak, reasons: [] });
+const group = (tag, count, streak) => {
+  const members = Array.from({ length: count }, (_, i) => member(`sz00000${i}`, `股${i}`, i === 0 ? streak : 1));
+  return { key: `tag:${tag}`, lineId: null, name: tag, tag, candidate: true, limitUpCount: count, leader: members[0], members };
+};
+const STATE = foldLedger([]);
+
+test("the namer asks with the strongest candidates first and lands the answer by model", async (t) => {
+  const asked = [];
+  const decided = [];
+  const logs = [];
+  const output = { candidates: [
+    { id: "c1", decision: "new", name: "量子科技", catalyst: "量子催化", events: [], tags: ["量子"], why: "新题材", evidence: ["c1", "n1"] },
+    { id: "c2", decision: "generic", events: [], tags: [], why: "太泛", evidence: [] },
+    { id: "c3", decision: "generic", events: [], tags: [], why: "太泛", evidence: [] },
+  ], merges: [], renames: [] };
+  const model = { request: async (input) => { asked.push(input); return { status: "done", run: "run-9", output }; } };
+  const lines = { decide: async (decisions, m) => { decided.push({ decisions, m }); return { applied: decisions.length - 1, refused: [{ decision: decisions[1], reason: "不收" }] }; } };
+  const news = [{ time: "2026-12-14 09:00", source: "s", title: "量子消息", summary: "", url: "https://example.com/n" }];
+  const namer = createNamer({
+    model, lines: () => lines, newId: () => "abc123def456",
+    news: async (date) => { assert.equal(date, "2026-12-14"); return news; },
+    rules: async () => ["规矩一"],
+    recent: (date, state) => { assert.equal(state, STATE); return new Map(); },
+    log: (m) => logs.push(m),
+  });
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE,
+    candidates: [group("国企改革", 3, 1), group("量子", 5, 2), group("回购", 3, 4)] });
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].kind, "close");
+  assert.deepEqual(asked[0].evidence.candidates.map((c) => c.tag), ["量子", "回购", "国企改革"]);
+  assert.deepEqual(asked[0].evidence.rules, ["规矩一"]);
+  assert.equal(asked[0].evidence.news[0].id, "n1");
+  assert.equal(decided.length, 1);
+  assert.deepEqual(decided[0].m, { by: "model", run: "run-9", why: "收盘后起名", day: "2026-12-14" }, "filed under the day named");
+  assert.equal(decided[0].decisions[0].kind, "line.create");
+  assert.equal(decided[0].decisions[0].line.id, "abc123def456");
+  assert.deepEqual(decided[0].decisions[0].line.links, [{ label: "量子消息", url: "https://example.com/n" }]);
+  assert.ok(logs.some((m) => m.includes("不收")));
+});
+
+test("the namer shows each line with the stocks of its themes", async () => {
+  const create = planDecision(STATE, { kind: "line.create", line: { id: "l1", name: "国产算力", catalyst: "", events: [], links: [], pending: false } },
+    { id: "r1", at: NOW, by: "rule", run: null, why: "", evidence: [] });
+  const state = foldLedger([create.record]);
+  let evidence;
+  const namer = createNamer({
+    model: { request: async (input) => { evidence = input.evidence; return { status: "skipped", reason: "模型关着。" }; } },
+    lines: () => ({ decide: async () => ({ applied: 0, refused: [] }) }),
+    members: (s) => { assert.equal(s, state); return new Map([["l1", ["浙大网新", "云鼎科技"]]]); },
+  });
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state, candidates: [group("量子", 5, 2)] });
+  assert.deepEqual(evidence.lines.map((l) => l.stocks), [["浙大网新", "云鼎科技"]]);
+});
+
+test("the namer goes on without stocks when they cannot be read", async () => {
+  const logs = [];
+  let evidence;
+  const namer = createNamer({
+    model: { request: async (input) => { evidence = input.evidence; return { status: "skipped", reason: "模型关着。" }; } },
+    lines: () => ({ decide: async () => ({ applied: 0, refused: [] }) }),
+    members: () => { throw new Error("list down"); },
+    log: (m) => logs.push(m),
+  });
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [group("量子", 5, 2)] });
+  assert.ok(evidence);
+  assert.ok(logs.some((m) => m.includes("list down")));
+});
+
+test("the namer decides nothing when the model did not answer", async (t) => {
+  const logs = [];
+  let decided = 0;
+  const namer = createNamer({
+    model: { request: async () => ({ status: "skipped", reason: "模型关着。" }) },
+    lines: () => ({ decide: async () => { decided += 1; return { applied: 0, refused: [] }; } }),
+    news: async () => { throw new Error("down"); },
+    log: (m) => logs.push(m),
+  });
+  await namer.name({ kind: "intraday", date: "2026-12-14", at: NOW, state: STATE, candidates: [group("量子", 5, 2)] });
+  assert.equal(decided, 0);
+  assert.ok(logs.some((m) => m.includes("模型关着。")));
+  assert.ok(logs.some((m) => m.includes("down")));
+});
+
+test("the default new line id is twelve hex characters", async () => {
+  let decided;
+  const output = { candidates: [{ id: "c1", decision: "new", name: "量子科技", catalyst: "量子催化", events: [], tags: ["量子"], why: "新题材", evidence: ["c1"] }], merges: [], renames: [] };
+  const namer = createNamer({
+    model: { request: async () => ({ status: "done", run: "r", output }) },
+    lines: () => ({ decide: async (d) => { decided = d; return { applied: 1, refused: [] }; } }),
+  });
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [group("量子", 5, 2)] });
+  assert.match(decided[0].line.id, /^[0-9a-f]{12}$/);
+});
+
+test("recent limit-ups come from the closed days of the day book", () => {
+  const state = foldLedger([
+    { v: 1, id: "a", at: NOW, by: "owner", run: null, why: "", evidence: [], kind: "line.create", line: { id: "l1", name: "国产算力", catalyst: "c", events: [], links: [], pending: false } },
+    { v: 1, id: "b", at: NOW, by: "owner", run: null, why: "", evidence: [], kind: "tag.bind", tag: "DeepSeek概念", lineId: "l1" },
+  ]);
+  const up = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`sz00000${i}`, { r: ["DeepSeek概念"] }]));
+  const book = new Map([["2026-12-11", { up: up(3) }], ["2026-12-09", { up: up(1) }], ["2026-12-08", { up: up(2) }]]);
+  const dayBook = { days: () => book, reasonsOf: (d) => (d === "2026-12-08" ? null : book.has(d) ? new Map() : null) };
+  const recent = recentLimitUps({ dayBook, date: "2026-12-14", state });
+  assert.deepEqual(recent.get("l1"), [{ date: "2026-12-11", limitUps: 3 }, { date: "2026-12-09", limitUps: 1 }]);
+  assert.equal(recent.size, 1);
+  assert.equal(recentLimitUps({ dayBook: null, date: "2026-12-14", state }).size, 0);
+});
+
+test("ready says whether a run could start, with request's reasons in request's order, and starts nothing", async (t) => {
+  const off = (await setup(t, { enabled: false })).model;
+  assert.deepEqual(await off.ready("close"), { ok: false, reason: "模型关着。" });
+  assert.deepEqual(off.status().last, { at: NOW, kind: "close", status: "skipped", reason: "模型关着。" });
+  const noKey = (await setup(t, { configure: async () => ({ configured: false, code: "MISSING_CREDENTIAL" }) })).model;
+  assert.deepEqual(await noKey.ready("close"), { ok: false, reason: "没配 DeepSeek 密钥。" });
+  const { model, calls, store } = await setup(t);
+  assert.deepEqual(await model.ready("intraday"), { ok: true });
+  assert.equal(model.status().last, null, "a yes leaves no answer behind");
+  for (let i = 0; i < 3; i += 1) await model.request({ kind: "intraday", evidence });
+  assert.deepEqual(await model.ready("intraday"), { ok: false, reason: "今天盘中起名已经 3 轮。" });
+  assert.deepEqual(await model.ready("close"), { ok: true });
+  assert.equal(calls.length, 3);
+  assert.equal(store.readJson(COUNT_FILE).runs, 3, "ready counts nothing");
+  // While a run is going, ready says busy before anything else.
+  let release;
+  const slow = await setup(t, { runLines: () => new Promise((res) => { release = () => res({ output: OUTPUT }); }) });
+  const going = slow.model.request({ kind: "close", evidence });
+  await new Promise((res) => setTimeout(res, 10));
+  assert.deepEqual(await slow.model.ready("close"), { ok: false, reason: "上一轮还在跑。" });
+  release();
+  await going;
+  await assert.rejects(() => model.ready("other"), TypeError);
+});
+
+test("the namer gathers nothing when the model is not ready", async () => {
+  const logs = [];
+  const read = { news: 0, rules: 0, request: 0 };
+  const namer = createNamer({
+    model: { ready: async () => ({ ok: false, reason: "模型关着。" }), request: async () => { read.request += 1; return { status: "skipped", reason: "x" }; } },
+    lines: () => ({ decide: async () => ({ applied: 0, refused: [] }) }),
+    news: async () => { read.news += 1; return []; },
+    rules: async () => { read.rules += 1; return []; },
+    log: (m) => logs.push(m),
+  });
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [group("量子", 5, 2)] });
+  assert.deepEqual(read, { news: 0, rules: 0, request: 0 });
+  assert.deepEqual(logs, ["起名这轮没用上模型（收盘后）：模型关着。"]);
+});
+
+test("the namer hands the news reader the candidates and the state", async () => {
+  let seen;
+  const candidates = [group("量子", 5, 2)];
+  const namer = createNamer({
+    model: { ready: async () => ({ ok: true }), request: async () => ({ status: "skipped", reason: "x" }) },
+    lines: () => ({ decide: async () => ({ applied: 0, refused: [] }) }),
+    news: async (date, context) => { seen = { date, ...context }; return []; },
+  });
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates });
+  assert.deepEqual([seen.date, seen.candidates, seen.state], ["2026-12-14", candidates, STATE]);
+});
+
+function linkedState() {
+  const m = (id) => ({ id, at: NOW, by: "rule", run: null, why: "", evidence: [] });
+  const records = [];
+  const add = (decision, id) => { const p = planDecision(foldLedger(records), decision, m(id)); assert.ok(p.record, JSON.stringify(p)); records.push(p.record); };
+  add({ kind: "line.create", line: { id: "l1", name: "国产算力", catalyst: "", events: [], links: [], pending: false } }, "r1");
+  add({ kind: "line.create", line: { id: "l2", name: "算力租赁", catalyst: "", events: [], links: [], pending: false } }, "r2");
+  add({ kind: "theme.link", themeId: "a", themeName: "国产算力", lineId: "l1", owner: "owner" }, "r3");
+  add({ kind: "theme.link", themeId: "b", themeName: "算力租赁", lineId: "l2", owner: "owner" }, "r4");
+  add({ kind: "tag.bind", tag: "华为昇腾", lineId: "l1" }, "r5");
+  add({ kind: "line.merge", from: "l2", into: "l1" }, "r6");
+  return foldLedger(records);
+}
+const THEMES = [
+  { id: "a", name: "国产算力", cores: [{ symbol: "sz000001", name: "常山北明" }], followers: [{ symbol: "sz000002", name: " 浙大网新 " }] },
+  { id: "b", name: "算力租赁", cores: [{ symbol: "sz000003", name: "浙大网新" }, { symbol: "sz000004", name: "杭钢股份" }], followers: [] },
+  { id: "c", name: "无线", cores: [{ symbol: "sz000005", name: "某股" }], followers: [] },
+];
+
+test("a line's stocks are the names on its themes, merges followed, each once", () => {
+  assert.deepEqual([...lineMembersOf(THEMES, linkedState())], [["l1", ["常山北明", "浙大网新", "杭钢股份"]]]);
+});
+
+test("the namer's words: theme names, live line names, tags and candidate tags of two characters or more", () => {
+  const words = namerWordsOf(THEMES, linkedState(), [{ tag: "DeepSeek概念" }, { tag: "A" }, null]);
+  assert.deepEqual(words.sort(), ["DeepSeek概念", "华为昇腾", "国产算力", "无线", "算力租赁"].sort());
+});
+
+test("the namer's news: KOL posts, and flashes that mention a word; only the fields handed on", () => {
+  const items = [
+    { kind: "kol", time: "t1", source: "s", title: "帖子", summary: "", url: null, author: "x" },
+    { kind: "flash", time: "t2", source: "s", title: "国产算力迎来利好", summary: "", url: "https://e.cn", about: ["sz000001"] },
+    { kind: "flash", time: "t3", source: "s", title: "某银行公告", summary: "", url: null },
+    { kind: "announcement", time: "t4", source: "s", title: "国产算力公告", summary: "", url: null },
+    null,
+  ];
+  assert.deepEqual(namerNewsOf(items, ["国产算力"]), [
+    { kind: "kol", time: "t1", source: "s", title: "帖子", summary: "", url: null },
+    { kind: "flash", time: "t2", source: "s", title: "国产算力迎来利好", summary: "", url: "https://e.cn" },
+  ]);
+});
+
+test("a count file that cannot be read, or is badly shaped, counts as a full day, said once", async (t) => {
+  for (const bad of ["{ not json", JSON.stringify({ v: 1, date: "2026-12-14", runs: "2", intraday: 0 }), JSON.stringify({ v: 2 }), JSON.stringify([1])]) {
+    const logged = [];
+    const dir = await mkdtemp(join(tmpdir(), "line-model-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const store = createStore({ dir });
+    await writeFile(join(dir, COUNT_FILE), bad);
+    const calls = [];
+    const model = createLineModel({
+      store, directory: join(dir, "runs"), configure: async () => CONFIG,
+      runLines: async (input) => { calls.push(input); return { output: OUTPUT }; },
+      now: () => new Date(NOW), log: (line) => logged.push(line),
+    });
+    const answer = await model.request({ kind: "close", evidence });
+    assert.equal(answer.status, "skipped", bad);
+    assert.equal(answer.reason, "今天模型已经跑满 8 轮。");
+    assert.equal(calls.length, 0);
+    assert.equal(model.status().runs, 8);
+    assert.equal(logged.filter((line) => line.startsWith("模型的轮数记录读不懂，今天先按跑满算")).length, 1, bad);
+    assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3 }, "written as a full day, which a new day resets");
+  }
+});

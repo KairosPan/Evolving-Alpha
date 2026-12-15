@@ -20,7 +20,7 @@ function validDate(value) {
 
 // Longest streak first, then the earliest first seal (an unknown time comes
 // last), then the smaller code.
-const leaderOrder = (a, b) =>
+export const leaderOrder = (a, b) =>
   b.streak - a.streak ||
   (a.firstSealTime ?? Infinity) - (b.firstSealTime ?? Infinity) ||
   compareText(a.symbol, b.symbol);
@@ -61,12 +61,13 @@ function checkedPool(pool) {
         !orNull(stock.firstSealTime, Number.isFinite) ||
         !orNull(stock.lastSealTime ?? null, Number.isFinite) ||
         !orNull(stock.boardType ?? null, (type) => typeof type === "string") ||
-        typeof stock.industry !== "string" || !stock.industry)
+        typeof stock.industry !== "string" || !stock.industry ||
+        !(stock.reasons === undefined || (Array.isArray(stock.reasons) && stock.reasons.every((tag) => typeof tag === "string"))))
       throw new TypeError("Malformed limit-up stock");
     seen.add(stock.symbol);
     const { symbol, name, changePercent, streak, brokenCount, firstSealTime, industry } = stock;
     // The last seal and the board type are new to the pool: older shapes lack them.
-    return { symbol, name, changePercent, streak, brokenCount, firstSealTime, lastSealTime: stock.lastSealTime ?? null, boardType: stock.boardType ?? null, industry };
+    return { symbol, name, changePercent, streak, brokenCount, firstSealTime, lastSealTime: stock.lastSealTime ?? null, boardType: stock.boardType ?? null, industry, reasons: stock.reasons ? [...stock.reasons] : [] };
   });
   // The source's own trading day at the time, when it says it: not the day the pool is for.
   return { total: pool.total, received: pool.received, truncated: pool.truncated, stocks, sourceDate: validDate(pool.quoteDate) ? pool.quoteDate : null,

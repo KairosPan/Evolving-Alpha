@@ -20,7 +20,7 @@ const root = dirname(fileURLToPath(import.meta.url));
 const activeStates = new Set(["queued", "collecting", "running"]);
 const failure = (code, message, httpStatus = 400) =>
   Object.assign(new Error(message), { code, httpStatus });
-const safeErrors = {
+export const safeErrors = {
   MISSING_CREDENTIAL: "未配置 DeepSeek 凭据，请在本机配置后重试。",
   CONFIG_INVALID: "本机 Harness 配置不可用，请检查设置。",
   HARNESS_UNAVAILABLE: "官方 Harness 依赖不可用，请运行 npm ci。",

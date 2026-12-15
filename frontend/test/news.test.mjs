@@ -648,3 +648,23 @@ test("without the backup Chrome there is no row for it", async () => {
   const { service } = serviceWith({ fetchers: { flash: async () => [] } });
   assert.equal((await service.view()).sources.some((row) => row.label === "雪球·备用 Chrome"), false);
 });
+
+test("kept: the entries already held, newest first, without asking any source or the tracked list", async () => {
+  let trackedAsked = 0;
+  const cache = storeOf();
+  cache.writeJson("news.json", { v: 1, sources: {}, items: [
+    { id: "flash:1", kind: "flash", source: "新浪7×24", time: "2026-12-08 09:50", title: "量子科技走强", summary: "", url: null, about: [] },
+    { id: "kol:1", kind: "kol", source: "淘股吧·红姑", time: "2026-12-08 10:10", title: "帖子", summary: "", url: null, about: [] },
+  ] });
+  const refuse = async () => { throw new Error("no source is asked"); };
+  const service = createNewsService({
+    cache, store: storeOf(), now: () => new Date("2026-12-08T02:00:00Z"), getPhase: () => ({ phase: "mid" }),
+    tracked: async () => { trackedAsked += 1; return { symbols: [], words: [] }; },
+    fetchers: { announcements: refuse, flash: refuse, tgb: refuse, feed: refuse },
+  });
+  const kept = service.kept();
+  assert.deepEqual(kept.map((item) => item.id), ["kol:1", "flash:1"]);
+  kept[0].title = "改了";
+  assert.equal(service.kept()[0].title, "帖子", "the copies are the caller's");
+  assert.equal(trackedAsked, 0);
+});

@@ -72,7 +72,8 @@ function worstState(a, b) {
 }
 
 // The ids the daily review gives the themes it adds (daily-review-service.mjs).
-const AUTO_THEME_RE = /^auto-\d{8}-/;
+// Themes the agent made: the old daily review's (auto-日期-序号) and a line's (line-线的编号).
+const AUTO_THEME_RE = /^(?:auto-\d{8}-|line-)/;
 
 export function createMarketBoardService({
   themes, coreSectors, market, holdings, watchlist, mode,

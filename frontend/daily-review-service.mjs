@@ -1,40 +1,31 @@
 // The daily review (收盘复盘). Once after each trading day's close the service
-// reads that day's limit-up pool, picks the industries that were the day's
-// main lines, follows the ones the theme list does not hold yet (the theme the
-// page's 关注 button makes), and keeps a plain-language review in
-// reviews.jsonl. It only ever adds a theme: it never changes or removes one,
-// and when the list cannot take a new theme it stops adding and says so.
+// reads that day's limit-up pool, hands it to the lines service
+// (line-service.mjs), which groups it into lines by the stocks' limit-up
+// reasons and moves the theme list by its own rules, and keeps a
+// plain-language review of the day's main lines in reviews.jsonl. This service
+// never writes the theme list itself. When no stock of the pool has a reason,
+// the lines are the pool's industries, for show only, and the list is left alone.
 //
-// What it cannot do: the grouping is the pool's own industry label, not a
-// hand-made theme, and no news is read. Every review says both.
-import { isSectorStockSymbol } from "./core-sector-service.mjs";
+// After the day's review is saved, the lines service gets the closed day
+// (closeDay), so the day's unnamed candidates can be named.
 import { fetchLimitUpPool } from "./limit-up-provider.mjs";
+import { LINE_RULES } from "./line-groups.mjs";
 import { getMarketSession } from "./market-calendar.mjs";
 import { rankIndustries } from "./strongest-service.mjs";
-import { noRoomReason } from "./themes-service.mjs";
 
 const FILE = "reviews.jsonl";
 const DAY_MS = 86_400_000;
 const MINUTE_MS = 60_000;
-const POOL_PAGE = "https://quote.eastmoney.com/ztb/detail";
-// The second source's page (source-fallback.mjs), when the pool came from it.
-const THS_POOL_PAGE = "https://data.10jqka.com.cn/datacenterph/limitup/limtupInfo.html";
 // The pool's group for stocks it gives no industry: not a direction.
 const UNLABELLED = "其他";
-// As the page's 关注 button: the name is cut to 12 characters, and one theme
-// takes the leader and up to 12 more.
-const MAX_THEME_NAME = 12;
-const MAX_FOLLOWERS = 12;
 const DEFAULT_TIME = Object.freeze({ hour: 7, minute: 30 });
 
 /**
- * What makes an industry a main line of the day, and how much one review may
- * add. An industry counts with `minLimitUps` limit-ups, or with
+ * What makes a line a main line of the day: `minLimitUps` limit-ups, or
  * `ladderLimitUps` of them led by a stock on a streak of `ladderStreak` or
- * more. At most `maxNewPerDay` themes are added a day, strongest first. How
- * many themes and series the list can hold is the themes service's own limit.
+ * more. The lines service's own rules; the name is kept for older readers.
  */
-export const REVIEW_RULES = Object.freeze({ minLimitUps: 5, ladderLimitUps: 3, ladderStreak: 3, maxNewPerDay: 2 });
+export const REVIEW_RULES = LINE_RULES;
 
 const NO_CALENDAR = "交易日历缺失，不知道该复盘哪一天。";
 const POOL_DOWN = "涨停池暂时拿不到。";
@@ -42,12 +33,13 @@ const POOL_EMPTY = "涨停池是空的，先不当成这一天的结果。";
 const poolBehind = (got) => `涨停池自己的日期还停在 ${got}，要复盘的这一天它还没有。`;
 const notThatDay = (current) => `涨停池给回来的和它 ${current} 当天的一样，不像是要复盘的这一天的，没有记。`;
 const THEMES_UNREADABLE = "题材名单读不出来，复盘没有做。";
-const THEME_NOT_SAVED = "题材没存上，复盘没有做完。";
 const NOT_SAVED = "复盘没存上。";
 const FAILED = "复盘出错了，这一次没有做成。";
-const NO_CHART_CODES = "这个行业涨停的股票，工作台都画不了日线。";
-const HELD = "前面已经放不下，这个没有再试。";
-const NOTE = "这段复盘只看了涨停池：分组是行情源给的行业，不是概念题材；消息面没有查，催化要另外核对。只描述行情，不是买卖建议。";
+// The closing words, by what the lines were grouped by.
+const NOTES = Object.freeze({
+  reason: "这段复盘按同花顺的涨停原因把股票归到线上；线的名字和催化是模型读消息栏认的，可能有错，每次改动都记在“agent 改了什么”里。只描述行情，不是买卖建议。",
+  industry: "涨停原因暂时拿不到，这次是按行业分的，没有动名单。只描述行情，不是买卖建议。",
+});
 
 // A reason this module words itself; any other failure is reported as FAILED.
 class ReviewError extends Error {}
@@ -111,19 +103,11 @@ function wallClock(timeZone) {
 // stands in when there is no name.
 const nameOf = ({ symbol, name }) => (isText(name) ? name.replace(/\s+/g, "") : symbol);
 const brief = (stock) => ({ symbol: stock.symbol, name: nameOf(stock), streak: stock.streak });
-const themeName = (industry) => [...industry].slice(0, MAX_THEME_NAME).join("");
 const streakWords = (streak) => (streak === 1 ? "首板" : `${streak} 连板`);
 const withStreak = (stock) => `${stock.name}（${streakWords(stock.streak)}）`;
 
-/** Whether an industry group of the limit-up ranking is a main line of the day. */
-export function isMainLine(group, rules = REVIEW_RULES) {
-  return group.industry !== UNLABELLED &&
-    (group.limitUpCount >= rules.minLimitUps ||
-      (group.limitUpCount >= rules.ladderLimitUps && group.leader.streak >= rules.ladderStreak));
-}
-
 const ruleWords = (rules) =>
-  `一个行业涨停满 ${rules.minLimitUps} 家，或满 ${rules.ladderLimitUps} 家且领涨股至少 ${rules.ladderStreak} 连板`;
+  `一条线涨停满 ${rules.minLimitUps} 家，或满 ${rules.ladderLimitUps} 家且领涨股至少 ${rules.ladderStreak} 连板`;
 
 // The pool as the provider parses it, asked for `date`; anything else is a
 // reason not to review. The source serves the day it is asked for (a past one
@@ -138,7 +122,8 @@ function checkedPool(pool, date) {
   const seen = new Set();
   const stocks = pool.stocks.map((stock) => {
     if (!isObject(stock) || typeof stock.symbol !== "string" || seen.has(stock.symbol) ||
-        !Number.isSafeInteger(stock.streak) || stock.streak < 1 || !isText(stock.industry))
+        !Number.isSafeInteger(stock.streak) || stock.streak < 1 || !isText(stock.industry) ||
+        !(stock.reasons === undefined || (Array.isArray(stock.reasons) && stock.reasons.every((tag) => typeof tag === "string"))))
       throw new ReviewError(POOL_DOWN);
     seen.add(stock.symbol);
     return {
@@ -147,6 +132,8 @@ function checkedPool(pool, date) {
       streak: stock.streak,
       firstSealTime: finite(stock.firstSealTime) ? stock.firstSealTime : null,
       industry: stock.industry,
+      // The limit-up reasons the pool gives the stock (Tonghuashun's), if any.
+      reasons: stock.reasons ? [...stock.reasons] : [],
     };
   });
   const received = Number.isSafeInteger(pool.received) && pool.received >= stocks.length ? pool.received : stocks.length;
@@ -156,7 +143,6 @@ function checkedPool(pool, date) {
     total: Number.isSafeInteger(pool.total) && pool.total >= received ? pool.total : received,
     truncated: pool.truncated === true,
     quoteDate: validDate(pool.quoteDate) ? pool.quoteDate : null,
-    source: pool.source === "ths" ? "ths" : "eastmoney",
   };
 }
 
@@ -172,101 +158,80 @@ function sameAsCurrent(pool, current) {
   return shared >= 3 || shared * 2 >= pool.stocks.length;
 }
 
-// The theme that already holds a line: one named as the 关注 button would
-// name it, or the one sharing the most of its limit-ups, when that is the
-// line's leader or at least two stocks.
-function holderOf(group, themes) {
-  const named = themes.find((theme) => theme.name === themeName(group.industry));
-  if (named) return { theme: named, shared: [] };
-  let best = null;
-  for (const theme of themes) {
-    const codes = new Set([...theme.cores, ...theme.followers].map((member) => member.symbol));
-    const shared = group.members.filter((member) => codes.has(member.symbol));
-    const holds = shared.length >= 2 || shared.some((member) => member.symbol === group.leader.symbol);
-    if (holds && (!best || shared.length > best.shared.length)) best = { theme, shared };
-  }
-  return best && { theme: best.theme, shared: best.shared.map(nameOf) };
-}
-
 // Beijing's clock at an instant, as HH:MM, and the instant a trading day closes.
 const beijingClock = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const beijingTime = (ms) => beijingClock.format(new Date(ms));
 const closeOf = (date) => Date.parse(`${date}T15:00:00+08:00`);
 
-// The theme the 关注 button makes of a group, marked as added by the review
-// (`live`: by a look during the session). Only codes the board can chart go
-// in; null when the group has none.
-function themeFor(group, date, id, live = false, source = "eastmoney") {
-  const members = group.members.filter((member) => isSectorStockSymbol(member.symbol))
-    .map((member) => (isText(member.name) ? { symbol: member.symbol, name: nameOf(member) } : { symbol: member.symbol }));
-  if (!members.length) return null;
-  return {
-    id,
-    name: themeName(group.industry),
-    description: live
-      ? `${date} 盘中自动加的：这个行业当时涨停 ${group.limitUpCount} 家，领涨 ${withStreak(brief(group.leader))}。`
-      : `${date} 收盘后自动加的：这个行业当天涨停 ${group.limitUpCount} 家，领涨 ${withStreak(brief(group.leader))}。`,
-    index: null,
-    // 领涨, not 龙头: 龙头 is the owner's to give (settled 2026-12-15).
-    cores: [{ ...members[0], role: "领涨" }],
-    followers: members.slice(1, 1 + MAX_FOLLOWERS),
-    universeNote: "名单是当天涨停池里这个行业的股票；行业分组是行情源给的，不是人工定的题材。",
-    sources: [source === "ths" ? { label: `同花顺涨停池（${date}）`, url: THS_POOL_PAGE } : { label: `东方财富涨停池（${date}）`, url: POOL_PAGE }],
-  };
+// What the list got of a main line, in words.
+function lineSentence(line) {
+  if (line.outcome === "added") return `名单里没有，已加成题材“${line.themeName}”。`;
+  if (line.outcome === "listed") return `已在名单里（题材“${line.themeName}”）。`;
+  if (line.outcome === "candidate") return `还没认：这是按涨停原因“${line.tag ?? line.name}”聚的，等模型起名。`;
+  if (line.outcome === "noRoom") return `没放进名单：${line.reason}`;
+  return "";
 }
 
-// `closed`: the words are for a look at the closed market, where a line
-// found wanting waits for the day's review, not for another look.
-function lineSentence(line, rules, closed = false) {
-  if (line.outcome === "added") return `名单里没有，已加成题材"${line.themeName}"。`;
-  if (line.outcome === "listed")
-    return line.shared.length
-      ? `已在名单里：题材"${line.themeName}"里有 ${line.shared.join("、")}。`
-      : `已在名单里（题材"${line.themeName}"）。`;
-  if (line.outcome === "capped") return `名单里没有；一天最多自动加 ${rules.maxNewPerDay} 个，这个没加。`;
-  if (line.outcome === "held") return `名单里没有；${HELD}`;
-  if (line.outcome === "waiting") return closed ? "名单里没有；等收盘复盘时加。" : "名单里没有；下一次检查还够线就加。";
-  return `名单里没有，但没加进去：${line.reason}`;
-}
-
-function headlineOf(lines, closed = false) {
+// The first that holds: themes added, candidates waiting for a name, lines
+// the list had no room for, lines already listed, lines by industry, none.
+function headlineOf(lines) {
   const of = (outcome) => lines.filter((line) => line.outcome === outcome);
-  const added = of("added"), left = [...of("refused"), ...of("held")], waiting = of("waiting");
-  if (added.length)
-    return `加了 ${added.length} 个题材：${added.map((line) => line.themeName).join("、")}` +
-      (left.length ? `；${left.map((line) => line.industry).join("、")} 没放下` : "");
-  if (left.length) return `有新主线没加进去：${left.map((line) => line.industry).join("、")}`;
-  if (waiting.length)
-    return `有新主线：${waiting.map((line) => line.industry).join("、")}，${closed ? "等收盘复盘时加" : "下一次检查还够线就加"}`;
-  if (lines.length) return `没有新主线，主线已在名单里：${[...new Set(lines.map((line) => line.themeName))].join("、")}`;
+  const names = (list) => [...new Set(list)].join("、");
+  const added = of("added"), candidates = of("candidate"), noRoom = of("noRoom"), listed = of("listed");
+  if (added.length) return `加了 ${added.length} 个题材：${names(added.map((line) => line.themeName))}`;
+  if (candidates.length) return `有新主线等模型认：${names(candidates.map((line) => line.name))}`;
+  if (noRoom.length) return `有主线没放进名单：${names(noRoom.map((line) => line.name))}`;
+  if (listed.length) return `主线已在名单里：${names(listed.map((line) => line.themeName))}`;
+  if (lines.length) return `按行业看的主线：${names(lines.map((line) => line.name))}`;
   return "没有新主线";
 }
 
+// A main line as the review keeps it: the stocks cut to name and streak, and
+// `industry` (the line's name) for the pages and readers of the older shape.
+const keptLine = (line) => ({
+  key: line.key,
+  lineId: line.lineId ?? null,
+  name: line.name,
+  industry: line.name,
+  tag: line.tag ?? null,
+  candidate: line.candidate === true,
+  main: true,
+  limitUpCount: line.limitUpCount,
+  leader: brief(line.leader),
+  members: line.members.map(brief),
+  outcome: line.outcome,
+  themeId: line.themeId ?? null,
+  themeName: line.themeName ?? null,
+  reason: line.reason ?? null,
+});
+
 // The review in plain words, one fact a line: the day's review after the
 // close, or (`record.live`) the same look at the pool as it stood at
-// `record.at` during the session. It describes the market and what the list
-// got; it gives no advice.
-function reviewText(record, rules) {
+// `record.at` during the session. `top` is the day's strongest group, for a
+// day without a main line. It describes the market and what the list got; it
+// gives no advice.
+function reviewText(record, rules, top = null) {
   const day = record.live && !record.closed ? "现在" : "当天";
+  const note = NOTES[record.basis] ?? NOTES.reason;
   const out = [record.live
     ? `${record.date} ${record.closed ? "收盘" : "盘中"}（${beijingTime(Date.parse(record.at))}）`
     : `${record.date} 收盘复盘`, ""];
-  if (record.total === 0) return [...out, record.closed ? "当天没有涨停的。" : "现在还没有涨停的。", "", NOTE].join("\n");
-  const top = record.ladder.filter((stock) => stock.streak === record.topStreak).map((stock) => stock.name);
-  out.push(`涨停 ${record.total} 家，` + (record.topStreak > 1 ? `最高 ${record.topStreak} 连板（${top.join("、")}）。` : "没有连板的。") +
+  if (record.total === 0) return [...out, record.closed ? "当天没有涨停的。" : "现在还没有涨停的。", "", note].join("\n");
+  const topNames = record.ladder.filter((stock) => stock.streak === record.topStreak).map((stock) => stock.name);
+  out.push(`涨停 ${record.total} 家，` + (record.topStreak > 1 ? `最高 ${record.topStreak} 连板（${topNames.join("、")}）。` : "没有连板的。") +
     (record.truncated ? `涨停的太多，这里只看了前 ${record.received} 只。` : ""));
   out.push("");
   if (record.lines.length) {
     out.push(`${day}的主线（${ruleWords(rules)}）：`);
     record.lines.forEach((line, i) => {
-      out.push(`${i + 1}. ${line.industry}：涨停 ${line.limitUpCount} 家，领涨 ${withStreak(line.leader)}。${lineSentence(line, rules, record.closed === true)}`);
+      out.push(`${i + 1}. ${line.name}：涨停 ${line.limitUpCount} 家，领涨 ${withStreak(line.leader)}。${lineSentence(line)}`);
       out.push(`   相关个股：${line.members.map(withStreak).join("、")}。`);
     });
   } else {
-    const first = record.strongest[0];
-    out.push(`${day}没有新主线。` + (first
-      ? `涨停最多的行业是 ${first.industry}：${first.limitUpCount} 家，领涨 ${withStreak(first.leader)}。算主线的线是：${ruleWords(rules)}。`
-      : "涨停的股票都没有行业分组。"));
+    const what = record.basis === "industry" ? "行业" : "线";
+    out.push(`${day}没有新主线。` + (top
+      ? `涨停最多的${what}是 ${top.name}：${top.limitUpCount} 家，领涨 ${withStreak(brief(top.leader))}。算主线的线是：${ruleWords(rules)}。`
+      : record.basis === "industry" ? "涨停的股票都没有行业分组。" : "涨停的股票都没有归到哪条线上。"));
   }
   if (record.themes.length) {
     out.push("", "名单里的题材：");
@@ -280,7 +245,7 @@ function reviewText(record, rules) {
     for (const stock of record.ladder) rungs.set(stock.streak, [...(rungs.get(stock.streak) ?? []), stock.name]);
     out.push("", `连板：${[...rungs].map(([streak, names]) => `${streak} 连板 ${names.join("、")}`).join("；")}。`);
   }
-  out.push("", NOTE);
+  out.push("", note);
   return out.join("\n");
 }
 
@@ -290,7 +255,9 @@ const isRecord = (value) => isObject(value) && value.v === 1 && validDate(value.
 /**
  * @param {object} options
  * @param {{ readLines: Function, appendLine: Function }} options.store the workbench data store
- * @param {{ list: Function, upsert: Function }} options.themes the themes service
+ * @param {{ list: Function }} options.themes the themes service, read only
+ * @param {{ look: Function, closeDay: Function }} options.lines the lines
+ * service (line-service.mjs): it groups the pool and moves the theme list
  * @param {{ hour: number, minute: number }|null} [options.time] when the review
  * runs on the wall clock of `timeZone`; null switches the timer off (run() still works)
  * @param {string} [options.timeZone] an IANA zone; this computer's own unless given
@@ -313,7 +280,7 @@ export function createDailyReviewService({
   now = () => new Date(),
   time = DEFAULT_TIME,
   timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
-  rules = REVIEW_RULES,
+  lines,
   // The close must be this old, as for the sector board's daily bars.
   settleMs = 300_000,
   // After a failed try the pool is left alone this long, and a day is given
@@ -334,7 +301,8 @@ export function createDailyReviewService({
 } = {}) {
   if (!validTime(time) || ![settleMs, retryMs, manualGapMs].every((ms) => finite(ms) && ms >= 0) ||
       ![tickMs, liveMs].every((ms) => finite(ms) && ms > 0) || !Number.isInteger(maxAttempts) || maxAttempts < 1 ||
-      (strongest !== null && typeof strongest?.snapshot !== "function"))
+      (strongest !== null && typeof strongest?.snapshot !== "function") ||
+      typeof lines?.look !== "function" || typeof lines?.closeDay !== "function")
     throw new RangeError("Invalid daily review options");
   const zone = wallClock(timeZone); // throws on a zone the runtime does not know
   let records = null; // date -> saved review, read once
@@ -342,11 +310,9 @@ export function createDailyReviewService({
   let attempt = { date: null, day: null, count: 0, lastAt: -Infinity, error: null };
   let running = null;
   let timer = null;
-  // The latest look at a session day's pool (never saved), the industries it
-  // found wanting, when the pool was last asked for a look, and how many looks
-  // were tried after the close of `late.day`.
+  // The latest look at a session day's pool (never saved), when the pool was
+  // last asked for a look, and how many looks were tried after the close of `late.day`.
   let live = null;
-  let wanting = new Set();
   let lookedAt = -Infinity;
   let late = { day: null, count: 0 };
 
@@ -379,82 +345,16 @@ export function createDailyReviewService({
     if (!records) reload();
   }
 
-  // What the pool of `date` shows, and what the list gets for it. `live` is
-  // null for the day's review after the close; for a look during the session
-  // it is { confirmed, saved }: the industries the look before this one
-  // already found wanting, and a list that gets the names of the themes this
-  // look saves. A line is added in a session only at its second look in a
-  // row, so one that flashes past at the open takes no room.
-  async function build(date, pool, at, live = null) {
+  // What the pool of `date` shows, and what the list got for it: the lines
+  // service groups the pool and moves the list. `isLive`: a look during the
+  // session, not the day's review.
+  async function build(date, pool, at, isLive = false) {
     let listed;
     try { listed = themes.list(); } catch { throw new ReviewError(THEMES_UNREADABLE); }
-    const groups = rankIndustries(pool.stocks);
-    // Themes this day's review added carry the day in their id; the rest of
-    // the id is the line's place in the ranking.
-    const prefix = `auto-${date.replaceAll("-", "")}-`;
-    const taken = new Set(listed.map((theme) => theme.id));
+    const looked = await lines.look({ date, stocks: pool.stocks, at: new Date(at).toISOString() });
+    const found = Array.isArray(looked?.lines) ? looked.lines : [];
+    const main = found.filter((line) => line.main === true).map(keptLine);
     const codesOf = (theme) => [...theme.cores, ...theme.followers].map((member) => member.symbol);
-    const current = [...listed]; // the list as it grows in this run
-    const lines = [];
-    // The day's allowance counts every theme the day has added so far, whether
-    // or not its industry is still a main line now (a pool shrinks as seals
-    // break). `queued` counts the lines a look found wanting for the first
-    // time: they take up the allowance like the ones added, so a line past it
-    // is not told it will be added next.
-    let added = listed.filter((theme) => theme.id.startsWith(prefix)).length, queued = 0, stopped = false;
-    for (const [rank, group] of groups.entries()) {
-      if (!isMainLine(group, rules)) continue;
-      const line = { industry: group.industry, limitUpCount: group.limitUpCount, leader: brief(group.leader), members: group.members.map(brief) };
-      // A review cut off after adding a theme finds it again here, by day and
-      // name, instead of adding a second.
-      const earlier = listed.find((theme) => theme.id.startsWith(prefix) && theme.name === themeName(group.industry));
-      const holder = earlier ? null : holderOf(group, listed);
-      // Never an id the list already has: saving under one would replace that theme.
-      let id = `${prefix}${String(rank + 1).padStart(2, "0")}`;
-      for (let n = 2; taken.has(id); n++) id = `${prefix}${String(rank + 1).padStart(2, "0")}-${n}`;
-      if (earlier) {
-        Object.assign(line, { outcome: "added", themeId: earlier.id, themeName: earlier.name });
-      } else if (holder) {
-        Object.assign(line, { outcome: "listed", themeId: holder.theme.id, themeName: holder.theme.name, shared: holder.shared });
-      } else if (stopped) {
-        line.outcome = "held";
-      } else if (added + queued >= rules.maxNewPerDay) {
-        line.outcome = "capped";
-      } else {
-        const input = themeFor(group, date, id, live !== null, pool.source);
-        let saved = null;
-        // No room in the list (its own limits and words, asked before trying,
-        // so a look during the session says so at once), or the list refuses
-        // the theme when it is saved (a RangeError). Stop and report: nothing is
-        // trimmed or removed to make room, and no later line is tried.
-        let reason = input ? noRoomReason(current, input) : NO_CHART_CODES;
-        if (input && reason !== null) {
-          stopped = true;
-        } else if (input && (!live || live.confirmed.has(group.industry))) {
-          try {
-            saved = await themes.upsert(input);
-          } catch (error) {
-            if (!(error instanceof RangeError)) throw new ReviewError(THEME_NOT_SAVED);
-            reason = error.message;
-            stopped = true;
-          }
-        }
-        if (saved) {
-          added += 1;
-          taken.add(id);
-          current.push(saved);
-          live?.saved.push(saved.name);
-          Object.assign(line, { outcome: "added", themeId: id, themeName: saved.name });
-        } else if (reason !== null) {
-          Object.assign(line, { outcome: "refused", reason });
-        } else {
-          // During the session: found wanting for the first time, to be added at the next look.
-          queued += 1;
-          line.outcome = "waiting";
-        }
-      }
-      lines.push(line);
-    }
     const ladder = pool.stocks.filter((stock) => stock.streak > 1)
       .sort((a, b) => b.streak - a.streak || (a.firstSealTime ?? Infinity) - (b.firstSealTime ?? Infinity) || compareText(a.symbol, b.symbol))
       .map((stock) => ({ ...brief(stock), industry: stock.industry }));
@@ -465,24 +365,27 @@ export function createDailyReviewService({
       // A look during the session says when the pool stood so (`at`) and
       // whether the market had closed by then; only the day's review is ever
       // saved, with the time it was made.
-      ...(live ? { live: true, at: new Date(at).toISOString(), closed: at >= closeOf(date) } : { reviewedAt: new Date(at).toISOString() }),
+      ...(isLive ? { live: true, at: new Date(at).toISOString(), closed: at >= closeOf(date) } : { reviewedAt: new Date(at).toISOString() }),
       total: pool.total,
       received: pool.received,
       truncated: pool.truncated,
       topStreak: Math.max(...pool.stocks.map((stock) => stock.streak)),
-      headline: headlineOf(lines, live !== null && at >= closeOf(date)),
-      lines,
-      strongest: groups.filter((group) => group.industry !== UNLABELLED).slice(0, 5)
+      // Only a look that says it grouped by reason is taken as one.
+      basis: looked?.basis === "reason" ? "reason" : "industry",
+      unlabelled: Number.isSafeInteger(looked?.unlabelled) ? looked.unlabelled : 0,
+      headline: headlineOf(main),
+      lines: main,
+      strongest: rankIndustries(pool.stocks).filter((group) => group.industry !== UNLABELLED).slice(0, 5)
         .map((group) => ({ industry: group.industry, limitUpCount: group.limitUpCount, leader: brief(group.leader) })),
       // The themes the list held before this review, and their limit-ups of the day.
-      themes: listed.filter((theme) => !lines.some((line) => line.outcome === "added" && line.themeId === theme.id)).map((theme) => {
+      themes: listed.filter((theme) => !main.some((line) => line.outcome === "added" && line.themeId === theme.id)).map((theme) => {
         const members = [...new Set(codesOf(theme))];
         return { id: theme.id, name: theme.name, size: members.length,
           limitUps: members.filter((symbol) => bySymbol.has(symbol)).map((symbol) => brief(bySymbol.get(symbol))).sort((a, b) => b.streak - a.streak) };
       }),
       ladder,
     };
-    record.text = reviewText(record, rules);
+    record.text = reviewText(record, REVIEW_RULES, found[0] ?? null);
     return record;
   }
 
@@ -517,23 +420,30 @@ export function createDailyReviewService({
       if (pool.quoteDate && pool.quoteDate > date && sameAsCurrent(pool, await ask(pool.quoteDate)))
         throw new ReviewError(notThatDay(pool.quoteDate));
       const record = await build(date, pool, clock());
+      let saved = false;
       try {
         // Looked at once more, so two workbenches that reviewed side by side
         // leave one line for the day (not a lock: at the same instant both write).
         reload();
         if (!records.has(date)) {
           store.appendLine(FILE, record);
+          saved = true;
           records.set(date, record);
           if (!latest || record.date >= latest.date) latest = record;
         }
       } catch { throw new ReviewError(NOT_SAVED); }
       attempt.error = null;
       // The day has its review: the looks made during its session are done with.
-      if (live?.date === date) {
-        live = null;
-        wanting = new Set();
-      }
+      if (live?.date === date) live = null;
       log(`收盘复盘 ${date}：${records.get(date).headline}`);
+      // The closed day goes to the lines service once, by the service that saved its review.
+      if (saved) {
+        try {
+          await lines.closeDay({ date, stocks: pool.stocks, at: record.reviewedAt });
+        } catch (error) {
+          log(`收盘复盘 ${date}：收盘后的线没交出去：${error?.message ?? error}`);
+        }
+      }
     } catch (error) {
       attempt.error = error instanceof ReviewError ? error.message : FAILED;
       if (!(error instanceof ReviewError)) console.error(error);
@@ -566,27 +476,23 @@ export function createDailyReviewService({
     if (validDate(snap.sourceDate) && snap.sourceDate < today) return;
     const at = Date.parse(snap.receivedAt);
     // The same pool as the last look (the page's service had nothing newer):
-    // it is not a second look, so nothing is confirmed by it.
+    // it is not a second look.
     if (live?.date === today && Date.parse(live.at) === at) return;
-    // What yesterday's last look found wanting confirms nothing today.
-    if (live?.date !== today) wanting = new Set();
     if (snap.state === "empty") {
       const record = { v: 1, date: today, live: true, at: new Date(at).toISOString(), closed: at >= closeOf(today), total: 0, received: 0, truncated: false,
-        topStreak: 0, headline: "还没有涨停的", lines: [], strongest: [], themes: [], ladder: [] };
-      record.text = reviewText(record, rules);
+        topStreak: 0, basis: "reason", unlabelled: 0, headline: "还没有涨停的", lines: [], strongest: [], themes: [], ladder: [] };
+      record.text = reviewText(record, REVIEW_RULES);
       live = record;
-      wanting = new Set();
       return;
     }
     if (snap.state !== "ok") return;
     const pool = checkedPool({
       stocks: snap.groups.flatMap((group) => (Array.isArray(group?.members) ? group.members : [])),
-      total: snap.total, truncated: snap.truncated, quoteDate: today, source: snap.source,
+      total: snap.total, truncated: snap.truncated, quoteDate: today,
     }, today);
-    const saved = [];
-    const record = await build(today, pool, at, { confirmed: wanting, saved });
-    wanting = new Set(record.lines.filter((line) => line.outcome === "waiting").map((line) => line.industry));
-    if (saved.length) log(`盘中 ${beijingTime(at)}：加了题材 ${saved.join("、")}`);
+    const record = await build(today, pool, at, true);
+    const added = record.lines.filter((line) => line.outcome === "added").map((line) => line.themeName);
+    if (added.length) log(`盘中 ${beijingTime(at)}：加了题材 ${added.join("、")}`);
     live = record;
   }
   // Looks while the market trades (from 09:30, not in the opening auction),

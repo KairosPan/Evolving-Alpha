@@ -90,6 +90,8 @@ export function parseLimitUpPool(payload) {
       // Eastmoney's pool does not say the board type.
       boardType: null,
       industry: label(item.hybk) ?? "其他",
+      // Eastmoney's pool has no limit-up reasons.
+      reasons: [],
     });
   }
   const received = data.pool.length;
