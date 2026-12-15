@@ -949,7 +949,7 @@ test("a click unfolds why a stock is what it is, and picks it for the daily K; a
   f.click("select", { themeId: "quantum", symbol: "sz002268" }); await settle();
   let html = f.page.render();
   assert.match(html, /aria-expanded="true"/);
-  assert.match(html, /<div class="role-why"><p class="role-why-title">电科网安为什么是总龙<\/p><div class="role-events"><strong>冰点板<\/strong><span class="n">12-04<\/span><span>全场 37 家涨停、57 家跌停，它一字<\/span><span class="n">P0174<\/span><\/div><p class="wb-cap">事件是行情算出来的，身份是你定的。/);
+  assert.match(html, /<div class="role-why"><p class="role-why-title">电科网安为什么是总龙<\/p><div class="role-events"><strong>冰点板<\/strong><span class="n">12-04<\/span><span>全场 37 家涨停、57 家跌停，它一字<\/span><span class="n">P0174<\/span><\/div><p class="wb-cap">事件是行情算出来的，身份是你定的。P 号是《轮回》原文的段落。 <a href="#memory\/judge\/who-leads">怎么认的<\/a><\/p><\/div>/);
   f.click("select", { themeId: "quantum", symbol: "sz002268" }); await settle();
   assert.doesNotMatch(f.page.render(), /role-why/);
   // A stock without events is picked, not unfolded.

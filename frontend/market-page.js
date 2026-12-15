@@ -361,7 +361,7 @@ export function createMarketPage({
   const why = (row) =>
     `<div class="role-why"><p class="role-why-title">${esc(`${row.name}为什么是${row.short}`)}</p><div class="role-events">${list(row.events).map((event) =>
       `<strong>${esc(event.name)}</strong><span class="n">${esc(md(event.date))}</span><span>${esc(event.fact)}</span><span class="n">${esc(event.para)}</span>`).join("")}</div>` +
-    `<p class="wb-cap">${esc(ROLE_NOTE)}</p></div>`;
+    `<p class="wb-cap">${esc(ROLE_NOTE)} <a href="#memory/judge/who-leads">怎么认的</a></p></div>`;
   // One stock of a theme: its identity, name and today's facts (a button: it
   // picks the stock for the daily K, and unfolds its history when it has
   // one), its price, its change and its track.
