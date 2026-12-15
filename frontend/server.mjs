@@ -419,8 +419,35 @@ export function createWorkbenchServer({
       dayBook: roleDayBook(),
       // The stage the last key look of a day judged, from the look log.
       stageOf: (date) => closingOf(readLooks(workbenchStore(), date).records)?.stage ?? null,
+      // The line a theme is linked to (merges followed) and its tags; null when unreadable.
+      lineOf: boardLineOf,
+      // The kept flash headlines: the news service's own archive.
+      headlines: (query) => flashArchive().find(query),
       now,
     }));
+  function boardLineOf(themeId) {
+    try {
+      const state = lineService().state();
+      const link = state.themes.get(themeId);
+      const line = link ? lineOf(state, link.lineId) : null;
+      if (!line) return null;
+      const tags = lineTagsOf(state).get(line.id) ?? [];
+      return { id: line.id, name: line.name, tagKeys: new Set(tags.map((item) => item.key)), tags: tags.map((item) => item.tag) };
+    } catch {
+      return null;
+    }
+  }
+  // Each line's bound tags by the line they stand for now (merges followed): [{ key, tag }].
+  function lineTagsOf(state) {
+    const tagsOf = new Map();
+    for (const [key, bound] of state.tags) {
+      const id = lineOf(state, bound.lineId)?.id;
+      if (!id) continue;
+      if (!tagsOf.has(id)) tagsOf.set(id, []);
+      tagsOf.get(id).push({ key, tag: bound.tag });
+    }
+    return tagsOf;
+  }
   // Who the news tab follows: the holdings, the watchlist and today's real
   // signals by code (their announcements are asked for by code), and every
   // theme's name and member names as words a flash may mention. Each part that
@@ -478,13 +505,7 @@ export function createWorkbenchServer({
     const state = lineService().state();
     const records = roleDayBook().days();
     const dates = [...records.keys()].sort();
-    const tagsOf = new Map();
-    for (const [key, bound] of state.tags) {
-      const id = lineOf(state, bound.lineId)?.id;
-      if (!id) continue;
-      if (!tagsOf.has(id)) tagsOf.set(id, []);
-      tagsOf.get(id).push({ key, tag: bound.tag });
-    }
+    const tagsOf = lineTagsOf(state);
     const found = [];
     for (const line of state.lines.values()) {
       if (line.mergedInto !== null) continue;
@@ -509,12 +530,15 @@ export function createWorkbenchServer({
     }
     return found.sort((a, b) => b.latest - a.latest).slice(0, MAX_LIVE_LINES);
   }
+  // Every flash headline kept by day: one archive, written by the news service, read by the board.
+  let archive;
+  const flashArchive = () => (archive ??= createFlashArchive({ getStore: cacheStore, now }));
   const newsService = () =>
     (news ??= createNewsService({
       cache: cacheStore(),
       store: workbenchStore(),
       fetchers: newsFetchers,
-      archive: createFlashArchive({ getStore: cacheStore, now }),
+      archive: flashArchive(),
       tracked: trackedForNews,
       now,
       getPhase,
