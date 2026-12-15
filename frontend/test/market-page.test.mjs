@@ -118,9 +118,9 @@ function fixture(t, handler, storage = { getItem: () => null, removeItem() {} },
       for (const fn of on("click")) fn({ target: { closest: (selector) => (selector === `[data-${hook}]` ? el : null) } });
     },
     // Typing into a field that carries the given data attributes.
-    type(data, value) {
+    type(data, value, type = "input", extra = {}) {
       const target = { dataset: data, value, matches: (selector) => selector === "[data-driver]" && "driver" in data, closest: () => null };
-      for (const fn of on("input")) fn({ target });
+      for (const fn of on(type)) fn({ type, target, ...extra });
     },
     toggle(open, hook = "[data-market-page-review]") {
       for (const fn of on("toggle")) fn({ target: { open, matches: (selector) => selector === hook } });
@@ -1020,11 +1020,11 @@ test("a 龙 that broke today asks whether it still is one: 改身份 opens the t
 // The roles board's one theme with `extra` laid over it.
 const themeWith = (extra) => ({ ...rolesBoard().themes[0], ...extra });
 // A page showing these themes, its first read done.
-async function pageWith(t, { themes, saveTheme, themesList } = {}) {
+async function pageWith(t, { themes, saveTheme, themesList, options } = {}) {
   const board = rolesBoard();
   board.themes = themes;
   const answers = { board, ...(saveTheme ? { saveTheme } : {}), ...(themesList ? { themes: themesList } : {}) };
-  const f = fixture(t, routes(answers));
+  const f = fixture(t, routes(answers), undefined, options);
   f.page.setActive(true); await settle();
   return f;
 }
@@ -1164,4 +1164,33 @@ test("what the table, the candidates and the alerts carry is text", async (t) =>
   g.click("candidate", { themeId: "quantum", date: evil });
   const html = g.page.render();
   assert.doesNotMatch(html, /<img|javascript:/);
+});
+
+test("a poll while an input method composes in the driver box waits; the composition's end stores the text and redraws", async (t) => {
+  let draws = 0;
+  const g = await pageWith(t, { themes: [themeWith({ ignition: null, candidates: [CANDIDATE] })], options: { onChange: () => draws++ } });
+  g.click("candidate", { themeId: "quantum", date: "2026-11-30" });
+  const driver = { driver: "quantum:2026-11-30" };
+  g.type(driver, "", "compositionstart");
+  g.type(driver, "kang", "input", { isComposing: true });
+  const before = draws;
+  await g.page.refresh(); await settle();
+  assert.equal(draws, before, "no redraw while composing");
+  assert.doesNotMatch(g.page.render(), /value="kang"/, "the pinyin is not stored");
+  g.type(driver, "抗", "compositionend");
+  assert.equal(draws, before + 1, "the waiting redraw happens");
+  assert.match(g.page.render(), /value="抗"/);
+  await g.page.refresh(); await settle();
+  assert.ok(draws > before + 1, "redraws go on as usual");
+});
+
+test("the foot row of gains is left out when no column has one; a reason the page does not know says nothing; headline times show no seconds", async (t) => {
+  const g = await pageWith(t, { themes: [themeWith({ ignition: null,
+    candidates: [{ ...CANDIDATE, why: "toString", headlines: [{ time: "2026-11-29 20:00:59", title: "标题", url: "" }] }],
+    table: { from: "2026-12-01", columns: [{ symbol: "sz002268", name: "电科网安", short: "总龙" }], rows: [{ date: "2026-12-14", marketUp: 1, marketDown: 0, cells: [{ k: "gap" }] }], gains: [null] } })] });
+  g.click("candidate", { themeId: "quantum", date: "2026-11-30" });
+  const html = g.page.render();
+  assert.doesNotMatch(html, /起爆以来<\/th>|<tfoot>/);
+  assert.doesNotMatch(html, /cand-why|function/);
+  assert.match(html, /<span class="n">11-29 20:00<\/span>标题/);
 });

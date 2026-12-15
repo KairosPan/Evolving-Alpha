@@ -206,7 +206,14 @@ export function createMarketPage({
   const reads = {}; // kind -> the AbortController of the read of that kind still out
   let timer, boardId = 0, poolId = 0, historyId = 0, themesId = 0, dailyId = 0, dailyAt = 0;
   let historyFor = null, historyLoading = false, historyFailed = null;
-  const changed = () => { if (state.active) onChange(); };
+  // While an input method is composing in a driver box (pinyin before the
+  // character is chosen), a redraw would cancel it: it waits for the end.
+  let composing = false, redrawWaiting = false;
+  const changed = () => {
+    if (!state.active) return;
+    if (composing) redrawWaiting = true;
+    else onChange();
+  };
 
   const themes = () => list(state.board?.themes);
   const selectedTheme = () => themes().find((theme) => theme.id === state.theme) ?? themes()[0] ?? null;
@@ -476,7 +483,7 @@ export function createMarketPage({
     const said = [`这条线涨停 ${finite(candidate.lineUp) ? count(candidate.lineUp) : "—"} 家`,
       finite(candidate.firstBoards) ? `（首板 ${count(candidate.firstBoards)} 家）` : "",
       finite(candidate.marketUp) ? `，全场 ${count(candidate.marketUp)} 家` : ""].join("");
-    const why = [CANDIDATE_WHY[candidate.why] ?? "", candidate.broad === true ? "这天全场普涨" : ""].filter(Boolean).join("，");
+    const why = [Object.hasOwn(CANDIDATE_WHY, candidate.why ?? "") ? CANDIDATE_WHY[candidate.why] : "", candidate.broad === true ? "这天全场普涨" : ""].filter(Boolean).join("，");
     const ids = `data-theme-id="${esc(theme.id)}" data-date="${esc(candidate.date)}"`;
     const head = `<button type="button" class="cand-day" data-market-page="candidate" ${ids} aria-expanded="${open}">` +
       `<strong class="n">${esc(md(candidate.date))}</strong><span>${esc(said)}</span>${why ? `<span class="cand-why">${esc(why)}</span>` : ""}</button>`;
@@ -484,7 +491,7 @@ export function createMarketPage({
     const news = list(candidate.headlines).filter((item) => isText(item?.title)).slice(0, MAX_HEADLINES).map((item) => {
       const title = isText(item.url) && /^https?:\/\//i.test(item.url)
         ? `<a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.title)}</a>` : esc(item.title);
-      return `<li>${isText(item.time) ? `<span class="n">${esc(item.time.slice(5))}</span>` : ""}${title}</li>`;
+      return `<li>${isText(item.time) ? `<span class="n">${esc(item.time.slice(5, 16))}</span>` : ""}${title}</li>`;
     });
     const draft = String(state.drivers[key] ?? "");
     const blocked = !draft.trim() || state.igniting;
@@ -541,7 +548,7 @@ export function createMarketPage({
     const foot = columns.map((_, i) => (finite(gains[i]?.percent) ? `<td class="n${tone(gains[i].percent) ? ` ${tone(gains[i].percent)}` : ""}">${pct(gains[i].percent)}</td>` : "<td></td>")).join("");
     return `<div class="lad-head"><h2>逐日上板</h2><span>${esc(tableScope(theme, table))}</span></div>` +
       `<div class="lad-wrap"><table class="lad"><thead><tr><th scope="col">日期</th><th scope="col">全场涨停 / 跌停</th>${head}</tr></thead>` +
-      `<tbody>${rows}</tbody><tfoot><tr><th scope="row">起爆以来</th><td></td>${foot}</tr></tfoot></table></div>` +
+      `<tbody>${rows}</tbody>${columns.some((_, i) => finite(gains[i]?.percent)) ? `<tfoot><tr><th scope="row">起爆以来</th><td></td>${foot}</tr></tfoot>` : ""}</table></div>` +
       `<p class="wb-cap">${TABLE_NOTE}</p>`;
   }
   // Why a stock is what the owner calls it: the events the market shows, by date.
@@ -727,14 +734,32 @@ export function createMarketPage({
   });
   // A driver being typed is kept so a redraw does not lose it; 定为起爆日 is
   // let go of as soon as there is one, without a redraw under the caret.
-  document.addEventListener("input", (event) => {
+  // Nothing is stored while an input method composes; its end stores the
+  // text (Safari sends the last input before compositionend) and does the
+  // redraw that waited.
+  const typed = (event) => {
     const target = event.target;
     if (!state.active || !target?.matches?.("[data-driver]")) return;
+    if (event.type === "compositionstart") {
+      composing = true;
+      return;
+    }
+    if (event.type === "input" && (event.isComposing || composing)) return;
     const key = target.dataset.driver;
     state.drivers[key] = String(target.value ?? "");
     const button = target.closest?.(".cand-open")?.querySelector?.('[data-market-page="ignite"]');
     if (button) button.disabled = !state.drivers[key].trim() || state.igniting;
-  });
+    if (event.type === "compositionend") {
+      composing = false;
+      if (redrawWaiting) {
+        redrawWaiting = false;
+        changed();
+      }
+    }
+  };
+  document.addEventListener("input", typed);
+  document.addEventListener("compositionstart", typed);
+  document.addEventListener("compositionend", typed);
   // <details> toggles do not bubble, so this listens while capturing.
   document.addEventListener("toggle", (event) => {
     if (event.target?.matches?.("[data-market-page-daily]")) state.dailyOpen = event.target.open;
@@ -781,6 +806,8 @@ export function createMarketPage({
       for (const kind of Object.keys(reads)) { reads[kind].abort(); delete reads[kind]; }
       state.loading = false;
       historyLoading = false;
+      composing = false;
+      redrawWaiting = false;
     },
   };
 }
