@@ -28,6 +28,8 @@ export const NEWS_DAYS_BEFORE = 3;
 const DAY_MS = 86_400_000;
 // The owner's labels that are outside this judgment: no identity is asked for them.
 const NOT_ANSWERED = /中军|容量/;
+// The events dropped first when there are too many: the least telling ones.
+const PLAIN_KINDS = new Set(["firstBoard", "sealedInDrop"]);
 // The events that are news on their day wherever they fall in the list.
 const NEWS_KINDS = new Set(["highest", "gainTop"]);
 
@@ -156,7 +158,7 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
     list(events).forEach((event, at) => { if (event && isText(event.id)) all.push({ symbol, name: member.name, event, at }); });
   }
   all.sort((a, b) => (a.event.date < b.event.date ? -1 : a.event.date > b.event.date ? 1 : order.indexOf(a.symbol) - order.indexOf(b.symbol) || a.at - b.at));
-  const kept = all.slice(-MAX_EVENTS);
+  const kept = trimEvents(all);
   const hiddenEvents = new Map();
   const eventOf = new Map();
   const events = kept.map(({ symbol, name, event }, i) => {
@@ -225,6 +227,21 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
   return evidence;
 }
 
+// At most MAX_EVENTS of `sorted` (oldest first), in the same order: the plain
+// ones (首板, 大跌还能板) go first, oldest first; then, if still too many, the
+// oldest of the rest. The ignition day's 最先上板 or 卡位 stays as long as it can.
+function trimEvents(sorted) {
+  let over = sorted.length - MAX_EVENTS;
+  if (over <= 0) return sorted;
+  const dropped = new Set();
+  for (let i = 0; i < sorted.length && over > 0; i += 1) {
+    if (!PLAIN_KINDS.has(sorted[i].event.kind)) continue;
+    dropped.add(i);
+    over -= 1;
+  }
+  return sorted.filter((_, i) => !dropped.has(i)).slice(-MAX_EVENTS);
+}
+
 // The last answer, as the model needs it: its day, each stock's identity, the stage.
 function previousOf(previous, stockIds) {
   if (!previous || !isText(previous.day)) return null;
@@ -244,7 +261,7 @@ export function newThingsToday(facts, date) {
   for (const column of list(facts?.columns)) {
     const member = members.get(column?.symbol);
     const today = dayOf(member, date);
-    if (!today) continue;
+    if (!today?.known) continue;
     if (today.sealed || today.down || today.downIntraday) return true;
     const days = list(member.days);
     const before = days[days.indexOf(today) - 1];

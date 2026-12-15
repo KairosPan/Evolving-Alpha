@@ -299,3 +299,28 @@ test("a quantum-sized line stays well under the runner's input cap", () => {
   assert.equal(evidence.news.length, 160);
   assert.ok(bytes < 200 * 1024, `${bytes} bytes`);
 });
+
+test("trimming keeps the ignition day's lead events and drops plain first boards first", () => {
+  const list = [
+    event("2026-11-26", "sz002268", "最先上板", "firstUp", "09:25 一字，题材里最先"),
+    event("2026-11-26", "sz002268", "卡位", "cutIn", "2 板封住；格尔软件同一天断板"),
+  ];
+  for (let i = 0; i < 150; i += 1) list.push({ ...event(DATES[i % 5], "sz002268", "首板", "firstBoard", `第 ${i} 只首板`), id: `p${i}` });
+  for (let i = 0; i < 120; i += 1) list.push(event(DATES[1 + (i % 4)], "sz002268", "身位最高", `h${i}`, `第 ${i} 件`));
+  const evidence = buildAnswerEvidence(base({ facts: [facts({ events: new Map([["sz002268", list]]) })] }));
+  assert.equal(evidence.events.length, 200);
+  assert.ok(evidence.events.some((e) => e.kind === "firstUp" && e.date === "2026-11-26"));
+  assert.ok(evidence.events.some((e) => e.kind === "cutIn" && e.date === "2026-11-26"));
+  const plain = evidence.events.filter((e) => e.kind === "firstBoard");
+  assert.equal(plain.length, 78);
+  // The plain ones kept are the newest; the order is still by date.
+  assert.ok(!plain.some((e) => e.date === "2026-11-26"));
+  assert.ok(evidence.events.every((e, i) => i === 0 || evidence.events[i - 1].date <= e.date));
+  assert.deepEqual(evidence.events.slice(0, 2).map((e) => e.id), ["e1", "e2"]);
+  assert.equal(evidence.hidden.events.get("e1"), "2026-11-26|sz002268|firstUp");
+});
+
+test("a gap after a sealed day is no new thing", () => {
+  const members = facts().members.map((m, i) => ({ ...m, days: DATES.map((d) => (i === 0 && d === "2026-12-01" ? up(d, 1) : i === 0 && d === "2026-12-02" ? day(d, { known: false }) : day(d))) }));
+  assert.equal(newThingsToday(facts({ members }), "2026-12-02"), false);
+});
