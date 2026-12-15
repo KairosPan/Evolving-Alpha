@@ -286,9 +286,7 @@ test("a fresh result carries its date, time received, count and groups", async (
   assert.equal(snap.sourceDate, null);
   const dated = createStrongestService({ now: at("2026-12-04T10:00:00+08:00"), fetchPoolImpl: async () => parseLimitUpPool({ data: { ...payload.data, qdate: 20261203 } }) });
   assert.equal((await dated.snapshot()).sourceDate, "2026-12-03");
-  // The service copies a fixed list of fields; turnover, seal amount and float cap stay behind.
-  const kept = parseLimitUpPool(payload).stocks.map(({ turnoverPercent, sealAmount, floatCap, ...rest }) => rest);
-  assert.deepEqual(snap.groups, rankIndustries(kept));
+  assert.deepEqual(snap.groups, rankIndustries(parseLimitUpPool(payload).stocks));
   snap.groups.length = 0;
   assert.equal((await service.snapshot()).groups.length, 2, "a caller cannot change the cached result");
 });
@@ -461,4 +459,21 @@ test("the Eastmoney pool has no reasons, and the service keeps a stock's reasons
   }).snapshot()).groups[0].members[0];
   assert.deepEqual((await first(pool({ reasons: ["算力"] }))).reasons, ["算力"]);
   assert.deepEqual((await first(pool({}))).reasons, []);
+});
+
+test("turnover, seal amount and float cap come through; older shapes and odd values give null", async () => {
+  const stock = (symbol, extra) => ({ symbol, name: symbol, changePercent: 10, streak: 1, brokenCount: 0, firstSealTime: 93000, industry: "行业", ...extra });
+  const pool = { total: 4, received: 4, truncated: false, stocks: [
+    stock("sh600001", { turnoverPercent: 12.5, sealAmount: 3e8, floatCap: 5e9 }),
+    stock("sh600002", {}),
+    stock("sh600003", { turnoverPercent: -1, sealAmount: NaN, floatCap: "5" }),
+    stock("sh600004", { turnoverPercent: 0, sealAmount: 0, floatCap: 0 }),
+  ] };
+  const service = createStrongestService({ now: at("2026-12-04T10:00:00+08:00"), fetchPoolImpl: async () => pool });
+  const members = (await service.snapshot()).groups.flatMap((group) => group.members);
+  const facts = (symbol) => { const m = members.find((x) => x.symbol === symbol); return [m.turnoverPercent, m.sealAmount, m.floatCap]; };
+  assert.deepEqual(facts("sh600001"), [12.5, 3e8, 5e9]);
+  assert.deepEqual(facts("sh600002"), [null, null, null]);
+  assert.deepEqual(facts("sh600003"), [null, null, null]);
+  assert.deepEqual(facts("sh600004"), [0, 0, 0]);
 });

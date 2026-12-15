@@ -726,7 +726,7 @@ test("a theme with identities lists every member with its track; today from the 
     const price = symbol === "sz002268" ? limit : previousClose;
     return { ...q(symbol, price, 0), previousClose, open: previousClose, high: price, low: previousClose, quality: "close" };
   }) }) };
-  const pool = { date: "2026-12-14", state: "ok", groups: [{ members: [{ symbol: "sz002268", streak: 1, brokenCount: 1, firstSealTime: 93000, lastSealTime: 101500 }] }] };
+  const pool = { date: "2026-12-14", state: "ok", groups: [{ members: [{ symbol: "sz002268", streak: 1, brokenCount: 1, firstSealTime: 93000, lastSealTime: 101500, turnoverPercent: 8.5, sealAmount: 2.5e8, floatCap: 4e9 }] }] };
   const filled = [];
   const board = await build({
     themes: roleThemes, coreSectors: sectors, market: quoted,
@@ -743,6 +743,10 @@ test("a theme with identities lists every member with its track; today from the 
   assert.deepEqual(theme.members.map((m) => [m.name, m.short, m.tone, m.leader]), [["电科网安", "总龙", "solid", true], ["东信和平", "补涨龙", "line", false], ["格尔软件", "前龙头", "plain", false], ["大唐电信", "", "plain", false]]);
   assert.deepEqual(theme.members[1].cells.slice(-4), [{ k: "up", n: 1 }, { k: "up", n: 2 }, { k: "up", n: 3 }, { k: "none" }]);
   assert.equal(theme.members[0].evidence, "首板，09:30 首封，炸 1 次");
+  // Today's turnover and seal amount come off the pool entry into the table's last row.
+  const column = theme.table.columns.findIndex((c) => c.symbol === "sz002268");
+  const todayCell = theme.table.rows.at(-1).cells[column];
+  assert.deepEqual([todayCell.k, todayCell.turnover, todayCell.seal], ["up", 8.5, 2.5e8]);
   assert.equal(theme.members[1].evidence, "3 连板后今天断板");
   // The theme's ignition day and what came after pass through; every gain is counted from the close before that day:
   // three boards and a flat day; three days of +1% and a board today.
