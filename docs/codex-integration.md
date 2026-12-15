@@ -30,6 +30,7 @@ npm run codex:status
 |---|---|---|---|
 | [行情分析](../frontend/harness/README.md) | 工作台「进化」中的「AI 分析」 | 带证据引用的 WATCH / WAIT 报告 | 6 个响应，10 次工具调用，含行情采集共 180 秒 |
 | [题材归线](../frontend/README.md#收盘后自动复盘) | 保留工作台原有的自动调度和重试 | 候选归类、合并及改名 | 6 个响应，10 次工具调用，180 秒 |
+| [谁是龙头的答案](../frontend/harness/README.md#谁是龙头的答案) | 收盘后自动（第二部分接上） | 每条线一份带编号依据的答案 | 6 个响应，10 次工具调用，180 秒 |
 | [提案](../apps/research-worker/proposer/SPIKE.md) | 引擎显式启用 `--live-proposer` | 经契约验证的草稿或空数组 | 8 个响应，16 次工具调用，300 秒 |
 | [复核](../apps/research-worker/reviewer/README.md) | 引擎显式启用 `--live-agent`，或复核子命令的 `--live` | 每个信号一条确认或否决意见 | 按配置，默认 4 个响应，6 次工具调用，300 秒 |
 

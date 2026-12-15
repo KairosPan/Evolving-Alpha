@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildAnswerEvidence } from "../line-answer-evidence.mjs";
 import {
-  ANSWER_HINT, FALL_KINDS, IDENTITIES, STAGES, SUFFIXES, resolveAnswer, validateAnswer,
+  ANSWER_HINT, EXAMPLE_TEXT, FALL_KINDS, IDENTITIES, STAGES, SUFFIXES, resolveAnswer, validateAnswer,
 } from "../line-answer-contract.mjs";
 
 const DATES = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"];
@@ -641,5 +641,19 @@ test("resolveAnswer needs the evidence with its hidden maps", () => {
   const answer = validateAnswer(good(evidence), evidence);
   for (const bad of [JSON.parse(JSON.stringify(evidence)), structuredClone(evidence), null]) {
     assert.throws(() => resolveAnswer(answer, bad), (error) => error instanceof TypeError && /buildAnswerEvidence/.test(error.message));
+  }
+});
+
+test("a sentence copied from the format example is refused", () => {
+  const evidence = evidenceOf();
+  for (const put of [
+    (a) => { a.conclusion = EXAMPLE_TEXT; },
+    (a) => { a.stocks[0].basis[0].text = EXAMPLE_TEXT; },
+    (a) => { a.stocks[3].watch = EXAMPLE_TEXT; },
+    (a) => { a.catalysts[0].text = EXAMPLE_TEXT; },
+  ]) {
+    const answer = good(evidence);
+    put(answer);
+    refused(() => validateAnswer(answer, evidence), "TEXT", /格式示例/);
   }
 });

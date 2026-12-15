@@ -44,6 +44,8 @@ export const SUFFIXES = Object.freeze(["被卡位", "已断板", "已淘汰"]);
 export const FALL_KINDS = new Set(["broke", "limitDown", "limitDownIntraday", "cutOut", "weeded"]);
 
 export const MAX_DRIVER = 160;
+/** The placeholder sentence of the format example; an answer that carries it verbatim is refused. */
+export const EXAMPLE_TEXT = "格式示例：这里写你自己的话。";
 export const MAX_BASIS_TEXT = 60;
 export const MAX_CONCLUSION = 120;
 export const MAX_WATCH = 60;
@@ -192,6 +194,9 @@ const eventText = (event) => [event.date, event.fact, event.of ?? ""].join("\n")
 const newsText = (item) => [item.time, item.title].join("\n");
 
 function checkTexts(answer, evidence, ix) {
+  const sentences = [answer.conclusion, answer.ignition.driver, ...answer.catalysts.map((c) => c.text), ...answer.unclear.map((u) => u.text),
+    ...answer.stocks.flatMap((s) => [s.watch, ...s.basis.map((b) => b.text)])];
+  if (sentences.includes(EXAMPLE_TEXT)) throw text("有一句照抄了格式示例，要写你自己的话。");
   const eventsOf = (ids) => ids.map((id) => eventText(ix.events.get(id)));
   const newsOf = (ids) => ids.map((id) => newsText(ix.news.get(id)));
   // Everything the answer cites, for the sentences that cite nothing of their own.
