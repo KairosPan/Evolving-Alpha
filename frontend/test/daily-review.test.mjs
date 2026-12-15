@@ -4,8 +4,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDailyReviewService, isMainLine, parseReviewTime, REVIEW_RULES } from "../daily-review-service.mjs";
+import { createDailyReviewService, parseReviewTime, REVIEW_RULES } from "../daily-review-service.mjs";
 import { parseLimitUpPool } from "../limit-up-provider.mjs";
+import { LINE_RULES } from "../line-groups.mjs";
+import { createLineService } from "../line-service.mjs";
 import { rankIndustries } from "../strongest-service.mjs";
 import { createThemesService } from "../themes-service.mjs";
 import { createStore } from "../workbench-store.mjs";
@@ -16,8 +18,10 @@ const MONDAY = "2026-12-07";
 const at = (iso) => Date.parse(iso);
 const MONDAY_DUE = at("2026-12-07T12:30:00Z");
 
-const stock = (symbol, name, streak, industry, firstSealTime = 93000) =>
-  ({ symbol, name, changePercent: 10, streak, brokenCount: 0, firstSealTime, industry });
+const stock = (symbol, name, streak, industry, firstSealTime = 93000, reasons) =>
+  ({ symbol, name, changePercent: 10, streak, brokenCount: 0, firstSealTime, industry, ...(reasons ? { reasons } : {}) });
+// The same stocks, those of `industry` carrying the limit-up reasons `tags`.
+const tagged = (stocks, industry, tags) => stocks.map((s) => (s.industry === industry ? { ...s, reasons: tags } : s));
 const poolOf = (date, stocks, extra = {}) =>
   ({ total: stocks.length, received: stocks.length, truncated: false, quoteDate: date, stocks, ...extra });
 const member = (symbol, name, role = "同题材观察") => ({ symbol, name, role });
@@ -38,16 +42,43 @@ const MONDAY_STOCKS = [
   stock("sz003005", "竞 业 达", 1, "IT服务Ⅱ", 94000),
 ];
 
-async function setup(t, { seed = SEED, pool = poolOf(MONDAY, MONDAY_STOCKS), clock = MONDAY_DUE, store: wrapStore, ...options } = {}) {
+// `bind`: [tag, lineId] pairs the ledger holds before the review, each line named after its tag.
+async function setup(t, { seed = SEED, pool = poolOf(MONDAY, MONDAY_STOCKS), clock = MONDAY_DUE, store: wrapStore, bind = [], ...options } = {}) {
   const tmp = await mkdtemp(join(tmpdir(), "review-"));
   t.after(() => rm(tmp, { recursive: true, force: true }));
   const dir = join(tmp, "workbench");
   const store = createStore({ dir });
   const themes = createThemesService({ store, seed, resolveNames: async () => new Map() });
-  const state = { clock, pool, calls: [], logs: [] };
+  const state = { clock, pool, calls: [], logs: [], closed: [] };
+  let n = 0;
+  // The real lines service on the same data; the day's reasons come only with the pool's stocks.
+  const realLines = createLineService({
+    store, themes,
+    reasons: { reasonsFor: async () => new Map() },
+    now: () => new Date(state.clock),
+    newId: () => `id${++n}`,
+    log: (line) => state.logs.push(line),
+  });
+  if (bind.length) {
+    const made = await realLines.decide(bind.flatMap(([tag, lineId]) => [
+      { kind: "line.create", line: { id: lineId, name: tag, catalyst: "", events: [], links: [], pending: false } },
+      { kind: "tag.bind", tag, lineId },
+    ]), { by: "owner", run: null, why: "" });
+    assert.equal(made.applied, bind.length * 2);
+  }
+  // closeDay is counted, with whether the day's review was in the file when it came.
+  const lines = {
+    ...realLines,
+    look: (input) => realLines.look(input),
+    closeDay: (input) => {
+      state.closed.push({ date: input.date, saved: existsSync(join(dir, "reviews.jsonl")) && readFileSync(join(dir, "reviews.jsonl"), "utf8").includes(`"date":"${input.date}"`), stocks: input.stocks.length });
+      return realLines.closeDay(input);
+    },
+  };
   const build = (more = {}) => createDailyReviewService({
     store: wrapStore ? wrapStore(store) : store,
     themes,
+    lines,
     now: () => new Date(state.clock),
     // `pool` is what the source answers, or a function of the day asked for.
     fetchPoolImpl: async (ymd) => {
@@ -61,16 +92,12 @@ async function setup(t, { seed = SEED, pool = poolOf(MONDAY, MONDAY_STOCKS), clo
     ...options,
     ...more,
   });
-  return { dir, store, themes, state, build, service: build(), reviews: join(dir, "reviews.jsonl") };
+  return { dir, store, themes, lines: realLines, state, build, service: build(), reviews: join(dir, "reviews.jsonl") };
 }
 
-test("an industry is a main line with five limit-ups, or with three led by a three-day streak; the unlabelled group never is", () => {
-  const group = (industry, count, streak) => ({ industry, limitUpCount: count, leader: { streak } });
-  assert.deepEqual(REVIEW_RULES, { minLimitUps: 5, ladderLimitUps: 3, ladderStreak: 3, maxNewPerDay: 2 });
-  for (const [count, streak, expected] of [[5, 1, true], [4, 1, false], [4, 2, false], [3, 3, true], [3, 2, false], [2, 9, false], [9, 1, true]])
-    assert.equal(isMainLine(group("通用设备", count, streak)), expected, `${count} 家，领涨 ${streak} 板`);
-  assert.equal(isMainLine(group("其他", 30, 5)), false);
-  assert.equal(isMainLine(group("通用设备", 4, 1), { ...REVIEW_RULES, minLimitUps: 4 }), true);
+test("a main line is a line with five limit-ups, or three led by a three-day streak: the lines service's own rules", () => {
+  assert.equal(REVIEW_RULES, LINE_RULES);
+  assert.deepEqual(REVIEW_RULES, { minLimitUps: 5, ladderLimitUps: 3, ladderStreak: 3 });
 });
 
 test("the review time is HH:MM on this computer's clock, 07:30 unless set, and off switches it off", () => {
@@ -100,7 +127,7 @@ test("nothing is asked before the hour; at the hour the day is reviewed once, an
   assert.equal(done.pending, null);
   assert.equal(done.review.date, MONDAY);
   assert.equal(done.review.reviewedAt, "2026-12-07T12:30:00.000Z");
-  assert.deepEqual(state.logs, ["收盘复盘 2026-12-07：加了 1 个题材：IT服务Ⅱ"]);
+  assert.deepEqual(state.logs, ["收盘复盘 2026-12-07：按行业看的主线：计算机设、IT服务Ⅱ"]);
 
   state.clock += 3_600_000;
   await service.tick();
@@ -112,22 +139,51 @@ test("nothing is asked before the hour; at the hour the day is reviewed once, an
   const restarted = build();
   assert.equal((await restarted.tick()).review.date, MONDAY);
   assert.deepEqual(state.calls, ["20261207"]);
-  assert.equal(themes.list().length, 2);
+  assert.deepEqual(themes.list(), SEED);
 });
 
-test("the review says the day's lines in plain words, adds only the line the list lacks, and leaves the other themes as they were", async (t) => {
-  const { service, themes } = await setup(t, { pool: poolOf(MONDAY, MONDAY_STOCKS, { total: 14, received: 14 }) });
+test("the day's main lines are lines, not industries", async (t) => {
+  const { service, themes, state } = await setup(t, { pool: poolOf(MONDAY, tagged(MONDAY_STOCKS, "计算机设", ["量子科技"])), bind: [["量子科技", "l1"]] });
   const { review } = await service.tick();
-  assert.equal(review.headline, "加了 1 个题材：IT服务Ⅱ");
+  assert.equal(review.basis, "reason");
+  assert.equal(review.unlabelled, 7);
+  assert.deepEqual(review.lines.map((l) => [l.name, l.outcome]), [["量子科技", "added"]]);
+  assert.equal(review.headline, "加了 1 个题材：量子科技");
+  assert.match(review.text, /1\. 量子科技：涨停 5 家，领涨 电科网安（3 连板）。名单里没有，已加成题材“量子科技”。/);
+  assert.ok(review.text.endsWith("这段复盘按同花顺的涨停原因把股票归到线上；线的名字和催化是模型读消息栏认的，可能有错，每次改动都记在“agent 改了什么”里。只描述行情，不是买卖建议。"), review.text);
+  assert.deepEqual(review.lines[0], {
+    key: "line:l1", lineId: "l1", name: "量子科技", industry: "量子科技", tag: null, candidate: false, main: true, limitUpCount: 5,
+    leader: { symbol: "sz002268", name: "电科网安", streak: 3 },
+    members: [["sz002268", "电科网安", 3], ["sz000066", "中国长城", 2], ["sz002197", "证通电子", 1], ["sz002990", "盛视科技", 1], ["sh603019", "中科曙光", 1]]
+      .map(([symbol, name, streak]) => ({ symbol, name, streak })),
+    outcome: "added", themeId: "line-l1", themeName: "量子科技", reason: null,
+  });
+  // The theme is the lines service's; the review lists the themes that were there before it.
+  assert.deepEqual(themes.list().map((item) => item.id), ["compute", "line-l1"]);
+  assert.deepEqual(themes.list()[0], SEED[0]);
+  assert.deepEqual(review.themes.map((item) => item.id), ["compute"]);
+  assert.deepEqual(state.logs, ["收盘复盘 2026-12-07：加了 1 个题材：量子科技"]);
+});
+
+test("with no reasons the review shows industries and leaves the list alone", async (t) => {
+  const { service, themes, dir } = await setup(t, { pool: poolOf(MONDAY, MONDAY_STOCKS, { total: 14, received: 14 }) });
+  const before = themes.list();
+  const { review } = await service.tick();
+  assert.equal(review.basis, "industry");
+  assert.equal(review.unlabelled, 12);
+  assert.deepEqual(themes.list(), before);
+  assert.equal(existsSync(join(dir, "themes.json")), false, "the theme list is not written");
+  assert.match(review.text, /涨停原因暂时拿不到，这次是按行业分的，没有动名单。/);
+  assert.equal(review.headline, "按行业看的主线：计算机设、IT服务Ⅱ");
   assert.equal(review.text, [
     "2026-12-07 收盘复盘",
     "",
     "涨停 14 家，最高 3 连板（神州信息、电科网安）。",
     "",
-    "当天的主线（一个行业涨停满 5 家，或满 3 家且领涨股至少 3 连板）：",
-    '1. 计算机设：涨停 5 家，领涨 电科网安（3 连板）。已在名单里：题材"国产算力"里有 中国长城、证通电子。',
+    "当天的主线（一条线涨停满 5 家，或满 3 家且领涨股至少 3 连板）：",
+    "1. 计算机设：涨停 5 家，领涨 电科网安（3 连板）。",
     "   相关个股：电科网安（3 连板）、中国长城（2 连板）、证通电子（首板）、盛视科技（首板）、中科曙光（首板）。",
-    '2. IT服务Ⅱ：涨停 3 家，领涨 神州信息（3 连板）。名单里没有，已加成题材"IT服务Ⅱ"。',
+    "2. IT服务Ⅱ：涨停 3 家，领涨 神州信息（3 连板）。",
     "   相关个股：神州信息（3 连板）、岩山科技（首板）、竞业达（首板）。",
     "",
     "名单里的题材：",
@@ -135,24 +191,48 @@ test("the review says the day's lines in plain words, adds only the line the lis
     "",
     "连板：3 连板 神州信息、电科网安；2 连板 中国长城。",
     "",
-    "这段复盘只看了涨停池：分组是行情源给的行业，不是概念题材；消息面没有查，催化要另外核对。只描述行情，不是买卖建议。",
+    "涨停原因暂时拿不到，这次是按行业分的，没有动名单。只描述行情，不是买卖建议。",
   ].join("\n"));
-  assert.deepEqual(review.lines.map((line) => [line.industry, line.outcome, line.themeId]),
-    [["计算机设", "listed", "compute"], ["IT服务Ⅱ", "added", "auto-20261207-03"]]);
+  assert.deepEqual(review.lines.map((line) => [line.industry, line.name, line.outcome, line.themeId]),
+    [["计算机设", "计算机设", "none", null], ["IT服务Ⅱ", "IT服务Ⅱ", "none", null]]);
   assert.deepEqual(review.strongest.map((group) => [group.industry, group.limitUpCount]), [["计算机设", 5], ["通用设备", 4], ["IT服务Ⅱ", 3]]);
+});
 
-  const [kept, added] = themes.list();
-  assert.deepEqual(kept, SEED[0], "the theme that was there is untouched");
-  assert.deepEqual(added, {
-    id: "auto-20261207-03",
-    name: "IT服务Ⅱ",
-    description: "2026-12-07 收盘后自动加的：这个行业当天涨停 3 家，领涨 神州信息（3 连板）。",
-    index: null,
-    cores: [{ symbol: "sz000555", name: "神州信息", role: "龙头" }],
-    followers: [{ symbol: "sz002195", name: "岩山科技", role: "同题材观察" }, { symbol: "sz003005", name: "竞业达", role: "同题材观察" }],
-    universeNote: "名单是当天涨停池里这个行业的股票；行业分组是行情源给的，不是人工定的题材。",
-    sources: [{ label: "东方财富涨停池（2026-12-07）", url: "https://quote.eastmoney.com/ztb/detail" }],
-  });
+test("an unnamed candidate is shown as waiting for the model", async (t) => {
+  const { service, themes } = await setup(t, { pool: poolOf(MONDAY, tagged(MONDAY_STOCKS, "计算机设", ["DeepSeek概念"])) });
+  const { review } = await service.tick();
+  assert.equal(review.basis, "reason");
+  assert.deepEqual(review.lines.map((l) => [l.name, l.tag, l.candidate, l.outcome]), [["DeepSeek概念", "DeepSeek概念", true, "candidate"]]);
+  assert.equal(review.headline, "有新主线等模型认：DeepSeek概念");
+  assert.match(review.text, /1\. DeepSeek概念：涨停 5 家，领涨 电科网安（3 连板）。还没认：这是按涨停原因“DeepSeek概念”聚的，等模型起名。/);
+  assert.deepEqual(themes.list(), SEED);
+});
+
+test("closeDay is called once, after the day's review is saved", async (t) => {
+  const { service, state } = await setup(t, { pool: poolOf(MONDAY, tagged(MONDAY_STOCKS, "计算机设", ["DeepSeek概念"])) });
+  await service.tick();
+  assert.deepEqual(state.closed, [{ date: MONDAY, saved: true, stocks: 12 }]);
+  state.clock += 3_600_000;
+  await service.tick();
+  await service.run();
+  assert.equal(state.closed.length, 1, "a reviewed day is not handed over again");
+});
+
+test("a saved review of the old shape still reads", async (t) => {
+  const old = {
+    v: 1, date: MONDAY, reviewedAt: "2026-12-07T12:30:00.000Z", total: 3, received: 3, truncated: false, topStreak: 3,
+    headline: "没有新主线，主线已在名单里：国产算力",
+    lines: [{ industry: "计算机设", limitUpCount: 3, leader: { symbol: "sz002268", name: "电科网安", streak: 3 },
+      members: [{ symbol: "sz002268", name: "电科网安", streak: 3 }], outcome: "listed", themeId: "compute", themeName: "国产算力", shared: ["电科网安"] }],
+    strongest: [], themes: [], ladder: [], text: "2026-12-07 收盘复盘",
+  };
+  const { store, build, state } = await setup(t);
+  store.appendLine("reviews.jsonl", old);
+  const service = build();
+  assert.deepEqual(service.status().review, old);
+  assert.deepEqual(service.reviewOf(MONDAY).review, old);
+  await service.tick();
+  assert.deepEqual(state.calls, [], "the day it covers is not reviewed again");
 });
 
 test("a day without a main line says so, with the strongest industry and the bar it missed", async (t) => {
@@ -163,131 +243,30 @@ test("a day without a main line says so, with the strongest industry and the bar
   assert.equal(pending, null);
   assert.equal(review.headline, "没有新主线");
   assert.deepEqual(review.lines, []);
-  assert.ok(review.text.includes("当天没有新主线。涨停最多的行业是 通用设备：4 家，领涨 昆船智能（首板）。算主线的线是：一个行业涨停满 5 家，或满 3 家且领涨股至少 3 连板。"), review.text);
+  assert.ok(review.text.includes("当天没有新主线。涨停最多的行业是 通用设备：4 家，领涨 昆船智能（首板）。算主线的线是：一条线涨停满 5 家，或满 3 家且领涨股至少 3 连板。"), review.text);
   assert.ok(review.text.includes("- 国产算力：3 只里没有涨停的。"));
   assert.ok(review.text.includes("涨停 11 家，最高 2 连板（无行业）。"));
   assert.deepEqual(themes.list(), SEED);
   assert.equal(existsSync(join(dir, "themes.json")), false, "the theme list is not written when nothing is added");
 });
 
-test("a line already in the list is not added again: by its name, by its leader, or by two shared stocks", async (t) => {
-  const line = (industry, codes) => codes.map((code, i) => stock(code, `名${code.slice(-3)}`, i === 0 ? 3 : 1, industry, 93000 + i));
-  const stocks = [
-    ...line("一般零售", ["sz000417", "sh600280", "sh603708"]),               // a theme has this name
-    ...line("白色家电", ["sz000521", "sh600983", "sz002035"]),               // its leader is in a theme
-    ...line("装修建材", ["sh603038", "sz002718", "sz002798", "sz002791"]),   // two of its stocks are in a theme
-    ...line("造纸", ["sh600356", "sh600235", "sh600966"]),                   // one stock that is not the leader: not held
-  ];
-  const seed = [
-    theme("retail", "一般零售", [["sz000001", "别的"]]),
-    theme("appliance", "家电", [["sz000521", "长虹美菱"]]),
-    theme("build", "建材", [["sz000002", "别的二"]], [["sz002718", "友邦吊顶"], ["sz002798", "帝欧家居"]]),
-    theme("paper", "纸", [["sz000003", "别的三"]], [["sh600235", "民丰特纸"]]),
-  ];
-  const { service, themes } = await setup(t, { seed, pool: poolOf(MONDAY, stocks) });
-  const { review } = await service.tick();
-  assert.deepEqual(review.lines.map((l) => [l.industry, l.outcome, l.themeId, l.shared ?? null]), [
-    ["装修建材", "listed", "build", ["名718", "名798"]],
-    ["一般零售", "listed", "retail", []],
-    ["白色家电", "listed", "appliance", ["名521"]],
-    ["造纸", "added", "auto-20261207-04", null],
-  ]);
-  assert.ok(review.text.includes('已在名单里（题材"一般零售"）。'));
-  assert.ok(review.text.includes('已在名单里：题材"家电"里有 名521。'));
-  assert.deepEqual(themes.list().slice(0, 4), seed);
-  assert.equal(themes.list().length, 5);
-});
-
-test("when every line is already listed the headline says there is no new one", async (t) => {
-  const stocks = MONDAY_STOCKS.filter((s) => s.industry === "计算机设");
+test("a day without a main line by reason names the strongest line", async (t) => {
+  const stocks = tagged(MONDAY_STOCKS.filter((s) => s.industry === "通用设备"), "通用设备", ["机器人"]);
   const { service } = await setup(t, { pool: poolOf(MONDAY, stocks) });
-  assert.equal((await service.tick()).review.headline, "没有新主线，主线已在名单里：国产算力");
+  const { review } = await service.tick();
+  assert.deepEqual([review.basis, review.headline, review.lines], ["reason", "没有新主线", []]);
+  assert.ok(review.text.includes("当天没有新主线。涨停最多的线是 机器人：4 家，领涨 昆船智能（首板）。"), review.text);
 });
 
-test("a full list: nothing is removed or trimmed, the reason is the list's own, and no later line is tried", async (t) => {
+test("a full list: the line is said to have no room, in the list's own words, and nothing is removed", async (t) => {
   const seed = Array.from({ length: 16 }, (_, i) => theme(`t${i}`, `题材${i}`, [[`sz0020${String(i).padStart(2, "0")}`, `龙${i}`]]));
-  const stocks = [
-    ...["sz000555", "sz002195", "sz003005"].map((code, i) => stock(code, `甲${i}`, 3 - i, "IT服务Ⅱ", 93000 + i)),
-    ...["sz000417", "sh600280", "sh603708"].map((code, i) => stock(code, `乙${i}`, i === 0 ? 3 : 1, "一般零售", 94000 + i)),
-  ];
-  const { service, themes, dir } = await setup(t, { seed, pool: poolOf(MONDAY, stocks) });
+  const { service, themes } = await setup(t, { seed, pool: poolOf(MONDAY, tagged(MONDAY_STOCKS, "计算机设", ["量子科技"])), bind: [["量子科技", "l1"]] });
   const { review, pending } = await service.tick();
   assert.equal(pending, null, "the day is reviewed even though nothing could be added");
-  assert.deepEqual(review.lines.map((l) => [l.industry, l.outcome, l.reason ?? null]), [
-    ["IT服务Ⅱ", "refused", "题材最多 16 个，先删掉一个再加。"],
-    ["一般零售", "held", null],
-  ]);
-  assert.equal(review.headline, "有新主线没加进去：IT服务Ⅱ、一般零售");
-  assert.ok(review.text.includes("名单里没有，但没加进去：题材最多 16 个，先删掉一个再加。"));
-  assert.ok(review.text.includes("名单里没有；前面已经放不下，这个没有再试。"));
+  assert.deepEqual(review.lines.map((l) => [l.name, l.outcome, l.reason]), [["量子科技", "noRoom", "题材最多 16 个，先删掉一个再加。"]]);
+  assert.equal(review.headline, "有主线没放进名单：量子科技");
+  assert.ok(review.text.includes("没放进名单：题材最多 16 个，先删掉一个再加。"), review.text);
   assert.deepEqual(themes.list(), seed);
-  assert.equal(existsSync(join(dir, "themes.json")), false);
-});
-
-test("too many daily-bar series: the line is left out whole, and a smaller line after it is not squeezed in", async (t) => {
-  // 9 × 13 + 10 = 127 series; the first new line needs 6 more, the second only 1.
-  const seed = [...Array.from({ length: 9 }, (_, i) => theme(`big${i}`, `大${i}`, [filler(1, i * 20)[0]], filler(12, i * 20 + 1))),
-    theme("mid", "中", [filler(1, 300)[0]], filler(9, 301))];
-  const stocks = [
-    ...filler(6, 400).map(([code, name], i) => stock(code, name, 1, "通用设备", 93000 + i)),
-    stock("sz000555", "神州信息", 4, "IT服务Ⅱ", 92500), stock("sz000158", "不占位一", 1, "IT服务Ⅱ", 93500), stock("sz000066", "不占位二", 1, "IT服务Ⅱ", 94000),
-  ];
-  let tried = 0;
-  const { service, themes } = await setup(t, { seed, pool: poolOf(MONDAY, stocks) });
-  const upsert = themes.upsert.bind(themes);
-  themes.upsert = (input) => (tried++, upsert(input));
-  const { review } = await service.tick();
-  assert.deepEqual(review.lines.map((l) => [l.industry, l.outcome]), [["通用设备", "refused"], ["IT服务Ⅱ", "held"]]);
-  assert.match(review.lines[0].reason, /最多 128 只股票和板块指数.*会有 133 个/);
-  assert.deepEqual(themes.list(), seed);
-  assert.equal(tried, 0, "the list is asked whether there is room before anything is saved");
-});
-
-test("a stock the list already has takes no room: a line that fits only because of it is added", async (t) => {
-  // 4 × 13 + 9 = 61 series; the line brings 2 new stocks and one the list has: 63.
-  const seed = [...Array.from({ length: 4 }, (_, i) => theme(`big${i}`, `大${i}`, [filler(1, i * 20)[0]], filler(12, i * 20 + 1))),
-    theme("mid", "中", [filler(1, 100)[0]], filler(8, 101))];
-  const line = [["sz000555", "神州信息"], ["sz002195", "岩山科技"], filler(1, 105)[0], ["sz003005", "竞业达"]]
-    .map(([code, name], i) => stock(code, name, i === 0 ? 3 : 1, "IT服务Ⅱ", 93000 + i));
-  const { service, themes } = await setup(t, { seed, pool: poolOf(MONDAY, line) });
-  assert.deepEqual((await service.tick()).review.lines.map((l) => l.outcome), ["added"]);
-  assert.equal(themes.list().length, 6);
-});
-
-test("at most two themes are added a day, strongest first", async (t) => {
-  const stocks = ["甲", "乙", "丙"].flatMap((industry, g) =>
-    filler(5 + (2 - g), g * 20).map(([code, name], i) => stock(code, name, 1, industry, 93000 + i)));
-  const { service, themes } = await setup(t, { pool: poolOf(MONDAY, stocks) });
-  const { review } = await service.tick();
-  assert.deepEqual(review.lines.map((l) => [l.industry, l.limitUpCount, l.outcome]), [["甲", 7, "added"], ["乙", 6, "added"], ["丙", 5, "capped"]]);
-  assert.equal(review.headline, "加了 2 个题材：甲、乙");
-  assert.ok(review.text.includes("名单里没有；一天最多自动加 2 个，这个没加。"));
-  assert.deepEqual(themes.list().map((item) => item.id), ["compute", "auto-20261207-01", "auto-20261207-02"]);
-});
-
-test("a theme takes the leader and at most twelve more, and only codes the board can chart", async (t) => {
-  const many = filler(15, 300).map(([code, name], i) => stock(code, name, i === 0 ? 2 : 1, "通用设备", 93000 + i));
-  const stocks = [
-    ...many,
-    stock("sh689009", "存托凭证", 5, "摩托车", 92500), stock("sh689010", "存托凭证二", 1, "摩托车", 93000), stock("sh689011", "存托凭证三", 1, "摩托车", 93100),
-    stock("sh689012", "存托凭证四", 4, "造纸", 92500), stock("sh600356", "恒丰纸业", 1, "造纸", 93000), stock("sh600235", "民丰特纸", 1, "造纸", 93100),
-  ];
-  const { service, themes } = await setup(t, { pool: poolOf(MONDAY, stocks) });
-  const { review } = await service.tick();
-  const added = themes.list().find((item) => item.id === "auto-20261207-01");
-  assert.deepEqual(added.cores.map((m) => m.symbol), [many[0].symbol]);
-  assert.deepEqual(added.followers.map((m) => m.symbol), many.slice(1, 13).map((s) => s.symbol));
-  // A line with nothing to chart is left out with its reason, but the list is
-  // not full: the line after it is still added, led by its first chartable stock.
-  assert.deepEqual(review.lines.map((l) => [l.industry, l.outcome, l.reason ?? null]), [
-    ["通用设备", "added", null],
-    ["摩托车", "refused", "这个行业涨停的股票，工作台都画不了日线。"],
-    ["造纸", "added", null],
-  ]);
-  assert.ok(review.text.includes("名单里没有，但没加进去：这个行业涨停的股票，工作台都画不了日线。"));
-  const paper = themes.list().find((item) => item.id === "auto-20261207-03");
-  assert.deepEqual([paper.cores.map((m) => m.name), paper.followers.map((m) => m.name)], [["恒丰纸业"], ["民丰特纸"]]);
-  assert.equal(paper.description, "2026-12-07 收盘后自动加的：这个行业当天涨停 3 家，领涨 存托凭证四（4 连板）。");
 });
 
 test("the pool down: no review is kept, the reason is shown, and it is asked again only every ten minutes, six times at most", async (t) => {
@@ -375,7 +354,7 @@ test("a day missed while the service was down is reviewed when it comes back, un
   assert.deepEqual(state.calls, ["20261204"]);
   assert.equal(review.date, "2026-12-04");
   assert.ok(review.text.startsWith("2026-12-04 收盘复盘"));
-  assert.equal(review.lines.find((line) => line.outcome === "added").themeId, "auto-20261204-03");
+  assert.deepEqual(review.lines.map((line) => line.industry), ["计算机设", "IT服务Ⅱ"]);
 });
 
 // Friday's pool as it stood before MONDAY_STOCKS: every streak one shorter, the first boards not yet there.
@@ -483,32 +462,32 @@ test("asked by hand before the hour it reviews at once, and a second ask right a
   assert.equal(state.calls.length, 2);
 });
 
-test("a review cut off after adding its theme finds the theme again instead of adding a second", async (t) => {
+test("a review cut off after its theme was added finds the theme listed, and the closed day is handed over only once saved", async (t) => {
   let failing = true;
   const { service, state, themes } = await setup(t, {
+    pool: poolOf(MONDAY, tagged(MONDAY_STOCKS, "计算机设", ["量子科技"])), bind: [["量子科技", "l1"]],
     store: (store) => ({ ...store, appendLine: (...args) => { if (failing) throw new Error("disk full"); return store.appendLine(...args); } }),
   });
   const cut = await service.tick();
   assert.equal(cut.pending.message, "复盘没存上。");
   assert.equal(cut.review, null);
   assert.equal(themes.list().length, 2, "the theme was added before the review failed to save");
+  assert.deepEqual(state.closed, []);
   failing = false;
   state.clock += 10 * 60_000;
   const { review } = await service.tick();
-  assert.deepEqual(themes.list().map((item) => item.id), ["compute", "auto-20261207-03"]);
-  assert.deepEqual(review.lines.map((l) => [l.industry, l.outcome]), [["计算机设", "listed"], ["IT服务Ⅱ", "added"]]);
-  assert.deepEqual(review.themes.map((item) => item.id), ["compute"], "the theme the review added is not listed among the old ones");
+  assert.deepEqual(themes.list().map((item) => item.id), ["compute", "line-l1"]);
+  assert.deepEqual(review.lines.map((l) => [l.name, l.outcome, l.themeId]), [["量子科技", "listed", "line-l1"]]);
+  assert.equal(review.headline, "主线已在名单里：量子科技");
+  assert.ok(review.text.includes("已在名单里（题材“量子科技”）。"), review.text);
+  assert.equal(state.closed.length, 1);
 });
 
-test("a theme list that cannot be read, or a theme that cannot be saved, fails the review with its reason", async (t) => {
+test("a theme list that cannot be read fails the review with its reason", async (t) => {
   const broken = await setup(t);
   broken.store.writeJson("themes.json", { v: 2 });
   assert.equal((await broken.service.tick()).pending.message, "题材名单读不出来，复盘没有做。");
-
-  const unsaved = await setup(t);
-  unsaved.themes.upsert = async () => { throw new Error("EACCES"); };
-  assert.equal((await unsaved.service.tick()).pending.message, "题材没存上，复盘没有做完。");
-  assert.equal(existsSync(unsaved.reviews), false);
+  assert.equal(existsSync(broken.reviews), false);
 });
 
 test("two calls at once share one review", async (t) => {
@@ -575,26 +554,16 @@ test("a day another workbench on the same data has reviewed is not asked for aga
   assert.equal(readFileSync(reviews, "utf8").trim().split("\n").length, 1);
 });
 
-test("two workbenches reviewing side by side leave one line and one theme", async (t) => {
-  const { service: first, build, state, themes, reviews } = await setup(t);
+test("two workbenches reviewing side by side leave one line, one theme, and hand the day over once", async (t) => {
+  const { service: first, build, state, themes, reviews } = await setup(t, { pool: poolOf(MONDAY, tagged(MONDAY_STOCKS, "计算机设", ["量子科技"])), bind: [["量子科技", "l1"]] });
   // The second one's pool answers only after the first has finished its whole review.
   const second = build({ fetchPoolImpl: async (ymd) => { state.calls.push(ymd); await first.tick(); return state.pool; } });
   const seen = await second.tick();
   assert.deepEqual(state.calls, ["20261207", "20261207"]);
   assert.equal(readFileSync(reviews, "utf8").trim().split("\n").length, 1);
-  assert.deepEqual(themes.list().map((item) => item.id), ["compute", "auto-20261207-03"]);
+  assert.deepEqual(themes.list().map((item) => item.id), ["compute", "line-l1"]);
   assert.deepEqual([seen.review.date, seen.pending], [MONDAY, null]);
-});
-
-test("a theme is never saved under an id the list already has", async (t) => {
-  // An id of the shape the review uses, taken by a theme that is not this day's line.
-  const squatter = theme("auto-20261207-03", "别人的题材", [["sz000001", "平安银行"]]);
-  const { service, themes } = await setup(t, { seed: [...SEED, squatter] });
-  const { review } = await service.tick();
-  assert.deepEqual(themes.list().map((item) => [item.id, item.name]),
-    [["compute", "国产算力"], ["auto-20261207-03", "别人的题材"], ["auto-20261207-03-2", "IT服务Ⅱ"]]);
-  assert.deepEqual(themes.list()[1], squatter);
-  assert.deepEqual(review.lines.at(-1).themeId, "auto-20261207-03-2");
+  assert.equal(state.closed.length, 1);
 });
 
 test("the hour follows the zone's own clock: after New York springs forward, and in a zone ahead of Beijing", async (t) => {
@@ -642,15 +611,15 @@ test("while the session is open the pool is looked at every three minutes throug
   const first = await service.tick();
   assert.equal(snap.asked, 1);
   assert.deepEqual([first.review.date, first.pending], [MONDAY, null]);
-  assert.deepEqual([first.live.live, first.live.date, first.live.at, first.live.headline], [true, TUESDAY, "2026-12-08T02:00:00.000Z", "没有新主线，主线已在名单里：国产算力"]);
+  assert.deepEqual([first.live.live, first.live.date, first.live.at, first.live.headline], [true, TUESDAY, "2026-12-08T02:00:00.000Z", "按行业看的主线：计算机设"]);
   assert.equal(first.live.reviewedAt, undefined);
   assert.equal(first.live.text, [
     "2026-12-08 盘中（10:00）",
     "",
     "涨停 9 家，最高 3 连板（电科网安）。",
     "",
-    "现在的主线（一个行业涨停满 5 家，或满 3 家且领涨股至少 3 连板）：",
-    '1. 计算机设：涨停 5 家，领涨 电科网安（3 连板）。已在名单里：题材"国产算力"里有 中国长城、证通电子。',
+    "现在的主线（一条线涨停满 5 家，或满 3 家且领涨股至少 3 连板）：",
+    "1. 计算机设：涨停 5 家，领涨 电科网安（3 连板）。",
     "   相关个股：电科网安（3 连板）、中国长城（2 连板）、证通电子（首板）、盛视科技（首板）、中科曙光（首板）。",
     "",
     "名单里的题材：",
@@ -658,7 +627,7 @@ test("while the session is open the pool is looked at every three minutes throug
     "",
     "连板：3 连板 电科网安；2 连板 中国长城。",
     "",
-    "这段复盘只看了涨停池：分组是行情源给的行业，不是概念题材；消息面没有查，催化要另外核对。只描述行情，不是买卖建议。",
+    "涨停原因暂时拿不到，这次是按行业分的，没有动名单。只描述行情，不是买卖建议。",
   ].join("\n"));
 
   minutes(1); await service.tick();
@@ -677,109 +646,38 @@ test("while the session is open the pool is looked at every three minutes throug
   assert.deepEqual(state.logs, []);
 });
 
-test("in a session a new line is added only at its second look in a row; one that flashes past takes no room", async (t) => {
-  const { service, snap, minutes, themes, state } = await session(t, { stocks: [...QUIET, ...NEW_LINE] });
+test("in a session a bound line gets its theme from the lines service at once, and later looks find it listed", async (t) => {
+  const { service, minutes, themes, state } = await session(t, { stocks: tagged([...QUIET, ...NEW_LINE], "IT服务Ⅱ", ["量子科技"]), bind: [["量子科技", "l1"]] });
   const first = await service.tick();
-  assert.deepEqual(first.live.lines.map((l) => [l.industry, l.outcome]), [["IT服务Ⅱ", "waiting"]]);
-  assert.equal(first.live.headline, "有新主线：IT服务Ⅱ，下一次检查还够线就加");
-  assert.ok(first.live.text.includes("名单里没有；下一次检查还够线就加。"));
-  assert.deepEqual(themes.list(), SEED);
-
-  // Gone at the next look, back at the one after: it starts over.
-  snap.stocks = QUIET; minutes(3);
-  assert.deepEqual((await service.tick()).live.lines, []);
-  snap.stocks = [...QUIET, ...NEW_LINE]; minutes(3);
-  assert.deepEqual((await service.tick()).live.lines.map((l) => l.outcome), ["waiting"]);
-  assert.deepEqual(themes.list(), SEED);
-
-  // Still there three minutes later: now it is added, marked as added during the session.
-  minutes(3);
-  const added = await service.tick();
-  assert.deepEqual(added.live.lines.map((l) => [l.industry, l.outcome, l.themeId]), [["IT服务Ⅱ", "added", "auto-20261208-02"]]);
-  assert.equal(added.live.headline, "加了 1 个题材：IT服务Ⅱ");
-  const theme = themes.list().at(-1);
-  assert.deepEqual([theme.id, theme.name, theme.cores.map((m) => m.name), theme.followers.map((m) => m.name)],
-    ["auto-20261208-02", "IT服务Ⅱ", ["神州信息"], ["岩山科技", "竞业达"]]);
-  assert.equal(theme.description, "2026-12-08 盘中自动加的：这个行业当时涨停 3 家，领涨 神州信息（3 连板）。");
-  assert.deepEqual(state.logs, ["盘中 10:09：加了题材 IT服务Ⅱ"]);
-
-  // Later looks find the theme the day already added; nothing is added twice, and the log does not repeat.
+  assert.equal(first.live.basis, "reason");
+  assert.deepEqual(first.live.lines.map((l) => [l.name, l.outcome, l.themeId]), [["量子科技", "added", "line-l1"]]);
+  assert.equal(first.live.headline, "加了 1 个题材：量子科技");
+  assert.deepEqual(state.logs, ["盘中 10:00：加了题材 量子科技"]);
   minutes(3);
   const later = await service.tick();
-  assert.deepEqual(later.live.lines.map((l) => [l.outcome, l.themeId]), [["added", "auto-20261208-02"]]);
+  assert.deepEqual(later.live.lines.map((l) => [l.outcome, l.themeId]), [["listed", "line-l1"]]);
+  assert.equal(later.live.headline, "主线已在名单里：量子科技");
   assert.equal(themes.list().length, 2);
-  assert.equal(state.logs.length, 1);
+  assert.equal(state.logs.length, 1, "the log does not repeat");
   assert.deepEqual(themes.list()[0], SEED[0]);
+  assert.deepEqual(state.closed, [], "a look during the session does not close the day");
 });
 
-test("the same pool read twice is one look, and what yesterday's last look found wanting confirms nothing today", async (t) => {
-  const { service, snap, state, minutes, themes } = await session(t, { stocks: [...QUIET, ...NEW_LINE] });
-  assert.deepEqual((await service.tick()).live.lines.map((l) => l.outcome), ["waiting"]);
+test("the same pool read twice is one look", async (t) => {
+  const { service, snap, minutes, themes } = await session(t, { stocks: [...QUIET, ...NEW_LINE] });
+  assert.deepEqual((await service.tick()).live.lines.map((l) => [l.industry, l.outcome]), [["IT服务Ⅱ", "none"]]);
   // Asked by hand a minute later, while the page's service still holds the 10:00 pool: not a second look.
   snap.heldAt = tuesday("10:00"); minutes(1);
   const same = await service.run();
   assert.equal(snap.asked, 2);
-  assert.deepEqual([same.live.at, same.live.lines.map((l) => l.outcome)], ["2026-12-08T02:00:00.000Z", ["waiting"]]);
-  assert.deepEqual(themes.list(), SEED);
-  // The timer waits its three minutes from that ask too; then a pool read afresh, with the line still there, is the second look.
+  assert.equal(same.live.at, "2026-12-08T02:00:00.000Z");
+  // The timer waits its three minutes from that ask too.
   snap.heldAt = null; minutes(2);
-  assert.deepEqual((await service.tick()).live.lines.map((l) => l.outcome), ["waiting"]);
+  assert.equal((await service.tick()).live.at, "2026-12-08T02:00:00.000Z");
   assert.equal(snap.asked, 2);
   minutes(1);
-  assert.deepEqual((await service.tick()).live.lines.map((l) => l.outcome), ["added"]);
-
-  // A line first seen at Tuesday's close is still wanting at Wednesday's first look: the count starts again.
-  const next = await session(t, { clock: tuesday("15:01"), stocks: [...QUIET, ...NEW_LINE], pool: new Error("down") });
-  assert.deepEqual((await next.service.tick()).live.lines.map((l) => l.outcome), ["waiting"]);
-  next.state.clock = Date.parse("2026-12-09T09:31:00+08:00");
-  next.snap.date = next.snap.sourceDate = "2026-12-09";
-  const wednesday = await next.service.tick();
-  assert.deepEqual([wednesday.live.date, wednesday.live.lines.map((l) => l.outcome)], ["2026-12-09", ["waiting"]]);
-  assert.deepEqual(next.themes.list(), SEED);
-});
-
-test("in a session a line the list cannot take is said so at once, and at most two themes are added in the day", async (t) => {
-  // Sixteen themes already: the first look says there is no room, in the list's own words, and does not promise to add.
-  const sixteen = Array.from({ length: 16 }, (_, i) => theme(`t${i}`, `题材${i}`, [[`sz0020${String(i).padStart(2, "0")}`, `龙${i}`]]));
-  const full = await session(t, { stocks: NEW_LINE, seed: sixteen });
-  const refused = await full.service.tick();
-  assert.deepEqual(refused.live.lines.map((l) => [l.outcome, l.reason]), [["refused", "题材最多 16 个，先删掉一个再加。"]]);
-  assert.equal(refused.live.headline, "有新主线没加进去：IT服务Ⅱ");
-  full.minutes(3);
-  assert.deepEqual((await full.service.tick()).live.lines.map((l) => l.outcome), ["refused"]);
-  assert.deepEqual(full.themes.list(), sixteen);
-
-  const three = ["甲", "乙", "丙"].flatMap((industry, g) => filler(5 + (2 - g), g * 20).map(([code, name], i) => stock(code, name, 1, industry, 93000 + i)));
-  const many = await session(t, { stocks: three });
-  assert.deepEqual((await many.service.tick()).live.lines.map((l) => l.outcome), ["waiting", "waiting", "capped"]);
-  many.minutes(3);
-  assert.deepEqual((await many.service.tick()).live.lines.map((l) => l.outcome), ["added", "added", "capped"]);
-  assert.equal(many.themes.list().length, 3);
-});
-
-test("the day's two count every theme the day added, also one whose industry has since dropped out of the lines", async (t) => {
-  const industry = (name, count, start) => filler(count, start).map(([code, label], i) => stock(code, label, 1, name, 93000 + i));
-  const { service, snap, state, minutes, themes } = await session(t, { stocks: industry("甲", 5, 0) });
-  await service.tick(); minutes(3);
-  assert.deepEqual((await service.tick()).live.lines.map((l) => [l.industry, l.outcome]), [["甲", "added"]]);
-  // Seals break: 甲 falls to four and is no line any more, while 乙 and 丙 come up.
-  snap.stocks = [...industry("甲", 4, 0), ...industry("乙", 6, 20), ...industry("丙", 5, 40)];
-  minutes(3);
-  assert.deepEqual((await service.tick()).live.lines.map((l) => [l.industry, l.outcome]), [["乙", "waiting"], ["丙", "capped"]]);
-  minutes(3);
-  const second = await service.tick();
-  assert.deepEqual(second.live.lines.map((l) => [l.industry, l.outcome]), [["乙", "added"], ["丙", "capped"]]);
-  assert.deepEqual(themes.list().map((item) => item.name), ["国产算力", "甲", "乙"]);
-  minutes(3);
-  assert.deepEqual((await service.tick()).live.lines.map((l) => l.outcome), ["added", "capped"]);
-  assert.equal(themes.list().length, 3);
-
-  // The day's review counts the same way: 丙 is still past the day's two.
-  state.clock = Date.parse("2026-12-08T12:30:00Z");
-  state.pool = poolOf(TUESDAY, snap.stocks);
-  const { review } = await service.tick();
-  assert.deepEqual(review.lines.map((l) => [l.industry, l.outcome]), [["乙", "added"], ["丙", "capped"]]);
-  assert.equal(themes.list().length, 3);
+  assert.equal((await service.tick()).live.at, "2026-12-08T02:04:00.000Z");
+  assert.deepEqual(themes.list(), SEED);
 });
 
 test("work asked for while other work is running waits its turn and is not skipped", async (t) => {
@@ -824,25 +722,25 @@ test("shut for lunch what is shown stays; after the close one more look is taken
   snap.state = "ok"; snap.stocks = [...QUIET, ...NEW_LINE]; minutes(3);
   const closed = await service.tick();
   assert.equal(snap.asked, 4);
-  assert.deepEqual([closed.live.at, closed.live.lines.map((l) => l.outcome)], ["2026-12-08T07:04:00.000Z", ["waiting"]]);
-  // A look at the closed market says so, and a line it finds wanting waits for the day's review, not for another look.
-  assert.deepEqual([lunch.live.closed, closed.live.closed, closed.live.headline], [false, true, "有新主线：IT服务Ⅱ，等收盘复盘时加"]);
-  assert.deepEqual(closed.live.text.split("\n").filter((line) => /收盘|主线/.test(line)), [
+  assert.deepEqual([closed.live.at, closed.live.lines.map((l) => l.outcome)], ["2026-12-08T07:04:00.000Z", ["none"]]);
+  // A look at the closed market says so.
+  assert.deepEqual([lunch.live.closed, closed.live.closed, closed.live.headline], [false, true, "按行业看的主线：IT服务Ⅱ"]);
+  assert.deepEqual(closed.live.text.split("\n").filter((line) => /收盘|主线|^1\./.test(line)), [
     "2026-12-08 收盘（15:04）",
-    "当天的主线（一个行业涨停满 5 家，或满 3 家且领涨股至少 3 连板）：",
-    "1. IT服务Ⅱ：涨停 3 家，领涨 神州信息（3 连板）。名单里没有；等收盘复盘时加。",
+    "当天的主线（一条线涨停满 5 家，或满 3 家且领涨股至少 3 连板）：",
+    "1. IT服务Ⅱ：涨停 3 家，领涨 神州信息（3 连板）。",
   ]);
   minutes(3); await service.tick();
   minutes(30); await service.tick();
   assert.equal(snap.asked, 4, "the closed market is looked at once");
-  assert.equal(themes.list().length, 1, "a line first seen at the close is left to the day's review");
+  assert.deepEqual(themes.list(), SEED);
 
-  // The day's review is made (by hand here): it adds the line and is what shows from then on.
+  // The day's review is made (by hand here): it is what shows from then on.
   state.pool = poolOf(TUESDAY, [...QUIET, ...NEW_LINE]);
   const done = await service.run();
-  assert.deepEqual([done.live, done.review.date, done.review.headline], [null, TUESDAY, "加了 1 个题材：IT服务Ⅱ"]);
+  assert.deepEqual([done.live, done.review.date, done.review.headline], [null, TUESDAY, "按行业看的主线：IT服务Ⅱ"]);
   assert.equal(snap.asked, 4);
-  assert.equal(themes.list().at(-1).description, "2026-12-08 收盘后自动加的：这个行业当天涨停 3 家，领涨 神州信息（3 连板）。");
+  assert.deepEqual(themes.list(), SEED);
 });
 
 test("after the close a pool that keeps failing is asked for six times at most", async (t) => {
@@ -854,16 +752,18 @@ test("after the close a pool that keeps failing is asked for six times at most",
 });
 
 test("a theme the session added is found again by the day's review, not added twice", async (t) => {
-  const { service, state, minutes, themes } = await session(t, { stocks: [...QUIET, ...NEW_LINE] });
-  await service.tick(); minutes(3); await service.tick();
+  const stocks = tagged([...QUIET, ...NEW_LINE], "IT服务Ⅱ", ["量子科技"]);
+  const { service, state, themes } = await session(t, { stocks, bind: [["量子科技", "l1"]] });
+  await service.tick();
   assert.equal(themes.list().length, 2);
-  // 20:30 in Beijing, the hour of the review: the pool by date has the line at another place in the ranking.
+  // 20:30 in Beijing, the hour of the review.
   state.clock = Date.parse("2026-12-08T12:30:00Z");
-  state.pool = poolOf(TUESDAY, [...NEW_LINE, ...QUIET.slice(0, 2)]);
+  state.pool = poolOf(TUESDAY, stocks);
   const { review, live } = await service.tick();
   assert.equal(live, null);
-  assert.deepEqual(review.lines.map((l) => [l.industry, l.outcome, l.themeId]), [["IT服务Ⅱ", "added", "auto-20261208-02"]]);
+  assert.deepEqual(review.lines.map((l) => [l.name, l.outcome, l.themeId]), [["量子科技", "listed", "line-l1"]]);
   assert.equal(themes.list().length, 2);
+  assert.deepEqual(state.closed.map((c) => c.date), [TUESDAY]);
 });
 
 test("no look before the opening auction, on a closed day, of another day's pool, or without the page's service", async (t) => {
@@ -900,7 +800,7 @@ test("no look before the opening auction, on a closed day, of another day's pool
   for (let i = 0; i < 3; i++) { assert.equal((await behind.service.tick()).live, null); behind.minutes(3); }
   assert.deepEqual(behind.themes.list(), SEED);
   behind.snap.sourceDate = null;
-  assert.deepEqual((await behind.service.tick()).live.lines.map((l) => l.outcome), ["waiting"]);
+  assert.deepEqual((await behind.service.tick()).live.lines.map((l) => l.outcome), ["none"]);
 
   const without = await session(t, { strongest: null });
   assert.equal((await without.service.tick()).live, null);
@@ -932,8 +832,10 @@ test("a look that fails leaves the last one, and never fails the timer", async (
 });
 
 test("bad options are refused when the service is built", () => {
-  const base = { store: {}, themes: {} };
-  for (const bad of [{ time: { hour: 24, minute: 0 } }, { time: "07:30" }, { retryMs: -1 }, { maxAttempts: 0 }, { tickMs: 0 }, { timeZone: "Mars/Olympus" }])
+  const base = { store: {}, themes: {}, lines: { look: async () => ({}), closeDay: async () => {} } };
+  assert.doesNotThrow(() => createDailyReviewService(base));
+  for (const bad of [{ time: { hour: 24, minute: 0 } }, { time: "07:30" }, { retryMs: -1 }, { maxAttempts: 0 }, { tickMs: 0 }, { timeZone: "Mars/Olympus" },
+    { lines: undefined }, { lines: null }, { lines: { look: async () => ({}) } }])
     assert.throws(() => createDailyReviewService({ ...base, ...bad }), RangeError, JSON.stringify(bad));
 });
 

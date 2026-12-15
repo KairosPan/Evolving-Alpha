@@ -20,6 +20,7 @@ import { fetchThsLimitUpPool, fetchThsMarketPool } from "./ths-pool-provider.mjs
 import { createSinaDailyReader } from "./sina-daily-provider.mjs";
 import { createDailyBarReader, createIndustryBook, createPoolSources } from "./source-fallback.mjs";
 import { createDailyReviewService, parseReviewTime } from "./daily-review-service.mjs";
+import { createLineService } from "./line-service.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createDayBook } from "./role-days.mjs";
 import { createModeService } from "./mode-service.mjs";
@@ -246,13 +247,21 @@ export function createWorkbenchServer({
       strongest: strongestService(), market, now, getPhase,
       gate: poolSources ?? poolGate, fetchPoolImpl: gatedMarketPool, fetchUpPoolImpl: gatedUpPool,
     }));
-  // The daily review reads the limit-up pool itself, for the day it reviews,
-  // and adds themes through the themes service: it never removes or changes one.
+  // TEMPORARY (Task 11): the review's lines service, until Task 12 wires the
+  // real one (reasons fetched through thsGate, the day book, the namer). With
+  // no reason book and an unbooted ledger it only groups the pool by the
+  // reasons the pool's own stocks carry, or by industry, and moves no theme.
+  let reviewLines;
+  const reviewLineService = () =>
+    (reviewLines ??= createLineService({ store: workbenchStore(), themes: themesService(), reasons: null, now }));
+  // The daily review reads the limit-up pool itself, for the day it reviews;
+  // the lines service groups it and keeps the theme list in step with the lines.
   const reviewService = () =>
     (review ??= createDailyReviewService({
       store: workbenchStore(),
       fetchPoolImpl: gatedUpPool,
       themes: themesService(),
+      lines: reviewLineService(),
       // Its looks during the session read the pool through the same service
       // as the page's 今天最强的, so the two share one request window.
       strongest: strongestService(),

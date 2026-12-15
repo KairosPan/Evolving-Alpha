@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDailyReviewService } from "../daily-review-service.mjs";
+import { createLineService } from "../line-service.mjs";
 import { createWorkbenchServer } from "../server.mjs";
 import { createThemesService } from "../themes-service.mjs";
 import { createStore } from "../workbench-store.mjs";
@@ -76,14 +77,19 @@ test("with autoReview the timer starts when the server listens and stops when it
   assert.deepEqual([review.seen.start, review.seen.stop], [1, 1]);
 });
 
-test("a review run through the server adds its theme to the list the theme routes serve", async (t) => {
+test("a review run through the server: the lines service adds the line's theme to the list the theme routes serve", async (t) => {
   const store = await tempStore(t);
   const seed = [{ id: "old", name: "旧题材", description: "", index: null, cores: [{ symbol: "sz000001", name: "平安银行", role: "龙头" }], followers: [], universeNote: "" }];
   const themes = createThemesService({ store, seed, resolveNames: async () => new Map() });
   const stocks = ["sz000555", "sz002195", "sz003005"].map((symbol, i) =>
-    ({ symbol, name: `名${i}`, changePercent: 10, streak: i === 0 ? 3 : 1, brokenCount: 0, firstSealTime: 93000 + i, industry: "IT服务Ⅱ" }));
+    ({ symbol, name: `名${i}`, changePercent: 10, streak: i === 0 ? 3 : 1, brokenCount: 0, firstSealTime: 93000 + i, industry: "IT服务Ⅱ", reasons: ["量子科技"] }));
+  const lines = createLineService({ store, themes, reasons: { reasonsFor: async () => new Map() }, now: () => new Date("2026-12-07T08:00:00Z") });
+  await lines.decide([
+    { kind: "line.create", line: { id: "l1", name: "量子科技", catalyst: "", events: [], links: [], pending: false } },
+    { kind: "tag.bind", tag: "量子科技", lineId: "l1" },
+  ], { by: "owner", run: null, why: "" });
   const review = createDailyReviewService({
-    store, themes, log() {}, timeZone: "America/New_York",
+    store, themes, lines, log() {}, timeZone: "America/New_York",
     now: () => new Date("2026-12-07T08:00:00Z"), // after Monday's close, before 07:30 in New York
     fetchPoolImpl: async () => ({ total: 3, received: 3, truncated: false, quoteDate: "2026-12-07", stocks }),
   });
@@ -93,10 +99,10 @@ test("a review run through the server adds its theme to the list the theme route
 
   const ran = await call("POST", "/api/review/run");
   assert.equal(ran.status, 200);
-  assert.equal(ran.data.review.headline, "加了 1 个题材：IT服务Ⅱ");
+  assert.equal(ran.data.review.headline, "加了 1 个题材：量子科技");
   assert.equal(ran.data.pending, null);
   const listed = (await call("GET", "/api/themes")).data.themes;
-  assert.deepEqual(listed.map((item) => item.id), ["old", "auto-20261207-01"]);
+  assert.deepEqual(listed.map((item) => item.id), ["old", "line-l1"]);
   assert.deepEqual(listed[0], seed[0]);
   assert.equal((await call("GET", "/api/review")).data.review.date, "2026-12-07");
 });
@@ -114,7 +120,8 @@ test("the server's own review service looks at the pool through the server's str
   const ran = await call("POST", "/api/review/run");
   assert.equal(asked, 1);
   assert.deepEqual([ran.data.review.date, ran.data.live.date, ran.data.live.live, ran.data.live.headline],
-    ["2026-12-07", "2026-12-08", true, "有新主线：IT服务Ⅱ，下一次检查还够线就加"]);
+    ["2026-12-07", "2026-12-08", true, "按行业看的主线：IT服务Ⅱ"]);
+  assert.equal(ran.data.live.basis, "industry");
   assert.equal((await call("GET", "/api/review")).data.live.at, "2026-12-08T02:00:00.000Z");
   await call("GET", "/api/market/strongest");
   assert.equal(asked, 2, "the page's view asks the same service");
