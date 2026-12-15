@@ -93,6 +93,23 @@ function rowsOf(payload, kind) {
  * 换手板; null when absent). `industryOf(symbol)` gives the
  * industry where it is known; the rest are "其他".
  */
+/**
+ * The tags of a limit-up reason ("A+B+C"): split on + and the full-width ＋,
+ * each NFKC-normalised with all whitespace removed; empty, over-20-character
+ * or control-character tags dropped; first of each kept; at most 8.
+ */
+export function reasonTags(text) {
+  if (typeof text !== "string") return [];
+  const tags = [];
+  for (const part of text.split(/[+＋]/)) {
+    const tag = part.normalize("NFKC").replace(/\s+/gu, "");
+    if (!tag || [...tag].length > 20 || /\p{Cc}/u.test(tag) || tags.includes(tag)) continue;
+    tags.push(tag);
+    if (tags.length === 8) break;
+  }
+  return tags;
+}
+
 export function parseThsLimitUpPool(payload, { industryOf = () => null } = {}) {
   const { rows, total } = rowsOf(payload, "up");
   const seen = new Set();
@@ -112,6 +129,7 @@ export function parseThsLimitUpPool(payload, { industryOf = () => null } = {}) {
       lastSealTime: sealTimeOf(item.last_limit_up_time),
       boardType: label(item.limit_up_type),
       industry: label(industryOf(symbol)) ?? UNLABELLED,
+      reasons: reasonTags(item.reason_type),
     });
   }
   return { total, received: rows.length, truncated: total > rows.length, quoteDate: null, stocks };

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fetchThsLimitUpPool, fetchThsMarketPool, parseThsCountPool, parseThsLimitUpPool, sealTimeOf, streakOf } from "../ths-pool-provider.mjs";
+import { fetchThsLimitUpPool, fetchThsMarketPool, parseThsCountPool, parseThsLimitUpPool, reasonTags, sealTimeOf, streakOf } from "../ths-pool-provider.mjs";
 import { createSinaDailyReader, parseSinaFactors, parseSinaKlines } from "../sina-daily-provider.mjs";
 import { createDailyBarReader, createIndustryBook, createPoolSources } from "../source-fallback.mjs";
 import { createPoolGate } from "../eastmoney-gate.mjs";
@@ -40,8 +40,8 @@ test("the limit-up pool keeps quotable codes once, with industries from the book
   assert.deepEqual(pool, {
     total: 7, received: 5, truncated: true, quoteDate: null,
     stocks: [
-      { symbol: "sh600173", name: "卧龙新能", changePercent: 10.01, streak: 2, brokenCount: 1, firstSealTime: 93043, lastSealTime: null, boardType: null, industry: "电网设备" },
-      { symbol: "sz300215", name: "电科院", changePercent: 20, streak: 1, brokenCount: 2, firstSealTime: 93043, lastSealTime: 103000, boardType: "换手板", industry: "其他" },
+      { symbol: "sh600173", name: "卧龙新能", changePercent: 10.01, streak: 2, brokenCount: 1, firstSealTime: 93043, lastSealTime: null, boardType: null, industry: "电网设备", reasons: [] },
+      { symbol: "sz300215", name: "电科院", changePercent: 20, streak: 1, brokenCount: 2, firstSealTime: 93043, lastSealTime: 103000, boardType: "换手板", industry: "其他", reasons: [] },
     ],
   });
   assert.deepEqual(parseThsLimitUpPool({ status_code: 0, data: null }), { total: 0, received: 0, truncated: false, quoteDate: null, stocks: [] });
@@ -253,4 +253,20 @@ test("a leader's daily K read from Sina says so", async () => {
   const history = await market.history(["sz000001"]);
   assert.equal(history.bars.length, 1);
   assert.ok(history.warnings.some((w) => /新浪/.test(w)), history.warnings.join(" | "));
+});
+
+test("reasonTags splits a Tonghuashun reason into tags", () => {
+  assert.deepEqual(reasonTags("DeepSeek概念+智算云服务+华为昇腾"), ["DeepSeek概念", "智算云服务", "华为昇腾"]);
+  assert.deepEqual(reasonTags(" 算力 ＋算力+ +ＤeepSeek 概念"), ["算力", "DeepSeek概念"]);
+  assert.deepEqual(reasonTags("a".repeat(21) + "+量子科技"), ["量子科技"]);
+  assert.deepEqual(reasonTags(null), []);
+  assert.equal(reasonTags(Array.from({ length: 12 }, (_, i) => `标签${i}`).join("+")).length, 8);
+});
+
+test("the Tonghuashun pool carries each stock's reasons", () => {
+  const ths = parseThsLimitUpPool({ status_code: 0, data: { page: { total: 2 }, info: [
+    { code: "600797", name: "浙大网新", change_rate: 9.96, high_days: "3天3板", open_num: 0, reason_type: "DeepSeek概念+智算云服务+华为昇腾" },
+    { code: "600126", name: "杭钢股份", change_rate: 9.97, high_days: "2天2板", open_num: 0 },
+  ] } });
+  assert.deepEqual(ths.stocks.map((s) => s.reasons), [["DeepSeek概念", "智算云服务", "华为昇腾"], []]);
 });
