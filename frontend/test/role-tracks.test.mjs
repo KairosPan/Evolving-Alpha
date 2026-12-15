@@ -331,3 +331,11 @@ test("a day carries the turnover and the seal amount its record has", () => {
   const none = daysOf("sz002268", { dates: DATES, bars: bars([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "U"]), poolEntry: { streak: 1, turnoverPercent: "x", sealAmount: NaN } }).at(-1);
   assert.deepEqual([none.turnover, none.seal], [null, null]);
 });
+
+test("a day carries the board type its record or pool entry has", () => {
+  const records = new Map([["2026-12-14", record({ sz002268: { s: 1, b: 0, f: 93000, l: 93000, t: "T字板" } })]]);
+  const flat = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "U"];
+  assert.equal(daysOf("sz002268", { dates: DATES, bars: bars(flat), records }).at(-1).boardType, "T字板");
+  assert.equal(daysOf("sz002268", { dates: DATES, bars: bars(flat), poolEntry: { streak: 1, boardType: "换手板" } }).at(-1).boardType, "换手板");
+  assert.equal(daysOf("sz002268", { dates: DATES, bars: bars(flat) }).at(-1).boardType, null);
+});

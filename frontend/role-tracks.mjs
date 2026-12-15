@@ -174,6 +174,7 @@ export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = 
       last: entry?.lastSealTime ?? entry?.l ?? null,
       broken: entry ? (entry.brokenCount ?? entry.b ?? null) : null,
       sourceStreak: entry?.streak ?? entry?.s ?? null,
+      boardType: typeof (entry?.boardType ?? entry?.t) === "string" ? entry.boardType ?? entry.t : null,
       change: priced ? (close / previousClose - 1) * 100 : null,
       close: finite(close) && close > 0 ? close : null,
       previousClose: finite(previousClose) && previousClose > 0 ? previousClose : null,
