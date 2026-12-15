@@ -17,6 +17,7 @@ import { loadAnalysisConfiguration } from "../analysis-config.mjs";
 import { runHarnessLines } from "../harness/runner.mjs";
 import { groupByLines, isMainGroup } from "../line-groups.mjs";
 import { lineOf } from "../line-ledger.mjs";
+import { lineMembersOf, namerNewsOf, namerWordsOf } from "../line-model.mjs";
 import { buildNamingEvidence, decisionsOf } from "../line-naming.mjs";
 import { createLineService } from "../line-service.mjs";
 import { parseThsLimitUpPool } from "../ths-pool-provider.mjs";
@@ -50,35 +51,10 @@ function newsMs(time) {
   return wall ? Date.parse(`${wall[1]}T${wall[2]}:00+08:00`) : Date.parse(time);
 }
 
-// What the server's namer reads (server.mjs namerNews): the KOLs' posts, and
-// flashes that mention a theme's name, a line's name or tag, or a candidate's tag.
+// What the server's namer reads (server.mjs namerNews), of the items before `before`.
 function namerNews(items, { themes, state, candidates, before }) {
-  const words = new Set(themes.map((t) => t.name));
-  for (const line of state.lines.values()) if (line.mergedInto === null) words.add(line.name);
-  for (const bound of state.tags.values()) words.add(bound.tag);
-  for (const g of candidates) words.add(g.tag);
-  const list = [...words].filter((w) => typeof w === "string" && [...w.trim()].length >= 2).map((w) => w.trim());
-  const mentions = (item) => list.some((w) => String(item.title ?? "").includes(w) || String(item.summary ?? "").includes(w));
   const cutoff = Date.parse(before);
-  return items
-    .filter((item) => newsMs(item?.time) < cutoff)
-    .filter((item) => item?.kind === "kol" || (item?.kind === "flash" && mentions(item)))
-    .map(({ kind, time, source, title, summary, url }) => ({ kind, time, source, title, summary, url }));
-}
-
-// What the server's namer reads of each line (server.mjs namerMembers): the
-// names of the stocks on its themes, merges followed.
-function lineMembers(themes, state) {
-  const out = new Map();
-  for (const theme of themes) {
-    const line = lineOf(state, state.themes.get(theme.id)?.lineId);
-    if (!line) continue;
-    const names = out.get(line.id) ?? [];
-    for (const member of [...(theme.cores ?? []), ...(theme.followers ?? [])])
-      if (typeof member?.name === "string" && member.name.trim() && !names.includes(member.name.trim())) names.push(member.name.trim());
-    out.set(line.id, names);
-  }
-  return out;
+  return namerNewsOf(items.filter((item) => newsMs(item?.time) < cutoff), namerWordsOf(themes, state, candidates));
 }
 
 function newsItems(file) {
@@ -129,7 +105,7 @@ async function main(argv) {
     return;
   }
   const news = namerNews(newsItems(args.news), { themes: themes.list(), state, candidates, before: args.before });
-  const evidence = buildNamingEvidence({ date: args.date, at: new Date(args.before).toISOString(), candidates, state, members: lineMembers(themes.list(), state), news, rules: [] });
+  const evidence = buildNamingEvidence({ date: args.date, at: new Date(args.before).toISOString(), candidates, state, members: lineMembersOf(themes.list(), state), news, rules: [] });
   console.log(`证据：${Buffer.byteLength(JSON.stringify(evidence))} 字节；候选线 ${evidence.candidates.length} 条（${evidence.candidates.map((c) => `${c.id} ${c.tag} ${c.limitUpCount} 家`).join("、")}）；已有的线 ${evidence.lines.length} 条；消息 ${evidence.news.length} 条（筛前 ${news.length} 条）；规矩 0 条`);
 
   if (args.dry) {

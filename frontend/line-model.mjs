@@ -20,6 +20,7 @@ import { safeErrors } from "./analysis-service.mjs";
 import { runHarnessLines } from "./harness/runner.mjs";
 import { buildNamingEvidence, decisionsOf } from "./line-naming.mjs";
 import { lineCounts } from "./line-groups.mjs";
+import { lineOf } from "./line-ledger.mjs";
 import { previousTradingDates } from "./market-calendar.mjs";
 
 export const COUNT_FILE = "line-model.json";
@@ -206,6 +207,53 @@ export function recentLimitUps({ dayBook, date, state, previousTradingDatesImpl 
   const ids = new Set(counted.flatMap(({ counts }) => [...counts.keys()]));
   for (const id of ids) out.set(id, counted.map(({ day, counts }) => ({ date: day, limitUps: counts.get(id) ?? 0 })));
   return out;
+}
+
+const isList = (value) => (Array.isArray(value) ? value : []);
+const trimmedName = (value) => (typeof value === "string" ? value.trim() : "");
+
+/**
+ * The names of the stocks on each line's themes, merges followed, each once:
+ * Map<lineId, string[]>. Only the theme list is read (never the holdings).
+ */
+export function lineMembersOf(themes, state) {
+  const out = new Map();
+  for (const theme of isList(themes)) {
+    const line = lineOf(state, state.themes.get(theme?.id)?.lineId);
+    if (!line) continue;
+    const names = out.get(line.id) ?? [];
+    for (const member of [...isList(theme.cores), ...isList(theme.followers)]) {
+      const name = trimmedName(member?.name);
+      if (name && !names.includes(name)) names.push(name);
+    }
+    out.set(line.id, names);
+  }
+  return out;
+}
+
+/**
+ * The words a flash must mention to reach the namer: the themes' names, the
+ * live lines' names, the bound tags and the candidates' tags (two characters
+ * or more, trimmed).
+ */
+export function namerWordsOf(themes, state, candidates) {
+  const words = new Set(isList(themes).map((theme) => theme?.name));
+  for (const line of state.lines.values()) if (line.mergedInto === null) words.add(line.name);
+  for (const bound of state.tags.values()) words.add(bound.tag);
+  for (const group of isList(candidates)) words.add(group?.tag);
+  return [...new Set([...words].map(trimmedName).filter((word) => [...word].length >= 2))];
+}
+
+/**
+ * The news the namer reads: the KOLs' posts, and the flashes that mention one
+ * of `words` (a flash kept only because it names a held stock stays out),
+ * with only the fields handed on.
+ */
+export function namerNewsOf(items, words) {
+  const mentions = (item) => words.some((word) => String(item.title ?? "").includes(word) || String(item.summary ?? "").includes(word));
+  return isList(items)
+    .filter((item) => item?.kind === "kol" || (item?.kind === "flash" && mentions(item)))
+    .map(({ kind, time, source, title, summary, url }) => ({ kind, time, source, title, summary, url }));
 }
 
 // Strongest first: more limit-ups, then the longer leader streak.

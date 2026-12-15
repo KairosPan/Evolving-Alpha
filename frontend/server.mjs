@@ -22,7 +22,7 @@ import { createDailyBarReader, createIndustryBook, createPoolSources } from "./s
 import { createDailyReviewService, parseReviewTime } from "./daily-review-service.mjs";
 import { createLineService } from "./line-service.mjs";
 import { createReasonBook } from "./line-reasons.mjs";
-import { createLineModel, createNamer, parseLinesModelSwitch, recentLimitUps } from "./line-model.mjs";
+import { createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf, parseLinesModelSwitch, recentLimitUps } from "./line-model.mjs";
 import { lineOf } from "./line-ledger.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createDayBook } from "./role-days.mjs";
@@ -354,21 +354,8 @@ export function createWorkbenchServer({
   // when it mentions a theme's name, a line's name or tag, or a candidate's
   // tag: flashes kept because they name a held stock stay out. Only these
   // fields are handed on; the holdings, trades and cash never are.
-  function namerWords(candidates) {
-    const words = new Set(themesService().list().map((theme) => theme.name));
-    const state = lineService().state();
-    for (const line of state.lines.values()) if (line.mergedInto === null) words.add(line.name);
-    for (const bound of state.tags.values()) words.add(bound.tag);
-    for (const group of Array.isArray(candidates) ? candidates : []) words.add(group?.tag);
-    return [...words].filter((word) => typeof word === "string" && [...word.trim()].length >= 2).map((word) => word.trim());
-  }
-  const namerNews = async (date, { candidates } = {}) => {
-    const words = namerWords(candidates);
-    const mentions = (item) => words.some((word) => String(item.title ?? "").includes(word) || String(item.summary ?? "").includes(word));
-    return newsService().kept()
-      .filter((item) => item?.kind === "kol" || (item?.kind === "flash" && mentions(item)))
-      .map(({ kind, time, source, title, summary, url }) => ({ kind, time, source, title, summary, url }));
-  };
+  const namerNews = async (date, { candidates } = {}) =>
+    namerNewsOf(newsService().kept(), namerWordsOf(themesService().list(), lineService().state(), candidates));
   const namerRules = async () => {
     const memory = memoryService();
     const rules = typeof memory.rules === "function" ? memory.rules() : memory.view().rules;
@@ -376,18 +363,7 @@ export function createWorkbenchServer({
   };
   // The names of the stocks on each line's themes (merges followed), for the
   // namer: the theme list as the owner keeps it, nothing of the holdings.
-  function namerMembers(state) {
-    const out = new Map();
-    for (const theme of themesService().list()) {
-      const line = lineOf(state, state.themes.get(theme.id)?.lineId);
-      if (!line) continue;
-      const names = out.get(line.id) ?? [];
-      for (const member of [...(theme.cores ?? []), ...(theme.followers ?? [])])
-        if (typeof member?.name === "string" && member.name.trim() && !names.includes(member.name.trim())) names.push(member.name.trim());
-      out.set(line.id, names);
-    }
-    return out;
-  }
+  const namerMembers = (state) => lineMembersOf(themesService().list(), state);
   // One lines service per server, on lines.jsonl in the data directory.
   const lineService = () => {
     if (lines) return lines;

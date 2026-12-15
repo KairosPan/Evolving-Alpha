@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStore } from "../workbench-store.mjs";
-import { COUNT_FILE, createLineModel, createNamer, parseLinesModelSwitch, recentLimitUps } from "../line-model.mjs";
+import { COUNT_FILE, createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf, parseLinesModelSwitch, recentLimitUps } from "../line-model.mjs";
 import { foldLedger, planDecision } from "../line-ledger.mjs";
 
 // 2026-12-14 11:00 Beijing.
@@ -314,4 +314,45 @@ test("the namer hands the news reader the candidates and the state", async () =>
   });
   await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates });
   assert.deepEqual([seen.date, seen.candidates, seen.state], ["2026-12-14", candidates, STATE]);
+});
+
+function linkedState() {
+  const m = (id) => ({ id, at: NOW, by: "rule", run: null, why: "", evidence: [] });
+  const records = [];
+  const add = (decision, id) => { const p = planDecision(foldLedger(records), decision, m(id)); assert.ok(p.record, JSON.stringify(p)); records.push(p.record); };
+  add({ kind: "line.create", line: { id: "l1", name: "国产算力", catalyst: "", events: [], links: [], pending: false } }, "r1");
+  add({ kind: "line.create", line: { id: "l2", name: "算力租赁", catalyst: "", events: [], links: [], pending: false } }, "r2");
+  add({ kind: "theme.link", themeId: "a", themeName: "国产算力", lineId: "l1", owner: "owner" }, "r3");
+  add({ kind: "theme.link", themeId: "b", themeName: "算力租赁", lineId: "l2", owner: "owner" }, "r4");
+  add({ kind: "tag.bind", tag: "华为昇腾", lineId: "l1" }, "r5");
+  add({ kind: "line.merge", from: "l2", into: "l1" }, "r6");
+  return foldLedger(records);
+}
+const THEMES = [
+  { id: "a", name: "国产算力", cores: [{ symbol: "sz000001", name: "常山北明" }], followers: [{ symbol: "sz000002", name: " 浙大网新 " }] },
+  { id: "b", name: "算力租赁", cores: [{ symbol: "sz000003", name: "浙大网新" }, { symbol: "sz000004", name: "杭钢股份" }], followers: [] },
+  { id: "c", name: "无线", cores: [{ symbol: "sz000005", name: "某股" }], followers: [] },
+];
+
+test("a line's stocks are the names on its themes, merges followed, each once", () => {
+  assert.deepEqual([...lineMembersOf(THEMES, linkedState())], [["l1", ["常山北明", "浙大网新", "杭钢股份"]]]);
+});
+
+test("the namer's words: theme names, live line names, tags and candidate tags of two characters or more", () => {
+  const words = namerWordsOf(THEMES, linkedState(), [{ tag: "DeepSeek概念" }, { tag: "A" }, null]);
+  assert.deepEqual(words.sort(), ["DeepSeek概念", "华为昇腾", "国产算力", "无线", "算力租赁"].sort());
+});
+
+test("the namer's news: KOL posts, and flashes that mention a word; only the fields handed on", () => {
+  const items = [
+    { kind: "kol", time: "t1", source: "s", title: "帖子", summary: "", url: null, author: "x" },
+    { kind: "flash", time: "t2", source: "s", title: "国产算力迎来利好", summary: "", url: "https://e.cn", about: ["sz000001"] },
+    { kind: "flash", time: "t3", source: "s", title: "某银行公告", summary: "", url: null },
+    { kind: "announcement", time: "t4", source: "s", title: "国产算力公告", summary: "", url: null },
+    null,
+  ];
+  assert.deepEqual(namerNewsOf(items, ["国产算力"]), [
+    { kind: "kol", time: "t1", source: "s", title: "帖子", summary: "", url: null },
+    { kind: "flash", time: "t2", source: "s", title: "国产算力迎来利好", summary: "", url: "https://e.cn" },
+  ]);
 });

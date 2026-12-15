@@ -49,9 +49,10 @@ function daysBefore(date, days) {
 /**
  * The evidence the model reads. Candidates are cut to MAX_CANDIDATES (in the
  * order given) with MAX_MEMBERS stocks each; lines leave out merged-away
- * ones and carry the names of the stocks on their themes (`members`, a Map of
- * line id to names, merges already followed by the caller), MAX_LINE_STOCKS at most; news is the last NEWS_DAYS days (Beijing date), newest first, cut to
- * MAX_NEWS and numbered after the cut.
+ * ones and carry the names of the stocks on their themes (`members`, a Map
+ * of line id to names, merges already followed by the caller),
+ * MAX_LINE_STOCKS at most; news is the last NEWS_DAYS days (Beijing date),
+ * newest first, cut to MAX_NEWS and numbered after the cut.
  */
 export function buildNamingEvidence({ date, at, candidates, state, recent = new Map(), members = new Map(), news = [], rules = [] }) {
   const tagsOfLine = new Map();
@@ -301,9 +302,10 @@ export const NAMING_HINT = [
   "tags 里只能写这条候选线的成员带过的标签；成员带的别的标签里，说的是同一个题材的（同一件事的另一个说法）也写上，泛的不写。",
   "已有的线里，stocks 是挂在这条线上的题材名单里的股票，tags 是已经归给它的标签，recent 是它最近几天的涨停家数。",
   "renames 给已有的线改名；merges 把两条其实是同一个题材的线并起来。",
-  "按这个顺序做，三步都要做，不要把比较的过程一条条写出来，看准了就提交：",
-  "第一步，只看和今天候选线有关的已有线（名字、催化、stocks 跟候选线的成员或标签对得上的）：其中两条说的是同一个题材（一条的催化说它是另一条的延续、换了一批新面孔），就并线（merges：into 写更早、更能代表这个题材的那条，from 写另一条）。",
-  "第二步，看每一条 pending 为 true 的“待认”线：它是以前按行业自动加的，名字是行业名（例如带“Ⅱ”的申万行业名），不是题材。它的 stocks 和哪条已有线的 stocks 重合，或催化里领涨的股票在哪条线里，就并进那条（merges，from 写这条待认的线）；看得出真正的题材但没有对应的线，就改成题材的名字（renames）；都看不出才留着。",
+  "按这个顺序做，三步都要做；不要把比较的过程写出来，看准了就提交。拿不准的一律不动：线留着，待认的线也留着。",
+  "第一步，只看和今天候选线有关的已有线（名字、催化、stocks 跟候选线的成员或标签对得上的）：其中两条说的是同一个题材（一条的催化说它是另一条的延续、换了一批新面孔），才并线（merges：into 写更早、更能代表这个题材的那条，from 写另一条）。",
+  "第二步，看每一条 pending 为 true 的“待认”线：它是以前按行业自动加的，名字是行业名（例如带“Ⅱ”的申万行业名），不是题材。行业里的股票常常和别的线有一两只重合，这不够并线。只有它催化里领涨的股票、或它 stocks 的大多数在某条已有线里，并且消息或标签指向同一个催化，才并进那条（merges，from 写这条待认的线）；证据点明了它真正的催化但没有对应的线，就改成题材的名字（renames）；拿不准就留着，不并也不改名。",
   "第三步，逐条回答候选线；continues 接的线要是并线以后留下的那条（into 那条）。",
+  "回答要短：why 写 30 个字以内，evidence 只列最关键的两三个编号，events 最多两条，不要重复证据里的原话。",
   "任何文字里都不要写链接（http、www.），也不要写 < 或 >；链接由系统自己补。",
 ].join("\n");
