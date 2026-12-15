@@ -234,6 +234,28 @@ test("the namer the server builds reads the kept news (KOL posts, flashes on the
   assert.equal(holdingsRead, 0, "nothing read the holdings");
 });
 
+test("the namer the server builds shows each line with the stocks of the themes on it", async (t) => {
+  const store = await tempStore(t);
+  const cache = await tempStore(t);
+  const seed = [
+    { id: "q", name: "量子", description: "", index: null, cores: [{ symbol: "sz000001", name: "平安银行", role: "龙头" }], followers: [{ symbol: "sz000002", name: "万科Ａ", role: "跟风" }], universeNote: "" },
+    { id: "r", name: "机器人", description: "", index: null, cores: [{ symbol: "sh600000", name: "浦发银行", role: "龙头" }], followers: [], universeNote: "" },
+  ];
+  const themes = createThemesService({ store, seed, resolveNames: async () => new Map() });
+  t.mock.method(console, "log", () => {});
+  const asked = [];
+  const lineModel = { ...fakeModel(), request: async (input) => { asked.push(input); return { status: "skipped", reason: "模型关着。" }; } };
+  const { call } = await serve(t, {
+    store, cache, themes, lineModel, bootLines: true,
+    poolFetchers: { up: async () => CANDIDATE_POOL, market: NO_POOLS.market }, now: MONDAY_EVENING,
+  });
+  assert.equal((await call("POST", "/api/review/run")).status, 200);
+  for (let i = 0; i < 100 && asked.length === 0; i++) await new Promise((res) => setTimeout(res, 10));
+  assert.equal(asked.length, 1);
+  const stocks = Object.fromEntries(asked[0].evidence.lines.map((l) => [l.name, l.stocks]));
+  assert.deepEqual(stocks, { 量子: ["平安银行", "万科Ａ"], 机器人: ["浦发银行"] });
+});
+
 test("with the model off, a candidate handed over reads no news, no rules and no holdings", async (t) => {
   const saved = process.env.LUNHUI_LINES_MODEL;
   t.after(() => (saved === undefined ? delete process.env.LUNHUI_LINES_MODEL : (process.env.LUNHUI_LINES_MODEL = saved)));

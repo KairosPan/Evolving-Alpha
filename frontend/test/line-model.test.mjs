@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStore } from "../workbench-store.mjs";
 import { COUNT_FILE, createLineModel, createNamer, parseLinesModelSwitch, recentLimitUps } from "../line-model.mjs";
-import { foldLedger } from "../line-ledger.mjs";
+import { foldLedger, planDecision } from "../line-ledger.mjs";
 
 // 2026-12-14 11:00 Beijing.
 const NOW = "2026-12-14T03:00:00.000Z";
@@ -194,6 +194,34 @@ test("the namer asks with the strongest candidates first and lands the answer by
   assert.equal(decided[0].decisions[0].line.id, "abc123def456");
   assert.deepEqual(decided[0].decisions[0].line.links, [{ label: "量子消息", url: "https://example.com/n" }]);
   assert.ok(logs.some((m) => m.includes("不收")));
+});
+
+test("the namer shows each line with the stocks of its themes", async () => {
+  const create = planDecision(STATE, { kind: "line.create", line: { id: "l1", name: "国产算力", catalyst: "", events: [], links: [], pending: false } },
+    { id: "r1", at: NOW, by: "rule", run: null, why: "", evidence: [] });
+  const state = foldLedger([create.record]);
+  let evidence;
+  const namer = createNamer({
+    model: { request: async (input) => { evidence = input.evidence; return { status: "skipped", reason: "模型关着。" }; } },
+    lines: () => ({ decide: async () => ({ applied: 0, refused: [] }) }),
+    members: (s) => { assert.equal(s, state); return new Map([["l1", ["浙大网新", "云鼎科技"]]]); },
+  });
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state, candidates: [group("量子", 5, 2)] });
+  assert.deepEqual(evidence.lines.map((l) => l.stocks), [["浙大网新", "云鼎科技"]]);
+});
+
+test("the namer goes on without stocks when they cannot be read", async () => {
+  const logs = [];
+  let evidence;
+  const namer = createNamer({
+    model: { request: async (input) => { evidence = input.evidence; return { status: "skipped", reason: "模型关着。" }; } },
+    lines: () => ({ decide: async () => ({ applied: 0, refused: [] }) }),
+    members: () => { throw new Error("list down"); },
+    log: (m) => logs.push(m),
+  });
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [group("量子", 5, 2)] });
+  assert.ok(evidence);
+  assert.ok(logs.some((m) => m.includes("list down")));
 });
 
 test("the namer decides nothing when the model did not answer", async (t) => {

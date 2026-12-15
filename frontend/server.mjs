@@ -374,6 +374,20 @@ export function createWorkbenchServer({
     const rules = typeof memory.rules === "function" ? memory.rules() : memory.view().rules;
     return (rules ?? []).map((rule) => rule?.text).filter((text) => typeof text === "string");
   };
+  // The names of the stocks on each line's themes (merges followed), for the
+  // namer: the theme list as the owner keeps it, nothing of the holdings.
+  function namerMembers(state) {
+    const out = new Map();
+    for (const theme of themesService().list()) {
+      const line = lineOf(state, state.themes.get(theme.id)?.lineId);
+      if (!line) continue;
+      const names = out.get(line.id) ?? [];
+      for (const member of [...(theme.cores ?? []), ...(theme.followers ?? [])])
+        if (typeof member?.name === "string" && member.name.trim() && !names.includes(member.name.trim())) names.push(member.name.trim());
+      out.set(line.id, names);
+    }
+    return out;
+  }
   // One lines service per server, on lines.jsonl in the data directory.
   const lineService = () => {
     if (lines) return lines;
@@ -383,6 +397,7 @@ export function createWorkbenchServer({
       news: namerNews,
       rules: namerRules,
       recent: (date, state) => recentLimitUps({ dayBook: roleDayBook(), date, state }),
+      members: namerMembers,
       log: (line) => console.log(line),
     });
     return (lines = createLineService({

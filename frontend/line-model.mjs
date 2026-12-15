@@ -218,6 +218,8 @@ export function createNamer({
   news = async () => [],
   rules = async () => [],
   recent = () => new Map(),
+  // The names of the stocks on each line's themes: (state) => Map<lineId, string[]>.
+  members = () => new Map(),
   newId = shortLineId,
   log = () => {},
 }) {
@@ -228,6 +230,15 @@ export function createNamer({
     } catch (error) {
       log(`起名用的${what}没取到：${error?.message ?? error}`);
       return [];
+    }
+  }
+  function membersOf(state) {
+    try {
+      const value = members(state);
+      return value instanceof Map ? value : new Map();
+    } catch (error) {
+      log(`起名用的线上股票没取到：${error?.message ?? error}`);
+      return new Map();
     }
   }
   return {
@@ -245,6 +256,7 @@ export function createNamer({
         date, at, state,
         candidates: [...candidates].sort(strength),
         recent: recent(date, state) ?? new Map(),
+        members: membersOf(state),
         news: await gather("消息", () => news(date, { candidates, state })),
         rules: await gather("规矩", () => rules()),
       });

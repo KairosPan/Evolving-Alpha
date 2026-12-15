@@ -169,6 +169,14 @@ test("the evidence is cut to eight candidates, twenty members, sixty news items 
   assert.deepEqual(few.news.map((n) => n.title), ["三天前"]);
 });
 
+test("each line carries the stocks of the themes on it, cut to twelve", () => {
+  assert.deepEqual(EVIDENCE.lines.map((l) => l.stocks), [[], []]);
+  const names = Array.from({ length: 15 }, (_, i) => `股${i}`);
+  const evidence = buildNamingEvidence({ date: "2026-12-14", at: "t", candidates: [], state: ledgerState(), members: new Map([["l1", names], ["l3", ["并掉的股"]]]) });
+  assert.deepEqual(evidence.lines.find((l) => l.lineId === "l1").stocks, names.slice(0, 12));
+  assert.deepEqual(evidence.lines.find((l) => l.lineId === "l2").stocks, []);
+});
+
 test("the evidence never names a merged line", () => {
   assert.deepEqual(EVIDENCE.lines.map((l) => l.id), ["l:l2", "l:l1"]);
   assert.deepEqual(EVIDENCE.lines[1].tags, ["华为昇腾"]);
