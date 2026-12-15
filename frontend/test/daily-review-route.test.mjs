@@ -116,7 +116,9 @@ test("the server's own review service looks at the pool through the server's str
   let asked = 0;
   const strongest = { snapshot: async () => (asked++, { date: "2026-12-08", state: "ok", receivedAt: "2026-12-08T02:00:00.000Z", total: 3,
     truncated: false, message: null, groups: [{ industry: "IT服务Ⅱ", limitUpCount: 3, leader: members[0], members }] }) };
-  const { call } = await serve(t, { store, strongest, now: () => new Date("2026-12-08T02:00:30Z") }); // Tuesday 10:00 in Beijing
+  // Pool pages of its own, so no limit-up reasons are asked of Tonghuashun for the look.
+  const refuse = async () => { throw new Error("no pool in tests"); };
+  const { call } = await serve(t, { store, strongest, poolFetchers: { up: refuse, market: refuse }, now: () => new Date("2026-12-08T02:00:30Z") }); // Tuesday 10:00 in Beijing
   const ran = await call("POST", "/api/review/run");
   assert.equal(asked, 1);
   assert.deepEqual([ran.data.review.date, ran.data.live.date, ran.data.live.live, ran.data.live.headline],
@@ -155,6 +157,8 @@ test("GET /api/review/<date> answers that day's review; a date that is not a day
   const { call } = await serve(t, { review });
   const ok = await call("GET", "/api/review/2026-12-07");
   assert.deepEqual([ok.status, ok.data.review.headline], [200, "主线：通用设备"]);
+  // With nothing in the lines ledger the day has no changes; the model's count starts at 0.
+  assert.deepEqual([ok.data.changes, ok.data.model.runs, ok.data.model.max], [[], 0, 8]);
   assert.equal((await call("GET", "/api/review/2026-02-30")).status, 400);
   assert.equal((await call("POST", "/api/review/2026-12-07")).status, 405);
   assert.deepEqual(asked, ["2026-12-07", "2026-02-30"]);

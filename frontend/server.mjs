@@ -21,6 +21,9 @@ import { createSinaDailyReader } from "./sina-daily-provider.mjs";
 import { createDailyBarReader, createIndustryBook, createPoolSources } from "./source-fallback.mjs";
 import { createDailyReviewService, parseReviewTime } from "./daily-review-service.mjs";
 import { createLineService } from "./line-service.mjs";
+import { createReasonBook } from "./line-reasons.mjs";
+import { createLineModel, createNamer, parseLinesModelSwitch, recentLimitUps } from "./line-model.mjs";
+import { lineOf } from "./line-ledger.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createDayBook } from "./role-days.mjs";
 import { createModeService } from "./mode-service.mjs";
@@ -34,6 +37,9 @@ import { LedgerError } from "./trades-ledger.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 const root = dirname(fileURLToPath(import.meta.url));
+// The naming model's runs (evidence and output, one folder a run). A folder of
+// its own: run folders in it older than 45 days are deleted.
+const LINES_RUN_DIR = resolve(root, ".runtime", "lines");
 // Eastmoney's pool pages, the server's own unless it is handed others.
 const EASTMONEY_POOLS = Object.freeze({ up: fetchLimitUpPool, market: fetchMarketPool });
 
@@ -144,6 +150,14 @@ export function createWorkbenchServer({
   // second pool source, and kept in the cache directory; without one, none.
   roleDays,
   review,
+  // The lines (line-service.mjs) and the naming model's cap and switch
+  // (line-model.mjs). Left out, the server builds them on the workbench's data.
+  lines,
+  lineModel,
+  // Whether the lines ledger is started from the theme list when the server
+  // listens (a no-op once it has records). Off unless asked for, so a server
+  // built in a test never writes a ledger on its own.
+  bootLines = false,
   mode,
   // The evolution tab's 今天 and 改动 (evolution-service.mjs).
   evolutionPages,
@@ -247,13 +261,6 @@ export function createWorkbenchServer({
       strongest: strongestService(), market, now, getPhase,
       gate: poolSources ?? poolGate, fetchPoolImpl: gatedMarketPool, fetchUpPoolImpl: gatedUpPool,
     }));
-  // TEMPORARY (Task 11): the review's lines service, until Task 12 wires the
-  // real one (reasons fetched through thsGate, the day book, the namer). With
-  // no reason book and an unbooted ledger it only groups the pool by the
-  // reasons the pool's own stocks carry, or by industry, and moves no theme.
-  let reviewLines;
-  const reviewLineService = () =>
-    (reviewLines ??= createLineService({ store: workbenchStore(), themes: themesService(), reasons: null, now }));
   // The daily review reads the limit-up pool itself, for the day it reviews;
   // the lines service groups it and keeps the theme list in step with the lines.
   const reviewService = () =>
@@ -261,7 +268,7 @@ export function createWorkbenchServer({
       store: workbenchStore(),
       fetchPoolImpl: gatedUpPool,
       themes: themesService(),
-      lines: reviewLineService(),
+      lines: lineService(),
       // Its looks during the session read the pool through the same service
       // as the page's 今天最强的, so the two share one request window.
       strongest: strongestService(),
@@ -311,6 +318,76 @@ export function createWorkbenchServer({
       now,
       log: (line) => console.log(line),
     }));
+  // Today's limit-up reasons, asked by date of Tonghuashun through its gate
+  // (only while a stock still has none, five minutes apart at least) and kept
+  // in the cache directory. Without a second pool source, none are asked.
+  let reasonBook;
+  const lineReasons = () =>
+    (reasonBook ??= createReasonBook({
+      getStore: cacheStore,
+      fetchReasons: backupPoolFetchers
+        ? (dateYmd) => thsGate.run(() => backupPoolFetchers.up(dateYmd)).then((pool) => pool.stocks)
+        : null,
+      now,
+    }));
+  // The naming model: on unless LUNHUI_LINES_MODEL says off. A value that
+  // cannot be read turns it off (and says so) rather than stopping the server.
+  const lineModelService = () => {
+    if (lineModel) return lineModel;
+    let enabled;
+    try {
+      enabled = parseLinesModelSwitch(process.env.LUNHUI_LINES_MODEL);
+    } catch (error) {
+      console.error(`${error.message}模型先关着。`);
+      enabled = false;
+    }
+    return (lineModel = createLineModel({
+      store: workbenchStore(), directory: LINES_RUN_DIR, enabled, now, log: (line) => console.log(line),
+    }));
+  };
+  // What the namer reads besides the pool: the flashes and the KOLs' posts of
+  // the news tab, and the text of the owner's rules in force. Only these
+  // fields are handed on; the holdings, trades and cash never are.
+  const namerNews = async () =>
+    ((await newsService().view()).items ?? [])
+      .filter((item) => item?.kind === "flash" || item?.kind === "kol")
+      .map(({ kind, time, source, title, summary, url }) => ({ kind, time, source, title, summary, url }));
+  const namerRules = async () =>
+    (memoryService().view().rules ?? []).map((rule) => rule?.text).filter((text) => typeof text === "string");
+  // One lines service per server, on lines.jsonl in the data directory.
+  const lineService = () => {
+    if (lines) return lines;
+    const namer = createNamer({
+      model: lineModelService(),
+      lines: () => lineService(),
+      news: namerNews,
+      rules: namerRules,
+      recent: (date, state) => recentLimitUps({ dayBook: roleDayBook(), date, state }),
+      log: (line) => console.log(line),
+    });
+    return (lines = createLineService({
+      store: workbenchStore(), themes: themesService(), reasons: lineReasons(), dayBook: roleDayBook(),
+      now, log: (line) => console.log(line), namer,
+    }));
+  };
+  // The lines as the page shows them: merged-away lines left out, each with
+  // its tags and the themes linked to it (merges followed). A link stays in
+  // the ledger after its theme is retired or deleted; only themes still on
+  // the list are shown.
+  function linesView() {
+    const state = lineService().state();
+    const listed = new Set(themesService().list().map((theme) => theme.id));
+    const live = [...state.lines.values()].filter((line) => line.mergedInto === null);
+    const tagsOf = new Map(live.map((line) => [line.id, []]));
+    for (const bound of state.tags.values()) tagsOf.get(lineOf(state, bound.lineId)?.id)?.push(bound.tag);
+    const themesOf = new Map(live.map((line) => [line.id, []]));
+    for (const [id, link] of state.themes)
+      if (listed.has(id)) themesOf.get(lineOf(state, link.lineId)?.id)?.push({ id, owner: link.owner });
+    return {
+      lines: live.map(({ id, name, catalyst, pending }) => ({ id, name, catalyst, pending, tags: tagsOf.get(id), themes: themesOf.get(id) })),
+      model: lineModelService().status(),
+    };
+  }
   const boardService = () =>
     (board ??= createMarketBoardService({
       themes: themesService(),
@@ -724,7 +801,33 @@ export function createWorkbenchServer({
             if (error instanceof RangeError) throw badRequest(error.message);
             throw error;
           }
-          json(res, 200, day);
+          json(res, 200, { ...day, changes: lineService().changes(date), model: lineModelService().status() });
+        },
+      },
+    },
+    {
+      path: /^\/api\/lines$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, linesView()),
+      },
+    },
+    {
+      // The owner's 撤回 of one record of the lines ledger (a change of the
+      // day's list); the ledger's reason for refusing is passed through.
+      path: /^\/api\/lines\/undo$/,
+      methods: {
+        POST: async (req, res) => {
+          const input = await body(req);
+          if (!isPlainObject(input) || Object.keys(input).some((key) => key !== "id") ||
+              typeof input.id !== "string" || !input.id.trim())
+            throw badRequest("撤回要带上那条记录的编号。");
+          try {
+            await lineService().undo(input.id);
+          } catch (error) {
+            if (error instanceof RangeError) throw badRequest(error.message);
+            throw error;
+          }
+          json(res, 200, { undone: true });
         },
       },
     },
@@ -1080,6 +1183,13 @@ export function createWorkbenchServer({
       );
     }
   });
+  // Before the review's timer, so the boot is first in the lines' queue.
+  if (bootLines)
+    server.once("listening", () => {
+      Promise.resolve()
+        .then(() => lineService().bootstrap())
+        .catch((error) => console.error(`线的账本没起好：${error?.message ?? error}`));
+    });
   if (autoReview) {
     server.once("listening", () => reviewService().start());
     server.once("close", () => reviewService().stop());
@@ -1103,7 +1213,7 @@ if (
 ) {
   // A review time that cannot be read stops the start, with its reason.
   parseReviewTime(process.env.LUNHUI_REVIEW_TIME);
-  createWorkbenchServer({ autoReview: true, watchSignals: true, keyLooks: true, xueqiuChrome: true }).listen(port, "127.0.0.1", () =>
+  createWorkbenchServer({ autoReview: true, bootLines: true, watchSignals: true, keyLooks: true, xueqiuChrome: true }).listen(port, "127.0.0.1", () =>
     console.log(`Lunhui workbench: http://127.0.0.1:${port}`),
   );
 }
