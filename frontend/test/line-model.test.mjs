@@ -356,3 +356,26 @@ test("the namer's news: KOL posts, and flashes that mention a word; only the fie
     { kind: "flash", time: "t2", source: "s", title: "国产算力迎来利好", summary: "", url: "https://e.cn" },
   ]);
 });
+
+test("a count file that cannot be read, or is badly shaped, counts as a full day, said once", async (t) => {
+  for (const bad of ["{ not json", JSON.stringify({ v: 1, date: "2026-12-14", runs: "2", intraday: 0 }), JSON.stringify({ v: 2 }), JSON.stringify([1])]) {
+    const logged = [];
+    const dir = await mkdtemp(join(tmpdir(), "line-model-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const store = createStore({ dir });
+    await writeFile(join(dir, COUNT_FILE), bad);
+    const calls = [];
+    const model = createLineModel({
+      store, directory: join(dir, "runs"), configure: async () => CONFIG,
+      runLines: async (input) => { calls.push(input); return { output: OUTPUT }; },
+      now: () => new Date(NOW), log: (line) => logged.push(line),
+    });
+    const answer = await model.request({ kind: "close", evidence });
+    assert.equal(answer.status, "skipped", bad);
+    assert.equal(answer.reason, "今天模型已经跑满 8 轮。");
+    assert.equal(calls.length, 0);
+    assert.equal(model.status().runs, 8);
+    assert.equal(logged.filter((line) => line.startsWith("模型的轮数记录读不懂，今天先按跑满算")).length, 1, bad);
+    assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3 }, "written as a full day, which a new day resets");
+  }
+});

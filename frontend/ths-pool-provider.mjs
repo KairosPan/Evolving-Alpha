@@ -84,16 +84,6 @@ function rowsOf(payload, kind) {
 }
 
 /**
- * The limit-up pool, in the shape of limit-up-provider's parseLimitUpPool:
- * { total, received, truncated, quoteDate: null, stocks: [{ symbol, name,
- * changePercent, streak, brokenCount, firstSealTime, industry }] }. Field map:
- * code, name, change_rate, high_days (streak), open_num (times the seal
- * broke), first_limit_up_time and last_limit_up_time (Unix seconds, as
- * firstSealTime and lastSealTime), limit_up_type (boardType: 一字板, T字板,
- * 换手板; null when absent). `industryOf(symbol)` gives the
- * industry where it is known; the rest are "其他".
- */
-/**
  * The tags of a limit-up reason ("A+B+C"): split on + and the full-width ＋,
  * each NFKC-normalised with all whitespace removed; empty, over-20-character
  * or control-character tags dropped; first of each kept; at most 8.
@@ -110,6 +100,16 @@ export function reasonTags(text) {
   return tags;
 }
 
+/**
+ * The limit-up pool, in the shape of limit-up-provider's parseLimitUpPool:
+ * { total, received, truncated, quoteDate: null, stocks: [{ symbol, name,
+ * changePercent, streak, brokenCount, firstSealTime, industry }] }. Field map:
+ * code, name, change_rate, high_days (streak), open_num (times the seal
+ * broke), first_limit_up_time and last_limit_up_time (Unix seconds, as
+ * firstSealTime and lastSealTime), limit_up_type (boardType: 一字板, T字板,
+ * 换手板; null when absent). `industryOf(symbol)` gives the
+ * industry where it is known; the rest are "其他".
+ */
 export function parseThsLimitUpPool(payload, { industryOf = () => null } = {}) {
   const { rows, total } = rowsOf(payload, "up");
   const seen = new Set();

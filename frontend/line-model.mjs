@@ -2,11 +2,12 @@
 //
 // createLineModel keeps the daily cap: a count in the data store
 // (line-model.json, { v: 1, date, runs, intraday }, date = Beijing date, reset
-// on a new day). Every call of runLines is a run and is counted before it
-// starts, a retry too; a skipped request starts nothing and counts nothing.
-// One request at a time per model: a second one while a run is going is
-// skipped. Each try gets its own run id and directory (directory/<run>/,
-// made by the runner, which writes evidence.json and output.json there);
+// on a new day; a damaged record counts as a full day). Every call of
+// runLines is a run and is counted before it starts, a retry too; a skipped
+// request starts nothing and counts nothing. One request at a time per
+// model: a second one while a run is going is skipped. Each try gets its own
+// run id and directory (directory/<run>/, made by the runner, which writes
+// evidence.json and output.json there);
 // directories older than keepDays (by mtime) are removed at each request.
 //
 // createNamer asks the model whether it could run now (ready), and only then
@@ -57,17 +58,33 @@ export function createLineModel({
   let last = null;
   const today = () => BEIJING_DATE.format(now());
 
+  // Today's count. A record that cannot be read, or is badly shaped, counts
+  // as a full day (written so, which a new day then resets): the cap is never
+  // lifted by a damaged file. Said once.
+  let toldUnreadable = false;
   function count() {
     const date = today();
-    let saved = null;
+    const full = (why) => {
+      if (!toldUnreadable) {
+        toldUnreadable = true;
+        log(`模型的轮数记录读不懂，今天先按跑满算：${why}`);
+      }
+      const capped = { v: 1, date, runs: maxRunsPerDay, intraday: maxIntradayPerDay };
+      try { store.writeJson(COUNT_FILE, capped); } catch { /* still counted as full */ }
+      return capped;
+    };
+    let saved;
     try {
       saved = store.readJson(COUNT_FILE, null);
     } catch (error) {
-      log(`模型的轮数记录读不懂，从 0 算：${error?.message ?? error}`);
+      return full(error?.message ?? error);
     }
-    if (saved?.v !== 1 || saved.date !== date) return { v: 1, date, runs: 0, intraday: 0 };
-    const n = (x) => (Number.isSafeInteger(x) && x >= 0 ? x : 0);
-    return { v: 1, date, runs: n(saved.runs), intraday: n(saved.intraday) };
+    if (saved === null) return { v: 1, date, runs: 0, intraday: 0 };
+    const isCount = (x) => Number.isSafeInteger(x) && x >= 0;
+    if (saved?.v !== 1 || typeof saved.date !== "string") return full("格式不对");
+    if (saved.date !== date) return { v: 1, date, runs: 0, intraday: 0 };
+    if (!isCount(saved.runs) || !isCount(saved.intraday)) return full("轮数不对");
+    return { v: 1, date, runs: saved.runs, intraday: saved.intraday };
   }
 
   // Why a run of this kind may not start now, or null.
