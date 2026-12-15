@@ -280,8 +280,11 @@ export function parseFlash(data) {
 }
 
 /** The newest 7×24 flashes, one page. */
-export async function fetchFlash({ fetchImpl } = {}) {
-  const query = new URLSearchParams({ page: "1", page_size: "50", zhibo_id: "152", tag_id: "0", dire: "f", dpc: "1" });
+// `page`: 1 is the newest fifty; each page after it is the fifty before
+// (2026-12-15: page 2 began at the id just under page 1's last).
+export async function fetchFlash({ fetchImpl, page = 1 } = {}) {
+  if (!Number.isSafeInteger(page) || page < 1) throw new RangeError("快讯的页码不对。");
+  const query = new URLSearchParams({ page: String(page), page_size: "50", zhibo_id: "152", tag_id: "0", dire: "f", dpc: "1" });
   const data = await fetchBoundedJson(`${FLASH_URL}?${query}`, {
     // Sina's feed has taken over 8 s to answer Node here while curl took 1 s.
     fetchImpl, timeoutMs: 15000, maxBytes: 1024 * 1024, label: "快讯",
