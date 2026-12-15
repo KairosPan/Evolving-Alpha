@@ -35,7 +35,7 @@ test("a record carries the meta, the decision and what it takes to describe and 
   assert.deepEqual(p.record, {
     v: 1, id: "r4", at: "2026-12-14T01:44:00.000Z", by: "model", run: "run1", why: "同一条线", evidence: ["c1"],
     kind: "tag.bind", tag: "算力", lineId: "l2", lineName: "算力租赁",
-    before: { lineId: "l1", generic: false },
+    before: { lineId: "l1", lineName: "国产算力", generic: false },
   });
 });
 
@@ -49,7 +49,7 @@ test("a merged line answers as the one it went into", () => {
   assert.equal(lineOf(s, "nope"), null);
   assert.equal(r.at(-1).fromName, "算力租赁");
   assert.equal(r.at(-1).intoName, "国产算力");
-  // a tag bound to the merged line now counts as bound to the one it went into
+  // merging the two again, either way round, changes nothing
   assert.deepEqual(planDecision(s, { kind: "line.merge", from: "l1", into: "l2" }, meta(4)), { noop: true });
 });
 
@@ -136,14 +136,16 @@ test("a catalyst update is undone to what it was", () => {
   assert.deepEqual(s.lines.get("l1").events, []);
 });
 
-test("undoing a new line takes it and its tags away", () => {
+test("undoing a new line takes it away, once what came after is undone", () => {
   let r = twoLines();
   r = apply(r, { kind: "tag.bind", tag: "算力", lineId: "l2" }, meta(3));
-  r = undo(r, "r2", meta(4, { by: "owner" }));
+  assert.deepEqual(planUndo(foldLedger(r), r, "r2", meta(4)), { refused: "这一处之后又改过，先撤回后来的那条。" });
+  r = undo(r, "r3", meta(4, { by: "owner" }));
+  r = undo(r, "r2", meta(5, { by: "owner" }));
   const s = foldLedger(r);
   assert.equal(s.lines.has("l2"), false);
   assert.equal(s.tags.has(tagKey("算力")), false);
-  assert.equal(planDecision(s, { kind: "tag.bind", tag: "算力", lineId: "l2" }, meta(5)).refused, "没有这条线。");
+  assert.equal(planDecision(s, { kind: "tag.bind", tag: "算力", lineId: "l2" }, meta(6, { by: "owner" })).refused, "没有这条线。");
 });
 
 test("a theme link says who keeps it, and undoing it goes back", () => {
@@ -244,4 +246,70 @@ test("folding is deterministic and does not share objects with the records", () 
   const b = foldLedger(r);
   assert.equal(b.lines.get("l1").events.length, 1);
   assert.deepEqual(foldLedger(r), b);
+});
+
+test("an older record cannot be undone while a later one on the same tag stands", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "tag.bind", tag: "x", lineId: "l1" }, meta(4));
+  r = apply(r, { kind: "tag.bind", tag: "X", lineId: "l2" }, meta(5));
+  assert.deepEqual(planUndo(foldLedger(r), r, "r4", meta(6)), { refused: "这一处之后又改过，先撤回后来的那条。" });
+  r = undo(r, "r5", meta(6, { by: "owner" }));
+  assert.equal(foldLedger(r).tags.get(tagKey("x")).lineId, "l1");
+  r = undo(r, "r4", meta(7, { by: "owner" }));
+  const s = foldLedger(r);
+  assert.equal(s.tags.has(tagKey("x")), false);
+  assert.ok(s.fixed.has(tagKey("x")));
+});
+
+test("a later record on something else does not hold an undo back", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "tag.bind", tag: "x", lineId: "l1" }, meta(3));
+  r = apply(r, { kind: "line.rename", lineId: "l1", name: "算力" }, meta(4));
+  r = apply(r, { kind: "tag.bind", tag: "y", lineId: "l1" }, meta(5));
+  assert.ok(planUndo(foldLedger(r), r, "r3", meta(6)).record);
+  assert.ok(planUndo(foldLedger(r), r, "r4", meta(6)).record);
+});
+
+test("an older theme change cannot be undone while a later one stands", () => {
+  let r = twoLines();
+  const a = { id: "t1", name: "国产算力", members: ["000001"] };
+  const b = { id: "t1", name: "国产算力", members: ["000001", "000002"] };
+  r = apply(r, { kind: "theme.change", themeId: "t1", lineId: "l1", action: "create", before: null, after: a }, meta(3));
+  r = apply(r, { kind: "theme.change", themeId: "t1", lineId: "l1", action: "members", before: a, after: b }, meta(4));
+  assert.deepEqual(planUndo(foldLedger(r), r, "r3", meta(5)), { refused: "这一处之后又改过，先撤回后来的那条。" });
+  r = undo(r, "r4", meta(5, { by: "owner" }));
+  r = undo(r, "r3", meta(6, { by: "owner" }));
+  const s = foldLedger(r);
+  assert.equal(s.last.get("t1"), null);
+  assert.equal(s.themes.get("t1").owner, "owner");
+});
+
+test("a merge holds back undoing either line's earlier change", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "line.rename", lineId: "l2", name: "华为算力" }, meta(3));
+  r = apply(r, { kind: "line.merge", from: "l2", into: "l1" }, meta(4));
+  assert.equal(planUndo(foldLedger(r), r, "r3", meta(5)).refused, "这一处之后又改过，先撤回后来的那条。");
+});
+
+test("records carry the names on both sides", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "tag.bind", tag: "浙江国资", lineId: "l1" }, meta(3));
+  r = apply(r, { kind: "tag.generic", tag: "浙江国资" }, meta(4));
+  assert.deepEqual(r.at(-1).before, { lineId: "l1", lineName: "国产算力" });
+  r = apply(r, { kind: "theme.link", themeId: "t1", themeName: "国产算力", lineId: "l1", owner: "agent" }, meta(5));
+  r = apply(r, { kind: "theme.link", themeId: "t1", themeName: "国产算力", lineId: "l2", owner: "agent" }, meta(6));
+  const link = r.at(-1);
+  assert.equal(link.themeName, "国产算力");
+  assert.equal(link.lineName, "算力租赁");
+  assert.deepEqual(link.before, { lineId: "l1", lineName: "国产算力", owner: "agent" });
+});
+
+test("stray fields on a decision do not reach the record", () => {
+  const s = foldLedger(twoLines());
+  const p = planDecision(s, { kind: "line.merge", from: "l2", into: "l1", before: { evil: 1 }, v: 9, themeName: "x" }, meta(3));
+  assert.deepEqual(p.record, { v: 1, id: "r3", at: "2026-12-14T01:43:00.000Z", by: "model", run: "run1", why: "同一条线", evidence: ["c1"],
+    kind: "line.merge", from: "l2", into: "l1", fromName: "算力租赁", intoName: "国产算力" });
+  const c = planDecision(s, { kind: "theme.change", themeId: "t1", themeName: 5, lineId: "l1", action: "create", before: null, after: {}, extra: 1 }, meta(3));
+  assert.equal("themeName" in c.record, false);
+  assert.equal("extra" in c.record, false);
 });

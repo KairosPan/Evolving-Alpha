@@ -10,12 +10,16 @@
 //   line.rename   { lineId, name, before: { name, pending } }
 //   line.catalyst { lineId, lineName, catalyst, events, links, before: { catalyst, events, links } }
 //   line.merge    { from, into, fromName, intoName }
-//   tag.bind      { tag, lineId, lineName, before: { lineId: string|null, generic: boolean } }
-//   tag.generic   { tag, before: { lineId: string|null } }
-//   theme.link    { themeId, lineId, lineName, owner, before: { lineId, owner }|null }
-//   theme.change  { themeId, lineId, action, before, after }   (whole theme objects or null)
-// Line ids in records are the surviving line (merges followed). Any other
-// field the caller put on the decision (a theme name, say) is kept as given.
+//   tag.bind      { tag, lineId, lineName, before: { lineId: string|null, lineName: string|null, generic: boolean } }
+//   tag.generic   { tag, before: { lineId: string|null, lineName: string|null } }
+//   theme.link    { themeId, themeName?, lineId, lineName, owner, before: { lineId, lineName, owner }|null }
+//   theme.change  { themeId, themeName?, lineId, action, before, after }   (whole theme objects or null)
+// Line ids in records are the surviving line (merges followed). Only these
+// fields are kept from a decision; `themeName` (a string) is the one optional
+// field, on theme.* decisions, for describing them.
+//
+// An undo is refused while a later record still in effect touched the same
+// thing: the tag, the line (a new line: anything later about it), or the theme.
 // An undo:
 //   { v: 1, id, at, by, run, why, evidence, kind: "undo", target: <record id> }
 //
@@ -38,6 +42,7 @@ const NO_RECORD = "没有这条记录。";
 const UNDONE = "这一条已经撤回过了。";
 const UNREADABLE = "这个决定看不懂。";
 const TAKEN = "这条线已经有了。";
+const CHANGED_SINCE = "这一处之后又改过，先撤回后来的那条。";
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isId = (value) => typeof value === "string" && value !== "";
@@ -239,6 +244,8 @@ function baseOf(meta) {
   };
 }
 
+const nameOf = (s, bound) => (bound ? lineOf(s, bound.lineId)?.name ?? null : null);
+
 // The record fields for one decision, or { refused } / { noop }.
 function plan(s, d, owner) {
   switch (d.kind) {
@@ -286,7 +293,7 @@ function plan(s, d, owner) {
       if (!line) return { refused: NO_LINE };
       const now = s.tags.get(key);
       if (now && lineOf(s, now.lineId)?.id === line.id) return { noop: true };
-      return { fields: { tag: d.tag.trim(), lineId: line.id, lineName: line.name, before: { lineId: now ? now.lineId : null, generic: s.generic.has(key) } } };
+      return { fields: { tag: d.tag.trim(), lineId: line.id, lineName: line.name, before: { lineId: now ? now.lineId : null, lineName: nameOf(s, now), generic: s.generic.has(key) } } };
     }
     case "tag.generic": {
       const key = tagKey(d.tag);
@@ -294,7 +301,7 @@ function plan(s, d, owner) {
       if (!owner && s.fixed.has(key)) return { refused: FIXED_TAG };
       if (s.generic.has(key)) return { noop: true };
       const now = s.tags.get(key);
-      return { fields: { tag: d.tag.trim(), before: { lineId: now ? now.lineId : null } } };
+      return { fields: { tag: d.tag.trim(), before: { lineId: now ? now.lineId : null, lineName: nameOf(s, now) } } };
     }
     case "theme.link": {
       if (!isId(d.themeId) || !OWNERS.has(d.owner)) return { refused: UNREADABLE };
@@ -302,7 +309,7 @@ function plan(s, d, owner) {
       if (!line) return { refused: NO_LINE };
       const now = s.themes.get(d.themeId);
       if (now && now.owner === d.owner && lineOf(s, now.lineId)?.id === line.id) return { noop: true };
-      return { fields: { themeId: d.themeId, lineId: line.id, lineName: line.name, owner: d.owner, before: now ? { ...now } : null } };
+      return { fields: { themeId: d.themeId, lineId: line.id, lineName: line.name, owner: d.owner, before: now ? { lineId: now.lineId, lineName: nameOf(s, now), owner: now.owner } : null } };
     }
     case "theme.change": {
       if (!isId(d.themeId) || !ACTIONS.has(d.action) || !(d.lineId === null || d.lineId === undefined || isId(d.lineId))) return { refused: UNREADABLE };
@@ -326,17 +333,51 @@ export function planDecision(state, decision, meta) {
   if (!isObject(decision) || !KINDS.has(decision.kind)) return { refused: UNREADABLE };
   const result = plan(state, decision, base.by === "owner");
   if (!result.fields) return result;
-  return { record: { ...decision, ...result.fields, ...base, kind: decision.kind } };
+  const named = decision.kind.startsWith("theme.") && typeof decision.themeName === "string" ? { themeName: decision.themeName } : {};
+  return { record: { ...result.fields, ...named, ...base, kind: decision.kind } };
+}
+
+// What a record changes: its tag, its line(s) or its theme.
+function subjectsOf(r) {
+  switch (r.kind) {
+    case "line.create": return [`line:${r.line?.id}`];
+    case "line.rename":
+    case "line.catalyst": return [`line:${r.lineId}`];
+    case "line.merge": return [`line:${r.from}`, `line:${r.into}`];
+    case "tag.bind":
+    case "tag.generic": return [`tag:${tagKey(r.tag)}`];
+    case "theme.link":
+    case "theme.change": return [`theme:${r.themeId}`];
+    default: return [];
+  }
+}
+// Every line a record is about (what blocks undoing a new line).
+function mentionsOf(r) {
+  const ids = [r.line?.id, r.lineId, r.from, r.into].filter(isId);
+  return ids.map((id) => `line:${id}`);
 }
 
 /**
  * Plan undoing the record `targetId`: { record } to append, or { refused }.
+ * Refused when a later record still in effect changed the same tag, line or
+ * theme (one pass over the records after the target).
  * @throws {TypeError} when meta lacks id, at or a known `by`.
  */
 export function planUndo(state, records, targetId, meta) {
   const base = baseOf(meta);
-  const target = (Array.isArray(records) ? records : []).find((r) => isRecord(r) && r.id === targetId);
-  if (!target) return { refused: NO_RECORD };
+  const list = Array.isArray(records) ? records : [];
+  const at = list.findIndex((r) => isRecord(r) && r.id === targetId);
+  if (at < 0) return { refused: NO_RECORD };
+  const target = list[at];
   if (target.kind === "undo" || state.undone.has(target.id)) return { refused: UNDONE };
+  const touched = subjectsOf(target);
+  const seen = new Set(list.slice(0, at + 1).filter(isRecord).map((r) => r.id));
+  for (const later of list.slice(at + 1)) {
+    if (!isRecord(later) || seen.has(later.id)) continue;
+    seen.add(later.id);
+    if (later.kind === "undo" || state.undone.has(later.id)) continue;
+    const theirs = target.kind === "line.create" ? mentionsOf(later) : subjectsOf(later);
+    if (theirs.some((x) => touched.includes(x))) return { refused: CHANGED_SINCE };
+  }
   return { record: { ...base, kind: "undo", target: target.id } };
 }
