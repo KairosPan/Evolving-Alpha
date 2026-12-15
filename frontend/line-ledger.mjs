@@ -4,7 +4,9 @@
 // randomness: the caller passes record ids and times in `meta`.
 //
 // One record per JSONL line in lines.jsonl:
-//   { v: 1, id, at, by: "rule"|"model"|"owner", run, why, evidence, kind, ...decision fields, ...before }
+//   { v: 1, id, at, by: "rule"|"model"|"owner", run, why, evidence, day?, kind, ...decision fields, ...before }
+// `day` (YYYY-MM-DD, from meta.day) is the trading day the record is about,
+// when that is not the Beijing date of `at` (a review the morning after).
 // The eight decision kinds and what their records add:
 //   line.create   { line: { id, name, catalyst, events, links, pending } }
 //   line.rename   { lineId, name, before: { name, pending } }
@@ -44,6 +46,7 @@ const UNREADABLE = "这个决定看不懂。";
 const TAKEN = "这条线已经有了。";
 const CHANGED_SINCE = "这一处之后又改过，先撤回后来的那条。";
 
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isId = (value) => typeof value === "string" && value !== "";
 const clone = (value) => (value === undefined ? null : structuredClone(value));
@@ -241,6 +244,7 @@ function baseOf(meta) {
   return {
     v: 1, id: meta.id, at: meta.at, by: meta.by, run: meta.run ?? null,
     why: typeof meta.why === "string" ? meta.why : "", evidence: cleanStrings(meta.evidence),
+    ...(typeof meta.day === "string" && DAY_RE.test(meta.day) ? { day: meta.day } : {}),
   };
 }
 

@@ -321,3 +321,11 @@ test("a theme on a merged-away line can be linked to the line it went into", () 
   assert.deepEqual(foldLedger(r).themes.get("mine"), { lineId: "l1", owner: "owner" });
   assert.deepEqual(planDecision(foldLedger(r), { kind: "theme.link", themeId: "mine", lineId: "l1", owner: "owner" }, meta(6)), { noop: true });
 });
+
+test("a record keeps the trading day it is about, when meta names a real one", () => {
+  const d = { kind: "line.create", line: { id: "lx", name: "量子", catalyst: "", events: [], links: [], pending: false } };
+  const at = "2026-12-11T23:30:00.000Z";
+  assert.equal(planDecision(foldLedger([]), d, { id: "a", at, by: "model", day: "2026-12-11" }).record.day, "2026-12-11");
+  assert.equal("day" in planDecision(foldLedger([]), d, { id: "b", at, by: "model" }).record, false);
+  assert.equal("day" in planDecision(foldLedger([]), d, { id: "c", at, by: "model", day: "12-11" }).record, false);
+});

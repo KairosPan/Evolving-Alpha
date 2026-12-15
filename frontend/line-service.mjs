@@ -3,7 +3,8 @@
 // limit-up pool by lines (line-groups.mjs), moves the theme list by the rules
 // (line-themes.mjs) and records each change; closeDay() hands the day's
 // unnamed candidates to the namer; decide() and undo() write decisions and
-// undos; changes() says in words what was changed on a Beijing date.
+// undos; changes() says in words what was changed about a trading day (the
+// record's `day`, else the Beijing date it was written).
 //
 // Every write goes through one promise chain, so two calls never interleave
 // their reads and appends. The day's reasons are found before a look (or a
@@ -14,8 +15,8 @@
 // settled().
 //
 // Besides the ledger kinds, the file keeps one note the fold skips:
-//   { v: 1, id, at, by: "rule", run: null, why: <reason>, evidence: [], kind: "theme.noRoom", themeId, lineId, name }
-// written at most once a Beijing day per theme (or per line still without one).
+//   { v: 1, id, at, by: "rule", run: null, why: <reason>, evidence: [], day, kind: "theme.noRoom", themeId, lineId, name }
+// written at most once a trading day per theme (or per line still without one).
 import { randomUUID } from "node:crypto";
 import { LEDGER_FILE, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
 import { groupByLines, isMainGroup, lineCounts } from "./line-groups.mjs";
@@ -39,6 +40,8 @@ const beijingDate = (iso) => {
   return Number.isFinite(ms) ? BEIJING_DATE.format(ms) : null;
 };
 const isoOf = (at) => new Date(at).toISOString();
+// The trading day a record is about: its own `day`, else the Beijing date it was written.
+const dayOf = (r) => (typeof r?.day === "string" ? r.day : beijingDate(r?.at));
 // The instant a trading day closes (15:00 Beijing).
 const closeOf = (date) => Date.parse(`${date}T15:00:00+08:00`);
 
@@ -151,7 +154,7 @@ export function createLineService({
     chain = result.catch(() => {});
     return result;
   };
-  const meta = (at, by, extra = {}) => ({ id: newId(), at, by, run: extra.run ?? null, why: extra.why ?? "", evidence: extra.evidence ?? [] });
+  const meta = (at, by, extra = {}) => ({ id: newId(), at, by, run: extra.run ?? null, why: extra.why ?? "", evidence: extra.evidence ?? [], day: extra.day });
   // A line id short enough that its theme id (line-<id>) stays within 32 characters.
   const shortId = () => String(newId()).replaceAll("-", "").slice(0, 12);
 
@@ -255,23 +258,23 @@ export function createLineService({
   }
 
   const recordedNoRoom = (themeId, day) =>
-    load().some((r) => r.kind === NO_ROOM && r.themeId === themeId && beijingDate(r.at) === day);
+    load().some((r) => r.kind === NO_ROOM && r.themeId === themeId && dayOf(r) === day);
 
   // Apply the planned actions in order; returns per-line results of this look.
-  async function applyActions(actions, at, s) {
+  // `day` is the trading day looked at: the records are filed under it.
+  async function applyActions(actions, at, s, day) {
     const results = new Map(); // lineId -> { added?: theme, noRoom?: reason }
     const failed = new Set(); // themes whose earlier action did not go through
     const note = (lineId, value) => results.set(lineId, { ...results.get(lineId), ...value });
-    const day = beijingDate(at);
     const noRoom = (action, reason) => {
       note(action.lineId, { noRoom: reason });
       if (recordedNoRoom(action.themeId, day)) return;
       const name = action.before?.name ?? lineOf(state(), action.lineId)?.name ?? action.themeId;
-      append({ v: 1, id: newId(), at, by: "rule", run: null, why: reason, evidence: [], kind: NO_ROOM, themeId: action.themeId, lineId: action.lineId, name });
+      append({ v: 1, id: newId(), at, by: "rule", run: null, why: reason, evidence: [], day, kind: NO_ROOM, themeId: action.themeId, lineId: action.lineId, name });
     };
     for (const action of actions) {
       if (failed.has(action.themeId)) continue;
-      const m = meta(at, "rule", { why: action.why });
+      const m = meta(at, "rule", { why: action.why, day });
       switch (action.kind) {
         case "noRoom":
           noRoom(action, action.why);
@@ -321,7 +324,7 @@ export function createLineService({
   // An agent theme gone from the list though the agent's last write kept it
   // there was deleted by hand: it is the owner's from now on (so it is not
   // made again). True when something was recorded.
-  function handDeleted(listed, s, at) {
+  function handDeleted(listed, s, at, day) {
     const ids = new Set(listed.map((t) => t.id));
     let wrote = false;
     for (const [themeId, link] of s.themes) {
@@ -329,7 +332,7 @@ export function createLineService({
       if (link.owner !== "agent" || ids.has(themeId) || last == null) continue;
       const line = lineOf(state(), link.lineId);
       if (!line) continue;
-      const made = record({ kind: "theme.link", themeId, themeName: last.name, lineId: line.id, owner: "owner" }, meta(at, "rule", { why: "这个题材被你从名单里删了，agent 不再动它。" }));
+      const made = record({ kind: "theme.link", themeId, themeName: last.name, lineId: line.id, owner: "owner" }, meta(at, "rule", { why: "这个题材被你从名单里删了，agent 不再动它。", day }));
       if (made.record) wrote = true;
     }
     return wrote;
@@ -371,12 +374,12 @@ export function createLineService({
     let listed = [];
     try {
       listed = themes.list();
-      if (handDeleted(listed, s, when)) s = state();
+      if (handDeleted(listed, s, when, date)) s = state();
       const actions = planThemeSync({
         state: s, groups, themes: listed, quiet: quietOf(date, s),
         poolSource: { label: `同花顺涨停池（${date}）`, url: POOL_URL },
       });
-      results = await applyActions(actions, when, s);
+      results = await applyActions(actions, when, s, date);
       s = state();
       listed = themes.list();
     } catch (error) {
@@ -451,10 +454,11 @@ export function createLineService({
 
   async function undoNow(recordId) {
     const all = load();
-    const m = meta(isoOf(now()), "owner", { why: "撤回" });
+    // Filed under the day of the record it undoes, so the two are shown together.
+    const target = all.find((r) => r.id === recordId);
+    const m = meta(isoOf(now()), "owner", { why: "撤回", day: target ? dayOf(target) : undefined });
     const planned = planUndo(state(), all, recordId, m);
     if (planned.refused) throw new RangeError(planned.refused);
-    const target = all.find((r) => r.id === recordId);
     if (target.kind === "theme.change") {
       if (!(target.before === null || target.before?.id === target.themeId)) throw new RangeError(UNREADABLE_RECORD);
       const current = themes.list().find((t) => t.id === target.themeId) ?? null;
@@ -471,10 +475,12 @@ export function createLineService({
     const byId = new Map(all.map((r) => [r.id, r]));
     const probe = { id: "probe", at: isoOf(now()), by: "owner" };
     return all
-      .filter((r) => !(r.by === "rule" && r.why === BOOT_WHY) && beijingDate(r.at) === date)
+      .filter((r) => !(r.by === "rule" && r.why === BOOT_WHY) && dayOf(r) === date)
       .map((r) => {
         const undone = s.undone.has(r.id);
-        const canUndo = r.kind !== "undo" && r.kind !== NO_ROOM && !undone && Boolean(planUndo(s, all, r.id, probe).record);
+        // An ownership link the rules wrote would only be written again at the next look.
+        const ruleLink = r.kind === "theme.link" && r.by === "rule";
+        const canUndo = r.kind !== "undo" && r.kind !== NO_ROOM && !ruleLink && !undone && Boolean(planUndo(s, all, r.id, probe).record);
         return { id: r.id, at: r.at, by: r.by, run: r.run ?? null, text: textOf(r, byId), undone, canUndo };
       });
   }

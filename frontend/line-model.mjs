@@ -315,7 +315,8 @@ export function createNamer({
       }
       const decisions = decisionsOf(answer.output, evidence, { newId });
       const why = kind === "intraday" ? "盘中起名" : "收盘后起名";
-      const { refused } = await lines().decide(decisions, { by: "model", run: answer.run, why });
+      // Filed under the day named, not the day the model ran (a review the morning after).
+      const { refused } = await lines().decide(decisions, { by: "model", run: answer.run, why, day: date });
       for (const r of refused) log(`模型的决定账本没收（${answer.run}）：${r.reason}`);
     },
   };

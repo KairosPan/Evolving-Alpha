@@ -257,7 +257,9 @@ export function reviewPageHtml({ days = [], selected = null, today = null, day =
   const middle = structured
     ? `${cut}<div class="wb-two rv-two">${linesHtml(record, themeList)}<div>${ladderHtml(record.ladder)}${themesHtml(record.themes, themeList)}${changesHtml(changes, model, { armed: undoArmed, undoing })}</div></div>` +
       `<p class="wb-cap rv-caveat">${esc(CAVEATS[record.basis] ?? CAVEAT)}</p>`
-    : isText(record?.text) ? `<p class="day-review-text">${esc(record.text)}</p>` : "";
+    // Without the structured record (an older review, or none yet), what the agent changed that day is still shown.
+    : (isText(record?.text) ? `<p class="day-review-text">${esc(record.text)}</p>` : "") +
+      (list(changes).length ? changesHtml(changes, model, { armed: undoArmed, undoing }) : "");
   const opened = new Set(open);
   const snap = day.board?.snapshot;
   // Before the first look of the board, the auction is all there is of the day: it stays open.

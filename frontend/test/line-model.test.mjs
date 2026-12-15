@@ -189,7 +189,7 @@ test("the namer asks with the strongest candidates first and lands the answer by
   assert.deepEqual(asked[0].evidence.rules, ["规矩一"]);
   assert.equal(asked[0].evidence.news[0].id, "n1");
   assert.equal(decided.length, 1);
-  assert.deepEqual(decided[0].m, { by: "model", run: "run-9", why: "收盘后起名" });
+  assert.deepEqual(decided[0].m, { by: "model", run: "run-9", why: "收盘后起名", day: "2026-12-14" }, "filed under the day named");
   assert.equal(decided[0].decisions[0].kind, "line.create");
   assert.equal(decided[0].decisions[0].line.id, "abc123def456");
   assert.deepEqual(decided[0].decisions[0].line.links, [{ label: "量子消息", url: "https://example.com/n" }]);

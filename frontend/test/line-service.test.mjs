@@ -163,7 +163,8 @@ test("a hand-edited agent theme is handed to the owner once, and its undo then w
   assert.equal(themes.list().find((x) => x.id === "line-l1").name, "我改的名字");
   const made = lines.changes(DATE).find((c) => c.text === "新建题材“国产算力”");
   assert.equal(made.canUndo, false);
-  assert.equal(handed[0].canUndo, true);
+  // The rules would write the hand-over again at the next look: it has no 撤回.
+  assert.equal(handed[0].canUndo, false);
 });
 
 test("a full list is recorded once a day as 没放进名单, and the theme comes when room does", async (t) => {
@@ -540,4 +541,32 @@ test("an Eastmoney pool (no reasons of its own) hands the namer members carrying
   const evidence = buildNamingEvidence({ date: DATE, at: calls[0].at, candidates: calls[0].candidates, state: calls[0].state });
   const answer = { candidates: [{ id: "c1", decision: "continues", lineId: "l1", tags: ["DeepSeek概念", "算力租赁"], why: "同一批股票", evidence: ["c1", "l:l1"] }] };
   assert.deepEqual(validateNaming(answer, evidence).candidates[0].tags, ["DeepSeek概念", "算力租赁"], "the sibling tag is the members' own");
+});
+
+test("what the closing review the morning after changed is filed under the trading day it is about", async (t) => {
+  const FRIDAY = "2026-12-11";
+  const SATURDAY_MORNING = "2026-12-11T23:30:00.000Z"; // 07:30 Saturday in Beijing
+  const { lines, records } = await setup(t);
+  await lines.decide([line("l1", "国产算力"), bind("DeepSeek概念", "l1")], { ...OWNER, day: FRIDAY });
+  await lines.look({ date: FRIDAY, stocks: POOL, at: SATURDAY_MORNING });
+  const made = lines.changes(FRIDAY).find((c) => c.text === "新建题材“国产算力”");
+  assert.ok(made, "the theme the review made is Friday's");
+  assert.ok(lines.changes(FRIDAY).some((c) => c.text === "新建一条线：国产算力"), "a decision with a day is filed under it");
+  assert.deepEqual(lines.changes("2026-12-12"), []);
+  assert.equal(records().find((r) => r.id === made.id).day, FRIDAY);
+  await lines.undo(made.id);
+  assert.ok(lines.changes(FRIDAY).some((c) => c.text === "撤回：新建题材“国产算力”"), "the undo is shown beside it");
+  assert.deepEqual(lines.changes(DATE), []);
+});
+
+test("a full list is recorded once a trading day, by the day looked at", async (t) => {
+  const seed = Array.from({ length: 16 }, (_, i) => theme(`full-${i}`, `题材${i}`, [`sh60${String(1000 + i)}`]));
+  const { lines } = await setup(t, { seed });
+  await namedLine(lines);
+  await lines.look({ date: "2026-12-11", stocks: POOL, at: "2026-12-11T23:30:00.000Z" });
+  await lines.look({ date: "2026-12-11", stocks: POOL, at: "2026-12-12T01:00:00.000Z" });
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  const full = (day) => lines.changes(day).filter((c) => c.text.startsWith("“国产算力”没放进名单"));
+  assert.equal(full("2026-12-11").length, 1);
+  assert.equal(full(DATE).length, 1);
 });

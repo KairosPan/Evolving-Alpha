@@ -556,3 +556,14 @@ test("while an undo is out its button is disabled and further clicks send nothin
   await settle();
   assert.doesNotMatch(f.page.render(), /正在撤回/);
 });
+
+test("what the agent changed is shown on a day without a structured review too", () => {
+  const empty = { date: "2026-12-07", review: null, live: null };
+  const shown = reviewPageHtml({ days: ["2026-12-07"], day: { ...DAY, date: "2026-12-07" }, review: empty, changes: CHANGES });
+  assert.match(text(changesOf(shown)), /标签“DeepSeek概念”归到“国产算力”/);
+  const old = { date: "2026-12-07", review: { date: "2026-12-07", headline: "收盘主线：半导体", reviewedAt: "2026-12-07T07:30:00.000Z", text: "旧的复盘原文" }, live: null };
+  const withText = reviewPageHtml({ days: ["2026-12-07"], day: { ...DAY, date: "2026-12-07" }, review: old, changes: CHANGES });
+  assert.match(withText, /旧的复盘原文/);
+  assert.match(withText, /<section class="rv-changes">/);
+  assert.doesNotMatch(reviewPageHtml({ days: ["2026-12-07"], day: { ...DAY, date: "2026-12-07" }, review: empty, changes: [] }), /rv-changes/, "no changes, no section");
+});
