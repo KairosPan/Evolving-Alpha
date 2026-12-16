@@ -77,6 +77,8 @@ const routes = (map) => (url, o = {}) => {
   throw new Error(`unexpected ${o.method ?? "GET"} ${url}`);
 };
 const copy = (value) => structuredClone(value);
+// Only replace decorative icons, so assertions still catch a missing aria-hidden.
+const markIcons = (html) => html.replace(/<svg class="icon"[^>]*aria-hidden="true"><path d="[Mm][^"]+"\/><\/svg>/g, "[icon]");
 
 function fixture(t, handler, storage = { getItem: () => null, removeItem() {} }, options = {}) {
   const listeners = new Map(), calls = [], toasts = [], modals = [], edits = [], fields = {};
@@ -393,7 +395,7 @@ test("no themes: the plain line, the others group and a way to add one", async (
   f.page.setActive(true); await settle();
   const html = f.page.render();
   assert.match(html, /还没有题材。加一个题材，或者去&quot;今天最强的&quot;里点关注。/);
-  assert.match(html, /不在这些题材里的[\s\S]*data-market-page="edit-watch"[\s\S]*平安银行[\s\S]*data-market-page="add-theme"/);
+  assert.match(markIcons(html), /<h1>\[icon\]题材和龙头<\/h1>.*?data-market-page="add-theme">\[icon\]添加题材<\/button><\/header>.*?不在这些题材里的.*?data-market-page="edit-watch".*?平安银行/s);
   assert.ok(!f.calls.some((c) => c.url.startsWith("/api/market/history")));
 });
 
@@ -412,6 +414,35 @@ test("the right column: the selected stock's daily candles, then news; no follow
   assert.equal(f.calls.filter((c) => c.url.startsWith("/api/market/history")).length, 1);
 });
 
+test("daily K ranges slice the same history without another request", async (t) => {
+  const dates = [...[16, 17, 18, 19, 20, 23, 24, 25, 26, 27].map((d) => "2026-11-" + d), ...DATES];
+  const history = { ...HISTORY, bars: dates.map((date) => ({ ...HISTORY.bars[0], date })) };
+  const f = fixture(t, routes({ board: BOARD, history }));
+  f.page.setActive(true); await settle();
+  const reads = f.calls.length;
+  assert.match(f.page.render(), /aria-label="日 K 范围">.*?10 日.*?20 日.*?data-range="0" aria-pressed="true">全部/);
+  for (const range of ["10", "20", "0"]) {
+    f.click("range", { range }); await settle();
+    const html = f.page.render();
+    const days = dates.slice(-Number(range));
+    assert.deepEqual([...html.matchAll(/data-range="(\d+)" aria-pressed="true"/g)].map((m) => m[1]), [range]);
+    assert.deepEqual([...html.matchAll(/<g class="(?:up|down)"><title>([\d-]+) /g)].map((m) => m[1]), days);
+    assert.equal(f.calls.length, reads);
+  }
+});
+
+test("selecting a watched stock in a theme switches its daily K and keeps the theme news", async (t) => {
+  const f = fixture(t, routes({ board: BOARD }));
+  f.page.setActive(true); await settle();
+  assert.match(f.page.render(), /data-market-page="select" data-theme-id="robotics" data-symbol="sz002050" aria-pressed="false"><strong>三花智控<\/strong><small>自选<\/small>/);
+  f.click("select", { themeId: "robotics", symbol: "sz002050" }); await settle();
+  const html = f.page.render();
+  assert.match(html, /data-symbol="sz002050" aria-pressed="true"/);
+  assert.match(html, /data-scroll-key="detail-robotics-sz002050".*?<h2>三花智控 日 K<\/h2><p class="wb-cap">机器人的自选<\/p>/s);
+  assert.match(html, /SZ002050.*?25\.10.*?\+0\.60%.*?wb-candles.*?<h2>机器人的消息<\/h2>/s);
+  assert.ok(f.calls.some((c) => c.url === "/api/market/history?symbol=sz002050"));
+});
+
 test("a leader off the main board gets a sentence, not a chart; select picks theme and leader", async (t) => {
   const board = copy(BOARD);
   board.themes[0].leaders.push({ ...row("sh688836", "宇树科技", 80.1, -1.2), streakText: "", relativePercent: -0.4, held: true });
@@ -420,7 +451,7 @@ test("a leader off the main board gets a sentence, not a chart; select picks the
   f.page.setActive(true); await settle();
   let html = f.page.render();
   assert.match(html, /宇树科技<\/strong><\/span><small>持仓<\/small>/);
-  assert.match(html, /data-market-page="select" data-theme-id="robotics" aria-pressed="true">机器人/);
+  assert.match(html, /data-market-page="select" data-theme-id="robotics" aria-pressed="true" aria-label="查看机器人的日 K 和消息"/);
   f.click("select", { themeId: "robotics", symbol: "sh688836" }); await settle();
   html = f.page.render();
   assert.match(html, /<h2>宇树科技 日 K<\/h2>[\s\S]*这只票暂时没有日 K（只支持沪深主板）。/);
@@ -428,18 +459,20 @@ test("a leader off the main board gets a sentence, not a chart; select picks the
   assert.ok(!f.calls.some((c) => c.url.includes("sh688836")));
   f.click("select", { themeId: "media" }); await settle();
   html = f.page.render();
-  assert.match(html, /data-theme-id="media" aria-pressed="true">传媒/);
+  assert.match(html, /data-market-page="select" data-theme-id="media" aria-pressed="true" aria-label="查看传媒的日 K 和消息"/);
   assert.match(html, /<h2>新华传媒 日 K<\/h2>[\s\S]*传媒的龙头，首板/);
   assert.ok(f.calls.some((c) => c.url === "/api/market/history?symbol=sh600825"));
 });
 
 test("the freshness line, refresh and pause", async (t) => {
   const f = fixture(t, routes({ board: BOARD }));
-  f.page.setActive(true); await settle();
-  let html = f.page.render();
-  assert.match(html, /class="freshness">行情 10:42:05，腾讯；板块 2026-12-04 日线<button type="button" data-market-page="refresh">刷新<\/button><button type="button" data-market-page="pause"[^>]*>暂停<\/button>/);
+  f.page.setActive(true);
+  assert.match(f.page.render(), /data-market-page="refresh" aria-busy="true"/);
+  await settle();
+  const html = markIcons(f.page.render());
+  assert.match(html, /class="market-status"><p class="freshness"><span>行情 10:42:05，腾讯；板块 2026-12-04 日线<\/span><button type="button" data-market-page="refresh" aria-busy="false">\[icon\]刷新<\/button><button type="button" data-market-page="pause">\[icon\]暂停<\/button>/);
   f.click("pause");
-  assert.match(f.page.render(), /data-market-page="pause"[^>]*>继续<\/button>/);
+  assert.match(markIcons(f.page.render()), /已暂停<\/span>.*?data-market-page="pause">\[icon\]继续<\/button>/);
 });
 
 test("the freshness line says the session once", async (t) => {
@@ -447,7 +480,7 @@ test("the freshness line says the session once", async (t) => {
   const f = fixture(t, routes({ board }));
   f.page.setActive(true); await settle();
   const html = f.page.render();
-  assert.match(html, /class="freshness">行情 15:00:03，腾讯（常规竞价已结束）；板块 2026-12-04 日线<button/);
+  assert.match(html, /class="freshness"><span>行情 15:00:03，腾讯（常规竞价已结束）；板块 2026-12-04 日线<\/span><button/);
   assert.equal(html.split("常规竞价已结束").length, 2);
 });
 
@@ -654,11 +687,11 @@ test("loadWatch resolves when the read fails, and the next call tries again", as
   assert.equal(f.calls.filter((c) => c.url === "/api/watchlist").length, 2);
 });
 
-test("改 opens the editor with the saved theme; 加一个题材 opens it empty", async (t) => {
+test("编辑题材 opens the editor with the saved theme; 添加题材 opens it empty", async (t) => {
   const f = fixture(t, routes({ board: BOARD }));
   f.page.setActive(true); await settle();
   const html = f.page.render();
-  assert.match(html, /class="wb-pill" data-market-page="edit-theme" data-theme-id="robotics"[^>]*>改<\/button>/);
+  assert.match(markIcons(html), /class="wb-pill" data-market-page="edit-theme" data-theme-id="robotics" aria-label="改机器人" title="编辑题材">\[icon\]<\/button>/);
   f.click("edit-theme", { themeId: "robotics" }); await settle();
   assert.deepEqual(f.edits, [THEMES.themes[0]]);
   f.click("add-theme");
@@ -1101,6 +1134,66 @@ test("without candidates the board's note is shown; with an ignition day the two
   assert.doesNotMatch(h.page.render(), /起爆日还没定|data-market-page="candidate"/);
 });
 
+test("collapsing a theme keeps its summary, other groups, selected stock and nested table intact", async (t) => {
+  const table = { columns: [{ symbol: "sz002268", name: "电科网安" }], rows: [{ date: "2026-12-14", cells: [{ k: "gap" }] }] };
+  const f = await pageWith(t, { themes: [themeWith({ table }), BOARD.themes[0]] });
+  const first = () => f.page.render().match(/<article class="theme-group">(.*?)<\/article>/s)[1];
+  f.click("select", { themeId: "quantum", symbol: "sz002017" }); await settle();
+  f.click("disclose", { themeId: "quantum", part: "table" });
+  const before = first();
+  assert.match(before, /data-market-page="toggle-theme" data-theme-id="quantum" aria-expanded="true"/);
+  const reads = f.calls.length;
+  f.click("toggle-theme", { themeId: "quantum" });
+  assert.match(first(), /aria-expanded="false".*量子科技.*class="breadth".*有提醒/s);
+  assert.doesNotMatch(first(), /role-row|stock-head|逐日上板|起爆|东信和平/);
+  assert.match(f.page.render(), /<strong>大业股份<\/strong>.*<h2>东信和平 日 K<\/h2>/s);
+  f.click("toggle-theme", { themeId: "robotics" });
+  assert.doesNotMatch(f.page.render(), /class="stock-head"/);
+  assert.equal(f.calls.length, reads);
+  await f.page.refresh();
+  assert.doesNotMatch(f.page.render(), /class="stock-head"/);
+  f.click("toggle-theme", { themeId: "quantum" });
+  assert.equal(first(), before);
+  assert.doesNotMatch(f.page.render(), /<strong>大业股份<\/strong>/);
+});
+
+test("theme layout follows IDs across reloads and still works without browser storage", async (t) => {
+  const saved = new Map();
+  const storage = { getItem: (key) => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+  const f = await pageWith(t, { themes: [themeWith({})], options: { storage } });
+  f.click("toggle-theme", { themeId: "quantum" });
+  const g = await pageWith(t, { themes: [BOARD.themes[0], themeWith({})], options: { storage } });
+  assert.match(g.page.render(), /data-theme-id="robotics" aria-expanded="true".*data-theme-id="quantum" aria-expanded="false"/s);
+  const blocked = () => { throw new Error("storage unavailable"); };
+  const h = await pageWith(t, { themes: [themeWith({})], options: { storage: { getItem: blocked, setItem: blocked } } });
+  h.click("toggle-theme", { themeId: "quantum" });
+  assert.doesNotMatch(h.page.render(), /class="stock-head"/);
+  h.click("toggle-theme", { themeId: "quantum" });
+  assert.match(h.page.render(), /class="stock-head"/);
+});
+
+test("逐日上板 opens independently for each theme and keeps its state through a refresh", async (t) => {
+  const table = { columns: [{ symbol: "sz002268", name: "电科网安" }], rows: [{ date: "2026-12-14", cells: [{ k: "gap" }] }] };
+  const f = await pageWith(t, { themes: [themeWith({ table }), themeWith({ id: "media", name: "传媒", table })] });
+  const check = (quantum, media) => {
+    const groups = [...markIcons(f.page.render()).matchAll(/<article class="theme-group">(.*?)<\/article>/gs)];
+    assert.equal(groups.length, 2);
+    for (const [i, [id, open]] of [["quantum", quantum], ["media", media]].entries()) {
+      const group = groups[i][1];
+      assert.ok(group.includes('data-market-page="disclose" data-theme-id="' + id + '" data-part="table" aria-expanded="' + open + '">[icon]逐日上板</button>'));
+      assert.ok(group.includes('<div class="group-fold"' + (open ? "" : " hidden") + '><div class="lad-head"><h2>逐日上板</h2>'));
+    }
+  };
+  check(false, false);
+  f.click("disclose", { themeId: "media", part: "table" });
+  check(false, true);
+  f.click("disclose", { themeId: "quantum", part: "table" });
+  check(true, true);
+  f.click("disclose", { themeId: "media", part: "table" });
+  await f.page.refresh();
+  check(true, false);
+});
+
 test("the board table words each cell", async (t) => {
   const columns = [{ symbol: "sz002268", name: "电科网安", short: "总龙" }, { symbol: "sz002017", name: "东信和平", short: "补涨龙" }, { symbol: "sh603232", name: "格尔软件", short: "" }];
   const g = await pageWith(t, { themes: [themeWith({ compare: { words: ["量子"], listOnly: [] }, table: { from: "2026-11-30", columns,
@@ -1126,7 +1219,7 @@ test("the board table words each cell", async (t) => {
   // Today's row is marked; the last row is the gains since the ignition day.
   assert.match(html, /<tr class="is-today"><th scope="row" class="n">12-14 <span>今天<\/span><\/th>/);
   assert.match(html, /<tfoot><tr><th scope="row">起爆以来<\/th><td><\/td><td class="n up">\+110\.0%<\/td><td><\/td><td class="n down">−4\.3%<\/td><\/tr><\/tfoot>/);
-  assert.match(html, /<div class="lad-wrap"><table class="lad">/);
+  assert.match(html, /<div class="lad-wrap" data-scroll-key="history-quantum"><table class="lad">/);
   assert.match(html, /今天那一行盘中跟着涨停池更新，前面的日子收盘后定下来。/);
   assert.doesNotMatch(html, /null|undefined|NaN/);
 });

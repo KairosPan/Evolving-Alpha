@@ -355,7 +355,11 @@ export function modePageHtml(view, { quotes = [], sending = false, failed = fals
   // What to watch, above the plan's own parts.
   const guide = watchHtml(view, day, { looksFailed, folds: opened });
   const { plan } = view;
-  if (!plan) return stale + head + unplannedHero(view, day) + guide + allowedHtml(view, opened) + emptyPage(view, sending, opened);
+  if (!plan) {
+    const tools = allowedHtml(view, opened) + emptyPage(view, sending, opened);
+    return stale + head + unplannedHero(view, day) +
+      `<div class="mode-columns">${guide}<div class="mode-tools">${tools}</div></div>`;
+  }
 
   const givenUp = plan.abandoned;
   const shown = plan.current;
