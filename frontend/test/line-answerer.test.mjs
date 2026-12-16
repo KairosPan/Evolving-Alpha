@@ -257,11 +257,24 @@ test("one answer for a line with two themes: members merged, the first theme lea
 });
 
 test("evidence carrying a paragraph number or a link is not sent", async () => {
-  const { answerer, calls, store } = setup({ count: 1, rules: ["照 P0403 来，见 https://example.test/x"] });
+  const { answerer, calls, store } = setup({ count: 1, rules: ["照这一条来，见 https://example.test/x"] });
   const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
   assert.deepEqual(results.map((r) => [r.lineId, r.status, r.reason]), [["l1", "failed", "证据里混进了段落号或链接"]]);
   assert.equal(calls.requests.length, 0);
   assert.deepEqual(store.lines.map((r) => [r.kind, r.reason]), [["answer.failed", "证据里混进了段落号或链接"]]);
+});
+
+test("paragraph numbers in the owner's rules are stripped, not a reason to fail", async () => {
+  const { answerer, calls, store } = setup({
+    count: 1,
+    rules: ["回踩不换方向（P0403）。", "活口分两种(P0183)，先看谁回流（P0341、P0342）。", "照 P0187、P0188 看身位。", "（P0001）"],
+  });
+  const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.deepEqual(results.map((r) => [r.lineId, r.status]), [["l1", "done"]]);
+  assert.equal(calls.requests.length, 1);
+  assert.deepEqual(calls.requests[0].rules, ["回踩不换方向。", "活口分两种，先看谁回流。", "照看身位。"]);
+  assert.doesNotMatch(JSON.stringify(calls.requests[0]), /P\d{4}/);
+  assert.deepEqual(store.lines.map((r) => r.kind), ["answer"]);
 });
 
 test("only the lines asked for, and a line with no theme gets no answer", async () => {

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { createAnswerBook } from "../line-answers.mjs";
 import { createLineService } from "../line-service.mjs";
 import { createMemoryService } from "../memory-service.mjs";
 import { createThemesService } from "../themes-service.mjs";
@@ -59,6 +60,7 @@ async function fixture() {
   });
   const series = (start) => ({ receivedAt: Date.parse("2026-12-14T08:00:00Z"), data: { bars: bars(start), adjustment: "qfq", sourceUrl: null } });
   cacheStore.writeJson("daily-bars.json", { v: 1, entries: { "stock:sz002268": series(20), "stock:sz002017": series(10), "stock:sh603232": series(30) } });
+  cacheStore.writeJson("flash-2026-12-10.json", { v: 1, items: [{ id: "kept-1", time: "2026-12-10 10:00", title: "量子通信有新进展", url: "https://example.com/k" }] });
   const headlines = join(root, "headlines.json");
   writeFileSync(headlines, JSON.stringify({ items: [{ date: "2026-12-07", title: "量子密码传闻发酵", url: "https://example.com/a", handmade: true }] }));
   return { root, data, cache, headlines };
@@ -104,6 +106,9 @@ test("dry run builds the evidence in a temporary directory and leaves the given 
   assert.match(out, /规矩 1 条里有 1 条带段落号/);
   assert.match(readFileSync(join(temp, "evidence-note.txt"), "utf8"), /手工标题[\s\S]*2026-12-07 09:00 量子密码传闻发酵/);
   assert.ok(existsSync(join(temp, "cache", "flash-2026-12-07.json")));
+  // The flashes the workbench kept are copied too, and found like any other.
+  assert.ok(existsSync(join(temp, "cache", "flash-2026-12-10.json")));
+  assert.ok(evidence.news.some((item) => item.title === "量子通信有新进展"));
   // Nothing was asked of the model.
   assert.equal(existsSync(join(temp, "runs")), false);
   assert.equal(existsSync(join(temp, "calls.jsonl")), false);
@@ -116,4 +121,46 @@ test("without --dry or --yes it only says it would call the model", async (t) =>
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /会真实调用一次模型/);
   assert.doesNotMatch(result.stdout, /^临时目录/m);
+});
+
+test("--work reuses an earlier run's directory, so its stored answer is the next day's previous", async (t) => {
+  const { root, data, cache } = await fixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const work = join(root, "work");
+  const before = { data: hashes(data), cache: hashes(cache) };
+  const args = ["--data", data, "--cache", cache, "--theme", "quantum", "--work", work, "--dry"];
+
+  const first = run(["--date", "2026-12-11", ...args]);
+  assert.equal(first.status, 0, first.stderr + first.stdout);
+  assert.match(first.stdout, /复制进新的工作目录/);
+  assert.equal(/^临时目录：(.+)$/m.exec(first.stdout)?.[1]?.trim(), work);
+  assert.ok(existsSync(join(work, "data", "themes.json")));
+  // As a run with --yes would have left it: the line's answer of 12-11 in the copy's answer book.
+  const store = createStore({ dir: join(work, "data") });
+  const lineId = JSON.parse(readFileSync(join(work, "evidence.json"), "utf8")).lineId;
+  createAnswerBook({ store, now: () => new Date("2026-12-11T13:00:00Z"), newId: () => "a1" }).add({
+    lineId, lineName: "量子科技", day: "2026-12-11", run: "r1", themeIds: ["quantum"],
+    resolved: { stocks: [{ symbol: "sz002268", name: "电科网安", identity: "总龙" }], stage: { pick: "还在走", events: [] } },
+    evidenceSummary: { from: "2026-12-08", ignition: null, columns: [] },
+  });
+
+  const second = run(["--date", DATE, ...args]);
+  assert.equal(second.status, 0, second.stderr + second.stdout);
+  assert.match(second.stdout, /接着用上一次的工作目录/);
+  assert.doesNotMatch(second.stdout, /复制进/);
+  assert.match(second.stdout, /上一次的答案：2026-12-11/);
+  const evidence = JSON.parse(readFileSync(join(work, "evidence.json"), "utf8"));
+  assert.equal(evidence.date, DATE);
+  assert.equal(evidence.previous.date, "2026-12-11");
+  assert.equal(evidence.previous.stage, "还在走");
+  assert.deepEqual(hashes(data), before.data);
+  assert.deepEqual(hashes(cache), before.cache);
+});
+
+test("--work refuses a directory it did not make", async (t) => {
+  const { root, data, cache } = await fixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const result = run(["--data", data, "--cache", cache, "--date", DATE, "--theme", "quantum", "--work", data, "--dry"]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /不是这个脚本留下的工作目录/);
 });

@@ -8,8 +8,12 @@
 // out (stripRoles). Without --yes nothing is sent to the model.
 //
 //   node scripts/who-leads-once.mjs --data ~/.lunhui/workbench --cache ~/.lunhui/workbench-cache \
-//     --date 2026-12-14 --theme quantum [--no-ignition] [--headlines <手工标题.json>] (--dry | --yes)
+//     --date 2026-12-14 --theme quantum [--no-ignition] [--headlines <手工标题.json>] [--work <dir>] (--dry | --yes)
 //
+// The copies also hold the kept flash archive (flash-*.json); --headlines adds to it.
+// --work:        the working directory to use. A new or empty one is filled with
+//                fresh copies; one left by an earlier run is reused as it is (its
+//                stored answers stay, so the next day's run sees the last answer).
 // --no-ignition: the copy of the theme loses its ignition (and its catalysts).
 // --headlines:   handmade headlines ({ items: [{ date, title, url? }] }) are
 //                written into the copy's flash archive, each at its day 09:00.
@@ -19,7 +23,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createFlashArchive } from "../flash-archive.mjs";
 import { readWhoLeads } from "../line-answer-evidence.mjs";
 import { createAnswerBook } from "../line-answers.mjs";
@@ -36,15 +40,13 @@ import { createDayBook } from "../role-days.mjs";
 import { createThemesService } from "../themes-service.mjs";
 import { createStore } from "../workbench-store.mjs";
 
-const USAGE = "用法：node scripts/who-leads-once.mjs --data <数据目录> --cache <缓存目录> --date YYYY-MM-DD --theme <题材编号> [--no-ignition] [--headlines <手工标题.json>] (--dry | --yes)";
+const USAGE = "用法：node scripts/who-leads-once.mjs --data <数据目录> --cache <缓存目录> --date YYYY-MM-DD --theme <题材编号> [--no-ignition] [--headlines <手工标题.json>] [--work <工作目录>] (--dry | --yes)";
 const DATA_FILES = ["themes.json", "lines.jsonl", "memory.jsonl"];
 const LOOKS_RE = /^looks-\d{4}-\d{2}-\d{2}\.jsonl$/;
 const CACHE_FILES = ["role-days.json", "daily-bars.json"];
+const FLASH_RE = /^flash-\d{4}-\d{2}-\d{2}\.json$/;
 const HANDMADE_NOTE = "手工标题：下面这些快讯是手工整理进副本的（不是工作台存下的快讯），时间一律写成那天 09:00。";
 const NO_SOURCE = "验收脚本不接行情源。";
-// A paragraph number in a rule's text, with the brackets around it (the model never sees one).
-const PARA_IN_TEXT = /[（(][^（）()]*P\d{4}[^（）()]*[）)]/g;
-const stripParas = (text) => text.replace(PARA_IN_TEXT, "").replace(/P\d{4}/g, "");
 
 function parseArgs(argv) {
   const args = { yes: false, dry: false, noIgnition: false };
@@ -53,7 +55,7 @@ function parseArgs(argv) {
     if (flag === "--yes") args.yes = true;
     else if (flag === "--dry") args.dry = true;
     else if (flag === "--no-ignition") args.noIgnition = true;
-    else if (["--data", "--cache", "--date", "--theme", "--headlines"].includes(flag)) {
+    else if (["--data", "--cache", "--date", "--theme", "--headlines", "--work"].includes(flag)) {
       const value = argv[++i];
       if (value === undefined) throw new RangeError(`${flag} 后面要跟一个值`);
       args[flag.slice(2)] = value;
@@ -78,21 +80,31 @@ function hashesOf(dir, names = null) {
 }
 const sameHashes = (a, b) => a.size === b.size && [...a].every(([name, hash]) => b.get(name) === hash);
 
-// Copies what the answer reads into `dataDir` and `cacheDir`; the sources are only read.
-function copyInputs(args, dataDir, cacheDir) {
-  const copied = { data: [], cache: [] };
-  const fromData = [...DATA_FILES, ...(existsSync(args.data) ? readdirSync(args.data).filter((name) => LOOKS_RE.test(name)).sort() : [])];
-  for (const name of fromData) {
-    if (!existsSync(join(args.data, name))) continue;
-    copyFileSync(join(args.data, name), join(dataDir, name));
-    copied.data.push(name);
-  }
-  for (const name of CACHE_FILES) {
-    if (!existsSync(join(args.cache, name))) continue;
-    copyFileSync(join(args.cache, name), join(cacheDir, name));
-    copied.cache.push(name);
-  }
-  return copied;
+// The source files the answer reads (those that exist): the theme list, the
+// ledger, the rules and the looks; the day records, the daily bars and the kept flashes.
+function sourceFiles(args) {
+  const listed = (dir, re) => (existsSync(dir) ? readdirSync(dir).filter((name) => re.test(name)).sort() : []);
+  return {
+    data: [...DATA_FILES, ...listed(args.data, LOOKS_RE)].filter((name) => existsSync(join(args.data, name))),
+    cache: [...CACHE_FILES, ...listed(args.cache, FLASH_RE)].filter((name) => existsSync(join(args.cache, name))),
+  };
+}
+
+// Copies them into `dataDir` and `cacheDir`; the sources are only read.
+function copyInputs(args, files, dataDir, cacheDir) {
+  for (const name of files.data) copyFileSync(join(args.data, name), join(dataDir, name));
+  for (const name of files.cache) copyFileSync(join(args.cache, name), join(cacheDir, name));
+}
+
+// The working directory: --work when given (reused when it already holds a
+// copy, made and filled when it is new or empty), else a new temporary one.
+function workDirectory(args) {
+  if (!args.work) return { root: mkdtempSync(join(tmpdir(), "who-leads-once-")), reused: false };
+  const root = resolve(args.work);
+  const used = existsSync(root) && readdirSync(root).length > 0;
+  if (used && !existsSync(join(root, "data", "themes.json"))) throw new RangeError(`--work ${root} 不是空的，也不是这个脚本留下的工作目录。`);
+  if (!existsSync(root)) mkdirSync(root, { recursive: true, mode: 0o700 });
+  return { root, reused: used };
 }
 
 // The copied daily bars by symbol, up to `date`: what the board's sector snapshot would hold.
@@ -197,22 +209,33 @@ async function main(argv) {
     console.log("这会真实调用一次模型。只看证据加 --dry；确认要跑，加上 --yes。");
     return;
   }
-  const root = mkdtempSync(join(tmpdir(), "who-leads-once-"));
+  let root, reused;
+  try {
+    ({ root, reused } = workDirectory(args));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 2;
+    return;
+  }
   const dataDir = join(root, "data");
   const cacheDir = join(root, "cache");
-  mkdirSync(dataDir, { mode: 0o700 });
-  mkdirSync(cacheDir, { mode: 0o700 });
-  const copied = copyInputs(args, dataDir, cacheDir);
-  // The files copied, hashed in their source directories: checked again at the end.
+  const copied = sourceFiles(args);
+  // The source files, hashed: checked again at the end.
   const before = { data: hashesOf(args.data, copied.data), cache: hashesOf(args.cache, copied.cache) };
-  console.log(`复制进临时目录：${[...copied.data, ...copied.cache].join("、")}`);
+  if (reused) console.log(`接着用上一次的工作目录（没有重新复制，之前存下的答案还在）：${root}`);
+  else {
+    mkdirSync(dataDir, { mode: 0o700 });
+    mkdirSync(cacheDir, { mode: 0o700 });
+    copyInputs(args, copied, dataDir, cacheDir);
+    console.log(`复制进${args.work ? "新的工作目录" : "临时目录"}：${[...copied.data, ...copied.cache].join("、")}`);
+  }
   try {
     await run(args, { root, dataDir, cacheDir });
   } finally {
     const after = { data: hashesOf(args.data, copied.data), cache: hashesOf(args.cache, copied.cache) };
     console.log(sameHashes(before.data, after.data) && sameHashes(before.cache, after.cache)
-      ? "原目录里复制过的文件跑前跑后一样。"
-      : "注意：原目录里复制过的文件跑前跑后不一样（可能是常驻服务在写），这个脚本只读不写。");
+      ? "原目录里要读的文件跑前跑后一样。"
+      : "注意：原目录里要读的文件跑前跑后不一样（可能是常驻服务在写，比如快讯），这个脚本只读不写。");
     console.log(`临时目录：${root}`);
   }
 }
@@ -334,15 +357,14 @@ async function run(args, { root, dataDir, cacheDir }) {
     };
   }
 
-  // The owner's rules as the server's namerRules reads them, less their paragraph numbers:
-  // the answerer refuses a whole line whose evidence carries one.
+  // The owner's rules as the server's namerRules reads them; the answerer takes their paragraph numbers out.
   const ruleTexts = memory.rules().map((rule) => rule?.text).filter((text) => typeof text === "string");
   const withParas = ruleTexts.filter((text) => /P\d{4}/.test(text)).length;
-  if (withParas) console.log(`规矩 ${ruleTexts.length} 条里有 ${withParas} 条带段落号，交给答案员前去掉了（原样给，答案员会整份不问模型）。`);
+  if (withParas) console.log(`规矩 ${ruleTexts.length} 条里有 ${withParas} 条带段落号，答案员会去掉段落号再给模型。`);
   const judgment = readWhoLeads();
   const answerer = createAnswerer({
     model, board, lines, book: answers, archive, judgment,
-    rules: () => ruleTexts.map(stripParas),
+    rules: () => ruleTexts,
     stageOf, liveLines,
     wordsOf: (themeId) => themes.list().find((item) => item.id === themeId)?.reasonWords ?? [],
     nameOf: (symbol, day) => dayBook.days().get(day)?.up?.[symbol]?.n ?? null,

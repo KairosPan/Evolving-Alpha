@@ -24,6 +24,19 @@ const list = (value) => (Array.isArray(value) ? value : []);
 const value = (given) => (typeof given === "function" ? given() : given);
 const messageOf = (error) => error?.message ?? String(error);
 
+// The owner's rules cite the book by paragraph ("（P" and four digits "）"); the model never
+// sees a paragraph number, so the citations are taken out and the rule kept.
+const PARA_GROUP = /[（(]\s*P\d{4}(?:\s*[、，,；;]\s*P\d{4})*\s*[）)]/g;
+const PARA_BARE = /\s*(?:[、，,；;]\s*)?P\d{4}\s*/g;
+export function withoutParas(text) {
+  return text
+    .replace(PARA_GROUP, "")
+    .replace(PARA_BARE, "")
+    .replace(/^[\s、，,；;]+/, "")
+    .replace(/\s+([。；，、！？])/g, "$1")
+    .trim();
+}
+
 /**
  * @param {{
  *   model: { ready(kind), request({ kind, evidence }) },
@@ -50,7 +63,8 @@ export function createAnswerer({
 
   async function gatherRules() {
     try {
-      return list(await rules()).filter(isText);
+      // A rule left with nothing but its citations is dropped.
+      return list(await rules()).filter(isText).map(withoutParas).filter(isText);
     } catch (error) {
       say(`答案用的规矩没取到：${messageOf(error)}`);
       return [];
