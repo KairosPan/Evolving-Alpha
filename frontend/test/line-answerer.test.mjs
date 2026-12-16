@@ -334,3 +334,15 @@ test("a line without a theme whose facts cannot be read, or have nobody, is left
   assert.deepEqual(results.map((r) => r.lineId), ["l1"]);
   assert.ok(calls.logs.some((line) => line.includes("没有题材的线没取到事实（坏的）：读不到")));
 });
+
+test("a line whose theme was taken off the list is answered from the pools", async () => {
+  // l2's ledger still links theme t9, but t9 is not on the list: factsOf gives nothing for l2.
+  const themeless = (input) => ({ ...themeFacts({ themeId: null, lineId: input.line.id, lineName: input.line.name, prefix: "90000" }), themeId: null, owner: null, ignition: null, candidates: [] });
+  const { answerer, calls, book } = setup({ count: 1, lineFactsOf: themeless,
+    moreLive: [{ lineId: "l2", lineName: "退名单的", themeIds: ["t9"], lineUp: 5, words: [], stocks: new Map(), tagKeys: [], tags: [] }] });
+  const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.deepEqual(results.map((r) => [r.lineId, r.status]), [["l1", "done"], ["l2", "done"]]);
+  assert.deepEqual(calls.lineFactsOf.map((input) => input.line.id), ["l2"]);
+  assert.deepEqual(book.ofDay(DATE).find((r) => r.lineId === "l2").themeIds, []);
+  assert.deepEqual(calls.applied.find((input) => input.lineId === "l2").themes, []);
+});

@@ -251,14 +251,16 @@ export function createAnswerer({
         for (const line of live) {
           if (!isText(line?.lineId) || (keep && !keep.has(line.lineId))) continue;
           if (answers.has(line.lineId, date)) {
-            if (byLine.has(line.lineId) || (list(line.themeIds).length === 0 && typeof board.lineFactsOf === "function"))
+            // Said only of a line this board could answer: one with a theme on the list, or any line when it has lineFactsOf.
+            if (byLine.has(line.lineId) || typeof board.lineFactsOf === "function")
               results.push({ lineId: line.lineId, status: "skipped", reason: ANSWERED_TODAY });
             continue;
           }
-          // A line no theme is linked to: its facts from the pools alone. A
-          // line linked to a theme whose facts are missing gets none (as before).
+          // A line with no theme on the list now (none linked, or every linked
+          // one taken off: factsOf reads the theme list, so it gave no facts):
+          // its facts from the pools alone.
           const own = byLine.get(line.lineId);
-          const themes = own?.length ? own : list(line.themeIds).length === 0 ? [themelessFacts(line, date)].filter(Boolean) : [];
+          const themes = own?.length ? own : [themelessFacts(line, date)].filter(Boolean);
           if (!themes.length) continue;
           entries.push({
             lineId: line.lineId,
