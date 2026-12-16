@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -133,7 +133,7 @@ test("--work reuses an earlier run's directory, so its stored answer is the next
   const first = run(["--date", "2026-12-11", ...args]);
   assert.equal(first.status, 0, first.stderr + first.stdout);
   assert.match(first.stdout, /复制进新的工作目录/);
-  assert.equal(/^临时目录：(.+)$/m.exec(first.stdout)?.[1]?.trim(), work);
+  assert.equal(/^临时目录：(.+)$/m.exec(first.stdout)?.[1]?.trim(), join(realpathSync(root), "work"));
   assert.ok(existsSync(join(work, "data", "themes.json")));
   // As a run with --yes would have left it: the line's answer of 12-11 in the copy's answer book.
   const store = createStore({ dir: join(work, "data") });
@@ -160,7 +160,45 @@ test("--work reuses an earlier run's directory, so its stored answer is the next
 test("--work refuses a directory it did not make", async (t) => {
   const { root, data, cache } = await fixture();
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const result = run(["--data", data, "--cache", cache, "--date", DATE, "--theme", "quantum", "--work", data, "--dry"]);
+  const elsewhere = join(root, "elsewhere");
+  mkdirSync(elsewhere);
+  writeFileSync(join(elsewhere, "keep.txt"), "mine");
+  const result = run(["--data", data, "--cache", cache, "--date", DATE, "--theme", "quantum", "--work", elsewhere, "--dry"]);
   assert.equal(result.status, 2);
   assert.match(result.stderr, /不是这个脚本留下的工作目录/);
+});
+
+test("a work dir inside the source dirs is refused", async (t) => {
+  const { root, data, cache } = await fixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const before = { data: hashes(data), cache: hashes(cache) };
+  const base = ["--data", data, "--cache", cache, "--date", DATE, "--theme", "quantum", "--dry"];
+  // A new subdir of either source, either source itself, and a dir that holds a source.
+  for (const work of [join(data, "run1"), join(cache, "a", "b"), data, root]) {
+    const result = run([...base, "--work", work]);
+    assert.equal(result.status, 2, `${work}: ${result.stdout}`);
+    assert.match(result.stderr, /重叠了/);
+  }
+  assert.equal(existsSync(join(data, "run1")), false);
+  assert.equal(existsSync(join(cache, "a")), false);
+  assert.deepEqual(hashes(data), before.data);
+  assert.deepEqual(hashes(cache), before.cache);
+});
+
+test("a work dir made from other sources is not reused", async (t) => {
+  const one = await fixture();
+  const two = await fixture();
+  t.after(() => { rmSync(one.root, { recursive: true, force: true }); rmSync(two.root, { recursive: true, force: true }); });
+  const work = join(one.root, "work");
+  const base = ["--date", DATE, "--theme", "quantum", "--work", work, "--dry"];
+  const first = run(["--data", one.data, "--cache", one.cache, ...base]);
+  assert.equal(first.status, 0, first.stderr + first.stdout);
+  const stamp = JSON.parse(readFileSync(join(work, "who-leads-once.json"), "utf8"));
+  assert.equal(stamp.data.endsWith("workbench"), true);
+  const other = run(["--data", two.data, "--cache", two.cache, ...base]);
+  assert.equal(other.status, 2);
+  assert.match(other.stderr, /是从别的源目录复制的/);
+  const same = run(["--data", one.data, "--cache", one.cache, ...base]);
+  assert.equal(same.status, 0, same.stderr);
+  assert.match(same.stdout, /接着用上一次的工作目录/);
 });

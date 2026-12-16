@@ -21,9 +21,9 @@
 //                temporary directory and stops.
 // --yes:         asks the model once (the real line model, counted in the copy).
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, appendFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { createFlashArchive } from "../flash-archive.mjs";
 import { readWhoLeads } from "../line-answer-evidence.mjs";
 import { createAnswerBook } from "../line-answers.mjs";
@@ -98,13 +98,54 @@ function copyInputs(args, files, dataDir, cacheDir) {
 
 // The working directory: --work when given (reused when it already holds a
 // copy, made and filled when it is new or empty), else a new temporary one.
+// A work dir is never inside the source dirs, nor are they inside it; one
+// that is reused was made from the same sources (STAMP).
+const STAMP = "who-leads-once.json";
+
+// The real path of `path`: its nearest existing ancestor resolved, the rest appended.
+function realOf(path) {
+  let head = resolve(path);
+  const rest = [];
+  while (!existsSync(head)) {
+    const up = dirname(head);
+    if (up === head) break;
+    rest.unshift(basename(head));
+    head = up;
+  }
+  return join(realpathSync(head), ...rest);
+}
+const within = (inner, outer) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
+
 function workDirectory(args) {
   if (!args.work) return { root: mkdtempSync(join(tmpdir(), "who-leads-once-")), reused: false };
-  const root = resolve(args.work);
+  const root = realOf(args.work);
+  const sources = { data: realOf(args.data), cache: realOf(args.cache) };
+  for (const source of Object.values(sources)) {
+    if (within(root, source) || within(source, root)) throw new RangeError(`--work ${root} 和源目录 ${source} 重叠了（不能在源目录里面，也不能包住源目录）。`);
+  }
   const used = existsSync(root) && readdirSync(root).length > 0;
-  if (used && !existsSync(join(root, "data", "themes.json"))) throw new RangeError(`--work ${root} 不是空的，也不是这个脚本留下的工作目录。`);
-  if (!existsSync(root)) mkdirSync(root, { recursive: true, mode: 0o700 });
-  return { root, reused: used };
+  if (used) {
+    let stamp = null;
+    try { stamp = JSON.parse(readFileSync(join(root, STAMP), "utf8")); } catch { /* none */ }
+    if (!stamp) throw new RangeError(`--work ${root} 不是空的，也不是这个脚本留下的工作目录。`);
+    if (stamp.data !== sources.data || stamp.cache !== sources.cache)
+      throw new RangeError(`--work ${root} 是从别的源目录复制的（${stamp.data}、${stamp.cache}），不接着用。`);
+    return { root, reused: true };
+  }
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, STAMP), `${JSON.stringify({ v: 1, ...sources })}\n`, { mode: 0o600 });
+  return { root, reused: false };
+}
+
+// The run dirs under `dir` (each a model try), by name.
+const runDirsIn = (dir) => (existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name) : []);
+function harnessOf(runDir) {
+  try {
+    const h = JSON.parse(readFileSync(join(runDir, "harness.json"), "utf8"));
+    return { startedAt: h.startedAt ?? null, completedAt: h.completedAt ?? null, steps: h.steps ?? null, toolCalls: h.toolCalls ?? null };
+  } catch {
+    return null;
+  }
 }
 
 // The copied daily bars by symbol, up to `date`: what the board's sector snapshot would hold.
@@ -301,7 +342,7 @@ async function run(args, { root, dataDir, cacheDir }) {
     themes, coreSectors: sectorsFromCopies({ themes, cache, date }), ...offline,
     strongest: null, dayBook, stageOf, lineOf: boardLineOf, headlines: (query) => archive.find(query), now,
   });
-  const seen = { facts: null, evidence: null, reply: null, ms: null };
+  const seen = { facts: null, evidence: null, reply: null, ms: null, tries: [] };
   const board = {
     async factsOf(options) {
       const facts = await realBoard.factsOf(options);
@@ -350,8 +391,11 @@ async function run(args, { root, dataDir, cacheDir }) {
       async request(input) {
         seen.evidence = input.evidence;
         const started = Date.now();
+        const had = new Set(runDirsIn(runsDir));
         seen.reply = await real.request(input);
         seen.ms = Date.now() - started;
+        // Each try leaves a run dir: one, or two when the line model tried again.
+        seen.tries = runDirsIn(runsDir).filter((name) => !had.has(name));
         return seen.reply;
       },
     };
@@ -396,9 +440,12 @@ async function run(args, { root, dataDir, cacheDir }) {
     status: result?.status ?? reply?.status ?? null, reason: result?.reason ?? reply?.reason ?? null, run: reply?.run ?? null,
     ms: seen.ms, startedAt: harness?.startedAt ?? null, completedAt: harness?.completedAt ?? null,
     steps: harness?.steps ?? null, toolCalls: harness?.toolCalls ?? null,
+    tries: seen.tries.length, // 0 when the model was not run (skipped), else 1 or 2
+    // The try before the last, when there was one: its run and, if it got that far, its harness numbers.
+    ...(seen.tries.length > 1 ? { earlierTries: seen.tries.filter((name) => name !== reply?.run).map((name) => ({ run: name, harness: harnessOf(join(runsDir, name)) })) } : {}),
   };
   appendFileSync(join(root, "calls.jsonl"), `${JSON.stringify(call)}\n`, { mode: 0o600 });
-  console.log(`这一次：${call.status}${call.reason ? `（${call.reason}）` : ""}；用了 ${call.ms === null ? "?" : (call.ms / 1000).toFixed(1)} 秒、${call.steps ?? "?"} 步、${call.toolCalls ?? "?"} 次工具调用（记在 ${join(root, "calls.jsonl")}）`);
+  console.log(`这一次：${call.status}${call.reason ? `（${call.reason}）` : ""}；试了 ${call.tries} 次；用了 ${call.ms === null ? "?" : (call.ms / 1000).toFixed(1)} 秒、${call.steps ?? "?"} 步、${call.toolCalls ?? "?"} 次工具调用（记在 ${join(root, "calls.jsonl")}）`);
   if (runDir) console.log(`这一轮的目录：${runDir}`);
   if (reply?.status !== "done") return;
   let raw = null;

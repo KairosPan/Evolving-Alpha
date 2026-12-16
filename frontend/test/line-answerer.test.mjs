@@ -267,13 +267,14 @@ test("evidence carrying a paragraph number or a link is not sent", async () => {
 test("paragraph numbers in the owner's rules are stripped, not a reason to fail", async () => {
   const { answerer, calls, store } = setup({
     count: 1,
-    rules: ["回踩不换方向（P0403）。", "活口分两种(P0183)，先看谁回流（P0341、P0342）。", "照 P0187、P0188 看身位。", "（P0001）"],
+    rules: ["回踩不换方向（P0403）。", "活口分两种(P0183)，先看谁回流（P0341、P0342）。", "照 P0187、P0188 看身位。", "（P0001）", "TOP2024 这种不是段落号。"],
   });
   const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
   assert.deepEqual(results.map((r) => [r.lineId, r.status]), [["l1", "done"]]);
   assert.equal(calls.requests.length, 1);
-  assert.deepEqual(calls.requests[0].rules, ["回踩不换方向。", "活口分两种，先看谁回流。", "照看身位。"]);
-  assert.doesNotMatch(JSON.stringify(calls.requests[0]), /P\d{4}/);
+  // Between two words one space stays; a word that only ends in P and four digits is not a citation.
+  assert.deepEqual(calls.requests[0].rules, ["回踩不换方向。", "活口分两种，先看谁回流。", "照 看身位。", "TOP2024 这种不是段落号。"]);
+  assert.doesNotMatch(JSON.stringify(calls.requests[0]), /(?<![A-Za-z0-9])P\d{4}/);
   assert.deepEqual(store.lines.map((r) => r.kind), ["answer"]);
 });
 

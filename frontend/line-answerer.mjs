@@ -26,12 +26,15 @@ const messageOf = (error) => error?.message ?? String(error);
 
 // The owner's rules cite the book by paragraph ("（P" and four digits "）"); the model never
 // sees a paragraph number, so the citations are taken out and the rule kept.
-const PARA_GROUP = /[（(]\s*P\d{4}(?:\s*[、，,；;]\s*P\d{4})*\s*[）)]/g;
-const PARA_BARE = /\s*(?:[、，,；;]\s*)?P\d{4}\s*/g;
+const PARA = String.raw`(?<![A-Za-z0-9])P\d{4}(?!\d)`;
+const PARA_GROUP = new RegExp(String.raw`[（(]\s*${PARA}(?:\s*[、，,；;]\s*${PARA})*\s*[）)]`, "g");
+// A run of bare citations (two of them joined by 、), with a separator before it and the space around it.
+const PARA_BARE = new RegExp(String.raw`(\s*)(?:[、，,；;]\s*)?${PARA}(?:\s*[、，,；;]\s*${PARA})*(\s*)`, "g");
 export function withoutParas(text) {
   return text
     .replace(PARA_GROUP, "")
-    .replace(PARA_BARE, "")
+    // Between two words, one space stays.
+    .replace(PARA_BARE, (match, before, after, at, whole) => (before && after && at > 0 && at + match.length < whole.length ? " " : ""))
     .replace(/^[\s、，,；;]+/, "")
     .replace(/\s+([。；，、！？])/g, "$1")
     .trim();
@@ -128,7 +131,7 @@ export function createAnswerer({
     });
     // Free text (an owner's driver or rule) could carry one; the model must never see it.
     const text = JSON.stringify(evidence);
-    if (/P\d{4}/.test(text) || /https?:/.test(text)) {
+    if (new RegExp(PARA).test(text) || /https?:/.test(text)) {
       say(`答案没问模型（${lineName}）：${DIRTY_EVIDENCE}`);
       return fail(lineId, date, null, DIRTY_EVIDENCE);
     }
