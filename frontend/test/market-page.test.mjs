@@ -1255,9 +1255,9 @@ test("a proposed identity reads 模型提 and looks unlike the owner's", async (
   const html = g.page.render();
   assert.match(html, /<div class="lad-head ans-head"><h2>每只的身份<\/h2><span>实线是你定的，虚线是模型提的；依据是规则算出的事件，段落号跟着事件走<\/span><\/div>/);
   // 电科网安: the owner's solid chip, the model's dashed one with the host's suffix, the day since, the same.
-  assert.match(html, /<strong>电科网安<\/strong><\/button><span class="ans-by">你定的<\/span><span class="role-pill is-solid">总龙<\/span><span class="ans-by">模型提<\/span><span class="ans-prop">总龙，已断板<\/span><span class="n ans-since">12-09 起<\/span><span class="ans-right"><span class="ans-same">和你定的一样<\/span><\/span>/);
+  assert.match(html, /<strong>电科网安<\/strong><\/button><span class="ans-by">你定的<\/span><span class="role-pill is-solid">总龙<\/span><span class="ans-by">模型提<\/span><span class="ans-prop">总龙，已断板<\/span><span class="n ans-since">12-09 起<\/span>[\s\S]*?<span class="ans-right"><span class="ans-same">和你定的一样<\/span><\/span>/);
   // 东信和平: the owner said 补涨龙, the model 龙头: a button to adopt it.
-  assert.match(html, /<span class="role-pill is-line">补涨龙<\/span><span class="ans-by">模型提<\/span><span class="ans-prop">龙头<\/span><span class="n ans-since">12-10 起<\/span><span class="ans-right"><button type="button" class="ans-adopt" data-market-page="adopt" data-theme-id="quantum" data-symbol="sz002017" data-answer-id="ans-1">采纳<\/button><\/span>/);
+  assert.match(html, /<span class="role-pill is-line">补涨龙<\/span><span class="ans-by">模型提<\/span><span class="ans-prop">龙头<\/span><span class="n ans-since">12-10 起<\/span>[^]*?<span class="ans-right"><button type="button" class="ans-adopt" data-market-page="adopt" data-theme-id="quantum" data-symbol="sz002017" data-answer-id="ans-1">采纳<\/button><\/span>/);
   assert.match(html, /采纳只换这一只的身份，名单里别的不动；可以在复盘栏撤回。/);
   // The proposal never wears the owner's chip.
   assert.doesNotMatch(html, /role-pill[^"]*">龙头</);
@@ -1378,4 +1378,44 @@ test("a table led by the model's 总龙 says it is the model's", async (t) => {
   const html = g.page.render();
   assert.match(html, /<strong>格尔软件<\/strong><small>总龙 模型提的<\/small><\/th>/);
   assert.match(html, /<strong>东信和平<\/strong><small>补涨龙<\/small><\/th>/);
+});
+
+test("an answered stock still shows its price, today's change and its track", async (t) => {
+  const g = await pageWith(t, { themes: [withAnswer()] });
+  let html = g.page.render();
+  // On the identity line, after the day since and before the right side: the price and today's change.
+  assert.match(html, /<span class="n ans-since">12-09 起<\/span><span class="n ans-price">10\.00<\/span><span class="n ans-change up">\+1\.0%<\/span><span class="ans-right">/);
+  // Under it: the evidence, the gain since the ignition, and the 11-day track.
+  assert.match(html, /<div class="ans-track"><small>5 连板后第 3 天，11-30 起爆以来 \+110%<\/small><div class="track" role="img" aria-label="近 11 个交易日：11-30 首板/);
+  assert.match(html, /<div class="ans-track"><small>3 连板后今天断板<\/small><div class="track"/);
+  // The change moves with the session: the next read shows the new one.
+  const board = rolesBoard();
+  board.themes = [withAnswer()];
+  board.themes[0].members[0] = { ...board.themes[0].members[0], last: 9, changePercent: -9.4 };
+  const h = fixture(t, routes({ board }));
+  h.page.setActive(true); await settle();
+  html = h.page.render();
+  assert.match(html, /<span class="n ans-price">9\.00<\/span><span class="n ans-change down">−9\.4%<\/span>/);
+});
+
+test("采纳 only for a stock on the theme's list; another says it is not on it", async (t) => {
+  const off = answerOf();
+  off.latest.stocks.push({ symbol: "sz000555", name: "神州信息", identity: "跟风", suffix: null, since: "2026-12-11", basis: [], watch: null });
+  const g = await pageWith(t, { themes: [withAnswer(off)] });
+  const html = g.page.render();
+  assert.match(html, /<strong>神州信息<\/strong><\/button><span class="ans-by">模型提<\/span><span class="ans-prop">跟风<\/span><span class="n ans-since">12-11 起<\/span><span class="ans-right"><span class="ans-same">不在这个题材的名单里<\/span><\/span>/);
+  assert.doesNotMatch(html, /data-market-page="adopt"[^>]*data-symbol="sz000555"/);
+  assert.match(html, /data-market-page="adopt"[^>]*data-symbol="sz002017"/);
+});
+
+test("the stock the daily K shows looks picked among the answered stocks too", async (t) => {
+  const g = await pageWith(t, { themes: [withAnswer()] });
+  // The default pick is the theme's first member.
+  let html = g.page.render();
+  assert.match(html, /class="ans-pick is-picked" data-market-page="select" data-theme-id="quantum" data-symbol="sz002268" aria-pressed="true"/);
+  assert.match(html, /class="ans-pick" data-market-page="select" data-theme-id="quantum" data-symbol="sz002017" aria-pressed="false"/);
+  g.click("select", { themeId: "quantum", symbol: "sz002017" }); await settle();
+  html = g.page.render();
+  assert.match(html, /class="ans-pick is-picked" data-market-page="select" data-theme-id="quantum" data-symbol="sz002017" aria-pressed="true"/);
+  assert.match(html, /class="ans-pick" data-market-page="select" data-theme-id="quantum" data-symbol="sz002268" aria-pressed="false"/);
 });

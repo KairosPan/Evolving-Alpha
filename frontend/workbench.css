@@ -1252,8 +1252,31 @@ details:not(.panel details) > summary {
   color: var(--ink2);
   font-size: 13px;
 }
+.ans-pick.is-picked > strong,
+.ans-pick:hover > strong {
+  color: var(--accent);
+}
+.ans-price,
+.ans-change {
+  font-family: var(--din);
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
 .ans-right {
   margin-left: auto;
+}
+/* The second line of an answered stock: the old row's evidence and its track. */
+.ans-track {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 18px;
+  margin-top: 6px;
+}
+.ans-track > small {
+  color: var(--ink2);
+  font-size: 13px;
 }
 .ans-same {
   color: var(--ink2);

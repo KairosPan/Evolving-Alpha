@@ -662,7 +662,8 @@ export function createMarketPage({
   // the owner's chip, the model's dashed one, the day since, then the same or
   // 采纳; the basis the model chose, what to watch, and the stock's every
   // event folded under 全部事件.
-  function identityBlock(theme, answer, stock) {
+  // On a second line, what the old row showed: the evidence, the gain since the ignition and the track.
+  function identityBlock(theme, answer, stock, dates, picked) {
     const row = rowsOf(theme).find((item) => item.symbol === stock.symbol) ?? null;
     const ids = `data-theme-id="${esc(theme.id)}" data-symbol="${esc(stock.symbol)}"`;
     const name = isText(stock.name) ? stock.name : isText(row?.name) ? row.name : stock.symbol;
@@ -673,7 +674,8 @@ export function createMarketPage({
       mine = `<span class="ans-by">你定的</span><span class="role-pill is-${TONES.has(row.tone) ? row.tone : "plain"}">${esc(row.short)}</span>`;
     }
     const same = isText(row?.short) && row.short === stock.identity;
-    const right = same ? '<span class="ans-same">和你定的一样</span>'
+    // Only a stock on the theme's list can be adopted onto it.
+    const right = same ? '<span class="ans-same">和你定的一样</span>' : !row ? '<span class="ans-same">不在这个题材的名单里</span>'
       : `<button type="button" class="ans-adopt" data-market-page="adopt" ${ids} data-answer-id="${esc(answer.id)}"${state.adopting ? " disabled" : ""}>采纳</button>`;
     const basis = list(stock.basis).filter((item) => isText(item?.date)).map((item) =>
       `<div class="ans-ev"><span class="n">${esc(md(item.date))}</span><span>${esc(item.name)}</span>` +
@@ -683,19 +685,24 @@ export function createMarketPage({
     const open = state.allEvents === key;
     const all = events.length ? `<button type="button" class="ans-all" data-market-page="all-events" ${ids} aria-expanded="${open}">全部事件（${events.length} 条）${open ? "▾" : "▸"}</button>` +
       (open ? eventList(theme, row) : "") : "";
-    return `<div class="ans-stock"><div class="ans-name"><button type="button" class="ans-pick" data-market-page="select" ${ids}><strong>${esc(name)}</strong></button>` +
+    const chosen = stock.symbol === picked;
+    const change = row ? shownChange(row) : null;
+    const quote = row ? `<span class="n ans-price">${price(row.last)}</span><span class="n ans-change${tone(change) ? ` ${tone(change)}` : ""}">${pct(change)}</span>${flag(row)}` : "";
+    const facts = row ? small([row.evidence, gainText(row.gain), row.held ? "持仓" : ""]) : "";
+    const second = row && (facts || list(row.cells).length) ? `<div class="ans-track">${facts || "<small></small>"}${track(row, dates)}</div>` : "";
+    return `<div class="ans-stock"><div class="ans-name"><button type="button" class="ans-pick${chosen ? " is-picked" : ""}" data-market-page="select" ${ids} aria-pressed="${chosen}"><strong>${esc(name)}</strong></button>` +
       `${mine}<span class="ans-by">模型提</span><span class="ans-prop">${esc(proposalText(stock))}</span>` +
-      `${isText(stock.since) ? `<span class="n ans-since">${esc(`${md(stock.since)} 起`)}</span>` : ""}<span class="ans-right">${right}</span></div>` +
+      `${isText(stock.since) ? `<span class="n ans-since">${esc(`${md(stock.since)} 起`)}</span>` : ""}${quote}<span class="ans-right">${right}</span></div>` + second +
       (basis ? `<div class="ans-basis">${basis}</div>` : "") +
       (isText(stock.watch) ? `<p class="ans-watch">${esc(`还要看：${stock.watch}`)}</p>` : "") +
-      (same ? "" : `<p class="ans-note">${ADOPT_NOTE}</p>`) + all + "</div>";
+      (same || !row ? "" : `<p class="ans-note">${ADOPT_NOTE}</p>`) + all + "</div>";
   }
-  function identities(theme) {
+  function identities(theme, dates, picked) {
     const answer = answerOf(theme);
     const stocks = list(answer?.stocks).filter((stock) => isText(stock?.symbol) && isText(stock.identity));
     if (!stocks.length) return "";
     return `<div class="lad-head ans-head"><h2>每只的身份</h2><span>${IDENTITY_NOTE}</span></div>` +
-      stocks.map((stock) => identityBlock(theme, answer, stock)).join("");
+      stocks.map((stock) => identityBlock(theme, answer, stock, dates, picked)).join("");
   }
   // One stock of a theme: its identity, name and today's facts (a button: it
   // picks the stock for the daily K, and unfolds its history when it has
@@ -742,7 +749,7 @@ export function createMarketPage({
       `${breadth ? `<span>${esc(breadth)}</span>` : ""}<button type="button" class="wb-pill" data-market-page="edit-theme" data-theme-id="${esc(theme.id)}" aria-label="改${esc(theme.name)}">改</button></div>` +
       sessionAlerts(theme) + answerAlerts(theme) + failedBar(theme) +
       (answer ? answerBox(theme) : ignitionLines(theme)) + candidateLines(theme) + roleAsk(theme) +
-      (answer ? boardTable(theme) + identities(theme) +
+      (answer ? boardTable(theme) + identities(theme, tracked ? dates : [], picked) +
         (rows.length && answered.size ? `<p class="ans-rest">${esc(`另外 ${rows.length} 只照旧列在下面，模型没给${rows.length === 1 ? "它" : "它们"}提身份。`)}</p>` : "") : "") +
       (tracked && rows.length ? `<div class="track-head"><div><span class="n">${esc(md(dates[0]))}</span><span>${esc(lastDay)}</span></div></div>` : "") +
       `${rows.map((row) => memberRow(theme, row, tracked ? dates : [], row.symbol === picked)).join("")}${theme.yours.map(ownRow).join("")}` +
