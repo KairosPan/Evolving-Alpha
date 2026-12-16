@@ -65,3 +65,13 @@ test("a wrapped line of key times never starts with a dash: the dash trails each
   assert.ok(!css.includes(".mode-steps li + li::before"), "a leading dash starts the next line when the steps wrap");
   assert.match(rule(css, ".mode-steps li:not(:last-child)::after") ?? "", /content:"—"/);
 });
+
+test("the model's answer box and its dashed chip have their own light and dark values", async () => {
+  const css = await read("workbench.css");
+  const flat = css.replace(/\s/g, "");
+  for (const pair of ["--panel:#f6f7fb", "--prop:#3b4a8f", "--prop-line:#8a97c9"]) assert.ok(flat.includes(pair), pair);
+  const dark = css.slice(css.indexOf('[data-theme="dark"]'), css.indexOf("color-scheme: dark")).replace(/\s/g, "");
+  for (const name of ["--panel:", "--prop:", "--prop-line:"]) assert.ok(dark.includes(name), name);
+  assert.ok(rule(css, ".ans-box")?.includes("background:var(--panel)"));
+  assert.ok(rule(css, ".ans-prop")?.includes("dashedvar(--prop-line)"));
+});

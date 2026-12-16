@@ -22,6 +22,9 @@
   --warn: #8a5600;
   --warn-bg: #fdf3dc;
   --field: #c9ced8; /* input outline, from the canvas */
+  --panel: #f6f7fb; /* the model's answer box (sketch MainAnswer) */
+  --prop: #3b4a8f; /* a chip the model proposes: dashed, unlike the owner's */
+  --prop-line: #8a97c9;
   --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --din: "DIN Alternate", "Bahnschrift", "Roboto Condensed", -apple-system, sans-serif;
   color-scheme: light;
@@ -41,6 +44,9 @@
   --warn: #f0bd5c;
   --warn-bg: #2b2413;
   --field: #454c58;
+  --panel: #151a22;
+  --prop: #aab8f2;
+  --prop-line: #5d6aa3;
   color-scheme: dark;
 }
 :root:has(> body[data-theme="dark"]) {
@@ -1125,6 +1131,187 @@ details:not(.panel details) > summary {
 .lad tfoot td {
   font-size: 16px;
   font-weight: 600;
+}
+/* The model's answer on a theme (stage 2B, the owner's sketch MainAnswer of 2026-12-15):
+   <p class="ans-failed">今天这一轮没出来：…。下面是 12-12 收盘那一份。</p>
+   <div class="ans-box"><div class="ans-top"><span class="ans-title">模型的答案</span><span class="n">12-14 收盘后出</span><span>· 身份是提议，你点采纳才算</span></div>
+     <p class="ans-conclusion">…</p><p class="ans-stage-line">这条线走到哪一步：<span class="ans-stage">震荡</span><span class="ans-why">…</span></p>
+     <p class="ans-ign"><strong>11-30 起爆</strong>：…<span class="ans-by">你定的</span></p><p class="ans-after">之后：…</p></div>
+   <div class="lad-head ans-head"><h2>每只的身份</h2><span>…</span></div>
+   <div class="ans-stock"><div class="ans-name"><button class="ans-pick"><strong>电科网安</strong></button><span class="ans-by">你定的</span><span class="role-pill is-solid">总龙</span>
+       <span class="ans-by">模型提</span><span class="ans-prop">总龙，已断板</span><span class="n ans-since">12-09 起</span><span class="ans-right">…</span></div>
+     <div class="ans-basis"><div class="ans-ev"><span class="n">12-08</span><span>卡位</span><span>…<span class="ans-para">P0803</span></span></div></div>
+     <p class="ans-watch">还要看：…</p><button class="ans-all">全部事件（14 条）▸</button></div> */
+.ans-failed {
+  margin: 10px 0 0;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: var(--band);
+  color: var(--ink2);
+  font-size: 15px;
+}
+.ans-box {
+  margin-top: 14px;
+  padding: 18px 20px;
+  border-radius: 14px;
+  background: var(--panel);
+}
+.ans-top {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.ans-title {
+  color: var(--prop);
+  font-weight: 600;
+}
+.ans-conclusion {
+  margin: 8px 0 0;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.ans-stage-line {
+  margin: 10px 0 0;
+  font-size: 15px;
+}
+.ans-stage {
+  display: inline-block;
+  padding: 1px 12px;
+  border-radius: 999px;
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+  font-weight: 600;
+}
+.ans-why {
+  margin-left: 10px;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.ans-ign {
+  margin: 12px 0 2px;
+  font-size: 14px;
+}
+.ans-ign > .wb-pill {
+  margin-left: 12px;
+}
+.ans-by {
+  margin-left: 6px;
+  color: var(--ink2);
+  font-size: 12px;
+}
+.ans-after {
+  margin: 0;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.ans-head {
+  margin-top: 30px;
+}
+.ans-stock {
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+.ans-head + .ans-stock {
+  margin-top: 8px;
+}
+.ans-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.ans-name > .ans-by {
+  margin-left: 0;
+}
+.ans-name > .role-pill {
+  margin-right: 0;
+}
+.ans-pick {
+  min-width: 5em;
+  text-align: left;
+}
+.ans-pick > strong {
+  font-size: 17px;
+  font-weight: 600;
+}
+.ans-prop {
+  display: inline-block;
+  padding: 0 8px;
+  border: 1.5px dashed var(--prop-line);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--prop);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ans-since {
+  color: var(--ink2);
+  font-size: 13px;
+}
+.ans-right {
+  margin-left: auto;
+}
+.ans-same {
+  color: var(--ink2);
+  font-size: 13px;
+}
+.ans-adopt {
+  min-height: 38px;
+  padding: 4px 18px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 14px;
+  font-weight: 600;
+}
+.ans-basis {
+  margin-top: 8px;
+}
+.ans-ev {
+  display: grid;
+  grid-template-columns: 4.2em 6.2em minmax(0, 1fr);
+  gap: 10px;
+  padding: 3px 0;
+  font-size: 14px;
+}
+.ans-ev > .n {
+  color: var(--ink2);
+}
+.ans-para {
+  margin-left: 6px;
+  color: var(--ink3);
+  font-size: 12px;
+}
+.ans-watch {
+  margin: 6px 0 0;
+  color: var(--ink2);
+  font-size: 14px;
+}
+.ans-note {
+  margin: 6px 0 0;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.ans-all {
+  margin-top: 6px;
+  padding: 2px 0;
+  color: var(--accent);
+  font-size: 13px;
+}
+.ans-all + .role-events {
+  margin-top: 6px;
+}
+.ans-stock > .role-events + .wb-cap {
+  margin: 10px 0 0;
+}
+.ans-rest {
+  margin: 10px 0 0;
+  color: var(--ink2);
+  font-size: 13px;
 }
 .leader-pill {
   display: inline-block;

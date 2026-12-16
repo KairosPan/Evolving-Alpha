@@ -73,6 +73,7 @@ const routes = (map) => (url, o = {}) => {
   if (url === "/api/themes") return map.themes ?? THEMES;
   if (url === "/api/review" && map.review) return map.review;
   if (url.startsWith("/api/themes/") && put) return map.saveTheme ?? { theme: { id: url.slice("/api/themes/".length), ...JSON.parse(o.body) } };
+  if (o.method === "POST" && map.post) return map.post(url, o);
   throw new Error(`unexpected ${o.method ?? "GET"} ${url}`);
 };
 const copy = (value) => structuredClone(value);
@@ -1020,10 +1021,10 @@ test("a 龙 that broke today asks whether it still is one: 改身份 opens the t
 // The roles board's one theme with `extra` laid over it.
 const themeWith = (extra) => ({ ...rolesBoard().themes[0], ...extra });
 // A page showing these themes, its first read done.
-async function pageWith(t, { themes, saveTheme, themesList, options } = {}) {
+async function pageWith(t, { themes, saveTheme, themesList, options, post } = {}) {
   const board = rolesBoard();
   board.themes = themes;
-  const answers = { board, ...(saveTheme ? { saveTheme } : {}), ...(themesList ? { themes: themesList } : {}) };
+  const answers = { board, ...(saveTheme ? { saveTheme } : {}), ...(themesList ? { themes: themesList } : {}), ...(post ? { post } : {}) };
   const f = fixture(t, routes(answers), undefined, options);
   f.page.setActive(true); await settle();
   return f;
@@ -1193,4 +1194,188 @@ test("the foot row of gains is left out when no column has one; a reason the pag
   assert.doesNotMatch(html, /起爆以来<\/th>|<tfoot>/);
   assert.doesNotMatch(html, /cand-why|function/);
   assert.match(html, /<span class="n">11-29 20:00<\/span>标题/);
+});
+
+// ---- the model's answer on the theme (stage 2B, Task 13) ----
+
+const basisOf = (symbol, date, kind, name, text, para) => ({ id: `${date}|${symbol}|${kind}`, date, kind, name, fact: `${name}的事实`, para, text });
+// The latest answer of the line as the board passes it, with the alerts written against it.
+function answerOf(extra = {}) {
+  return {
+    latest: {
+      id: "ans-1", day: "2026-12-14", run: "run-1", lineId: "line-q", lineName: "量子科技",
+      conclusion: "电科网安仍是总龙，东信和平是龙头。",
+      stage: { pick: "震荡", events: ["2026-12-14|sh603232|limitDown", "2026-12-10|sz002268|broke"] },
+      ignition: { kind: "kept", date: "2026-11-30", driver: "传闻和审查小组", notFound: false, news: [] },
+      catalysts: [{ date: "2026-12-01", text: "论文发布", news: [] }],
+      stocks: [
+        { symbol: "sz002268", name: "电科网安", identity: "总龙", suffix: "已断板", since: "2026-12-09",
+          basis: [basisOf("sz002268", "2026-12-08", "cutIn", "卡位", "封住4板，格尔软件同日断板。", "P0803"),
+            basisOf("sz002268", "2026-12-09", "weakToStrong", "弱转强", "5板首封提前到09:34。", "")],
+          watch: "断板后仍在高位走强，先看是否破位。" },
+        { symbol: "sz002017", name: "东信和平", identity: "龙头", suffix: null, since: "2026-12-10",
+          basis: [basisOf("sz002017", "2026-12-10", "firstBoard", "首板", "首板一次封住。", "P1616")], watch: null },
+      ],
+      unclear: [],
+    },
+    failedToday: null,
+    alerts: [{ kind: "conclusionDragon", symbol: "sz002268", text: "12-14 的结论里电科网安是总龙；今天它跌停。结论收盘后重出。" }],
+    ...extra,
+  };
+}
+const withAnswer = (answer = answerOf(), extra = {}) => themeWith({ answer, ...extra });
+
+test("the conclusion shows the day it was made", async (t) => {
+  const g = await pageWith(t, { themes: [withAnswer()] });
+  const html = g.page.render();
+  assert.match(html, /<div class="ans-box"><div class="ans-top"><span class="ans-title">模型的答案<\/span><span class="n">12-14 收盘后出<\/span><span>· 身份是提议，你点采纳才算<\/span><\/div>/);
+  assert.match(html, /<p class="ans-conclusion">电科网安仍是总龙，东信和平是龙头。<\/p>/);
+  assert.match(html, /<p class="ans-stage-line">这条线走到哪一步：<span class="ans-stage">震荡<\/span><\/p>/, "no event of the board matches: no reason made up");
+  // The kept ignition is the theme's; what came after is the model's.
+  assert.match(html, /<strong>11-30 起爆<\/strong>：传闻和审查小组<span class="ans-by">你定的<\/span>/);
+  assert.match(html, /<p class="ans-after">之后：12-01 论文发布<\/p>/);
+  // The theme's own two lines are not said twice.
+  assert.doesNotMatch(html, /<p class="wb-cap"><strong>11-30 起爆<\/strong>/);
+  // The day-by-day table stays between the answer and the identities.
+  const box = html.indexOf("模型的答案"), ids = html.indexOf("每只的身份");
+  assert.ok(box > -1 && ids > box);
+});
+
+test("the stage names its events from the board's histories", async (t) => {
+  const base = themeWith({});
+  const members = base.members.map((m) => (m.symbol === "sh603232" ? { ...m, events: [{ id: "2026-12-14|sh603232|limitDown", name: "跌停", date: "2026-12-14", fact: "收在跌停", para: "" }] } : m));
+  const g = await pageWith(t, { themes: [withAnswer(answerOf(), { members })] });
+  const html = g.page.render();
+  // One it can find is named; one it cannot is left out, not made up.
+  assert.match(html, /<span class="ans-why">12-14 格尔软件跌停<\/span>/);
+});
+
+test("a proposed identity reads 模型提 and looks unlike the owner's", async (t) => {
+  const g = await pageWith(t, { themes: [withAnswer()] });
+  const html = g.page.render();
+  assert.match(html, /<div class="lad-head ans-head"><h2>每只的身份<\/h2><span>实线是你定的，虚线是模型提的；依据是规则算出的事件，段落号跟着事件走<\/span><\/div>/);
+  // 电科网安: the owner's solid chip, the model's dashed one with the host's suffix, the day since, the same.
+  assert.match(html, /<strong>电科网安<\/strong><\/button><span class="ans-by">你定的<\/span><span class="role-pill is-solid">总龙<\/span><span class="ans-by">模型提<\/span><span class="ans-prop">总龙，已断板<\/span><span class="n ans-since">12-09 起<\/span><span class="ans-right"><span class="ans-same">和你定的一样<\/span><\/span>/);
+  // 东信和平: the owner said 补涨龙, the model 龙头: a button to adopt it.
+  assert.match(html, /<span class="role-pill is-line">补涨龙<\/span><span class="ans-by">模型提<\/span><span class="ans-prop">龙头<\/span><span class="n ans-since">12-10 起<\/span><span class="ans-right"><button type="button" class="ans-adopt" data-market-page="adopt" data-theme-id="quantum" data-symbol="sz002017" data-answer-id="ans-1">采纳<\/button><\/span>/);
+  assert.match(html, /采纳只换这一只的身份，名单里别的不动；可以在复盘栏撤回。/);
+  // The proposal never wears the owner's chip.
+  assert.doesNotMatch(html, /role-pill[^"]*">龙头</);
+  // Basis rows: the day, the event, the model's sentence; then what to watch.
+  assert.match(html, /<div class="ans-ev"><span class="n">12-08<\/span><span>卡位<\/span><span>封住4板，格尔软件同日断板。<span class="ans-para">P0803<\/span><\/span><\/div>/);
+  assert.match(html, /<p class="ans-watch">还要看：断板后仍在高位走强，先看是否破位。<\/p>/);
+  // The answered stocks leave the old list; the one the model did not name stays there.
+  assert.doesNotMatch(html, /class="role-name"[^>]*data-symbol="sz002268"/);
+  assert.match(html, /class="role-name"[^>]*data-symbol="sh603232"/);
+  assert.match(html, /另外 1 只照旧列在下面，模型没给它提身份。/);
+});
+
+test("adopt posts the answer id and the stock only", async (t) => {
+  const posts = [];
+  const g = await pageWith(t, { themes: [withAnswer()], post: (url, o) => { posts.push({ url, o }); return { theme: { id: "quantum" } }; } });
+  const boards = () => g.calls.filter((c) => c.url === "/api/market/board").length;
+  const before = boards();
+  g.click("adopt", { themeId: "quantum", symbol: "sz002017", answerId: "ans-1" }); await settle();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, "/api/lines/answers/ans-1/adopt");
+  assert.equal(posts[0].o.headers["X-Workbench-Token"], "tok");
+  assert.deepEqual(JSON.parse(posts[0].o.body), { themeId: "quantum", symbol: "sz002017" });
+  assert.ok(boards() > before, "the board is read again");
+  assert.match(g.toasts.at(-1), /东信和平采纳为龙头/);
+  // A refusal says the server's words.
+  const h = await pageWith(t, { themes: [withAnswer()], post: () => httpError(400, { error: { message: "这份答案里没有这只股票的这个身份。" } }) });
+  h.click("adopt", { themeId: "quantum", symbol: "sz002017", answerId: "ans-1" }); await settle();
+  assert.equal(h.toasts.at(-1), "这份答案里没有这只股票的这个身份。");
+  // An id the page did not show is not sent.
+  h.click("adopt", { themeId: "quantum", symbol: "sz002017", answerId: "../x" }); await settle();
+  assert.equal(h.calls.filter((c) => c.o?.method === "POST").length, 1);
+});
+
+test("an ignition the model picked on an owner's theme waits for 采纳起爆日", async (t) => {
+  const posts = [];
+  const picked = answerOf();
+  picked.latest.ignition = { kind: "picked", date: "2026-12-02", driver: "DeepSeek 公布在华为昇腾上跑生产", notFound: false, news: [] };
+  const g = await pageWith(t, { themes: [withAnswer(picked, { ignition: null, candidates: [] })], post: (url, o) => { posts.push({ url, o }); return { theme: { id: "quantum" } }; } });
+  const html = g.page.render();
+  assert.match(html, /<strong>起爆日：模型提 12-02<\/strong>：DeepSeek 公布在华为昇腾上跑生产<span class="ans-by">这个题材归你管，点一下才写进去<\/span><button type="button" class="wb-pill" data-market-page="adopt-ignition" data-theme-id="quantum" data-answer-id="ans-1">采纳起爆日<\/button>/);
+  g.click("adopt-ignition", { themeId: "quantum", answerId: "ans-1" }); await settle();
+  assert.equal(posts[0].url, "/api/lines/answers/ans-1/ignition");
+  assert.deepEqual(JSON.parse(posts[0].o.body), { themeId: "quantum" });
+  assert.match(g.toasts.at(-1), /起爆日定在 12-02/);
+  // Once the theme has that day, it reads like any ignition, without the button.
+  const h = await pageWith(t, { themes: [withAnswer(picked, { ignition: { date: "2026-12-02", driver: "DeepSeek 公布在华为昇腾上跑生产" } })] });
+  assert.doesNotMatch(h.page.render(), /采纳起爆日/);
+  assert.match(h.page.render(), /<strong>12-02 起爆<\/strong>：DeepSeek/);
+  // No driver found: said so, and nothing to adopt.
+  const lost = answerOf();
+  lost.latest.ignition = { kind: "picked", date: "2026-12-02", driver: null, notFound: true, news: [] };
+  const k = await pageWith(t, { themes: [withAnswer(lost, { ignition: null, candidates: [] })] });
+  assert.match(k.page.render(), /<strong>起爆日：模型提 12-02<\/strong>：没找到驱动/);
+  assert.doesNotMatch(k.page.render(), /采纳起爆日/);
+});
+
+test("a failed round says 今天这一轮没出来 and why", async (t) => {
+  const g = await pageWith(t, { themes: [withAnswer(answerOf({ failedToday: "结论里说东信和平是龙头，下面它的身份写的是跟风，对不上，整份作废。", alerts: [] }))] });
+  const html = g.page.render();
+  assert.match(html, /<p class="ans-failed">今天这一轮没出来：结论里说东信和平是龙头，下面它的身份写的是跟风，对不上，整份作废。下面是 12-14 收盘那一份。<\/p>/);
+  assert.ok(html.indexOf("ans-failed") < html.indexOf("模型的答案"));
+  // With no earlier answer, the bar alone; the theme shows as it did.
+  const h = await pageWith(t, { themes: [withAnswer({ latest: null, failedToday: "模型这轮没回话", alerts: [] })] });
+  const alone = h.page.render();
+  assert.match(alone, /<p class="ans-failed">今天这一轮没出来：模型这轮没回话。<\/p>/);
+  assert.doesNotMatch(alone, /模型的答案|每只的身份/);
+  assert.match(alone, /<p class="wb-cap"><strong>11-30 起爆<\/strong>/);
+});
+
+test("the alerts sit above the conclusion", async (t) => {
+  const g = await pageWith(t, { themes: [withAnswer(answerOf(), { alerts: [{ kind: "dragonDown", text: "电科网安（总龙）今天跌停。" }] })] });
+  const html = g.page.render();
+  const conclusion = html.indexOf("模型的答案");
+  assert.match(html, /<p class="theme-alert">12-14 的结论里电科网安是总龙；今天它跌停。结论收盘后重出。<\/p>/);
+  assert.ok(html.indexOf("12-14 的结论里电科网安是总龙") < conclusion);
+  assert.ok(html.indexOf("电科网安（总龙）今天跌停。") < conclusion);
+});
+
+test("every event stays under 全部事件", async (t) => {
+  const g = await pageWith(t, { themes: [withAnswer()] });
+  let html = g.page.render();
+  // 电科网安's history (one event in the roles board) is folded under its identity.
+  assert.match(html, /<button type="button" class="ans-all" data-market-page="all-events" data-theme-id="quantum" data-symbol="sz002268" aria-expanded="false">全部事件（1 条）▸<\/button>/);
+  assert.doesNotMatch(html, /全场 37 家涨停、57 家跌停/);
+  g.click("all-events", { themeId: "quantum", symbol: "sz002268" });
+  html = g.page.render();
+  assert.match(html, /aria-expanded="true">全部事件（1 条）▾<\/button><div class="role-events"><strong>大跌还能板<\/strong><span class="n">12-04<\/span><span>全场 37 家涨停、57 家跌停，它一字；只算活下来<\/span>/);
+  g.click("all-events", { themeId: "quantum", symbol: "sz002268" });
+  assert.doesNotMatch(g.page.render(), /全场 37 家涨停、57 家跌停/);
+  // A stock without events has no such button.
+  assert.doesNotMatch(html, /data-market-page="all-events" data-theme-id="quantum" data-symbol="sz002017"/);
+  // Its name still picks it for the daily K.
+  g.click("select", { themeId: "quantum", symbol: "sz002017" }); await settle();
+  assert.match(g.page.render(), /<h2>东信和平 日 K<\/h2>/);
+});
+
+test("paragraph numbers come from the answer, never typed by the page", async (t) => {
+  const g = await pageWith(t, { themes: [withAnswer()] });
+  const html = g.page.render();
+  const shown = [...html.matchAll(/<span class="ans-para">([^<]*)<\/span>/g)].map((m) => m[1]);
+  assert.deepEqual(shown, ["P0803", "P1616"], "one per basis that carries one, in order; none for a basis without");
+  assert.doesNotMatch(html, /P0282|P0378/);
+});
+
+test("what the answer carries is text", async (t) => {
+  const evil = '<img src=x onerror=1>"';
+  const bad = answerOf({ failedToday: evil, alerts: [{ text: evil }] });
+  Object.assign(bad.latest, { id: evil, day: evil, conclusion: evil, stage: { pick: evil, events: [evil] }, catalysts: [{ date: evil, text: evil }], unclear: [{ text: evil, events: [] }] });
+  bad.latest.ignition = { kind: "picked", date: evil, driver: evil, notFound: false, news: [] };
+  bad.latest.stocks = [{ symbol: evil, name: evil, identity: evil, suffix: evil, since: evil, basis: [{ id: evil, date: evil, kind: evil, name: evil, fact: evil, para: evil, text: evil }], watch: evil }];
+  const g = await pageWith(t, { themes: [withAnswer(bad, { ignition: null })] });
+  assert.doesNotMatch(g.page.render(), /<img/);
+});
+
+test("a table led by the model's 总龙 says it is the model's", async (t) => {
+  const g = await pageWith(t, { themes: [withAnswer(answerOf(), { leadBy: "model", lead: { symbol: "sh603232", name: "格尔软件" },
+    table: { from: "2026-11-30", columns: [{ symbol: "sh603232", name: "格尔软件", short: "" }, { symbol: "sz002017", name: "东信和平", short: "补涨龙" }], rows: [], gains: [null, null] } })] });
+  const html = g.page.render();
+  assert.match(html, /<strong>格尔软件<\/strong><small>总龙 模型提的<\/small><\/th>/);
+  assert.match(html, /<strong>东信和平<\/strong><small>补涨龙<\/small><\/th>/);
 });
