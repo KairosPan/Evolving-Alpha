@@ -12,7 +12,7 @@
 //      an error in one line is caught and the loop goes on. When the model
 //      turns a request down (cap reached, busy, switched off), the round stops
 //      and the lines left are skipped, not failed.
-import { answerNewsOf, buildAnswerEvidence, judgmentForAnswer, pickLines } from "./line-answer-evidence.mjs";
+import { MAX_LINES, answerNewsOf, buildAnswerEvidence, judgmentForAnswer, pickLines } from "./line-answer-evidence.mjs";
 import { resolveAnswer } from "./line-answer-contract.mjs";
 
 export const ANSWERED_TODAY = "这条线这一天已经有答案了。";
@@ -89,7 +89,7 @@ export function createAnswerer({
     return { lineId, status: "failed", reason, ...(run ? { run } : {}) };
   }
 
-  async function answerLine({ entry, date, at, stripRoles, shared }) {
+  async function answerLine({ entry, date, at, shared }) {
     const { lineId, lineName, themes, live } = entry;
     const themeIds = themes.map((facts) => facts.themeId);
     const names = live.stocks instanceof Map ? live.stocks : new Map();
@@ -109,8 +109,8 @@ export function createAnswerer({
     const evidence = buildAnswerEvidence({
       date, at, lineId, lineName, facts: themes, news,
       judgment: shared.judgment, rules: shared.rules, stageToday: shared.stageToday,
-      // With the roles taken out, no earlier answer's identities go in either.
-      previous: stripRoles ? null : entry.previous,
+      // The model's own earlier answer goes in even with the owner's roles taken out.
+      previous: entry.previous,
     });
     // Free text (an owner's driver or rule) could carry one; the model must never see it.
     const text = JSON.stringify(evidence);
@@ -144,7 +144,7 @@ export function createAnswerer({
     /**
      * Answer the lines of a closed trading day `date`. `at`: when (ISO).
      * `only`: line ids to keep to. `stripRoles`: take the owner's identities
-     * out of the facts (and leave out the earlier answers).
+     * out of the facts (the model's own earlier answer stays).
      * @returns {Promise<Array<{ lineId, status: "done"|"failed"|"skipped", reason?, run? }>>}
      */
     async answer({ date, at, only = null, stripRoles = false }) {
@@ -172,22 +172,35 @@ export function createAnswerer({
       const keep = Array.isArray(only) ? new Set(only) : null;
       const results = [];
       const entries = [];
-      for (const line of live) {
-        if (!isText(line?.lineId) || (keep && !keep.has(line.lineId))) continue;
-        const themes = byLine.get(line.lineId);
-        if (!themes?.length) continue; // a line with no theme gets no answer (yet)
-        if (value(book).has(line.lineId, date)) {
-          results.push({ lineId: line.lineId, status: "skipped", reason: ANSWERED_TODAY });
-          continue;
+      let room, done;
+      try {
+        const answers = value(book);
+        // Eight lines a day in all: those with a record today (an answer or a failure) count.
+        done = new Set(list(answers.ofDay(date)).map((record) => record?.lineId).filter(isText));
+        room = Math.max(0, MAX_LINES - done.size);
+        for (const line of live) {
+          if (!isText(line?.lineId) || (keep && !keep.has(line.lineId))) continue;
+          const themes = byLine.get(line.lineId);
+          if (!themes?.length) continue; // a line with no theme gets no answer (yet)
+          if (answers.has(line.lineId, date)) {
+            results.push({ lineId: line.lineId, status: "skipped", reason: ANSWERED_TODAY });
+            continue;
+          }
+          entries.push({
+            lineId: line.lineId,
+            lineName: isText(line.lineName) ? line.lineName : themes[0].line.name,
+            themes, live: line, lineUp: line.lineUp,
+            previous: previousOf(line.lineId, date),
+          });
         }
-        entries.push({
-          lineId: line.lineId,
-          lineName: isText(line.lineName) ? line.lineName : themes[0].line.name,
-          themes, live: line, lineUp: line.lineUp,
-          previous: previousOf(line.lineId, date),
-        });
+      } catch (error) {
+        say(`答案这轮没读到答案本：${messageOf(error)}`);
+        return [];
       }
-      const picked = pickLines(entries.map((entry) => ({ lineId: entry.lineId, facts: entry.themes, previous: entry.previous, lineUp: entry.lineUp })), date);
+      // A line tried earlier today (it failed) already has its place; a new one takes one of the room left.
+      let fresh = 0;
+      const picked = pickLines(entries.map((entry) => ({ lineId: entry.lineId, facts: entry.themes, previous: entry.previous, lineUp: entry.lineUp })), date)
+        .filter((lineId) => done.has(lineId) || (fresh < room && ++fresh));
       if (!picked.length) return results;
 
       let judgmentText = null;
@@ -211,7 +224,7 @@ export function createAnswerer({
         }
         let result;
         try {
-          result = await answerLine({ entry: byId.get(lineId), date, at, stripRoles, shared });
+          result = await answerLine({ entry: byId.get(lineId), date, at, shared });
         } catch (error) {
           say(`答案这条线出错了（${byId.get(lineId).lineName}）：${messageOf(error)}`);
           result = fail(lineId, date, null, ERRORED);

@@ -198,14 +198,44 @@ test("with stripRoles the evidence the model gets has no 总龙 anywhere", async
   await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00", stripRoles: true });
   assert.deepEqual(calls.factsOf, [{ date: DATE, stripRoles: true }]);
   const evidence = calls.requests[0];
-  for (const part of ["stocks", "events", "previous"]) assert.ok(!JSON.stringify(evidence[part]).includes("总龙"), part);
+  const identityWords = /总龙|龙头|补涨|跟风|助攻|卡位|中军/;
+  for (const part of ["stocks", "events"]) assert.doesNotMatch(JSON.stringify(evidence[part]), identityWords, part);
   assert.ok(evidence.events.every((e) => e.kind !== "assist"));
-  // Without stripRoles the owner's 总龙 shows (the 助攻's fact) and yesterday's answer is there.
+  // The model's own earlier answer is not the owner's: it stays.
+  assert.deepEqual(evidence.previous, { date: "2026-12-01", identities: [{ stock: "s1", identity: "总龙" }], stage: "还在走" });
+  // Without stripRoles the owner's 总龙 shows (the 助攻's fact).
   const control = setup({ count: 1, book: withYesterday() });
   await control.answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
-  const shown = control.calls.requests[0];
-  assert.ok(JSON.stringify(shown.events).includes("总龙"));
-  assert.deepEqual(shown.previous, { date: "2026-12-01", identities: [{ stock: "s1", identity: "总龙" }], stage: "还在走" });
+  assert.ok(JSON.stringify(control.calls.requests[0].events).includes("总龙"));
+});
+
+test("a second round the same day answers no more than eight lines in all", async () => {
+  // First round: five answered, one failed (six lines with a record today).
+  const store = memoryStore();
+  let n = 0;
+  const book = createAnswerBook({ store, now: () => new Date("2026-12-02T21:00:00+08:00"), newId: () => `a${++n}` });
+  const first = setup({ count: 6, book, request: (evidence, k) => (k === 6 ? { status: "failed", run: "r6", reason: "没答出来。" } : { status: "done", run: `r${k}`, output: answerFor(evidence) }) });
+  await first.answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.equal(first.calls.requests.length, 6);
+  // Second round, twelve live lines: the failed one is tried again (it has
+  // its place already) and only two new ones may be asked.
+  const second = setup({ count: 12, book });
+  const results = await second.answerer.answer({ date: DATE, at: "2026-12-02T21:30:00+08:00" });
+  assert.deepEqual(second.calls.requests.map((e) => e.lineId), ["l6", "l7", "l8"]);
+  assert.deepEqual(results.filter((r) => r.status === "done").map((r) => r.lineId), ["l6", "l7", "l8"]);
+  assert.equal(new Set(store.lines.filter((r) => r.day === DATE).map((r) => r.lineId)).size, 8);
+  // A third round has no room left.
+  const third = setup({ count: 12, book });
+  await third.answerer.answer({ date: DATE, at: "2026-12-02T22:00:00+08:00" });
+  assert.equal(third.calls.requests.length, 0);
+});
+
+test("an answer book that cannot be read stops the round, logged", async () => {
+  const broken = { has() { throw new Error("坏了"); }, latest() { throw new Error("坏了"); }, ofDay() { throw new Error("坏了"); } };
+  const { answerer, calls } = setup({ book: broken });
+  assert.deepEqual(await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" }), []);
+  assert.equal(calls.requests.length, 0);
+  assert.ok(calls.logs.some((line) => line.includes("坏了")));
 });
 
 test("one answer for a line with two themes: members merged, the first theme leads", async () => {
