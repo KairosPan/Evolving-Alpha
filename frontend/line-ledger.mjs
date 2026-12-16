@@ -36,6 +36,11 @@
 
 export const LEDGER_FILE = "lines.jsonl";
 export const MAX_LINE_NAME = 12;
+/**
+ * What `why` holds on a model's record whose decision came without a reason
+ * of its own: only which round of naming it was. Not a reason to show.
+ */
+export const ROUND_WHY = Object.freeze({ intraday: "盘中起名", close: "收盘后起名" });
 
 const KINDS = new Set(["line.create", "line.rename", "line.catalyst", "line.ignition", "line.merge", "tag.bind", "tag.generic", "theme.link", "theme.change"]);
 const BY = new Set(["rule", "model", "owner"]);

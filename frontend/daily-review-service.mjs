@@ -7,7 +7,10 @@
 // the lines are the pool's industries, for show only, and the list is left alone.
 //
 // After the day's review is saved, the lines service gets the closed day
-// (closeDay), so the day's unnamed candidates can be named.
+// (closeDay), so the day's unnamed candidates can be named. The model's answer
+// comes after the review is in the file, and the file is not rewritten: each
+// time a review is shown, the lines service reads its candidates again
+// (recheck), and the headline and the text follow what became of them.
 import { fetchLimitUpPool } from "./limit-up-provider.mjs";
 import { LINE_RULES } from "./line-groups.mjs";
 import { getMarketSession } from "./market-calendar.mjs";
@@ -168,21 +171,31 @@ function lineSentence(line) {
   if (line.outcome === "added") return `名单里没有，已加成题材“${line.themeName}”。`;
   if (line.outcome === "listed") return `已在名单里（题材“${line.themeName}”）。`;
   if (line.outcome === "candidate") return `还没认：这是按涨停原因“${line.tag ?? line.name}”聚的，等模型起名。`;
+  if (line.outcome === "named") return `模型认成了“${line.lineName}”这条线，名单里没有它的题材。`;
+  if (line.outcome === "generic") return `模型看过，“${line.tag ?? line.name}”这个标签太泛，不成线。`;
+  if (line.outcome === "fixed") return `“${line.tag ?? line.name}”的归属你撤回过，agent 不能再改，所以没有归到线上。`;
   if (line.outcome === "noRoom") return `没放进名单：${line.reason}`;
   return "";
 }
 
-// The first that holds: themes added, candidates waiting for a name, lines
-// the list had no room for, lines already listed, lines by industry, none.
+// The first that holds: themes added, candidates waiting for a name,
+// candidates left without a line by the owner's undo (nobody will name them),
+// candidates the model named onto a line the list has no theme of, lines the
+// list had no room for, lines already listed, lines by industry, candidates
+// whose tag the model found too wide (no lines, so they come last), none.
 function headlineOf(lines) {
   const of = (outcome) => lines.filter((line) => line.outcome === outcome);
   const names = (list) => [...new Set(list)].join("、");
-  const added = of("added"), candidates = of("candidate"), noRoom = of("noRoom"), listed = of("listed");
+  const added = of("added"), candidates = of("candidate"), fixed = of("fixed"), named = of("named"), noRoom = of("noRoom"), listed = of("listed"), generic = of("generic");
   if (added.length) return `加了 ${added.length} 个题材：${names(added.map((line) => line.themeName))}`;
   if (candidates.length) return `有新主线等模型认：${names(candidates.map((line) => line.name))}`;
+  if (fixed.length) return `有主线的标签你撤回过，没有归到线上：${names(fixed.map((line) => line.name))}`;
+  if (named.length) return `模型认了主线：${names(named.map((line) => line.lineName))}，名单里没有它的题材`;
   if (noRoom.length) return `有主线没放进名单：${names(noRoom.map((line) => line.name))}`;
   if (listed.length) return `主线已在名单里：${names(listed.map((line) => line.themeName))}`;
-  if (lines.length) return `按行业看的主线：${names(lines.map((line) => line.name))}`;
+  const rest = lines.filter((line) => line.outcome !== "generic");
+  if (rest.length) return `按行业看的主线：${names(rest.map((line) => line.name))}`;
+  if (generic.length) return `够主线的标签太泛，不成线：${names(generic.map((line) => line.name))}`;
   return "没有新主线";
 }
 
@@ -525,8 +538,21 @@ export function createDailyReviewService({
       if (!(error instanceof ReviewError)) console.error(error);
     }
   }
+  // A review (or a look) as it reads now. It was made before the model
+  // answered: the lines service says what became of its candidates since, and
+  // the headline and the text follow. Nothing is saved; a lines service that
+  // cannot read them again, or fails to, leaves the review as it was made.
+  function current(record) {
+    if (!record || !Array.isArray(record.lines) || typeof lines.recheck !== "function") return record;
+    let main;
+    try { main = lines.recheck(record.lines); } catch { return record; }
+    if (!Array.isArray(main) || main.length !== record.lines.length || main.every((line, i) => line === record.lines[i])) return record;
+    const next = { ...record, lines: main, headline: headlineOf(main) };
+    next.text = reviewText(next, REVIEW_RULES);
+    return next;
+  }
   // The look to show: today's, until the day has its review.
-  const liveShown = () => (live && !records.has(live.date) && (!latest || live.date > latest.date) ? structuredClone(live) : null);
+  const liveShown = () => (live && !records.has(live.date) && (!latest || live.date > latest.date) ? current(structuredClone(live)) : null);
 
   function pendingAt(at) {
     const date = targetDate(at);
@@ -543,7 +569,7 @@ export function createDailyReviewService({
   function status() {
     load();
     return {
-      review: latest ? structuredClone(latest) : null,
+      review: latest ? current(structuredClone(latest)) : null,
       live: liveShown(),
       pending: pendingAt(clock()),
       schedule: time ? { time: timeText(time), timeZone } : null,
@@ -559,7 +585,7 @@ export function createDailyReviewService({
     if (!validDate(date)) throw new RangeError("日期不对。");
     load();
     const shown = liveShown();
-    return { date, review: records.has(date) ? structuredClone(records.get(date)) : null, live: shown?.date === date ? shown : null };
+    return { date, review: records.has(date) ? current(structuredClone(records.get(date))) : null, live: shown?.date === date ? shown : null };
   }
   // What tick() and run() answer when even status() fails (the file cannot be read).
   const unreadable = () => ({ review: null, live: null, pending: { date: null, dueAt: null, message: FAILED, retrying: false }, schedule: null });

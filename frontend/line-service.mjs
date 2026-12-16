@@ -5,7 +5,9 @@
 // unnamed candidates to the namer and, once that call has ended, the closed
 // day to the answerer ("who leads"); decide() and undo() write decisions and
 // undos; changes() says in words what was changed about a trading day (the
-// record's `day`, else the Beijing date it was written).
+// record's `day`, else the Beijing date it was written), with the model's own
+// reason for each; recheck() reads a review's candidates again from the
+// ledger as it stands (the model answers after the day's review is saved).
 //
 // A "who leads" answer (line-answer-contract.mjs, Resolved) lands through
 // applyAnswer(): the ignition the model picked goes on the line (line.ignition),
@@ -29,7 +31,7 @@
 //   { v: 1, id, at, by: "rule", run: null, why: <reason>, evidence: [], day, kind: "theme.noRoom", themeId, lineId, name }
 // written at most once a trading day per theme (or per line still without one).
 import { randomUUID } from "node:crypto";
-import { LEDGER_FILE, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
+import { LEDGER_FILE, ROUND_WHY, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
 import { groupByLines, isMainGroup, lineCounts } from "./line-groups.mjs";
 import { QUIET_DAYS, planThemeSync } from "./line-themes.mjs";
 import { getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
@@ -47,6 +49,7 @@ const ASK_TIMEOUT_MS = 5_000;
 const ANSWER_RETRY_MS = 10 * 60_000;
 const ANSWER_RETRIES = 6;
 const DECIDE_BY = new Set(["model", "owner"]);
+const ROUND_WORDS = new Set(Object.values(ROUND_WHY));
 const RULE_ONLY = "题材的归属和改动只由规则来记。";
 const UNREADABLE_RECORD = "这条记录看不懂，没有撤回。";
 const NO_ANSWER = "没有这份答案，刷新页面后再试。";
@@ -538,7 +541,9 @@ export function createLineService({
   }
 
   // Decisions from the model or the owner: lines and tags only; what the theme
-  // list gets is the rules' to record.
+  // list gets is the rules' to record. A decision's own reason and evidence
+  // (`why`, `evidence`: the model gives them one decision at a time) go on its
+  // record; the call's stand in for a decision that has none.
   function decideNow(decisions, m) {
     if (!DECIDE_BY.has(m?.by)) throw new TypeError("decide meta.by must be model or owner");
     const at = isoOf(now());
@@ -547,7 +552,11 @@ export function createLineService({
     for (const decision of Array.isArray(decisions) ? decisions : []) {
       const kind = typeof decision?.kind === "string" ? decision.kind : "";
       if (!kind.startsWith("line.") && !kind.startsWith("tag.")) { refused.push({ decision, reason: RULE_ONLY }); continue; }
-      const planned = planDecision(state(), decision, meta(at, m.by, m));
+      const own = {
+        ...(typeof decision.why === "string" && decision.why.trim() ? { why: decision.why.trim() } : {}),
+        ...(Array.isArray(decision.evidence) ? { evidence: decision.evidence } : {}),
+      };
+      const planned = planDecision(state(), decision, meta(at, m.by, { ...m, ...own }));
       if (planned.record) { append(planned.record); applied += 1; }
       else if (planned.refused) refused.push({ decision, reason: planned.refused });
     }
@@ -677,8 +686,39 @@ export function createLineService({
         // An ownership link the rules wrote would only be written again at the next look.
         const ruleLink = r.kind === "theme.link" && r.by === "rule";
         const canUndo = r.kind !== "undo" && r.kind !== NO_ROOM && !ruleLink && !undone && Boolean(planUndo(s, all, r.id, probe).record);
-        return { id: r.id, at: r.at, by: r.by, run: r.run ?? null, text: textOf(r, byId), undone, canUndo };
+        // The model's own reason for the change. A record made before each
+        // decision kept its reason holds only which round it was: no reason.
+        const why = r.by === "model" && typeof r.why === "string" && !ROUND_WORDS.has(r.why) ? r.why : "";
+        return { id: r.id, at: r.at, by: r.by, run: r.run ?? null, text: textOf(r, byId), why, undone, canUndo };
       });
+  }
+
+  // What became of a review's candidates since the review was made, by the
+  // ledger as it stands: the model answers after the day's review is saved,
+  // and the owner may undo what it decided. A candidate whose tag now belongs
+  // to a line is that line (`lineId`, `lineName`): `listed` when a theme of
+  // the line is on the list (`themeId`, `themeName`), `named` when none is; a
+  // tag found too wide is `generic`. A tag left without a line by the owner's
+  // undo is `fixed`: the ledger takes no decision of the agent's about it any
+  // more, so it is not waiting for the model. A candidate nobody answered, and
+  // any line that was no candidate, is handed back as it is (the same object).
+  function recheck(kept) {
+    const s = state();
+    let listed = null;
+    return (Array.isArray(kept) ? kept : []).map((line) => {
+      if (line?.outcome !== "candidate" || typeof line.tag !== "string") return line;
+      const key = tagKey(line.tag);
+      if (!key) return line;
+      if (s.generic.has(key)) return { ...line, outcome: "generic" };
+      const bound = s.tags.get(key);
+      const to = bound ? lineOf(s, bound.lineId) : null;
+      if (!to) return s.fixed.has(key) ? { ...line, outcome: "fixed" } : line;
+      listed ??= themes.list();
+      const theme = themeOfLine(to.id, s, listed);
+      return theme
+        ? { ...line, lineId: to.id, lineName: to.name, outcome: "listed", themeId: theme.id, themeName: theme.name }
+        : { ...line, lineId: to.id, lineName: to.name, outcome: "named" };
+    });
   }
 
   return {
@@ -701,6 +741,7 @@ export function createLineService({
     adoptIgnition: (input) => serial(() => adoptIgnitionNow(input)),
     undo: (recordId) => serial(() => undoNow(recordId)),
     changes,
+    recheck,
     /** Resolves when the namer and answerer calls started so far have finished. */
     async settled() {
       while (naming.size) await Promise.allSettled([...naming]);

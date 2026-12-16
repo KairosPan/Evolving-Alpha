@@ -641,3 +641,24 @@ test("on screen the shown day's answers are read and drawn under their line", as
   assert.match(text(f.page.render()), /商业航天[\s\S]*模型的答案 12-07 收盘后出/);
   f.page.setActive(false);
 });
+
+test("a candidate the model has named says which line; a tag found too wide says so", () => {
+  const html = page({ review: { ...REVIEW_FULL, review: { ...NAMED, lines: [
+    { name: "人形机器人", limitUpCount: 8, leader: stock("sz1", "浙江荣泰"), members: [], outcome: "named", candidate: true, lineId: "l9", lineName: "人形机器人·物理AI" },
+    { name: "国企改革", limitUpCount: 5, leader: stock("sz2", "某某"), members: [], outcome: "generic", candidate: true },
+    { name: "机器人", limitUpCount: 3, leader: stock("sz3", "某某"), members: [], outcome: "fixed", candidate: true },
+  ] } } });
+  const lines = linesOf(html);
+  assert.match(text(lines[0]), /模型认成：人形机器人·物理AI .*名单里没有它的题材。/);
+  assert.match(text(lines[1]), /标签太泛，不成线/);
+  assert.match(text(lines[2]), /你撤回过，模型不再认 .*这个标签的归属你撤回过，agent 不能再改。/);
+  assert.doesNotMatch(html, /等模型认/);
+});
+
+test("the model's reason is shown under its change; a change without one has no such line", () => {
+  const section = changesOf(page({ changes: [{ ...CHANGES[0], why: "八只里六只已在这条线上" }, { ...CHANGES[1], why: "" }] }));
+  assert.match(section, /<small class="rv-change-why">理由：八只里六只已在这条线上<\/small>/);
+  assert.equal(section.match(/rv-change-why/g).length, 1);
+  assert.doesNotMatch(changesOf(page({ changes: CHANGES })), /理由/, "rows from an older server carry no reason");
+  assert.match(changesOf(page({ changes: [{ ...CHANGES[0], why: "<b>x</b>" }] })), /理由：&lt;b&gt;x&lt;\/b&gt;/);
+});

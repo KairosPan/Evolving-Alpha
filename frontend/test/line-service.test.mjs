@@ -420,6 +420,80 @@ test("decide applies what the ledger takes and reports what it refuses", async (
   assert.deepEqual(changes.map((c) => c.canUndo), [false, true]);
 });
 
+test("a decision's own reason and evidence go on its record; the call's stand in when it gives none", async (t) => {
+  const { lines, records } = await setup(t);
+  const result = await lines.decide([
+    line("l1", "国产算力"),
+    { ...bind("DeepSeek概念", "l1"), why: "八只里六只已在这条线上", evidence: ["c1", "l:l1", "n3"] },
+  ], { by: "model", run: "run-1", why: "收盘后起名" });
+  assert.equal(result.applied, 2);
+  assert.deepEqual(records().map((r) => [r.kind, r.why, r.evidence]), [
+    ["line.create", "收盘后起名", []],
+    ["tag.bind", "八只里六只已在这条线上", ["c1", "l:l1", "n3"]],
+  ]);
+});
+
+test("the changes give the model's own reason for each; which round it was is not a reason", async (t) => {
+  const { lines } = await setup(t);
+  await lines.decide([
+    line("l1", "国产算力"),
+    { ...bind("DeepSeek概念", "l1"), why: "八只里六只已在这条线上", evidence: ["c1"] },
+  ], { by: "model", run: "run-1", why: "收盘后起名" });
+  // What the owner decided is not the model's reason, whatever its record says.
+  await lines.decide([{ kind: "tag.generic", tag: "国企改革", why: "我自己定的" }], OWNER);
+  assert.deepEqual(lines.changes(DATE).map((c) => [c.text, c.why]), [
+    ["新建一条线：国产算力", ""],
+    ["标签“DeepSeek概念”归到“国产算力”", "八只里六只已在这条线上"],
+    ["标签“国企改革”标成泛标签，不成线", ""],
+  ]);
+});
+
+// A main line as a saved review keeps it (daily-review-service.mjs), still a candidate.
+const candidate = (tag) => ({ key: `tag:${tag}`, lineId: null, name: tag, industry: tag, tag, candidate: true, main: true, limitUpCount: 5, leader: null, members: [], outcome: "candidate", themeId: null, themeName: null, reason: null });
+const MODEL = { by: "model", run: "run-1", why: "收盘后起名" };
+
+test("a review's candidate is read again from the ledger: on the list, named but not listed, too wide, or still waiting", async (t) => {
+  const { lines } = await setup(t, { seed: [theme("mine", "我的算力", ["sh600797"])] });
+  await lines.bootstrap();
+  const mine = lines.state().themes.get("mine").lineId;
+  await lines.decide([bind("DeepSeek概念", mine), line("l2", "量子科技"), bind("量子", "l2"), { kind: "tag.generic", tag: "国企改革" }], MODEL);
+  const waiting = candidate("游戏");
+  const added = { ...candidate("别的"), tag: null, candidate: false, outcome: "added", themeId: "line-x", themeName: "别的" };
+  const read = lines.recheck([candidate("DeepSeek概念"), candidate("量子"), candidate("国企改革"), waiting, added]);
+  assert.deepEqual(read.map((l) => [l.name, l.outcome, l.lineId, l.lineName ?? null, l.themeId, l.themeName]), [
+    ["DeepSeek概念", "listed", mine, "我的算力", "mine", "我的算力"],
+    ["量子", "named", "l2", "量子科技", null, null],
+    ["国企改革", "generic", null, null, null, null],
+    ["游戏", "candidate", null, null, null, null],
+    ["别的", "added", null, null, "line-x", "别的"],
+  ]);
+  assert.equal(read[3], waiting, "a candidate nobody answered is handed back as it is");
+  assert.equal(read[4], added, "so is a line that was never a candidate");
+});
+
+test("a candidate whose naming the owner undid is not waiting for the model: the agent may not decide that tag again", async (t) => {
+  const { lines, records } = await setup(t);
+  await lines.decide([line("l1", "国产算力"), bind("DeepSeek概念", "l1")], MODEL);
+  assert.equal(lines.recheck([candidate("DeepSeek概念")])[0].outcome, "named");
+  await lines.undo(lines.changes(DATE).find((c) => c.text === "标签“DeepSeek概念”归到“国产算力”").id);
+  const [undone] = lines.recheck([candidate("DeepSeek概念")]);
+  assert.deepEqual([undone.outcome, undone.lineId, undone.themeId], ["fixed", null, null]);
+  // The ledger turns the model away from then on, which is why it is no wait.
+  const again = await lines.decide([bind("DeepSeek概念", "l1")], MODEL);
+  assert.deepEqual([again.applied, again.refused.map((r) => r.reason)], [0, ["这个标签的归属你撤回过，agent 不能再改。"]]);
+  assert.equal(records().length, 3);
+  // Bound again by the owner, it reads as that line.
+  await lines.decide([bind("DeepSeek概念", "l1")], OWNER);
+  assert.equal(lines.recheck([candidate("DeepSeek概念")])[0].outcome, "named");
+});
+
+test("a candidate whose line was merged away is read as the line it went into", async (t) => {
+  const { lines } = await setup(t);
+  await lines.decide([line("l1", "国产算力"), line("l2", "算力租赁"), bind("DeepSeek概念", "l2"), { kind: "line.merge", from: "l2", into: "l1" }], OWNER);
+  const [read] = lines.recheck([candidate("DeepSeek概念")]);
+  assert.deepEqual([read.outcome, read.lineId, read.lineName], ["named", "l1", "国产算力"]);
+});
+
 test("the change words follow the kind of record", async (t) => {
   const { lines } = await setup(t);
   await lines.decide([
