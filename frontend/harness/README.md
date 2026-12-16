@@ -26,6 +26,16 @@
 | `read_lines_rules` | 返回归线规则、格式要求及根据实际候选编号生成的示例 |
 | `submit_lines` | 接收一个 JSON 字符串，检查证据引用和命名限制，拒绝照搬示例理由 |
 
+## 谁是龙头的答案
+
+`runHarnessAnswer({ evidence, signal, onEvent, runDirectory })` 接收 `buildAnswerEvidence` 生成的证据。只有可枚举的 JSON 写入 `evidence.json` 并给模型；不可枚举的 `hidden`（短号对应的真实编号）留在调用方，工具内核对和宿主复核都用调用方的原对象。
+
+| 工具 | 约束 |
+|---|---|
+| `read_answer_evidence` | 返回本轮冻结的股票、逐日表、事件、起爆日候选和消息 |
+| `read_answer_rules` | 返回回答格式、判法、规矩及用本轮第一只股票和一个事件造的格式示例 |
+| `submit_answer` | 接收一个 JSON 字符串，按 SCHEMA / REFERENCE / TEXT / RULE 核对，拒绝照搬示例的占位句 |
+
 ## 校验、取消与留档
 
 - 每轮先读取两个不同的只读工具，才能提交。提交通过后，宿主拒绝进一步调用。工具只使用本轮输入。行情名称、消息正文和其他外部文本均按数据处理。

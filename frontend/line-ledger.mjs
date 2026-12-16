@@ -7,21 +7,27 @@
 //   { v: 1, id, at, by: "rule"|"model"|"owner", run, why, evidence, day?, kind, ...decision fields, ...before }
 // `day` (YYYY-MM-DD, from meta.day) is the trading day the record is about,
 // when that is not the Beijing date of `at` (a review the morning after).
-// The eight decision kinds and what their records add:
+// The nine decision kinds and what their records add:
 //   line.create   { line: { id, name, catalyst, events, links, pending } }
 //   line.rename   { lineId, name, before: { name, pending } }
 //   line.catalyst { lineId, lineName, catalyst, events, links, before: { catalyst, events, links } }
+//   line.ignition { lineId, lineName, date, before: { date: string|null } }
 //   line.merge    { from, into, fromName, intoName }
 //   tag.bind      { tag, lineId, lineName, before: { lineId: string|null, lineName: string|null, generic: boolean } }
 //   tag.generic   { tag, before: { lineId: string|null, lineName: string|null } }
 //   theme.link    { themeId, themeName?, lineId, lineName, owner, before: { lineId, lineName, owner }|null }
 //   theme.change  { themeId, themeName?, lineId, action, before, after }   (whole theme objects or null)
+//     action: create, rename, members, append, retire (the rules); role (the
+//     owner adopted an identity); ignition (an answer's ignition and catalysts)
+// A folded line carries `ignition`: the date (YYYY-MM-DD) or null. Once a line
+// has one, only the owner moves it; anyone else undoes it first.
 // Line ids in records are the surviving line (merges followed). Only these
 // fields are kept from a decision; `themeName` (a string) is the one optional
 // field, on theme.* decisions, for describing them.
 //
 // An undo is refused while a later record still in effect touched the same
-// thing: the tag, the line (a new line: anything later about it), or the theme.
+// thing: the tag, the line (a new line: anything later about it), the line's
+// ignition (kept apart from its name and catalyst), or the theme.
 // An undo:
 //   { v: 1, id, at, by, run, why, evidence, kind: "undo", target: <record id> }
 //
@@ -36,10 +42,10 @@ export const MAX_LINE_NAME = 12;
  */
 export const ROUND_WHY = Object.freeze({ intraday: "盘中起名", close: "收盘后起名" });
 
-const KINDS = new Set(["line.create", "line.rename", "line.catalyst", "line.merge", "tag.bind", "tag.generic", "theme.link", "theme.change"]);
+const KINDS = new Set(["line.create", "line.rename", "line.catalyst", "line.ignition", "line.merge", "tag.bind", "tag.generic", "theme.link", "theme.change"]);
 const BY = new Set(["rule", "model", "owner"]);
 const OWNERS = new Set(["agent", "owner"]);
-const ACTIONS = new Set(["create", "rename", "members", "append", "retire"]);
+const ACTIONS = new Set(["create", "rename", "members", "append", "retire", "role", "ignition"]);
 
 const FIXED_TAG = "这个标签的归属你撤回过，agent 不能再改。";
 const FIXED_MERGE = "这两条线你拆开过，agent 不能再并。";
@@ -50,8 +56,15 @@ const UNDONE = "这一条已经撤回过了。";
 const UNREADABLE = "这个决定看不懂。";
 const TAKEN = "这条线已经有了。";
 const CHANGED_SINCE = "这一处之后又改过，先撤回后来的那条。";
+const IGNITION_SET = "起爆日已经定了，要改先撤回。";
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+// A real calendar day in YYYY-MM-DD.
+function isDay(value) {
+  if (typeof value !== "string" || !DAY_RE.test(value)) return false;
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
+}
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isId = (value) => typeof value === "string" && value !== "";
 const clone = (value) => (value === undefined ? null : structuredClone(value));
@@ -112,7 +125,7 @@ function applyForward(s, r) {
       if (!isObject(l) || !isId(l.id) || typeof l.name !== "string" || s.lines.has(l.id)) return false;
       s.lines.set(l.id, {
         id: l.id, name: l.name, catalyst: typeof l.catalyst === "string" ? l.catalyst : "",
-        events: cleanEvents(l.events), links: cleanLinks(l.links), pending: l.pending === true, mergedInto: null,
+        events: cleanEvents(l.events), links: cleanLinks(l.links), pending: l.pending === true, ignition: null, mergedInto: null,
       });
       return true;
     }
@@ -129,6 +142,12 @@ function applyForward(s, r) {
       line.catalyst = r.catalyst;
       line.events = cleanEvents(r.events);
       line.links = cleanLinks(r.links);
+      return true;
+    }
+    case "line.ignition": {
+      const line = s.lines.get(r.lineId);
+      if (!line || !isDay(r.date)) return false;
+      line.ignition = r.date;
       return true;
     }
     case "line.merge": {
@@ -192,6 +211,11 @@ function applyUndo(s, t) {
       }
       return;
     }
+    case "line.ignition": {
+      const line = s.lines.get(t.lineId);
+      if (line) line.ignition = isDay(before.date) ? before.date : null;
+      return;
+    }
     case "line.merge": {
       const from = s.lines.get(t.from);
       if (from && from.mergedInto === t.into) from.mergedInto = null;
@@ -215,7 +239,10 @@ function applyUndo(s, t) {
     }
     case "theme.change": {
       const now = s.themes.get(t.themeId);
-      s.themes.set(t.themeId, { lineId: now ? now.lineId : t.lineId ?? null, owner: "owner" });
+      // Undoing what the rules did hands the theme to the owner; undoing an
+      // adoption or an answer's ignition leaves it with whoever kept it.
+      const kept = (t.action === "role" || t.action === "ignition") && now ? now.owner : "owner";
+      s.themes.set(t.themeId, { lineId: now ? now.lineId : t.lineId ?? null, owner: kept });
       s.last.set(t.themeId, clone(t.before));
       return;
     }
@@ -286,6 +313,14 @@ function plan(s, d, owner) {
       if (same(next, before)) return { noop: true };
       return { fields: { lineId: line.id, lineName: line.name, ...next, before } };
     }
+    case "line.ignition": {
+      const line = lineOf(s, d.lineId);
+      if (!line) return { refused: NO_LINE };
+      if (!isDay(d.date)) return { refused: UNREADABLE };
+      if (line.ignition === d.date) return { noop: true };
+      if (line.ignition !== null && !owner) return { refused: IGNITION_SET };
+      return { fields: { lineId: line.id, lineName: line.name, date: d.date, before: { date: line.ignition } } };
+    }
     case "line.merge": {
       const from = lineOf(s, d.from);
       const into = lineOf(s, d.into);
@@ -353,6 +388,7 @@ function subjectsOf(r) {
     case "line.create": return [`line:${r.line?.id}`];
     case "line.rename":
     case "line.catalyst": return [`line:${r.lineId}`];
+    case "line.ignition": return [`ignition:${r.lineId}`];
     case "line.merge": return [`line:${r.from}`, `line:${r.into}`];
     case "tag.bind":
     case "tag.generic": return [`tag:${tagKey(r.tag)}`];

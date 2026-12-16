@@ -8,9 +8,10 @@ export const MAX_ROWS = 40;
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const BOARD_TYPES = Object.freeze({ T字板: "T字", 换手板: "换手" });
 
-/** The stocks that are the table's columns, in the theme's order. */
-export function columnsOf(members, events = new Map()) {
+/** The stocks that are the table's columns, in the theme's order; `dragon`, the lead's code, is always one. */
+export function columnsOf(members, events = new Map(), dragon = null) {
   const wanted = (member) => isIdentity(member.short) || member.short === "龙头" || member.short === "领涨" ||
+    (dragon !== null && member.symbol === dragon) ||
     (events.get(member.symbol) ?? []).some((event) => event.kind === "highest" || event.kind === "gainTop");
   const picked = members.filter(wanted).slice(0, MAX_COLUMNS);
   return picked.length ? picked : members.slice(0, 3);
@@ -57,16 +58,21 @@ export function tableOf({ columns, records = new Map(), from = null, dates }) {
 
 const lastTwo = (member) => [member.days.at(-2) ?? null, member.days.at(-1) ?? null];
 
-// The member on top by `gain` on one of the two days; null unless there are two
+// `which` picks a member's day: 0 the day before the last, 1 the last, or a function of the member.
+const dayPick = (which) => (typeof which === "function" ? which : (member) => lastTwo(member)[which]);
+
+// The member on top by `gain` on one day; null unless there are two
 // with a gain and the first is strictly ahead.
 function gainTopOf(members, which) {
-  const ranked = members.map((member) => ({ member, gain: lastTwo(member)[which]?.gain })).filter((x) => finite(x.gain)).sort((a, b) => b.gain - a.gain);
+  const pick = dayPick(which);
+  const ranked = members.map((member) => ({ member, gain: pick(member)?.gain })).filter((x) => finite(x.gain)).sort((a, b) => b.gain - a.gain);
   return ranked.length >= 2 && ranked[0].gain > ranked[1].gain ? ranked[0].member : null;
 }
 
 // The only sealed member with the most boards on one day; null on a tie.
 function highestOf(members, which) {
-  const sealed = members.map((member) => ({ member, streak: lastTwo(member)[which]?.sealed ? lastTwo(member)[which].streak : null })).filter((x) => finite(x.streak));
+  const pick = dayPick(which);
+  const sealed = members.map((member) => ({ member, streak: pick(member)?.sealed ? pick(member).streak : null })).filter((x) => finite(x.streak));
   const top = Math.max(...sealed.map((x) => x.streak));
   const tops = sealed.filter((x) => x.streak === top);
   return tops.length === 1 ? tops[0].member : null;
@@ -96,6 +102,55 @@ export function alertsOf({ members, live, fresh }) {
   const highestNow = highestOf(members, 1);
   if (highestBefore && highestNow && highestBefore.symbol !== highestNow.symbol && !lastTwo(highestBefore)[1]?.sealed) {
     alerts.push({ kind: "highestChanged", text: `身位最高从${highestBefore.name}换成了${highestNow.name}。` });
+  }
+  return alerts;
+}
+
+// The identities whose fall says the last conclusion no longer holds: a 龙 of
+// now (总龙, 龙头, 补涨龙), not a former one.
+const isDragonIdentity = (identity) => typeof identity === "string" && identity.includes("龙") && !identity.startsWith("前");
+const RERUN = "结论收盘后重出。";
+
+/**
+ * The alerts of the session against the line's last conclusion. `answer`: the
+ * conclusion as the board shows it ({ day, stocks: [{ symbol, name, identity }] });
+ * `members`: the theme's members with their days, today the last. Three kinds:
+ * a stock the conclusion calls a 龙 broke its run or hit the limit-down today;
+ * the first by gain since the ignition day is another than on the conclusion's
+ * day; the highest board is another. None when today's facts are not today's,
+ * or the conclusion is of today already.
+ */
+export function conclusionAlertsOf({ answer, members, live, fresh }) {
+  if (!fresh || !answer || typeof answer.day !== "string" || !Array.isArray(answer.stocks)) return [];
+  const today = members.map((member) => member.days.at(-1)?.date).filter((date) => typeof date === "string").sort().at(-1);
+  if (!today || answer.day >= today) return [];
+  const said = `${answer.day.slice(5)} 的结论里`;
+  const alerts = [];
+  const bySymbol = new Map(members.map((member) => [member.symbol, member]));
+  for (const stock of answer.stocks) {
+    if (!isDragonIdentity(stock?.identity)) continue;
+    const member = bySymbol.get(stock.symbol);
+    if (!member) continue;
+    const [yesterday, now] = lastTwo(member);
+    if (now?.date !== today) continue;
+    const name = member.name ?? stock.name;
+    let fact = null;
+    if (now.down) fact = "今天它跌停。";
+    else if (now.downIntraday) fact = "今天它盘中跌停过。";
+    else if (yesterday?.sealed && !now.sealed) fact = live ? "今天它还没封板。" : "今天它断板。";
+    if (fact) alerts.push({ kind: "conclusionDragon", symbol: member.symbol, text: `${said}${name}是${stock.identity}；${fact}${RERUN}` });
+  }
+  const onDay = (member) => member.days.find((day) => day.date === answer.day) ?? null;
+  const onToday = (member) => (member.days.at(-1)?.date === today ? member.days.at(-1) : null);
+  const gainBefore = gainTopOf(members, onDay);
+  const gainNow = gainTopOf(members, onToday);
+  if (gainBefore && gainNow && gainBefore.symbol !== gainNow.symbol) {
+    alerts.push({ kind: "conclusionGainTop", text: `${said}起爆以来涨幅第一是${gainBefore.name}；今天换成了${gainNow.name}。${RERUN}` });
+  }
+  const highestBefore = highestOf(members, onDay);
+  const highestNow = highestOf(members, onToday);
+  if (highestBefore && highestNow && highestBefore.symbol !== highestNow.symbol && !onToday(highestBefore)?.sealed) {
+    alerts.push({ kind: "conclusionHighest", text: `${said}身位最高是${highestBefore.name}；今天换成了${highestNow.name}。${RERUN}` });
   }
   return alerts;
 }

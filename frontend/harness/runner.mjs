@@ -5,7 +5,9 @@ import { CODEX_RUNTIME } from "../analysis-config.mjs";
 import { validateAnalysis } from "../analysis-contract.mjs";
 import { validateNaming } from "../line-naming.mjs";
 import { analysisPreset } from "./plugin.mjs";
+import { validateAnswer } from "../line-answer-contract.mjs";
 import { linesPreset } from "./lines-plugin.mjs";
+import { answerPreset } from "./answer-plugin.mjs";
 
 const MAX_INPUT_BYTES = 256 * 1024;
 const MAX_OUTPUT_BYTES = 32 * 1024;
@@ -196,6 +198,31 @@ export async function runHarnessLines(options, invoke = runCodexTurn) {
     options,
     invoke,
     validate: (raw) => validateNaming(raw, evidence),
+  });
+  return { ...result, artifacts: { directory } };
+}
+
+export async function runHarnessAnswer(options, invoke = runCodexTurn) {
+  checkTurnInputs(options);
+  const { evidence, runDirectory } = options;
+  if (
+    !evidence ||
+    evidence.v !== 1 ||
+    typeof evidence.date !== "string" ||
+    typeof evidence.lineId !== "string" ||
+    !Array.isArray(evidence.stocks) ||
+    !Array.isArray(evidence.events) ||
+    !Array.isArray(evidence.news)
+  ) throw fail("INVALID_CONTEXT", "Frozen answer evidence is required.");
+  // Only the enumerable JSON is written and shown; the hidden maps stay with the caller's object,
+  // which both the tool and the host check use.
+  const directory = await createPrivateRun(runDirectory, { "evidence.json": JSON.stringify(evidence) });
+  const result = await runTurn({
+    directory,
+    preset: answerPreset(evidence),
+    options,
+    invoke,
+    validate: (raw) => validateAnswer(raw, evidence),
   });
   return { ...result, artifacts: { directory } };
 }

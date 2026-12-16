@@ -2,18 +2,29 @@
 // bootstrap() makes a line of every theme on an empty ledger; look() groups a
 // limit-up pool by lines (line-groups.mjs), moves the theme list by the rules
 // (line-themes.mjs) and records each change; closeDay() hands the day's
-// unnamed candidates to the namer; decide() and undo() write decisions and
+// unnamed candidates to the namer and, once that call has ended, the closed
+// day to the answerer ("who leads"); decide() and undo() write decisions and
 // undos; changes() says in words what was changed about a trading day (the
 // record's `day`, else the Beijing date it was written), with the model's own
 // reason for each; recheck() reads a review's candidates again from the
 // ledger as it stands (the model answers after the day's review is saved).
+//
+// A "who leads" answer (line-answer-contract.mjs, Resolved) lands through
+// applyAnswer(): the ignition the model picked goes on the line (line.ignition),
+// the driver and what came after on its catalyst (line.catalyst), and both on
+// the line's agent themes (theme.change, action "ignition"); an owner's theme
+// only gets a proposal. Identities are never written by it: the owner adopts
+// one with adopt() (theme.change, action "role"), and an owner's theme takes
+// an answer's ignition with adoptIgnition(). Theme writes are recorded with
+// the whole theme before and after, so the rules' hand-edit check still finds
+// the agent's own last write, and every one can be undone.
 //
 // Every write goes through one promise chain, so two calls never interleave
 // their reads and appends. The day's reasons are found before a look (or a
 // close) takes its turn, and an ask for them waits askTimeoutMs at most: what
 // the reason book already holds is used and the ask finishes in the background
 // for the next look. So a busy Tonghuashun gate never holds up an undo or a
-// decision. The namer is never awaited inside a look: its calls are kept for
+// decision. The namer (and the answerer) is never awaited inside a look or a close: its calls are kept for
 // settled().
 //
 // Besides the ledger kinds, the file keeps one note the fold skips:
@@ -23,7 +34,8 @@ import { randomUUID } from "node:crypto";
 import { LEDGER_FILE, ROUND_WHY, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
 import { groupByLines, isMainGroup, lineCounts } from "./line-groups.mjs";
 import { QUIET_DAYS, planThemeSync } from "./line-themes.mjs";
-import { previousTradingDates } from "./market-calendar.mjs";
+import { getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
+import { newsLinks } from "./line-naming.mjs";
 
 const NO_ROOM = "theme.noRoom";
 const BOOT_WHY = "起步";
@@ -32,10 +44,22 @@ const POOL_URL = "https://data.10jqka.com.cn/datacenterph/limitup/limtupInfo.htm
 const CHANGED_SINCE = "这个题材之后又改过，撤回会盖掉后来的改动。先在行情栏里改它。";
 const CLOSE_MIN_LIMIT_UPS = 3;
 const ASK_TIMEOUT_MS = 5_000;
+// A close's answer whose day was not in the day book yet is tried again this
+// often, this many times at most (same date).
+const ANSWER_RETRY_MS = 10 * 60_000;
+const ANSWER_RETRIES = 6;
 const DECIDE_BY = new Set(["model", "owner"]);
 const ROUND_WORDS = new Set(Object.values(ROUND_WHY));
 const RULE_ONLY = "题材的归属和改动只由规则来记。";
 const UNREADABLE_RECORD = "这条记录看不懂，没有撤回。";
+const NO_ANSWER = "没有这份答案，刷新页面后再试。";
+const NO_THEME = "没有这个题材，刷新页面后再试。";
+const NOT_ITS_THEME = "这份答案说的不是这个题材。";
+const NOT_IN_ANSWER = "这份答案里没有这只股票的这个身份。";
+const NOT_ON_THEME = "这个题材里没有这只股票。";
+const NO_IGNITION = "这份答案没有起爆日和驱动。";
+const ANSWER_WHY = "模型答“谁是龙头”";
+const ADOPT_WHY = "你采纳了模型的提议";
 
 const BEIJING_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
 const beijingDate = (iso) => {
@@ -60,6 +84,7 @@ const sameTheme = (a, b) => JSON.stringify(canon(a ?? null)) === JSON.stringify(
 
 const membersOf = (theme) => [...(theme?.cores ?? []), ...(theme?.followers ?? [])];
 const names = (members) => members.map((m) => m.name).join("、");
+const monthDay = (date) => (typeof date === "string" ? date.slice(5) : "");
 
 function themeChangeText(r) {
   const name = r.after?.name ?? r.before?.name ?? r.themeName ?? r.themeId;
@@ -81,6 +106,15 @@ function themeChangeText(r) {
       return `给你的题材“${name}”追加：${names(membersOf(r.after).filter((m) => !had.has(m.symbol)))}`;
     }
     case "retire": return `撤掉题材“${name}”：${r.why}`;
+    case "role": {
+      const had = new Map(membersOf(r.before).map((m) => [m.symbol, m.role]));
+      const changed = membersOf(r.after).find((m) => had.has(m.symbol) && had.get(m.symbol) !== m.role);
+      return changed ? `采纳了题材“${name}”里 ${changed.name} 的身份：${had.get(changed.symbol)} → ${changed.role}` : `题材“${name}”改了身份`;
+    }
+    case "ignition": {
+      const date = r.after?.ignition?.date;
+      return date && date !== r.before?.ignition?.date ? `题材“${name}”的起爆日写成 ${monthDay(date)}` : `题材“${name}”的催化更新了`;
+    }
     default: return `题材“${name}”改了`;
   }
 }
@@ -90,6 +124,7 @@ function textOf(r, byId) {
     case "line.create": return `新建一条线：${r.line?.name}`;
     case "line.rename": return `线改名：${r.before?.name} → ${r.name}`;
     case "line.catalyst": return `更新了“${r.lineName}”的催化`;
+    case "line.ignition": return `“${r.lineName}”的起爆日写成 ${monthDay(r.date)}`;
     case "line.merge": return `把“${r.fromName}”并进“${r.intoName}”`;
     case "tag.bind": return `标签“${r.tag}”归到“${r.lineName}”`;
     case "tag.generic": return `标签“${r.tag}”标成泛标签，不成线`;
@@ -115,7 +150,15 @@ function textOf(r, byId) {
  *   store: the data store (readLines, appendLine); themes: the themes service;
  *   reasons: the reason book (reasonsFor, knownFor); dayBook: closed days
  *   (reasonsOf, days) or null; namer: { name(input) } or null (Task 10);
- *   askTimeoutMs: how long a look waits for an ask of the day's reasons.
+ *   askTimeoutMs: how long a look waits for an ask of the day's reasons;
+ *   answers: the answer book (line-answers.mjs, byId) or null, for adopt();
+ *   answerer: { answer({ date, at }) } (line-answerer.mjs) or null: after each
+ *   close, once its naming call has ended (named or not, and with nothing to
+ *   name), the closed day is answered; settled() waits for it too. An answer
+ *   that comes back "waiting" (the day not in the day book yet) is tried
+ *   again every answerRetryMs, answerRetries times at most; no answer is
+ *   started while the session is open (inSession(now())), a retry that falls
+ *   in it is dropped, logged. setTimer/clearTimer: the retries' timers.
  */
 export function createLineService({
   store,
@@ -128,6 +171,17 @@ export function createLineService({
   log = () => {},
   namer = null,
   askTimeoutMs = ASK_TIMEOUT_MS,
+  answers = null,
+  answerer = null,
+  inSession = (at) => getWorkbenchPhase(at).phase === "mid",
+  answerRetryMs = ANSWER_RETRY_MS,
+  answerRetries = ANSWER_RETRIES,
+  setTimer = (fn, ms) => {
+    const timer = setTimeout(fn, ms);
+    timer.unref?.();
+    return timer;
+  },
+  clearTimer = (timer) => clearTimeout(timer),
 }) {
   let records = null;
   let folded = null;
@@ -168,13 +222,56 @@ export function createLineService({
     return planned;
   }
 
-  function startNaming(input) {
-    if (!namer || input.candidates.length === 0) return;
-    const call = Promise.resolve()
-      .then(() => namer.name(input))
-      .catch((error) => log(`起名没成（${input.kind}）：${error?.message ?? error}`))
-      .finally(() => naming.delete(call));
+  // A call kept until it ends, for settled(); it never rejects.
+  function keep(promise) {
+    const call = promise.finally(() => naming.delete(call));
     naming.add(call);
+    return call;
+  }
+
+  // Resolves when the naming call ends, named or not (at once when there is nothing to name).
+  function startNaming(input) {
+    if (!namer || input.candidates.length === 0) return Promise.resolve();
+    return keep(Promise.resolve()
+      .then(() => namer.name(input))
+      .catch((error) => log(`起名没成（${input.kind}）：${error?.message ?? error}`)));
+  }
+
+  // The close's "who leads" answers, once its naming call has ended (named
+  // or not). Never during the session; a round that waits for the day book
+  // is tried again later (`tries`: the rounds tried so far for this close).
+  const retries = new Map(); // date -> the timer of its next try
+  function startAnswering(named, { date, at }, tries = 0) {
+    if (!answerer) return;
+    if (retries.has(date)) {
+      clearTimer(retries.get(date));
+      retries.delete(date);
+    }
+    keep(named
+      .then(async () => {
+        let open = false;
+        try { open = inSession(now()); } catch { /* not known: not open */ }
+        if (open) {
+          log(`答案这轮没开（${date}）：盘中不为答案调模型`);
+          return;
+        }
+        const results = await answerer.answer({ date, at });
+        if (Array.isArray(results) && results.some((result) => result?.status === "waiting")) retryAnswering(date, tries + 1);
+      })
+      .catch((error) => log(`答案这轮没成（${date}）：${error?.message ?? error}`)));
+  }
+  function retryAnswering(date, tries) {
+    if (tries > answerRetries) {
+      log(`答案 ${date} 等日线本，再试了 ${answerRetries} 次还没进来，这一天不再试`);
+      return;
+    }
+    log(`答案 ${date} 等日线本，${Math.round(answerRetryMs / 60_000)} 分钟后再试（第 ${tries} 次）`);
+    const timer = setTimer(() => {
+      if (retries.get(date) !== timer) return;
+      retries.delete(date);
+      startAnswering(Promise.resolve(), { date, at: isoOf(now()) }, tries);
+    }, answerRetryMs);
+    retries.set(date, timer);
   }
 
   function focusDay(date) {
@@ -408,11 +505,16 @@ export function createLineService({
   async function closeNow({ date, pool, tags, at }) {
     const s = state();
     const { basis, groups } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
-    if (basis !== "reason") return;
+    // The answers stand on the day book, not on this pool: they come even when it has no reasons.
+    if (basis !== "reason") {
+      startAnswering(Promise.resolve(), { date, at: isoOf(at) });
+      return;
+    }
     focusDay(date);
     const ready = groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS && !handed.close.has(g.key));
     for (const g of ready) handed.close.add(g.key);
-    startNaming({ kind: "close", date, at: isoOf(at), candidates: ready, state: s });
+    const named = startNaming({ kind: "close", date, at: isoOf(at), candidates: ready, state: s });
+    startAnswering(named, { date, at: isoOf(at) });
   }
 
   // The input of a look or a close with its pool and the day's tags, found
@@ -461,6 +563,99 @@ export function createLineService({
     return { applied, refused };
   }
 
+  // Save a theme and record the change with the whole theme on both sides.
+  async function writeTheme(current, next, action, m) {
+    const saved = await themes.upsert(next);
+    const link = state().themes.get(current.id);
+    const planned = record({ kind: "theme.change", themeId: current.id, themeName: saved.name, lineId: link?.lineId ?? null, action, before: current, after: saved }, m);
+    return { saved, planned };
+  }
+
+  // Land an answer: the ignition and catalysts on the line, on its agent themes,
+  // and as proposals for the owner's. Returns the ids written and the themes proposed to.
+  async function applyAnswerNow({ lineId, day, run, resolved, themes: listedThemes }) {
+    const at = isoOf(now());
+    const m = () => meta(at, "model", { run, day, why: ANSWER_WHY });
+    const applied = [];
+    const proposals = [];
+    const keep = (planned) => { if (planned?.record) applied.push(planned.record.id); };
+    const ign = resolved?.ignition ?? {};
+    const picked = ign.kind === "picked" && !ign.notFound && typeof ign.date === "string" && typeof ign.driver === "string" && ign.driver !== "";
+    const driver = typeof ign.driver === "string" ? ign.driver : "";
+    const catalysts = (Array.isArray(resolved?.catalysts) ? resolved.catalysts : [])
+      .filter((c) => typeof c?.date === "string" && typeof c?.text === "string");
+    const newsOf = (item) => (Array.isArray(item?.news) ? item.news : []);
+
+    if (picked) keep(record({ kind: "line.ignition", lineId, date: ign.date }, m()));
+    if (driver !== "" || catalysts.length > 0) {
+      // No driver found is not "there is none": the line keeps the catalyst text it has.
+      keep(record({
+        kind: "line.catalyst", lineId, catalyst: driver !== "" ? driver : lineOf(state(), lineId)?.catalyst ?? "",
+        events: catalysts.map((c) => ({ date: c.date, what: c.text, evidence: newsOf(c).map((n) => n.title).filter((t) => typeof t === "string") })),
+        links: newsLinks([...newsOf(ign), ...catalysts.flatMap(newsOf)]),
+      }, m()));
+    }
+    if (!picked && catalysts.length === 0) return { applied, proposals };
+
+    const s = state();
+    const listed = themes.list();
+    // The line's ignition as it stands now: a theme never gets another date than it.
+    const lineIgnition = lineOf(s, lineId)?.ignition ?? null;
+    const dated = picked && (lineIgnition === null || lineIgnition === ign.date);
+    for (const entry of Array.isArray(listedThemes) ? listedThemes : []) {
+      const themeId = typeof entry === "string" ? entry : entry?.themeId;
+      const current = listed.find((t) => t.id === themeId);
+      if (!current) { log(`答案落不到题材 ${themeId}：名单里没有`); continue; }
+      // Only a theme the ledger has as the agent's is written; anything else is the owner's.
+      const agent = s.themes.get(themeId)?.owner === "agent" && entry?.owner !== "owner";
+      if (!agent) { proposals.push(themeId); continue; }
+      const next = { ...current };
+      // An ignition the theme already has stays: moving it is the owner's.
+      if (dated && !current.ignition) next.ignition = { date: ign.date, driver };
+      if (catalysts.length > 0) next.catalysts = catalysts.map((c) => ({ date: c.date, text: c.text }));
+      if (sameTheme(next, current)) continue;
+      try {
+        keep((await writeTheme(current, next, "ignition", m())).planned);
+      } catch (error) {
+        log(`题材 ${themeId} 的起爆日没存上：${error?.message ?? error}`);
+      }
+    }
+    return { applied, proposals };
+  }
+
+  // The kept answer `answerId`, and the theme it names, for the owner to adopt from.
+  function answerAndTheme(answerId, themeId) {
+    const answer = answers?.byId?.(answerId) ?? null;
+    if (!answer) throw new RangeError(NO_ANSWER);
+    const theme = themes.list().find((t) => t.id === themeId);
+    if (!theme) throw new RangeError(NO_THEME);
+    if (!Array.isArray(answer.themeIds) || !answer.themeIds.includes(themeId)) throw new RangeError(NOT_ITS_THEME);
+    return { answer, theme };
+  }
+
+  async function adoptNow({ themeId, symbol, identity, suffix = null, answerId }) {
+    const { answer, theme } = answerAndTheme(answerId, themeId);
+    const proposed = (answer.answer?.stocks ?? []).find((x) => x.symbol === symbol);
+    if (!proposed || proposed.identity !== identity || (proposed.suffix ?? null) !== (suffix ?? null)) throw new RangeError(NOT_IN_ANSWER);
+    if (!membersOf(theme).some((x) => x.symbol === symbol)) throw new RangeError(NOT_ON_THEME);
+    const role = suffix ? `${identity}，${suffix}` : identity;
+    const swap = (list) => list.map((x) => (x.symbol === symbol ? { ...x, role } : x));
+    const next = { ...theme, cores: swap(theme.cores), followers: swap(theme.followers) };
+    if (sameTheme(next, theme)) return theme;
+    const m = meta(isoOf(now()), "owner", { run: answer.run, day: answer.day, why: ADOPT_WHY });
+    return (await writeTheme(theme, next, "role", m)).saved;
+  }
+
+  async function adoptIgnitionNow({ themeId, answerId }) {
+    const { answer, theme } = answerAndTheme(answerId, themeId);
+    const ign = answer.answer?.ignition ?? {};
+    if (typeof ign.date !== "string" || typeof ign.driver !== "string" || ign.driver === "") throw new RangeError(NO_IGNITION);
+    const next = { ...theme, ignition: { date: ign.date, driver: ign.driver } };
+    if (sameTheme(next, theme)) return theme;
+    const m = meta(isoOf(now()), "owner", { run: answer.run, day: answer.day, why: ADOPT_WHY });
+    return (await writeTheme(theme, next, "ignition", m)).saved;
+  }
+
   async function undoNow(recordId) {
     const all = load();
     // Filed under the day of the record it undoes, so the two are shown together.
@@ -473,7 +668,8 @@ export function createLineService({
       const current = themes.list().find((t) => t.id === target.themeId) ?? null;
       if (!sameTheme(current, target.after)) throw new RangeError(CHANGED_SINCE);
       if (target.before === null) themes.remove(target.themeId);
-      else await themes.upsert(target.before);
+      // upsert keeps what an input leaves out: say outright that these were not there.
+      else await themes.upsert({ ignition: null, catalysts: [], reasonWords: [], ...target.before });
     }
     append(planned.record);
   }
@@ -537,10 +733,16 @@ export function createLineService({
       return serial(() => closeNow(ready));
     },
     decide: (decisions, m) => serial(() => decideNow(decisions, m)),
+    /** @returns {Promise<{ applied: string[], proposals: string[] }>} record ids written; theme ids only proposed to */
+    applyAnswer: (input) => serial(() => applyAnswerNow(input)),
+    /** The owner adopts one stock's proposed identity on one theme. @throws {RangeError} */
+    adopt: (input) => serial(() => adoptNow(input)),
+    /** The owner takes an answer's ignition and driver onto a theme. @throws {RangeError} */
+    adoptIgnition: (input) => serial(() => adoptIgnitionNow(input)),
     undo: (recordId) => serial(() => undoNow(recordId)),
     changes,
     recheck,
-    /** Resolves when the namer calls started so far have finished. */
+    /** Resolves when the namer and answerer calls started so far have finished. */
     async settled() {
       while (naming.size) await Promise.allSettled([...naming]);
     },

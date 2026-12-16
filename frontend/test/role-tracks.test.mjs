@@ -339,3 +339,18 @@ test("a day carries the board type its record or pool entry has", () => {
   assert.equal(daysOf("sz002268", { dates: DATES, bars: bars(flat), poolEntry: { streak: 1, boardType: "换手板" } }).at(-1).boardType, "换手板");
   assert.equal(daysOf("sz002268", { dates: DATES, bars: bars(flat) }).at(-1).boardType, null);
 });
+
+test("eventsOf takes the dragon it is given", () => {
+  const { members, records, symbols } = theme();
+  // 12-09 with 东信和平 as the dragon: it never broke open that day, so nobody assisted it and 电科网安 had no assist either.
+  const given = eventsOf(members, { records, dragonOf: (date) => (date === "2026-12-09" ? symbols.D : symbols.A) });
+  const on = (symbol, date) => given.get(symbol).filter((e) => e.date === date).map((e) => e.name);
+  assert.ok(!on(symbols.A, "2026-12-09").includes("有助攻"));
+  assert.ok(!on(symbols.C, "2026-12-09").includes("助攻"));
+  assert.ok(!on(symbols.D, "2026-12-09").includes("助攻"));
+  // The dragon given is taken whatever the member's own identity says; with no dragon that day, no assist at all.
+  const none = eventsOf(members, { records, dragonOf: () => null });
+  assert.ok(![...none.values()].flat().some((e) => e.name === "助攻" || e.name === "有助攻"));
+  // Given as A, the same as the owner's 总龙.
+  assert.deepEqual(named(eventsOf(members, { records, dragonOf: () => symbols.A }).get(symbols.C)), ["12-09 首板", "12-09 助攻 P1206"]);
+});

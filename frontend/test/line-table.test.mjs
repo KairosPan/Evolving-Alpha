@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { alertsOf, cellOfTable, columnsOf, tableOf } from "../line-table.mjs";
+import { alertsOf, cellOfTable, columnsOf, conclusionAlertsOf, tableOf } from "../line-table.mjs";
 
 const day = (date, over = {}) => ({ date, known: true, sealed: false, one: false, touched: false, down: false, downIntraday: false,
   first: null, last: null, broken: null, streak: 0, previousStreak: 0, change: 0, volume: 1000, previousVolume: 1000, gain: null, turnover: null, seal: null, ...over });
@@ -60,4 +60,44 @@ test("alerts: a dragon that did not seal or hit the limit-down, and a change at 
   assert.equal(alertsOf({ members: [dipped], live: true, fresh: true })[0].text, "电科网安（总龙）今天盘中跌停过。");
   const plain = { symbol: "c", name: "某股", short: "跟风", days: [sealed("d1", 2), day("d2", { down: true })] };
   assert.deepEqual(alertsOf({ members: [plain], live: false, fresh: true }), []);
+});
+
+// The last conclusion (12-14) against today's facts (12-15).
+const CONCLUSION = { day: "2026-12-14", stocks: [
+  { symbol: "a", name: "电科网安", identity: "总龙", suffix: null },
+  { symbol: "b", name: "东信和平", identity: "补涨龙", suffix: null },
+  { symbol: "c", name: "格尔软件", identity: "前龙头", suffix: "被卡位" },
+  { symbol: "d", name: "吉大正元", identity: "助攻", suffix: null },
+] };
+
+test("a conclusion alert names the day of the conclusion", () => {
+  const a = { symbol: "a", name: "电科网安", short: "", days: [sealed("2026-12-14", 5, { gain: 110 }), day("2026-12-15", { down: true, change: -10, gain: 89 })] };
+  const b = { symbol: "b", name: "东信和平", short: "", days: [sealed("2026-12-14", 3, { gain: 60 }), sealed("2026-12-15", 4, { gain: 95 })] };
+  const c = { symbol: "c", name: "格尔软件", short: "", days: [sealed("2026-12-14", 1, { gain: 20 }), day("2026-12-15", { down: true, gain: 8 })] };
+  const d = { symbol: "d", name: "吉大正元", short: "", days: [sealed("2026-12-14", 1, { gain: 30 }), day("2026-12-15", { down: true, gain: 17 })] };
+  const got = conclusionAlertsOf({ answer: CONCLUSION, members: [a, b, c, d], live: false, fresh: true });
+  assert.deepEqual(got.map((x) => [x.kind, x.text]), [
+    ["conclusionDragon", "12-14 的结论里电科网安是总龙；今天它跌停。结论收盘后重出。"],
+    ["conclusionGainTop", "12-14 的结论里起爆以来涨幅第一是电科网安；今天换成了东信和平。结论收盘后重出。"],
+    ["conclusionHighest", "12-14 的结论里身位最高是电科网安；今天换成了东信和平。结论收盘后重出。"],
+  ]);
+  assert.equal(got[0].symbol, "a");
+  // A 龙 that broke its run; during the session, one that has not sealed yet, or touched the limit-down.
+  const broke = { ...b, days: [sealed("2026-12-14", 3), day("2026-12-15", { change: 2 })] };
+  assert.deepEqual(conclusionAlertsOf({ answer: CONCLUSION, members: [broke], live: false, fresh: true }).map((x) => x.text),
+    ["12-14 的结论里东信和平是补涨龙；今天它断板。结论收盘后重出。"]);
+  assert.deepEqual(conclusionAlertsOf({ answer: CONCLUSION, members: [broke], live: true, fresh: true }).map((x) => x.text),
+    ["12-14 的结论里东信和平是补涨龙；今天它还没封板。结论收盘后重出。"]);
+  const dipped = { ...a, days: [sealed("2026-12-14", 5), day("2026-12-15", { downIntraday: true })] };
+  assert.deepEqual(conclusionAlertsOf({ answer: CONCLUSION, members: [dipped], live: true, fresh: true }).map((x) => x.text),
+    ["12-14 的结论里电科网安是总龙；今天它盘中跌停过。结论收盘后重出。"]);
+  // A conclusion of today already saw today; a member the answer does not name as a 龙 raises nothing.
+  assert.deepEqual(conclusionAlertsOf({ answer: { ...CONCLUSION, day: "2026-12-15" }, members: [a, b], live: false, fresh: true }), []);
+  assert.deepEqual(conclusionAlertsOf({ answer: null, members: [a, b], live: false, fresh: true }), []);
+});
+
+test("no conclusion alert when today's facts are not today's", () => {
+  const a = { symbol: "a", name: "电科网安", short: "", days: [sealed("2026-12-14", 5, { gain: 110 }), day("2026-12-15", { down: true, gain: 89 })] };
+  const b = { symbol: "b", name: "东信和平", short: "", days: [sealed("2026-12-14", 3, { gain: 60 }), sealed("2026-12-15", 4, { gain: 95 })] };
+  assert.deepEqual(conclusionAlertsOf({ answer: CONCLUSION, members: [a, b], live: true, fresh: false }), []);
 });

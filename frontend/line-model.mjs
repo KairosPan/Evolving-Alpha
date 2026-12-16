@@ -1,7 +1,7 @@
 // When the naming model may run, and how its answers land.
 //
 // createLineModel keeps the daily cap: a count in the data store
-// (line-model.json, { v: 1, date, runs, intraday }, date = Beijing date, reset
+// (line-model.json, { v: 1, date, runs, intraday, answers }, date = Beijing date, reset
 // on a new day; a damaged record counts as a full day). Every call of
 // runLines is a run and is counted before it starts, a retry too; a skipped
 // request starts nothing and counts nothing. One request at a time per
@@ -18,7 +18,7 @@ import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { loadAnalysisConfiguration } from "./analysis-config.mjs";
 import { safeErrors } from "./analysis-service.mjs";
-import { runHarnessLines } from "./harness/runner.mjs";
+import { runHarnessAnswer, runHarnessLines } from "./harness/runner.mjs";
 import { buildNamingEvidence, decisionsOf } from "./line-naming.mjs";
 import { lineCounts } from "./line-groups.mjs";
 import { ROUND_WHY, lineOf } from "./line-ledger.mjs";
@@ -47,10 +47,12 @@ export function createLineModel({
   enabled = true,
   configure = loadAnalysisConfiguration,
   runLines = runHarnessLines,
+  runAnswer = runHarnessAnswer,
   now = () => new Date(),
   newId = randomUUID,
   maxRunsPerDay = 8,
   maxIntradayPerDay = 3,
+  maxAnswersPerDay = 12,
   keepDays = 45,
   log = () => {},
 }) {
@@ -69,7 +71,7 @@ export function createLineModel({
         toldUnreadable = true;
         log(`模型的轮数记录读不懂，今天先按跑满算：${why}`);
       }
-      const capped = { v: 1, date, runs: maxRunsPerDay, intraday: maxIntradayPerDay };
+      const capped = { v: 1, date, runs: maxRunsPerDay, intraday: maxIntradayPerDay, answers: maxAnswersPerDay };
       try { store.writeJson(COUNT_FILE, capped); } catch { /* still counted as full */ }
       return capped;
     };
@@ -79,16 +81,20 @@ export function createLineModel({
     } catch (error) {
       return full(error?.message ?? error);
     }
-    if (saved === null) return { v: 1, date, runs: 0, intraday: 0 };
+    if (saved === null) return { v: 1, date, runs: 0, intraday: 0, answers: 0 };
     const isCount = (x) => Number.isSafeInteger(x) && x >= 0;
     if (saved?.v !== 1 || typeof saved.date !== "string") return full("格式不对");
-    if (saved.date !== date) return { v: 1, date, runs: 0, intraday: 0 };
+    if (saved.date !== date) return { v: 1, date, runs: 0, intraday: 0, answers: 0 };
     if (!isCount(saved.runs) || !isCount(saved.intraday)) return full("轮数不对");
-    return { v: 1, date, runs: saved.runs, intraday: saved.intraday };
+    // A record from before the answers were counted has no `answers`: zero, not damaged.
+    const answers = saved.answers === undefined ? 0 : saved.answers;
+    if (!isCount(answers)) return full("答案次数不对");
+    return { v: 1, date, runs: saved.runs, intraday: saved.intraday, answers };
   }
 
   // Why a run of this kind may not start now, or null.
   function capReason(kind, c) {
+    if (kind === "answer") return c.answers >= maxAnswersPerDay ? `今天答案已经跑满 ${maxAnswersPerDay} 次。` : null;
     if (c.runs >= maxRunsPerDay) return `今天模型已经跑满 ${maxRunsPerDay} 轮。`;
     if (kind === "intraday" && c.intraday >= maxIntradayPerDay) return `今天盘中起名已经 ${maxIntradayPerDay} 轮。`;
     return null;
@@ -124,17 +130,20 @@ export function createLineModel({
     const c = count();
     const blocked = capReason(kind, c);
     if (blocked) return { blocked };
-    store.writeJson(COUNT_FILE, { ...c, runs: c.runs + 1, intraday: c.intraday + (kind === "intraday" ? 1 : 0) });
+    const isAnswer = kind === "answer";
+    store.writeJson(COUNT_FILE, isAnswer
+      ? { ...c, answers: c.answers + 1 }
+      : { ...c, runs: c.runs + 1, intraday: c.intraday + (kind === "intraday" ? 1 : 0) });
     const run = String(newId());
     try {
-      const result = await runLines({
+      const result = await (isAnswer ? runAnswer : runLines)({
         evidence,
         runDirectory: join(directory, run),
         model: config.runtime?.model,
       });
       return { run, output: result.output };
     } catch (error) {
-      log(`起名的模型这一轮没成（${run}） ${Object.hasOwn(safeErrors, error?.code) ? error.code : "HARNESS_FAILED"}`);
+      log(`${isAnswer ? "答案" : "起名"}的模型这一轮没成（${run}） ${Object.hasOwn(safeErrors, error?.code) ? error.code : "HARNESS_FAILED"}`);
       return { run, error };
     }
   }
@@ -160,7 +169,7 @@ export function createLineModel({
     if (reason) return { status: "skipped", reason };
     const first = await attempt(kind, evidence, config);
     if (first.output !== undefined) return { status: "done", run: first.run, output: first.output };
-    // Once more, if today's runs allow it.
+    // Once more, if today's cap (runs, or answers for an answer) allows it.
     const second = await attempt(kind, evidence, config);
     if (second.blocked) return { status: "failed", run: first.run, reason: safeErrors[first.error?.code] ?? NOT_RUN };
     if (second.output !== undefined) return { status: "done", run: second.run, output: second.output };
@@ -168,7 +177,7 @@ export function createLineModel({
   }
 
   const checkKind = (kind) => {
-    if (kind !== "intraday" && kind !== "close") throw new TypeError("line model request kind must be intraday or close");
+    if (kind !== "intraday" && kind !== "close" && kind !== "answer") throw new TypeError("line model request kind must be intraday, close or answer");
   };
 
   return {
@@ -198,7 +207,7 @@ export function createLineModel({
     },
     status() {
       const c = count();
-      return { enabled, date: c.date, runs: c.runs, max: maxRunsPerDay, last };
+      return { enabled, date: c.date, runs: c.runs, max: maxRunsPerDay, answers: c.answers, maxAnswers: maxAnswersPerDay, last };
     },
   };
 }

@@ -169,15 +169,15 @@ test("on screen it reads the days, then the shown day's looks and review; a clic
     : { date: url.slice(-10), review: null, live: null }));
   f.page.setActive(true);
   await settle();
-  assert.deepEqual(f.calls, ["/api/mode/days", "/api/mode/looks/2026-12-08", "/api/review/2026-12-08", "/api/themes"]);
+  assert.deepEqual(f.calls, ["/api/mode/days", "/api/mode/looks/2026-12-08", "/api/review/2026-12-08", "/api/themes", "/api/lines/answers?date=2026-12-08"]);
   assert.deepEqual([...f.pending.values()].map((timer) => timer.ms), [20000], "today is read again in 20 s");
   await f.click({ review: "day", day: "2026-12-07" });
-  assert.deepEqual(f.calls.slice(4), ["/api/mode/looks/2026-12-07", "/api/review/2026-12-07", "/api/themes"]);
+  assert.deepEqual(f.calls.slice(5), ["/api/mode/looks/2026-12-07", "/api/review/2026-12-07", "/api/themes", "/api/lines/answers?date=2026-12-07"]);
   assert.match(text(f.page.render()), /12-07 复盘/);
   assert.equal(f.pending.size, 0, "a past day is read once");
   f.page.setActive(false);
   await f.click({ review: "day", day: "2026-12-08" });
-  assert.equal(f.calls.length, 7, "nothing is read off screen");
+  assert.equal(f.calls.length, 9, "nothing is read off screen");
 });
 
 test("on a day off the strip starts from the last trading day, and 今天 marks only today", () => {
@@ -223,7 +223,7 @@ test("on a day off the tab opens on the last trading day and does not call it �
     : url.startsWith("/api/mode/looks/") ? { ...DAY, date: "2026-12-04" } : { date: "2026-12-04", review: null, live: null }));
   f.page.setActive(true);
   await settle();
-  assert.deepEqual(f.calls.slice(1), ["/api/mode/looks/2026-12-04", "/api/review/2026-12-04", "/api/themes"]);
+  assert.deepEqual(f.calls.slice(1), ["/api/mode/looks/2026-12-04", "/api/review/2026-12-04", "/api/themes", "/api/lines/answers?date=2026-12-04"]);
   const strip = /<div class="wb-seg mode-days"[\s\S]*?<\/div>/.exec(f.page.render())[0];
   assert.doesNotMatch(strip, /今天/);
 });
@@ -566,6 +566,80 @@ test("what the agent changed is shown on a day without a structured review too",
   assert.match(withText, /旧的复盘原文/);
   assert.match(withText, /<section class="rv-changes">/);
   assert.doesNotMatch(reviewPageHtml({ days: ["2026-12-07"], day: { ...DAY, date: "2026-12-07" }, review: empty, changes: [] }), /rv-changes/, "no changes, no section");
+});
+
+// ---- the answer of a line no theme is linked to (stage 2B task 14) ----
+
+const THEMELESS_ANSWER = {
+  v: 1, id: "a9", kind: "answer", lineId: "L9", lineName: "商业航天", day: "2026-12-07", run: "run-9", themeIds: [],
+  answer: {
+    ignition: { kind: "picked", date: "2026-12-04", driver: "<b>卫星</b>发射成功", notFound: false, news: [] },
+    catalysts: [{ date: "2026-12-07", text: "星座组网加速", news: [] }],
+    stocks: [
+      { symbol: "sz000001", name: "航天<甲>", identity: "总龙", suffix: null, since: "2026-12-04",
+        basis: [{ id: "2026-12-07|sz000001|highest", date: "2026-12-07", kind: "highest", name: "身位最高", fact: "2 板", para: "P0431", text: "两天两板，身位最高" }], watch: "明天能不能 3 板" },
+      { symbol: "sz000002", name: "航天乙", identity: "跟风", suffix: "已断板", since: "2026-12-07", basis: [], watch: null },
+    ],
+    stage: { pick: "还在走", events: ["2026-12-07|sz000001|highest"] },
+    conclusion: "航天甲领着走。",
+    unclear: [{ text: "只有涨停池的事实" }],
+  },
+};
+const THEMELESS_LINES = [
+  { key: "k9", lineId: "L9", name: "商业航天", industry: "商业航天", limitUpCount: 9, leader: stock("sz000001", "航天甲", 2), members: [stock("sz000001", "航天甲", 2)], outcome: "candidate" },
+  { key: "k8", lineId: "L8", name: "固态电池", industry: "固态电池", limitUpCount: 5, leader: stock("sz000008", "电池甲"), members: [stock("sz000008", "电池甲")], outcome: "candidate" },
+  { key: "k7", lineId: "L7", name: "羊字辈", industry: "羊字辈", limitUpCount: 4, leader: stock("sz000007", "羊甲"), members: [stock("sz000007", "羊甲")], outcome: "listed", themeId: "yang", themeName: "羊字辈" },
+];
+
+test("under a line without a theme: the answer's conclusion, stage, ignition and each stock's identity with its basis, and no 采纳", () => {
+  const answers = [
+    THEMELESS_ANSWER,
+    // A theme's answer is the market page's, not shown here.
+    { ...THEMELESS_ANSWER, id: "a7", lineId: "L7", lineName: "羊字辈", themeIds: ["yang"] },
+    { v: 1, id: "f8", kind: "answer.failed", lineId: "L8", lineName: null, day: "2026-12-07", run: null, themeIds: [], reason: "模型这次超时了。" },
+    { v: 1, id: "f7", kind: "answer.failed", lineId: "L7", lineName: null, day: "2026-12-07", run: null, themeIds: [], reason: "模型这次超时了。" },
+  ];
+  const html = page({ review: { ...REVIEW_FULL, review: { ...FULL, lines: THEMELESS_LINES } }, answers });
+  const lines = [...html.matchAll(/<article class="rv-line">[\s\S]*?<\/article>/g)].map((m) => m[0]);
+  assert.equal(lines.length, 3);
+  const space = text(lines[0]);
+  assert.match(space, /模型的答案 12-07 收盘后出 · 这条线还没有题材，身份只记在答案里/);
+  assert.match(space, /航天甲领着走。 这条线走到哪一步： 还在走 12-07 航天&lt;甲&gt;身位最高/);
+  assert.match(space, /起爆日：模型提 12-04 ：&lt;b&gt;卫星&lt;\/b&gt;发射成功/);
+  assert.match(space, /之后：12-07 星座组网加速/);
+  assert.match(space, /判法没说到的：只有涨停池的事实/);
+  assert.match(space, /每只的身份 航天&lt;甲&gt; 模型提 总龙 12-04 起 12-07 身位最高 两天两板，身位最高 P0431 还要看：明天能不能 3 板/);
+  assert.match(space, /航天乙 模型提 跟风，已断板 12-07 起/);
+  assert.doesNotMatch(lines[0], /采纳|data-market-page/);
+  // Everything from the answer is escaped.
+  assert.ok(lines[0].includes("航天&lt;甲&gt;") && lines[0].includes("&lt;b&gt;卫星&lt;/b&gt;"));
+  assert.ok(!lines[0].includes("<b>卫星"));
+  // A line with no theme whose round failed says so; a line with a theme shows neither its answer nor its failure here.
+  assert.match(text(lines[1]), /今天这一轮没出来：模型这次超时了。/);
+  assert.doesNotMatch(lines[2], /模型的答案|这一轮没出来/);
+});
+
+test("an answered line without a theme that the review does not list comes after the lines, under its own name", () => {
+  const html = page({ review: { ...REVIEW_FULL, review: { ...FULL, lines: THEMELESS_LINES.slice(1) } }, answers: [THEMELESS_ANSWER] });
+  const lines = [...html.matchAll(/<article class="rv-line">[\s\S]*?<\/article>/g)].map((m) => text(m[0]));
+  assert.equal(lines.length, 3);
+  assert.match(lines[2], /^商业航天 模型的答案 12-07 收盘后出/);
+  // No answers: the lines are as before.
+  assert.doesNotMatch(page(), /模型的答案/);
+});
+
+test("on screen the shown day's answers are read and drawn under their line", async (t) => {
+  const f = fixture(t, (url) => (url === "/api/mode/days" ? { today: "2026-12-08", days: ["2026-12-08", "2026-12-07"] }
+    : url.startsWith("/api/mode/looks/") ? { ...DAY, date: url.slice(-10), isToday: url.endsWith("2026-12-08") }
+    : url.startsWith("/api/lines/answers") ? { date: url.slice(-10), answers: url.endsWith("2026-12-07") ? [THEMELESS_ANSWER] : [], model: null }
+    : url.startsWith("/api/review/") ? { date: url.slice(-10), review: { ...FULL, date: url.slice(-10), lines: THEMELESS_LINES }, live: null }
+    : { themes: [] }));
+  f.page.setActive(true);
+  await settle();
+  assert.doesNotMatch(f.page.render(), /模型的答案/);
+  await f.click({ review: "day", day: "2026-12-07" });
+  assert.match(text(f.page.render()), /商业航天[\s\S]*模型的答案 12-07 收盘后出/);
+  f.page.setActive(false);
 });
 
 test("a candidate the model has named says which line; a tag found too wide says so", () => {

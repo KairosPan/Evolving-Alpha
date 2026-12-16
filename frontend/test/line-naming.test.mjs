@@ -101,6 +101,9 @@ test("shape problems are SCHEMA", () => {
   expectError(() => validateNaming(b, EVIDENCE), "SCHEMA");
   const c = good(); c.candidates[0].events = [{ date: "2026-02-30", what: "x", evidence: ["n1"] }];
   expectError(() => validateNaming(c, EVIDENCE), "SCHEMA");
+  // A day past the month's end is refused, not thrown as a bare "Invalid time value".
+  const c2 = good(); c2.candidates[0].events = [{ date: "2026-12-32", what: "x", evidence: ["n1"] }];
+  expectError(() => validateNaming(c2, EVIDENCE), "SCHEMA");
   const d = good(); d.renames = [{ lineId: "l2", name: "一二三四五六七八九十一二三", why: "x", evidence: [] }];
   expectError(() => validateNaming(d, EVIDENCE), "SCHEMA");
   const e = good(); e.candidates[0].events = [{ date: "2026-12-13", what: "x", evidence: ["c1"] }];

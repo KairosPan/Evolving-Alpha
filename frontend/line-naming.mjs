@@ -29,9 +29,12 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const isText = (value) => typeof value === "string";
 const size = (text) => [...text.trim()].length;
 
-function isRealDate(text) {
+/** A real calendar date written YYYY-MM-DD. */
+export function isRealDate(text) {
   if (!isText(text) || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
-  return new Date(`${text}T00:00:00Z`).toISOString().slice(0, 10) === text;
+  // "2026-12-32" is no date at all: toISOString would throw on it.
+  const time = Date.parse(`${text}T00:00:00Z`);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === text;
 }
 
 // A news item's time as Beijing wall time "YYYY-MM-DD HH:MM", or null.
@@ -97,7 +100,8 @@ export function buildNamingEvidence({ date, at, candidates, state, recent = new 
   };
 }
 
-function refuse(category, message) {
+/** A refusal the model reads back: a RangeError carrying its `category`. */
+export function refuse(category, message) {
   const error = new RangeError(message);
   error.category = category;
   return error;
@@ -112,18 +116,20 @@ const RENAME_KEYS = new Set(["lineId", "name", "why", "evidence"]);
 const TOP_KEYS = new Set(["candidates", "merges", "renames"]);
 const DECISIONS = new Set(["continues", "new", "generic"]);
 
-function onlyKeys(value, allowed, where) {
+/** `value` is an object with no key outside `allowed`; SCHEMA otherwise. */
+export function onlyKeys(value, allowed, where) {
   if (!isObject(value)) throw schema(`${where}要是一个对象。`);
   for (const key of Object.keys(value)) if (!allowed.has(key)) throw schema(`${where}里有不认识的项“${key}”。`);
 }
 
-function textIn(value, min, max, where) {
+/** A text of `min` to `max` characters (trimmed); SCHEMA otherwise. */
+export function textIn(value, min, max, where) {
   if (!isText(value) || size(value) < min || size(value) > max) throw schema(`${where}要有 ${min} 到 ${max} 个字。`);
   return value.trim();
 }
 
-// No link and no markup in any piece of text.
-function checkPlain(value) {
+/** No link and no markup in any piece of text (keys included); TEXT otherwise. */
+export function checkPlain(value) {
   if (isText(value)) {
     if (/http|www\.|[<>]/i.test(value.normalize("NFKC"))) throw refuse("TEXT", "文字里不能有链接或 < >。");
   } else if (Array.isArray(value)) {
@@ -146,16 +152,19 @@ function reasonOf(value, where) {
 }
 const hasNews = (ids, newsIds) => ids.some((id) => newsIds.has(id));
 
+/** The model's answer as an object: a string is parsed as JSON (a ```json fence around it is fine); SCHEMA when it is not JSON. */
+export function parseModelJson(raw) {
+  if (!isText(raw)) return raw;
+  const body = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  try { return JSON.parse(body); } catch { throw schema("回答不是合法的 JSON。"); }
+}
+
 /**
  * Check what the model answered. Returns the answer cleaned up (arrays filled
  * in); throws a RangeError with `category` SCHEMA, REFERENCE or TEXT.
  */
 export function validateNaming(raw, evidence) {
-  let value = raw;
-  if (isText(raw)) {
-    const body = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-    try { value = JSON.parse(body); } catch { throw schema("回答不是合法的 JSON。"); }
-  }
+  const value = parseModelJson(raw);
   onlyKeys(value, TOP_KEYS, "回答");
   checkPlain(value);
   const candidateOf = new Map(evidence.candidates.map((c) => [c.id, c]));
@@ -254,18 +263,25 @@ function isHttps(url) {
   try { return new URL(url).protocol === "https:"; } catch { return false; }
 }
 
-// Up to three https links from the news items cited, labelled with the title.
-function linksOf(ids, evidence) {
-  const byId = new Map(evidence.news.map((n) => [n.id, n]));
+/**
+ * Up to three https links from news items ({ title, url }), in order, one per
+ * url, labelled with the title cut to forty characters.
+ */
+export function newsLinks(items) {
   const links = [];
-  for (const id of ids) {
-    const item = byId.get(id);
+  for (const item of items) {
     if (!item || !isText(item.url) || !isHttps(item.url)) continue;
     if (links.some((l) => l.url === item.url)) continue;
-    links.push({ label: [...item.title].slice(0, LABEL_LENGTH).join(""), url: item.url });
+    links.push({ label: [...(isText(item.title) ? item.title : "")].slice(0, LABEL_LENGTH).join(""), url: item.url });
     if (links.length === MAX_LINKS) break;
   }
   return links;
+}
+
+// The links of the news items cited by id.
+function linksOf(ids, evidence) {
+  const byId = new Map(evidence.news.map((n) => [n.id, n]));
+  return newsLinks(ids.map((id) => byId.get(id)));
 }
 
 /**

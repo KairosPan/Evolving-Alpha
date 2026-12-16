@@ -54,6 +54,9 @@ const MAX_DRIVER = 160;
 const LIST_SCOPE = "先后只在名单里比";
 const THEME_SCOPE = "先后在同题材当天全部涨停里比";
 const TABLE_NOTE = "今天那一行盘中跟着涨停池更新，前面的日子收盘后定下来。";
+// The model's answer on a theme (stage 2B, the owner's sketch MainAnswer of 2026-12-15).
+const IDENTITY_NOTE = "实线是你定的，虚线是模型提的；依据是规则算出的事件，段落号跟着事件走";
+const ADOPT_NOTE = "采纳只换这一只的身份，名单里别的不动；可以在复盘栏撤回。";
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const isText = (value) => typeof value === "string" && value.trim() !== "";
@@ -182,6 +185,11 @@ function candles(name, bars) {
   return `<svg class="wb-candles" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(name)}近 ${bars.length} 个交易日的日 K 线，${esc(bars[0].date)} 至 ${esc(bars.at(-1).date)}">${grid}${body}${dates}</svg>`;
 }
 
+// The latest answer of a theme's line, as the board passes it; null without one.
+const answerOf = (theme) => (isText(theme?.answer?.latest?.id) && isText(theme.answer.latest.day) ? theme.answer.latest : null);
+// What the model proposes for a stock: its identity, and the host's suffix after a comma.
+const proposalText = (stock) => [stock.identity, stock.suffix].filter(isText).join("，");
+
 export function createMarketPage({
   onChange, toast, openModal, closeModal, getToken,
   storage = globalThis.localStorage,
@@ -201,6 +209,8 @@ export function createMarketPage({
     candidate: null, // "themeId:date" of the candidate ignition day unfolded; one at a time
     drivers: {}, // "themeId:date" -> the driver typed for that day
     igniting: false, // a 定为起爆日 save is out
+    allEvents: null, // "themeId:symbol" of the stock whose 全部事件 is unfolded under its identity
+    adopting: false, // an 采纳 or 采纳起爆日 is out
   };
   const history = new Map(); // code -> { bars, adjustment, at }
   const reads = {}; // kind -> the AbortController of the read of that kind still out
@@ -372,6 +382,25 @@ export function createMarketPage({
     } else toast(readFailed ? "题材名单暂时读不出来，稍后再试。" : !saved ? "没有这个题材了。" : result?.message ?? NOT_SAVED);
     changed();
   }
+  // 采纳 and 采纳起爆日: only the answer shown on this theme is sent, with the
+  // theme and the stock; the identity, the day and the driver are the
+  // server's to read from the answer it kept. Then the board is read again.
+  async function adopt(themeId, answerId, symbol = null) {
+    const answer = answerOf(themes().find((theme) => theme.id === themeId));
+    if (!answer || answer.id !== answerId || state.adopting) return;
+    const stock = symbol === null ? null : list(answer.stocks).find((item) => item?.symbol === symbol);
+    if (symbol !== null && (!stock || stock.identity === "还看不出")) return;
+    state.adopting = true;
+    changed();
+    const url = `/api/lines/answers/${encodeURIComponent(answerId)}/${stock ? "adopt" : "ignition"}`;
+    const result = await writeJson("POST", url, stock ? { themeId, symbol } : { themeId }, { getToken }).catch(() => null);
+    state.adopting = false;
+    if (result?.ok) {
+      toast(stock ? `${isText(stock.name) ? stock.name : symbol}采纳为${proposalText(stock)}。` : `起爆日定在 ${md(answer.ignition?.date)}。`);
+      reload();
+    } else toast(result?.message ?? NOT_SAVED);
+    changed();
+  }
   // The editor gets the theme as saved, not the board's view of it. A read
   // replaced by a later click, or cut off by leaving the page, is dropped silently.
   async function openThemeEditor(id) {
@@ -463,6 +492,7 @@ export function createMarketPage({
   }
   // How far a stock has risen since the theme's ignition day: "11-30 起爆以来 +110%".
   const gainText = (gain) => (isText(gain?.since) && finite(gain.percent) ? `${md(gain.since)} 起爆以来 ${pct(gain.percent, 0)}` : "");
+  const ownIgnition = (theme) => isText(theme.ignition?.date) && isText(theme.ignition.driver);
   // When the theme took off and what drove it that day, then what came after.
   function ignitionLines(theme) {
     const { ignition } = theme;
@@ -529,7 +559,10 @@ export function createMarketPage({
     const columns = list(table?.columns).filter((column) => isText(column?.symbol));
     if (!columns.length) return "";
     const ruleLead = theme.leadBy === "rule" ? theme.lead?.symbol : null;
+    const modelLead = theme.leadBy === "model" ? theme.lead?.symbol : null;
     const label = (column) => {
+      // The lead the rules take from the model's last answer: said to be the model's.
+      if (column.symbol === modelLead) return isText(column.short) ? `${column.short}，模型提的总龙` : "总龙 模型提的";
       if (column.symbol !== ruleLead) return isText(column.short) ? column.short : "";
       return !isText(column.short) || column.short === "领涨" ? "领涨 规则认的" : `${column.short}，规则认的领涨`;
     };
@@ -551,11 +584,137 @@ export function createMarketPage({
       `<tbody>${rows}</tbody>${columns.some((_, i) => finite(gains[i]?.percent)) ? `<tfoot><tr><th scope="row">起爆以来</th><td></td>${foot}</tr></tfoot>` : ""}</table></div>` +
       `<p class="wb-cap">${TABLE_NOTE}</p>`;
   }
+  // A stock's events as the market shows them, by date, and how they were found.
+  const eventList = (theme, row) =>
+    `<div class="role-events">${list(row.events).map((event) =>
+      `<strong>${esc(event.name)}</strong><span class="n">${esc(md(event.date))}</span><span>${esc(event.fact)}</span><span class="n">${esc(event.para)}</span>`).join("")}</div>` +
+    `<p class="wb-cap">${esc([ROLE_NOTE, compareNote(theme)].filter(Boolean).join(""))} <a href="#memory/judge/who-leads">怎么认的</a></p>`;
   // Why a stock is what the owner calls it: the events the market shows, by date.
   const why = (theme, row) =>
-    `<div class="role-why"><p class="role-why-title">${esc(`${row.name}为什么是${row.short}`)}</p><div class="role-events">${list(row.events).map((event) =>
-      `<strong>${esc(event.name)}</strong><span class="n">${esc(md(event.date))}</span><span>${esc(event.fact)}</span><span class="n">${esc(event.para)}</span>`).join("")}</div>` +
-    `<p class="wb-cap">${esc([ROLE_NOTE, compareNote(theme)].filter(Boolean).join(""))} <a href="#memory/judge/who-leads">怎么认的</a></p></div>`;
+    `<div class="role-why"><p class="role-why-title">${esc(`${row.name}为什么是${row.short}`)}</p>${eventList(theme, row)}</div>`;
+
+  // ---- the model's answer ----
+
+  // Above the answer: the alerts written against it (yellow, with the
+  // session's own), and a round of today that did not come out (grey).
+  function answerAlerts(theme) {
+    return list(theme.answer?.alerts).filter((alert) => isText(alert?.text))
+      .map((alert) => `<p class="theme-alert">${esc(alert.text)}</p>`).join("");
+  }
+  function failedBar(theme) {
+    const reason = theme.answer?.failedToday;
+    if (!isText(reason)) return "";
+    const latest = answerOf(theme);
+    const said = `今天这一轮没出来：${reason.trim().replace(/[。.]+$/, "")}。${latest ? `下面是 ${md(latest.day)} 收盘那一份。` : ""}`;
+    return `<p class="ans-failed">${esc(said)}</p>`;
+  }
+  // The events the stage points at, named as the board's histories and the
+  // answer's own basis name them; an id found in neither is left out.
+  function stageWhy(theme, answer) {
+    const known = new Map();
+    for (const row of rowsOf(theme)) for (const event of list(row.events)) if (isText(event?.id)) known.set(event.id, { ...event, who: row.name });
+    for (const stock of list(answer.stocks)) for (const item of list(stock?.basis)) if (isText(item?.id) && !known.has(item.id)) known.set(item.id, { ...item, who: stock.name });
+    return list(answer.stage?.events).map((id) => known.get(id)).filter((event) => event && isText(event.name))
+      .map((event) => `${md(event.date)} ${isText(event.who) ? event.who : ""}${event.name}`).join("、");
+  }
+  // The ignition line of a theme without its own ignition: the kept day the
+  // answer carries, the day the model picked (on an owner's theme a
+  // proposal, with 采纳起爆日), or none picked.
+  function answerIgnition(theme, answer) {
+    const ign = answer.ignition ?? {};
+    const by = (text) => `<span class="ans-by">${esc(text)}</span>`;
+    if (ign.kind === "kept") {
+      const date = isText(ign.date) ? ign.date : theme.ignition?.date;
+      const driver = isText(ign.driver) ? ign.driver : theme.ignition?.driver;
+      if (!isText(date)) return "";
+      return `<p class="ans-ign"><strong>${esc(`${md(date)} 起爆`)}</strong>${isText(driver) ? esc(`：${driver}`) : ""}` +
+        `${AUTO_THEME_RE.test(String(theme.id)) ? "" : by("你定的")}</p>`;
+    }
+    const driver = isText(ign.driver) && ign.notFound !== true ? ign.driver : null;
+    if (ign.kind === "picked" && isText(ign.date)) {
+      // Only the owner's theme waits for 采纳起爆日; the agent's takes the day itself.
+      const owners = !AUTO_THEME_RE.test(String(theme.id)) && driver;
+      const button = owners ? `<button type="button" class="wb-pill" data-market-page="adopt-ignition" data-theme-id="${esc(theme.id)}" data-answer-id="${esc(answer.id)}"${state.adopting ? " disabled" : ""}>采纳起爆日</button>` : "";
+      return `<p class="ans-ign"><strong>${esc(`起爆日：模型提 ${md(ign.date)}`)}</strong>${esc(`：${driver ?? "没找到驱动"}`)}` +
+        `${owners ? by("这个题材归你管，点一下才写进去") : ""}${button}</p>`;
+    }
+    if (ign.kind === "none") return `<p class="ans-ign"><strong>起爆日：</strong>${esc(driver ? `候选日模型一个都没挑；它说的驱动：${driver}` : "候选日模型一个都没挑，也没找到驱动")}</p>`;
+    return "";
+  }
+  // The grey box: whose answer and from which close, the conclusion, the
+  // stage with the events it stands on, the ignition, what came after, and
+  // what the judgment does not cover. A theme with its own ignition (the
+  // owner's or one kept) shows its own two lines as ever; the model's
+  // catalysts then come on one small line of their own.
+  function answerBox(theme) {
+    const answer = answerOf(theme);
+    if (!answer) return "";
+    const stage = isText(answer.stage?.pick) ? answer.stage.pick : "还看不出";
+    const reason = stageWhy(theme, answer);
+    const later = list(answer.catalysts).filter((item) => isText(item?.date) && isText(item.text));
+    const unclear = list(answer.unclear).filter((item) => isText(item?.text));
+    return '<div class="ans-box"><div class="ans-top"><span class="ans-title">模型的答案</span>' +
+      `<span class="n">${esc(`${md(answer.day)} 收盘后出`)}</span><span>· 身份是提议，你点采纳才算</span></div>` +
+      (isText(answer.conclusion) ? `<p class="ans-conclusion">${esc(answer.conclusion)}</p>` : "") +
+      `<p class="ans-stage-line">这条线走到哪一步：<span class="ans-stage">${esc(stage)}</span>${reason ? `<span class="ans-why">${esc(reason)}</span>` : ""}</p>` +
+      (ownIgnition(theme)
+        ? ignitionLines(theme) + (later.length ? `<p class="wb-cap">${esc(`模型提的催化：${later.map((item) => `${md(item.date)} ${item.text}`).join("；")}`)}</p>` : "")
+        : answerIgnition(theme, answer) +
+          `<p class="ans-after">${esc(`之后：${later.length ? later.map((item) => `${md(item.date)} ${item.text}`).join("；") : "模型没写催化。"}`)}</p>`) +
+      (unclear.length ? `<p class="ans-after">${esc(`判法没说到的：${unclear.map((item) => item.text).join("；")}`)}</p>` : "") +
+      "</div>";
+  }
+  // One stock under 每只的身份: its name (it picks the stock for the daily K),
+  // the owner's chip, the model's dashed one, the day since, then the same or
+  // 采纳; the basis the model chose, what to watch, and the stock's every
+  // event folded under 全部事件.
+  // On a second line, what the old row showed: the evidence, the gain since the ignition and the track.
+  function identityBlock(theme, answer, stock, dates, picked) {
+    const row = rowsOf(theme).find((item) => item.symbol === stock.symbol) ?? null;
+    const ids = `data-theme-id="${esc(theme.id)}" data-symbol="${esc(stock.symbol)}"`;
+    const name = isText(stock.name) ? stock.name : isText(row?.name) ? row.name : stock.symbol;
+    let mine = "";
+    // 领涨 is the rules', never the owner's.
+    if ((theme.leadBy === "rule" && theme.lead?.symbol === stock.symbol && !isText(row?.short)) || row?.short === "领涨") {
+      mine = '<span class="ans-by">规则认的</span><span class="role-pill is-plain">领涨</span>';
+    } else if (isText(row?.short)) {
+      mine = `<span class="ans-by">你定的</span><span class="role-pill is-${TONES.has(row.tone) ? row.tone : "plain"}">${esc(row.short)}</span>`;
+    }
+    const same = isText(row?.short) && row.short === stock.identity;
+    // Only a stock on the theme's list (a member, a leader or a follower the board sends) can be adopted onto it.
+    const onList = Boolean(row) || [theme.members, theme.leaders, theme.followers].some((items) => list(items).some((item) => item?.symbol === stock.symbol));
+    // 还看不出 is no identity: nothing to adopt.
+    const unsure = stock.identity === "还看不出";
+    const right = same ? '<span class="ans-same">和你定的一样</span>' : !onList ? '<span class="ans-same">不在这个题材的名单里</span>'
+      : unsure ? ""
+        : `<button type="button" class="ans-adopt" data-market-page="adopt" ${ids} data-answer-id="${esc(answer.id)}"${state.adopting ? " disabled" : ""}>采纳</button>`;
+    const basis = list(stock.basis).filter((item) => isText(item?.date)).map((item) =>
+      `<div class="ans-ev"><span class="n">${esc(md(item.date))}</span><span>${esc(item.name)}</span>` +
+      `<span>${esc(isText(item.text) ? item.text : item.fact)}${isText(item.para) ? `<span class="ans-para">${esc(item.para)}</span>` : ""}</span></div>`).join("");
+    const events = list(row?.events);
+    const key = `${theme.id}:${stock.symbol}`;
+    const open = state.allEvents === key;
+    const all = events.length ? `<button type="button" class="ans-all" data-market-page="all-events" ${ids} aria-expanded="${open}">全部事件（${events.length} 条）${open ? "▾" : "▸"}</button>` +
+      (open ? eventList(theme, row) : "") : "";
+    const chosen = stock.symbol === picked;
+    const change = row ? shownChange(row) : null;
+    const quote = row ? `<span class="n ans-price">${price(row.last)}</span><span class="n ans-change${tone(change) ? ` ${tone(change)}` : ""}">${pct(change)}</span>${flag(row)}` : "";
+    const facts = row ? small([row.evidence, gainText(row.gain), row.held ? "持仓" : ""]) : "";
+    const second = row && (facts || list(row.cells).length) ? `<div class="ans-track">${facts || "<small></small>"}${track(row, dates)}</div>` : "";
+    return `<div class="ans-stock"><div class="ans-name"><button type="button" class="ans-pick${chosen ? " is-picked" : ""}" data-market-page="select" ${ids} aria-pressed="${chosen}"><strong>${esc(name)}</strong></button>` +
+      `${mine}<span class="ans-by">模型提</span><span class="ans-prop">${esc(proposalText(stock))}</span>` +
+      `${isText(stock.since) ? `<span class="n ans-since">${esc(`${md(stock.since)} 起`)}</span>` : ""}${quote}<span class="ans-right">${right}</span></div>` + second +
+      (basis ? `<div class="ans-basis">${basis}</div>` : "") +
+      (isText(stock.watch) ? `<p class="ans-watch">${esc(`还要看：${stock.watch}`)}</p>` : "") +
+      (same || !onList || unsure ? "" : `<p class="ans-note">${ADOPT_NOTE}</p>`) + all + "</div>";
+  }
+  function identities(theme, dates, picked) {
+    const answer = answerOf(theme);
+    const stocks = list(answer?.stocks).filter((stock) => isText(stock?.symbol) && isText(stock.identity));
+    if (!stocks.length) return "";
+    return `<div class="lad-head ans-head"><h2>每只的身份</h2><span>${IDENTITY_NOTE}</span></div>` +
+      stocks.map((stock) => identityBlock(theme, answer, stock, dates, picked)).join("");
+  }
   // One stock of a theme: its identity, name and today's facts (a button: it
   // picks the stock for the daily K, and unfolds its history when it has
   // one), its price, its change and its track.
@@ -588,17 +747,24 @@ export function createMarketPage({
     const index = theme.index && finite(theme.index.changePercent)
       ? `<span class="n${tone(theme.index.changePercent) ? ` ${tone(theme.index.changePercent)}` : ""}" title="${esc(theme.index.name)}">${pct(theme.index.changePercent)}</span>` : "";
     const breadth = breadthText(theme.breadth);
-    const rows = rowsOf(theme);
+    const answer = answerOf(theme);
+    // The stocks the answer speaks of are shown under 每只的身份; the rest stay as they were.
+    const answered = new Set(list(answer?.stocks).filter((stock) => isText(stock?.symbol) && isText(stock.identity)).map((stock) => stock.symbol));
+    const all = rowsOf(theme);
+    const rows = all.filter((row) => !answered.has(row.symbol));
     const dates = list(theme.track?.dates).filter(isText);
-    const tracked = dates.length > 0 && rows.some((row) => list(row.cells).length === dates.length);
+    const tracked = dates.length > 0 && all.some((row) => list(row.cells).length === dates.length);
     const lastDay = state.board?.session?.date === dates.at(-1) ? "今天" : md(dates.at(-1));
     const picked = selected ? selectedLeader(theme)?.symbol : null;
     return `<div class="theme-head"><button type="button" data-market-page="select" data-theme-id="${esc(theme.id)}" aria-pressed="${selected}">${esc(theme.name)}</button>${index}` +
       `${breadth ? `<span>${esc(breadth)}</span>` : ""}<button type="button" class="wb-pill" data-market-page="edit-theme" data-theme-id="${esc(theme.id)}" aria-label="改${esc(theme.name)}">改</button></div>` +
-      sessionAlerts(theme) + ignitionLines(theme) + candidateLines(theme) + roleAsk(theme) +
-      (tracked ? `<div class="track-head"><div><span class="n">${esc(md(dates[0]))}</span><span>${esc(lastDay)}</span></div></div>` : "") +
+      sessionAlerts(theme) + answerAlerts(theme) + failedBar(theme) +
+      (answer ? answerBox(theme) : ignitionLines(theme)) + candidateLines(theme) + roleAsk(theme) +
+      (answer ? boardTable(theme) + identities(theme, tracked ? dates : [], picked) +
+        (rows.length && answered.size ? `<p class="ans-rest">${esc(`另外 ${rows.length} 只照旧列在下面，模型没给${rows.length === 1 ? "它" : "它们"}提身份。`)}</p>` : "") : "") +
+      (tracked && rows.length ? `<div class="track-head"><div><span class="n">${esc(md(dates[0]))}</span><span>${esc(lastDay)}</span></div></div>` : "") +
       `${rows.map((row) => memberRow(theme, row, tracked ? dates : [], row.symbol === picked)).join("")}${theme.yours.map(ownRow).join("")}` +
-      boardTable(theme);
+      (answer ? "" : boardTable(theme));
   }
   function mineView() {
     const board = state.board;
@@ -720,6 +886,13 @@ export function createMarketPage({
       changed();
     }
     if (action === "ignite") ignite(themeId, date);
+    if (action === "adopt" && isText(symbol)) adopt(themeId, el.dataset.answerId, symbol);
+    if (action === "adopt-ignition") adopt(themeId, el.dataset.answerId);
+    if (action === "all-events" && isText(themeId) && isText(symbol)) {
+      const key = `${themeId}:${symbol}`;
+      state.allEvents = state.allEvents === key ? null : key;
+      changed();
+    }
     if (action === "edit-watch") watchEditor.open();
     if (action === "edit-theme" || action === "role-edit") openThemeEditor(themeId);
     if (action === "role-keep") {

@@ -293,3 +293,126 @@ test("a day's changes that cannot be read leave the day answered without them", 
   assert.deepEqual([day.status, day.data.changes, day.data.model.runs], [200, [], 2]);
   assert.ok(logged.some((line) => line.includes("账本读不了")));
 });
+
+// ---- the "who leads" answers (stage 2B task 11) ----
+
+const QUANTUM_SEED = [{ id: "q", name: "量子", description: "", index: null,
+  cores: [{ symbol: "sz000001", name: "平安银行", role: "龙头" }], followers: [{ symbol: "sz000002", name: "万科Ａ", role: "跟风" }], universeNote: "" }];
+const KEPT_ANSWER = { v: 1, id: "a1", at: "2026-12-07T08:00:00.000Z", kind: "answer", lineId: "L1", lineName: "量子", day: "2026-12-07", run: "run1", themeIds: ["q"],
+  answer: {
+    ignition: { kind: "picked", date: "2026-12-01", driver: "量子算力政策发布", notFound: false, news: [] },
+    catalysts: [],
+    stocks: [{ symbol: "sz000002", name: "万科Ａ", identity: "补涨龙", suffix: "已断板", since: "2026-12-03", basis: [], watch: null }],
+    stage: { pick: "还在走", events: [] }, conclusion: "万科Ａ是补涨龙。", unclear: [],
+  },
+  facts: { from: "2026-12-01", ignition: null, columns: [] } };
+const FAILED_ANSWER = { v: 1, id: "f1", at: "2026-12-07T08:01:00.000Z", kind: "answer.failed", lineId: "L2", lineName: null, day: "2026-12-07", run: null, themeIds: [], reason: "模型这一轮超时了。" };
+
+async function answersServer(t) {
+  const store = await tempStore(t);
+  store.appendLine("line-answers.jsonl", KEPT_ANSWER);
+  store.appendLine("line-answers.jsonl", FAILED_ANSWER);
+  const themes = createThemesService({ store, seed: QUANTUM_SEED, resolveNames: async () => new Map() });
+  const served = await serve(t, { store, themes, lineModel: fakeModel(), now: MONDAY_EVENING });
+  const roles = () => [...themes.list()[0].cores, ...themes.list()[0].followers].map((m) => `${m.symbol}:${m.role}`);
+  return { ...served, store, themes, roles };
+}
+
+test("GET /api/lines/answers answers a day's answers, a failed round with its reason, and the model's count", async (t) => {
+  const { call } = await answersServer(t);
+  const day = await call("GET", "/api/lines/answers?date=2026-12-07", { token: null });
+  assert.equal(day.status, 200);
+  assert.deepEqual(day.data.answers.map((r) => [r.id, r.kind, r.lineId]), [["a1", "answer", "L1"], ["f1", "answer.failed", "L2"]]);
+  assert.equal(day.data.answers[0].answer.conclusion, "万科Ａ是补涨龙。");
+  assert.equal(day.data.answers[1].reason, "模型这一轮超时了。");
+  assert.deepEqual(day.data.model, fakeModel().status());
+  assert.equal(day.data.date, "2026-12-07");
+  assert.deepEqual((await call("GET", "/api/lines/answers?date=2026-12-08")).data.answers, []);
+  for (const query of ["", "?date=2026-02-30", "?date=12-07", "?date=2026-12-07&date=2026-12-08", "?date=2026-12-07&more=1"]) {
+    const refused = await call("GET", `/api/lines/answers${query}`);
+    assert.equal(refused.status, 400, query);
+    assert.match(refused.data.error.message, /日期|查询/, query);
+  }
+});
+
+test("GET /api/lines/answers also answers a line without a theme (no theme ids), for the review tab", async (t) => {
+  const store = await tempStore(t);
+  store.appendLine("line-answers.jsonl", { ...KEPT_ANSWER, id: "a9", lineId: "L9", lineName: "商业航天", themeIds: [] });
+  const themes = createThemesService({ store, seed: QUANTUM_SEED, resolveNames: async () => new Map() });
+  const { call } = await serve(t, { store, themes, lineModel: fakeModel(), now: MONDAY_EVENING });
+  const day = await call("GET", "/api/lines/answers?date=2026-12-07", { token: null });
+  assert.deepEqual(day.data.answers.map((r) => [r.id, r.lineId, r.lineName, r.themeIds]), [["a9", "L9", "商业航天", []]]);
+});
+
+test("adopt takes the identity from the answer, not from the request", async (t) => {
+  const { call, roles, store } = await answersServer(t);
+  // An identity sent by the page is not taken: the request is refused and nothing changes.
+  const sent = await call("POST", "/api/lines/answers/a1/adopt", { headers: JSON_HEADERS, body: JSON.stringify({ themeId: "q", symbol: "sz000002", identity: "总龙" }) });
+  assert.equal(sent.status, 400);
+  assert.deepEqual(roles(), ["sz000001:龙头", "sz000002:跟风"]);
+  const adopted = await call("POST", "/api/lines/answers/a1/adopt", { headers: JSON_HEADERS, body: JSON.stringify({ themeId: "q", symbol: "sz000002" }) });
+  assert.equal(adopted.status, 200);
+  assert.deepEqual(roles(), ["sz000001:龙头", "sz000002:补涨龙，已断板"]);
+  assert.equal(adopted.data.theme.id, "q");
+  const change = store.readLines("lines.jsonl").records.at(-1);
+  assert.deepEqual([change.kind, change.action, change.by], ["theme.change", "role", "owner"]);
+  // A stock the answer does not name, an answer that is not kept, a theme not on the list.
+  const notNamed = await call("POST", "/api/lines/answers/a1/adopt", { headers: JSON_HEADERS, body: JSON.stringify({ themeId: "q", symbol: "sz000001" }) });
+  assert.deepEqual([notNamed.status, notNamed.data.error.message], [400, "这份答案里没有这只股票的这个身份。"]);
+  const missing = await call("POST", "/api/lines/answers/nope/adopt", { headers: JSON_HEADERS, body: JSON.stringify({ themeId: "q", symbol: "sz000002" }) });
+  assert.deepEqual([missing.status, missing.data.error.message], [404, "没有这份答案，刷新页面后再试。"]);
+  const failedOne = await call("POST", "/api/lines/answers/f1/adopt", { headers: JSON_HEADERS, body: JSON.stringify({ themeId: "q", symbol: "sz000002" }) });
+  assert.equal(failedOne.status, 404, "a failed round is no answer");
+  const gone = await call("POST", "/api/lines/answers/a1/adopt", { headers: JSON_HEADERS, body: JSON.stringify({ themeId: "nope", symbol: "sz000002" }) });
+  assert.deepEqual([gone.status, gone.data.error.message], [400, "没有这个题材，刷新页面后再试。"]);
+  for (const body of ["{}", "[]", '{"themeId":"q"}', '{"themeId":"q","symbol":7}', '{"themeId":"","symbol":"sz000002"}']) {
+    const refused = await call("POST", "/api/lines/answers/a1/adopt", { headers: JSON_HEADERS, body });
+    assert.equal(refused.status, 400, body);
+  }
+  assert.deepEqual([(await call("GET", "/api/lines/answers/a1/adopt")).status, (await call("GET", "/api/lines/answers/a1/adopt")).allow], [405, "POST"]);
+
+  // The ignition of the answer onto the theme.
+  const lit = await call("POST", "/api/lines/answers/a1/ignition", { headers: JSON_HEADERS, body: JSON.stringify({ themeId: "q" }) });
+  assert.equal(lit.status, 200);
+  assert.deepEqual(lit.data.theme.ignition, { date: "2026-12-01", driver: "量子算力政策发布" });
+  const extra = await call("POST", "/api/lines/answers/a1/ignition", { headers: JSON_HEADERS, body: JSON.stringify({ themeId: "q", date: "2026-11-27" }) });
+  assert.equal(extra.status, 400);
+  assert.equal((await call("POST", "/api/lines/answers/nope/ignition", { headers: JSON_HEADERS, body: JSON.stringify({ themeId: "q" }) })).status, 404);
+});
+
+test("a cross-site adopt is refused", async (t) => {
+  const { call, roles } = await answersServer(t);
+  const body = JSON.stringify({ themeId: "q", symbol: "sz000002" });
+  for (const path of ["/api/lines/answers/a1/adopt", "/api/lines/answers/a1/ignition"]) {
+    assert.equal((await call("POST", path, { headers: { ...JSON_HEADERS, Origin: "https://example.com" }, body })).status, 403);
+    assert.equal((await call("POST", path, { headers: { ...JSON_HEADERS, "Sec-Fetch-Site": "cross-site" }, body })).status, 403);
+    assert.equal((await call("POST", path, { token: null, headers: JSON_HEADERS, body })).status, 403);
+  }
+  assert.deepEqual(roles(), ["sz000001:龙头", "sz000002:跟风"]);
+});
+
+test("the server hands an answerer to its line service only while the model is on, and the close answers through it", async (t) => {
+  const saved = process.env.LUNHUI_LINES_MODEL;
+  t.after(() => (saved === undefined ? delete process.env.LUNHUI_LINES_MODEL : (process.env.LUNHUI_LINES_MODEL = saved)));
+  t.mock.method(console, "log", () => {});
+  const ran = async (switchValue) => {
+    process.env.LUNHUI_LINES_MODEL = switchValue;
+    const asked = [];
+    const lineModel = { ...fakeModel(), ready: async (kind) => { asked.push(kind); return { ok: false, reason: "测试里不调模型。" }; } };
+    // The closed day is already in the day book with its reasons: the answerer does not wait for it.
+    const cache = await tempStore(t);
+    cache.writeJson("role-days.json", { v: 1, asked: 0, days: { "2026-12-07": {
+      up: Object.fromEntries(CANDIDATE_POOL.stocks.map((stock) => [stock.symbol, { s: stock.streak, b: 0, f: stock.firstSealTime, l: stock.firstSealTime, t: "换手板", n: stock.name, r: "新题材" }])),
+      broken: [], down: [], totals: { up: 3, broken: 0, down: 0 }, truncated: false, reasons: true, facts: true } } });
+    const { call } = await serve(t, {
+      store: await tempStore(t), cache, lineModel,
+      poolFetchers: { up: async () => CANDIDATE_POOL, market: NO_POOLS.market }, now: MONDAY_EVENING,
+    });
+    assert.equal((await call("POST", "/api/review/run")).status, 200);
+    for (let i = 0; i < 100 && !asked.includes("answer"); i++) await new Promise((res) => setTimeout(res, 10));
+    return asked;
+  };
+  assert.ok((await ran("on")).includes("answer"), "with the model on, the close asks for answers");
+  const off = await ran("off");
+  assert.ok(!off.includes("answer"), "with the model off, no answerer is handed over");
+});

@@ -44,7 +44,11 @@ export const DEFAULT_ROLES = Object.freeze(["龙头", "同题材观察"]);
 // What makes a role's first piece an identity of the book (总龙, 补涨龙,
 // 前龙头, 中军, 前排, 助攻, 跟风, 容量参照…), and not one of the notes the
 // daily review writes into roles ("12-08 首板", "大飞机", "用户关注核心").
-const IDENTITY_WORDS = ["龙", "中军", "前排", "后排", "助攻", "跟风", "容量", "补涨", "卡位", "套利"];
+const IDENTITY_WORDS = ["龙", "中军", "前排", "后排", "助攻", "跟风", "容量", "补涨", "卡位", "套利", "活口", "淘汰"];
+// The identities a "who leads" answer proposes (line-answer-contract.mjs
+// IDENTITIES, less 还看不出, which is none): one the owner adopted is an
+// identity of the book, unless it is the default role of its slot.
+const ANSWER_IDENTITIES = new Set(["总龙", "前总龙", "龙头", "前龙头", "卡位", "补涨龙", "前补涨龙", "活口", "助攻", "跟风", "淘汰"]);
 const MAX_SHORT = 6;
 const SEPARATOR = /[，,；;。.（(：:、\s/|]/;
 // Days before the window read only to count a board run that began earlier.
@@ -99,9 +103,18 @@ export function shortRole(role) {
   return head && !/\d/.test(head) && [...head].length <= MAX_SHORT ? head : "";
 }
 
-/** Whether a label is an identity of the book, other than the defaults. */
-export const isIdentity = (short) =>
-  short !== "" && !DEFAULT_ROLES.includes(short) && IDENTITY_WORDS.some((word) => short.includes(word));
+/**
+ * Whether a label is an identity of the book, other than the defaults.
+ * `slotDefault`, when known, is the role a member in that slot gets when
+ * nobody set one (a theme's leaders: 龙头, or 领涨 in a theme the agent
+ * keeps; its followers: 同题材观察): an answer's identity other than that
+ * counts, so 龙头 adopted on a follower, or on a leader of the agent's theme, does.
+ */
+export const isIdentity = (short, slotDefault = undefined) => {
+  if (short === "") return false;
+  if (slotDefault !== undefined && ANSWER_IDENTITIES.has(short)) return short !== slotDefault;
+  return !DEFAULT_ROLES.includes(short) && IDENTITY_WORDS.some((word) => short.includes(word));
+};
 
 /**
  * How a label looks: "solid" (总龙, and the plain 龙头 of a theme without
@@ -113,8 +126,11 @@ export function roleTone(short) {
   return short.includes("龙") && !short.startsWith("前") ? "line" : "plain";
 }
 
-/** Whether any of a theme's members carries an identity of the book, not only the defaults or notes. */
-export const hasIdentities = (members) => members.some((member) => isIdentity(shortRole(member.role)));
+/**
+ * Whether any of a theme's members carries an identity of the book, not only
+ * the defaults or notes. A member may say its slot's default (`slotDefault`).
+ */
+export const hasIdentities = (members) => members.some((member) => isIdentity(shortRole(member.role), member.slotDefault));
 
 /**
  * One stock's days, oldest first, from LEAD_DAYS before the window to its
@@ -316,9 +332,11 @@ export function outsideOf({ listed, words, dates, records }) {
  * `stages`: Map date -> the stage the mode tab closed that day with;
  * `outside`: Map date -> the theme's limit-ups off the list that day
  * (outsideOf); a date it does not have is compared within the list only.
- * The dragon (总龙) is the member whose identity is 总龙, if any.
+ * The dragon (总龙) is the member whose identity is 总龙, if any; with
+ * `dragonOf(date) -> symbol | null` it is that day's member of that symbol
+ * instead (助攻, 有助攻 and 分离 are counted by it).
  */
-export function eventsOf(members, { records = new Map(), live = false, stages = new Map(), outside = new Map() } = {}) {
+export function eventsOf(members, { records = new Map(), live = false, stages = new Map(), outside = new Map(), dragonOf = null } = {}) {
   const out = new Map(members.map((member) => [member.symbol, []]));
   const add = (symbol, date, name, fact, key) => {
     const kind = EVENT_KINDS[name];
@@ -328,7 +346,12 @@ export function eventsOf(members, { records = new Map(), live = false, stages = 
     if (list.some((event) => event.date === date && event.kind === kind)) return;
     list.push({ name, kind, id: `${date}|${symbol}|${kind}`, date, fact, para: key ? PARAGRAPHS[key] : "" });
   };
-  const dragon = members.find((member) => member.short === "总龙") ?? null;
+  const owned = members.find((member) => member.short === "总龙") ?? null;
+  const dragonOn = (date) => {
+    if (typeof dragonOf !== "function") return owned;
+    const symbol = dragonOf(date);
+    return (symbol && members.find((member) => member.symbol === symbol)) ?? null;
+  };
   const dates = members[0]?.days.map((day) => day.date) ?? [];
   const today = dates.at(-1);
   // Who of the list had risen most since the ignition day, the day before.
@@ -353,6 +376,7 @@ export function eventsOf(members, { records = new Map(), live = false, stages = 
     // With the theme's limit-ups off the list counted in, how many are the list's.
     const ofList = (list) => (whole ? `（名单里 ${list.filter(({ member }) => !member.outside).length} 只）` : "");
     const settled = !(live && date === today);
+    const dragon = dragonOn(date);
     // 涨幅第一: the member that has risen most since the ignition day, on
     // the day it takes that place (the first day told apart says who holds it).
     const risen = on.filter(({ day }) => finite(day.gain)).sort((a, b) => b.day.gain - a.day.gain);
@@ -462,7 +486,7 @@ export function eventsOf(members, { records = new Map(), live = false, stages = 
       else if (day.downIntraday) add(symbol, date, "盘中跌停", `最低到跌停价${finite(day.change) ? `，${live && date === today ? "现在" : "收"} ${signed(day.change)}` : ""}`, null);
       // 分离: a 龙, not on the day its own run broke, that rises while the rest
       // of the list has no board and mostly falls.
-      if (roleTone(member.short) !== "plain" && !day.sealed && day.previousStreak === 0 && finite(day.change) && day.change > 0 && settled) {
+      if ((roleTone(member.short) !== "plain" || member === dragon) && !day.sealed && day.previousStreak === 0 && finite(day.change) && day.change > 0 && settled) {
         const others = on.filter(({ member: other }) => other !== member);
         const priced = others.filter(({ day: d }) => finite(d.change));
         const downs = others.filter(({ day: d }) => d.down).map(({ member: m }) => m.name);
