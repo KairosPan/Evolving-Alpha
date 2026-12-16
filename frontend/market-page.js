@@ -674,8 +674,9 @@ export function createMarketPage({
       mine = `<span class="ans-by">你定的</span><span class="role-pill is-${TONES.has(row.tone) ? row.tone : "plain"}">${esc(row.short)}</span>`;
     }
     const same = isText(row?.short) && row.short === stock.identity;
-    // Only a stock on the theme's list can be adopted onto it.
-    const right = same ? '<span class="ans-same">和你定的一样</span>' : !row ? '<span class="ans-same">不在这个题材的名单里</span>'
+    // Only a stock on the theme's list (a member, a leader or a follower the board sends) can be adopted onto it.
+    const onList = Boolean(row) || [theme.members, theme.leaders, theme.followers].some((items) => list(items).some((item) => item?.symbol === stock.symbol));
+    const right = same ? '<span class="ans-same">和你定的一样</span>' : !onList ? '<span class="ans-same">不在这个题材的名单里</span>'
       : `<button type="button" class="ans-adopt" data-market-page="adopt" ${ids} data-answer-id="${esc(answer.id)}"${state.adopting ? " disabled" : ""}>采纳</button>`;
     const basis = list(stock.basis).filter((item) => isText(item?.date)).map((item) =>
       `<div class="ans-ev"><span class="n">${esc(md(item.date))}</span><span>${esc(item.name)}</span>` +
@@ -695,7 +696,7 @@ export function createMarketPage({
       `${isText(stock.since) ? `<span class="n ans-since">${esc(`${md(stock.since)} 起`)}</span>` : ""}${quote}<span class="ans-right">${right}</span></div>` + second +
       (basis ? `<div class="ans-basis">${basis}</div>` : "") +
       (isText(stock.watch) ? `<p class="ans-watch">${esc(`还要看：${stock.watch}`)}</p>` : "") +
-      (same || !row ? "" : `<p class="ans-note">${ADOPT_NOTE}</p>`) + all + "</div>";
+      (same || !onList ? "" : `<p class="ans-note">${ADOPT_NOTE}</p>`) + all + "</div>";
   }
   function identities(theme, dates, picked) {
     const answer = answerOf(theme);

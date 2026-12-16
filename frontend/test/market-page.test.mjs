@@ -1419,3 +1419,13 @@ test("the stock the daily K shows looks picked among the answered stocks too", a
   assert.match(html, /class="ans-pick is-picked" data-market-page="select" data-theme-id="quantum" data-symbol="sz002017" aria-pressed="true"/);
   assert.match(html, /class="ans-pick" data-market-page="select" data-theme-id="quantum" data-symbol="sz002268" aria-pressed="false"/);
 });
+
+test("a follower of a theme without identities can be adopted", async (t) => {
+  const named = answerOf();
+  named.latest.stocks.push({ symbol: "sz000555", name: "神州信息", identity: "跟风", suffix: null, since: "2026-12-11", basis: [], watch: null });
+  // The board lists the cores of such a theme; its followers come apart, with their codes.
+  const g = await pageWith(t, { themes: [withAnswer(named, { identities: false, followers: [{ symbol: "sz000555", name: "神州信息" }] })] });
+  const html = g.page.render();
+  assert.match(html, /<strong>神州信息<\/strong><\/button><span class="ans-by">模型提<\/span><span class="ans-prop">跟风<\/span><span class="n ans-since">12-11 起<\/span><span class="ans-right"><button type="button" class="ans-adopt" data-market-page="adopt" data-theme-id="quantum" data-symbol="sz000555" data-answer-id="ans-1">采纳<\/button><\/span>/);
+  assert.doesNotMatch(html, /不在这个题材的名单里/);
+});
