@@ -316,9 +316,11 @@ export function outsideOf({ listed, words, dates, records }) {
  * `stages`: Map date -> the stage the mode tab closed that day with;
  * `outside`: Map date -> the theme's limit-ups off the list that day
  * (outsideOf); a date it does not have is compared within the list only.
- * The dragon (总龙) is the member whose identity is 总龙, if any.
+ * The dragon (总龙) is the member whose identity is 总龙, if any; with
+ * `dragonOf(date) -> symbol | null` it is that day's member of that symbol
+ * instead (助攻, 有助攻 and 分离 are counted by it).
  */
-export function eventsOf(members, { records = new Map(), live = false, stages = new Map(), outside = new Map() } = {}) {
+export function eventsOf(members, { records = new Map(), live = false, stages = new Map(), outside = new Map(), dragonOf = null } = {}) {
   const out = new Map(members.map((member) => [member.symbol, []]));
   const add = (symbol, date, name, fact, key) => {
     const kind = EVENT_KINDS[name];
@@ -328,7 +330,12 @@ export function eventsOf(members, { records = new Map(), live = false, stages = 
     if (list.some((event) => event.date === date && event.kind === kind)) return;
     list.push({ name, kind, id: `${date}|${symbol}|${kind}`, date, fact, para: key ? PARAGRAPHS[key] : "" });
   };
-  const dragon = members.find((member) => member.short === "总龙") ?? null;
+  const owned = members.find((member) => member.short === "总龙") ?? null;
+  const dragonOn = (date) => {
+    if (typeof dragonOf !== "function") return owned;
+    const symbol = dragonOf(date);
+    return (symbol && members.find((member) => member.symbol === symbol)) ?? null;
+  };
   const dates = members[0]?.days.map((day) => day.date) ?? [];
   const today = dates.at(-1);
   // Who of the list had risen most since the ignition day, the day before.
@@ -353,6 +360,7 @@ export function eventsOf(members, { records = new Map(), live = false, stages = 
     // With the theme's limit-ups off the list counted in, how many are the list's.
     const ofList = (list) => (whole ? `（名单里 ${list.filter(({ member }) => !member.outside).length} 只）` : "");
     const settled = !(live && date === today);
+    const dragon = dragonOn(date);
     // 涨幅第一: the member that has risen most since the ignition day, on
     // the day it takes that place (the first day told apart says who holds it).
     const risen = on.filter(({ day }) => finite(day.gain)).sort((a, b) => b.day.gain - a.day.gain);
@@ -462,7 +470,7 @@ export function eventsOf(members, { records = new Map(), live = false, stages = 
       else if (day.downIntraday) add(symbol, date, "盘中跌停", `最低到跌停价${finite(day.change) ? `，${live && date === today ? "现在" : "收"} ${signed(day.change)}` : ""}`, null);
       // 分离: a 龙, not on the day its own run broke, that rises while the rest
       // of the list has no board and mostly falls.
-      if (roleTone(member.short) !== "plain" && !day.sealed && day.previousStreak === 0 && finite(day.change) && day.change > 0 && settled) {
+      if ((roleTone(member.short) !== "plain" || member === dragon) && !day.sealed && day.previousStreak === 0 && finite(day.change) && day.change > 0 && settled) {
         const others = on.filter(({ member: other }) => other !== member);
         const priced = others.filter(({ day: d }) => finite(d.change));
         const downs = others.filter(({ day: d }) => d.down).map(({ member: m }) => m.name);

@@ -14,7 +14,7 @@ const cell = (d) => (d.sealed ? { k: "up", streak: d.streak, first: d.first, las
 const event = (date, symbol, name, kind, fact, para = "P0773") => ({ name, kind, id: `${date}|${symbol}|${kind}`, date, fact, para });
 
 // One theme's facts in the shape board.factsOf gives. With `stripRoles` every
-// short is "" and there is no 助攻 (it needs the owner's 总龙), as factsOf does.
+// short is "" and there is no 助攻 here (the fake has no dragon to count it by).
 function themeFacts({ themeId, lineId, lineName = lineId, owner = "agent", stripRoles = false, prefix = themeId, members: given = null }) {
   const members = given ?? [
     { symbol: `sz${prefix}1`, name: `${lineName}甲`, short: stripRoles ? "" : "总龙", days: DATES.map((d, i) => (i >= 2 ? up(d, i - 1) : day(d))) },
@@ -59,8 +59,9 @@ function setup({ count = 2, ready = { ok: true }, request = null, extra = [], li
   const calls = { factsOf: [], liveLines: [], requests: [], applied: [], find: 0, rules: 0, judgment: 0, logs: [] };
   const ids = Array.from({ length: count }, (_, i) => i + 1);
   const board = {
-    async factsOf({ date, stripRoles }) {
+    async factsOf({ date, stripRoles, proposedDragonOf }) {
       calls.factsOf.push({ date, stripRoles });
+      calls.proposedDragonOf = proposedDragonOf;
       return [
         ...ids.map((i) => themeFacts({ themeId: `t${i}`, lineId: `l${i}`, prefix: String(i).padStart(5, "0"), stripRoles })),
         ...extra.map((make) => make({ stripRoles })),
@@ -283,4 +284,21 @@ test("only the lines asked for, and a line with no theme gets no answer", async 
   const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00", only: ["l2", "l9"] });
   assert.deepEqual(results.map((r) => r.lineId), ["l2"]);
   assert.deepEqual(calls.requests.map((e) => e.lineId), ["l2"]);
+});
+
+test("the last answer's 总龙 is handed to factsOf", async () => {
+  const { answerer, calls, book } = setup({ count: 3 });
+  const stocks = (pairs) => pairs.map(([symbol, identity]) => ({ symbol, name: symbol, identity, since: "2026-11-30", basis: [], watch: null }));
+  const add = (lineId, day, pairs) => book.add({ lineId, lineName: lineId, day, run: "r", themeIds: [], resolved: { stocks: stocks(pairs) },
+    evidenceSummary: { from: "2026-11-30", ignition: null, columns: [] } });
+  // l1: an older 总龙, then a newer one; l2: no 总龙 in its last answer (an older one does not count); l3: none at all.
+  add("l1", "2026-11-27", [["sz000012", "总龙"]]);
+  add("l1", "2026-12-01", [["sz000011", "总龙"], ["sz000012", "跟风"]]);
+  add("l2", "2026-11-30", [["sz000021", "总龙"]]);
+  add("l2", "2026-12-01", [["sz000021", "前总龙"], ["sz000022", "还看不出"]]);
+  // An answer of the day asked is not the last one before it.
+  add("l3", DATE, [["sz000031", "总龙"]]);
+  await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00", stripRoles: true });
+  assert.equal(typeof calls.proposedDragonOf, "function");
+  assert.deepEqual(["t1", "t2", "t3", "nope"].map((themeId) => calls.proposedDragonOf(themeId)), ["sz000011", null, null, null]);
 });

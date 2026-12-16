@@ -3,7 +3,8 @@
 //
 // One round, for a closed day:
 //   1. model.ready("answer") — when it cannot run, nothing is gathered.
-//   2. board.factsOf({ date, stripRoles }) once; liveLines(date) once.
+//   2. liveLines(date) once; board.factsOf({ date, stripRoles, proposedDragonOf })
+//      once, the dragon of each theme being its line's last answer's 总龙.
 //   3. The facts grouped by line (a line with two themes: one answer, the
 //      theme first on the list leading); lines already answered that day are
 //      left out; pickLines keeps those with news (8 at most).
@@ -43,7 +44,7 @@ export function withoutParas(text) {
 /**
  * @param {{
  *   model: { ready(kind), request({ kind, evidence }) },
- *   board: { factsOf({ date, stripRoles }) },
+ *   board: { factsOf({ date, stripRoles, proposedDragonOf }) },
  *   lines: { applyAnswer(input) } | (() => that),
  *   book: answer book (line-answers.mjs) | (() => that),
  *   archive: { find(query) } | null,
@@ -94,6 +95,33 @@ export function createAnswerer({
         stocks: list(record.answer?.stocks).map((stock) => ({ symbol: stock?.symbol, identity: stock?.identity })),
         stage: record.answer?.stage?.pick ?? null,
       },
+    };
+  }
+
+  // For factsOf: a theme's dragon as the model last named it, the 总龙 of
+  // its line's last answer before `date` (a theme on two lines: the first
+  // line's). Null when there is none, or the answer book cannot be read
+  // (the round reports that itself).
+  function proposedDragonsOf(live, date) {
+    const lineOfTheme = new Map();
+    for (const line of live) {
+      if (!isText(line?.lineId)) continue;
+      for (const themeId of list(line.themeIds)) if (isText(themeId) && !lineOfTheme.has(themeId)) lineOfTheme.set(themeId, line.lineId);
+    }
+    const byLine = new Map();
+    return (themeId) => {
+      const lineId = lineOfTheme.get(themeId);
+      if (!lineId) return null;
+      if (!byLine.has(lineId)) {
+        let symbol = null;
+        try {
+          const record = value(book).latest(lineId, { before: date });
+          const dragon = list(record?.answer?.stocks).find((stock) => stock?.identity === "总龙");
+          symbol = isText(dragon?.symbol) ? dragon.symbol : null;
+        } catch { /* no dragon */ }
+        byLine.set(lineId, symbol);
+      }
+      return byLine.get(lineId);
     };
   }
 
@@ -172,8 +200,8 @@ export function createAnswerer({
       }
       let facts, live;
       try {
-        facts = list(await board.factsOf({ date, stripRoles }));
         live = list(liveLines(date));
+        facts = list(await board.factsOf({ date, stripRoles, proposedDragonOf: proposedDragonsOf(live, date) }));
       } catch (error) {
         say(`答案这轮没取到行情的事实：${messageOf(error)}`);
         return [];

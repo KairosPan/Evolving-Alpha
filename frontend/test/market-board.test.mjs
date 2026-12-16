@@ -1009,10 +1009,82 @@ test("factsOf with stripRoles leaves every short empty and computes the lead by 
   assert.deepEqual([kept.leadBy, kept.lead], ["owner", { symbol: "sz002268", name: "电科网安" }]);
   const [stripped] = await factsService({ themes: [theme], records }).factsOf({ date: day, stripRoles: true });
   assert.ok(stripped.members.every((m) => m.short === ""));
-  assert.ok(!names(stripped).some((name) => ["助攻", "有助攻", "分离"].includes(name)), "no event leans on the owner's 总龙");
+  // No event leans on the owner's 总龙: the dragon is the rules' (the day's highest board), here the same stock.
+  assert.deepEqual(stripped.events.get("sh603232").filter((e) => e.name === "助攻").map((e) => e.date), [day]);
+  assert.deepEqual(stripped.events.get("sz002268").filter((e) => e.name === "有助攻").map((e) => e.date), [day]);
   assert.deepEqual([stripped.leadBy, stripped.lead], ["rule", { symbol: "sz002268", name: "电科网安" }]);
   assert.deepEqual(stripped.columns.map((c) => c.symbol), stripped.table.columns.map((c) => c.symbol));
   assert.ok(stripped.table.columns.every((c) => c.short === ""));
+});
+
+// 12-09: 电科网安 2 板, broken open 09:30–10:15; 吉大正元 first board at 09:50; 格尔软件 first board at 09:25, broken till 10:30.
+const DRAGON_DAY = "2026-12-09";
+const DRAGON_RECORDS = (() => {
+  const before = previousTradingDates(DRAGON_DAY, 1)[0];
+  return new Map([
+    [before, dayRecord({ sz002268: { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: "电科网安", r: "量子" } })],
+    [DRAGON_DAY, dayRecord({ sz002268: { s: 2, b: 1, f: 93000, l: 101500, t: "换手板", n: "电科网安", r: "量子" },
+      sz003029: { s: 1, b: 0, f: 95000, l: 95000, t: "换手板", n: "吉大正元", r: "量子" },
+      sh603232: { s: 1, b: 1, f: 92500, l: 103000, t: "换手板", n: "格尔软件", r: "量子" } })],
+  ]);
+})();
+const DRAGON_THEME = (roles) => ({ ...QUANTUM_NO_IGNITION, ignition: { date: previousTradingDates(DRAGON_DAY, 1)[0], driver: "抗量子密码" },
+  cores: [{ symbol: "sz002268", name: "电科网安", role: roles[0] }],
+  followers: [{ symbol: "sh603232", name: "格尔软件", role: roles[1] }, { symbol: "sz003029", name: "吉大正元", role: roles[2] }] });
+const assistsOf = (facts) => [...facts.events].flatMap(([symbol, list]) => list.filter((e) => e.date === DRAGON_DAY && ["助攻", "有助攻"].includes(e.name))
+  .map((e) => [symbol, e.name])).sort((a, b) => a.join().localeCompare(b.join()));
+
+test("events take the day's highest board as the dragon when nobody named one", async () => {
+  const [facts] = await factsService({ themes: [DRAGON_THEME(["", "", ""])], records: DRAGON_RECORDS }).factsOf({ date: DRAGON_DAY });
+  // Nobody named a 总龙 (a theme without identities: its leader is only the default 龙头).
+  assert.deepEqual(facts.members.map((m) => m.short), ["龙头", "", ""]);
+  // 电科网安 is the day's highest board: 吉大正元 sealed while it was open; 格尔软件 sealed before it broke, so no assist.
+  assert.deepEqual(assistsOf(facts), [["sz002268", "有助攻"], ["sz003029", "助攻"]]);
+  assert.match(facts.events.get("sz003029").find((e) => e.name === "助攻").fact, /在电科网安封回（10:15）之前/);
+  // The same under stripRoles with the owner's identities on the theme.
+  const [stripped] = await factsService({ themes: [DRAGON_THEME(["总龙", "前龙头", "跟风"])], records: DRAGON_RECORDS }).factsOf({ date: DRAGON_DAY, stripRoles: true });
+  assert.deepEqual(assistsOf(stripped), [["sz002268", "有助攻"], ["sz003029", "助攻"]]);
+});
+
+test("the day's highest board: a tie goes to the larger gain, a full tie or no seal to nobody", async () => {
+  const before = previousTradingDates(DRAGON_DAY, 1)[0];
+  // Two first boards, both broken open while the other sealed: a tie in height, told apart by the gain alone.
+  const records = new Map([[DRAGON_DAY, dayRecord({
+    sz002268: { s: 1, b: 1, f: 93000, l: 101500, t: "换手板", n: "电科网安", r: "量子" },
+    sz003029: { s: 1, b: 0, f: 95000, l: 95000, t: "换手板", n: "吉大正元", r: "量子" } })]]);
+  const theme = { ...DRAGON_THEME(["", "", ""]), ignition: { date: before, driver: "抗量子密码" } };
+  const earlier = previousTradingDates(DRAGON_DAY, 2)[1];
+  const bars = (symbol, close) => ({ symbol, bars: [{ date: earlier, close: 10 }, { date: before, close: 10 }, { date: DRAGON_DAY, close }] });
+  const groups = (a, b) => ({ snapshot: async () => ({ date: DRAGON_DAY, cache: { state: "fresh" }, groups: [{ id: "quantum", cores: [bars("sz002268", a)], followers: [bars("sz003029", b)] }] }) });
+  const [byGain] = await factsService({ themes: [theme], records, coreSectors: groups(11, 10.5) }).factsOf({ date: DRAGON_DAY });
+  assert.deepEqual(byGain.members.map((m) => m.days.at(-1).gain).map((g) => (g === null ? null : Math.round(g))), [10, null, 5]);
+  assert.deepEqual(assistsOf(byGain), [["sz002268", "有助攻"], ["sz003029", "助攻"]]);
+  const [tied] = await factsService({ themes: [theme], records, coreSectors: groups(11, 11) }).factsOf({ date: DRAGON_DAY });
+  assert.deepEqual(assistsOf(tied), []);
+  // No gains at all: a full tie, so no dragon and no assist.
+  const [none] = await factsService({ themes: [theme], records }).factsOf({ date: DRAGON_DAY });
+  assert.deepEqual(assistsOf(none), []);
+});
+
+test("the owner's dragon still comes first", async () => {
+  // 格尔软件 is the owner's 总龙: 电科网安 sealed while it was open, so the assist is 电科网安's, even with a model's dragon given.
+  const [facts] = await factsService({ themes: [DRAGON_THEME(["龙头", "总龙", "跟风"])], records: DRAGON_RECORDS })
+    .factsOf({ date: DRAGON_DAY, proposedDragonOf: () => "sz003029" });
+  assert.deepEqual(assistsOf(facts), [["sh603232", "有助攻"], ["sz002268", "助攻"], ["sz003029", "助攻"]]);
+});
+
+test("the model's last dragon comes before the rules", async () => {
+  const asked = [];
+  const [facts] = await factsService({ themes: [DRAGON_THEME(["总龙", "前龙头", "跟风"])], records: DRAGON_RECORDS })
+    .factsOf({ date: DRAGON_DAY, stripRoles: true, proposedDragonOf: (themeId) => { asked.push(themeId); return "sh603232"; } });
+  assert.deepEqual(asked, ["quantum"]);
+  assert.deepEqual(assistsOf(facts), [["sh603232", "有助攻"], ["sz002268", "助攻"], ["sz003029", "助攻"]]);
+  // A model's dragon off the list, or a proposer that throws, leaves the rules' dragon.
+  for (const proposedDragonOf of [() => "sz999999", () => { throw new Error("坏了"); }]) {
+    const [ruled] = await factsService({ themes: [DRAGON_THEME(["总龙", "前龙头", "跟风"])], records: DRAGON_RECORDS })
+      .factsOf({ date: DRAGON_DAY, stripRoles: true, proposedDragonOf });
+    assert.deepEqual(assistsOf(ruled), [["sz002268", "有助攻"], ["sz003029", "助攻"]]);
+  }
 });
 
 test("factsOf never asks for quotes or holdings", async () => {
