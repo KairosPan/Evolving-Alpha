@@ -76,6 +76,11 @@ export function createAnswerBook({ store, now, newId }) {
       return best;
     },
 
+    /** The answer kept under `id`, or null (a failed round is not one). */
+    byId(id) {
+      return records.find((r) => r.kind === "answer" && r.id === id) ?? null;
+    },
+
     /** The records (answers and failed rounds) of a day, in the order written. */
     ofDay(day) {
       return records.filter((r) => r.day === day);

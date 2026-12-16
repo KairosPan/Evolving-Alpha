@@ -263,18 +263,25 @@ function isHttps(url) {
   try { return new URL(url).protocol === "https:"; } catch { return false; }
 }
 
-// Up to three https links from the news items cited, labelled with the title.
-function linksOf(ids, evidence) {
-  const byId = new Map(evidence.news.map((n) => [n.id, n]));
+/**
+ * Up to three https links from news items ({ title, url }), in order, one per
+ * url, labelled with the title cut to forty characters.
+ */
+export function newsLinks(items) {
   const links = [];
-  for (const id of ids) {
-    const item = byId.get(id);
+  for (const item of items) {
     if (!item || !isText(item.url) || !isHttps(item.url)) continue;
     if (links.some((l) => l.url === item.url)) continue;
-    links.push({ label: [...item.title].slice(0, LABEL_LENGTH).join(""), url: item.url });
+    links.push({ label: [...(isText(item.title) ? item.title : "")].slice(0, LABEL_LENGTH).join(""), url: item.url });
     if (links.length === MAX_LINKS) break;
   }
   return links;
+}
+
+// The links of the news items cited by id.
+function linksOf(ids, evidence) {
+  const byId = new Map(evidence.news.map((n) => [n.id, n]));
+  return newsLinks(ids.map((id) => byId.get(id)));
 }
 
 /**

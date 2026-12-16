@@ -329,3 +329,60 @@ test("a record keeps the trading day it is about, when meta names a real one", (
   assert.equal("day" in planDecision(foldLedger([]), d, { id: "b", at, by: "model" }).record, false);
   assert.equal("day" in planDecision(foldLedger([]), d, { id: "c", at, by: "model", day: "12-11" }).record, false);
 });
+
+test("a line's ignition is kept, and a model cannot move an ignition already set", () => {
+  let r = apply([], line("l1", "量子科技"), meta(1));
+  assert.equal(foldLedger(r).lines.get("l1").ignition, null);
+  r = apply(r, { kind: "line.ignition", lineId: "l1", date: "2026-11-30" }, meta(2));
+  assert.deepEqual(r.at(-1), {
+    v: 1, id: "r2", at: "2026-12-14T01:42:00.000Z", by: "model", run: "run1", why: "同一条线", evidence: ["c1"],
+    kind: "line.ignition", lineId: "l1", lineName: "量子科技", date: "2026-11-30", before: { date: null },
+  });
+  const s = foldLedger(r);
+  assert.equal(s.lines.get("l1").ignition, "2026-11-30");
+  assert.deepEqual(planDecision(s, { kind: "line.ignition", lineId: "l1", date: "2026-11-27" }, meta(3)), { refused: "起爆日已经定了，要改先撤回。" });
+  assert.deepEqual(planDecision(s, { kind: "line.ignition", lineId: "l1", date: "2026-11-27" }, meta(3, { by: "rule" })), { refused: "起爆日已经定了，要改先撤回。" });
+  assert.deepEqual(planDecision(s, { kind: "line.ignition", lineId: "l1", date: "2026-11-30" }, meta(3)), { noop: true });
+  assert.equal(planDecision(s, { kind: "line.ignition", lineId: "l1", date: "2026-02-30" }, meta(3, { by: "owner" })).refused, "这个决定看不懂。");
+  assert.equal(planDecision(s, { kind: "line.ignition", lineId: "nope", date: "2026-11-30" }, meta(3, { by: "owner" })).refused, "没有这条线。");
+});
+
+test("the owner can move an ignition already set", () => {
+  let r = apply([], line("l1", "量子科技"), meta(1));
+  r = apply(r, { kind: "line.ignition", lineId: "l1", date: "2026-11-27" }, meta(2));
+  r = apply(r, { kind: "line.ignition", lineId: "l1", date: "2026-11-30" }, meta(3, { by: "owner" }));
+  assert.deepEqual(r.at(-1).before, { date: "2026-11-27" });
+  assert.equal(foldLedger(r).lines.get("l1").ignition, "2026-11-30");
+});
+
+test("undo of line.ignition brings the date before back", () => {
+  let r = apply([], line("l1", "量子科技"), meta(1));
+  r = apply(r, { kind: "line.ignition", lineId: "l1", date: "2026-11-27" }, meta(2));
+  r = apply(r, { kind: "line.ignition", lineId: "l1", date: "2026-11-30" }, meta(3, { by: "owner" }));
+  // A catalyst written after it does not hold the ignition's undo back.
+  r = apply(r, { kind: "line.catalyst", lineId: "l1", catalyst: "新的", events: [], links: [] }, meta(4));
+  r = undo(r, "r3", meta(5, { by: "owner" }));
+  let s = foldLedger(r);
+  assert.equal(s.lines.get("l1").ignition, "2026-11-27");
+  assert.equal(s.lines.get("l1").catalyst, "新的");
+  assert.deepEqual(planUndo(s, r, "r2", meta(6, { by: "owner" })).record?.target, "r2");
+  r = undo(r, "r2", meta(6, { by: "owner" }));
+  s = foldLedger(r);
+  assert.equal(s.lines.get("l1").ignition, null);
+  // Once undone, a model may set it again.
+  assert.ok(planDecision(s, { kind: "line.ignition", lineId: "l1", date: "2026-11-30" }, meta(7)).record);
+});
+
+test("a theme change may adopt a role or write an ignition, and undoing it keeps the keeper", () => {
+  let r = twoLines();
+  const before = { id: "t1", name: "量子科技" };
+  r = apply(r, { kind: "theme.link", themeId: "t1", lineId: "l1", owner: "agent" }, meta(3, { by: "rule" }));
+  r = apply(r, { kind: "theme.change", themeId: "t1", lineId: "l1", action: "role", before, after: { ...before, x: 1 } }, meta(4, { by: "owner" }));
+  r = apply(r, { kind: "theme.change", themeId: "t1", lineId: "l1", action: "ignition", before: { ...before, x: 1 }, after: { ...before, x: 2 } }, meta(5));
+  assert.deepEqual(foldLedger(r).last.get("t1"), { ...before, x: 2 });
+  r = undo(r, "r5", meta(6, { by: "owner" }));
+  r = undo(r, "r4", meta(7, { by: "owner" }));
+  const s = foldLedger(r);
+  assert.equal(s.themes.get("t1").owner, "agent");
+  assert.deepEqual(s.last.get("t1"), before);
+});

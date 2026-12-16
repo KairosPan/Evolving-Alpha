@@ -6,6 +6,16 @@
 // undos; changes() says in words what was changed about a trading day (the
 // record's `day`, else the Beijing date it was written).
 //
+// A "who leads" answer (line-answer-contract.mjs, Resolved) lands through
+// applyAnswer(): the ignition the model picked goes on the line (line.ignition),
+// the driver and what came after on its catalyst (line.catalyst), and both on
+// the line's agent themes (theme.change, action "ignition"); an owner's theme
+// only gets a proposal. Identities are never written by it: the owner adopts
+// one with adopt() (theme.change, action "role"), and an owner's theme takes
+// an answer's ignition with adoptIgnition(). Theme writes are recorded with
+// the whole theme before and after, so the rules' hand-edit check still finds
+// the agent's own last write, and every one can be undone.
+//
 // Every write goes through one promise chain, so two calls never interleave
 // their reads and appends. The day's reasons are found before a look (or a
 // close) takes its turn, and an ask for them waits askTimeoutMs at most: what
@@ -22,6 +32,7 @@ import { LEDGER_FILE, foldLedger, lineOf, planDecision, planUndo, tagKey } from 
 import { groupByLines, isMainGroup, lineCounts } from "./line-groups.mjs";
 import { QUIET_DAYS, planThemeSync } from "./line-themes.mjs";
 import { previousTradingDates } from "./market-calendar.mjs";
+import { newsLinks } from "./line-naming.mjs";
 
 const NO_ROOM = "theme.noRoom";
 const BOOT_WHY = "起步";
@@ -33,6 +44,14 @@ const ASK_TIMEOUT_MS = 5_000;
 const DECIDE_BY = new Set(["model", "owner"]);
 const RULE_ONLY = "题材的归属和改动只由规则来记。";
 const UNREADABLE_RECORD = "这条记录看不懂，没有撤回。";
+const NO_ANSWER = "没有这份答案，刷新页面后再试。";
+const NO_THEME = "没有这个题材，刷新页面后再试。";
+const NOT_ITS_THEME = "这份答案说的不是这个题材。";
+const NOT_IN_ANSWER = "这份答案里没有这只股票的这个身份。";
+const NOT_ON_THEME = "这个题材里没有这只股票。";
+const NO_IGNITION = "这份答案没有起爆日和驱动。";
+const ANSWER_WHY = "模型答“谁是龙头”";
+const ADOPT_WHY = "你采纳了模型的提议";
 
 const BEIJING_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
 const beijingDate = (iso) => {
@@ -57,6 +76,7 @@ const sameTheme = (a, b) => JSON.stringify(canon(a ?? null)) === JSON.stringify(
 
 const membersOf = (theme) => [...(theme?.cores ?? []), ...(theme?.followers ?? [])];
 const names = (members) => members.map((m) => m.name).join("、");
+const monthDay = (date) => (typeof date === "string" ? date.slice(5) : "");
 
 function themeChangeText(r) {
   const name = r.after?.name ?? r.before?.name ?? r.themeName ?? r.themeId;
@@ -78,6 +98,15 @@ function themeChangeText(r) {
       return `给你的题材“${name}”追加：${names(membersOf(r.after).filter((m) => !had.has(m.symbol)))}`;
     }
     case "retire": return `撤掉题材“${name}”：${r.why}`;
+    case "role": {
+      const had = new Map(membersOf(r.before).map((m) => [m.symbol, m.role]));
+      const changed = membersOf(r.after).find((m) => had.has(m.symbol) && had.get(m.symbol) !== m.role);
+      return changed ? `采纳了题材“${name}”里 ${changed.name} 的身份：${had.get(changed.symbol)} → ${changed.role}` : `题材“${name}”改了身份`;
+    }
+    case "ignition": {
+      const date = r.after?.ignition?.date;
+      return date && date !== r.before?.ignition?.date ? `题材“${name}”的起爆日写成 ${monthDay(date)}` : `题材“${name}”的催化更新了`;
+    }
     default: return `题材“${name}”改了`;
   }
 }
@@ -87,6 +116,7 @@ function textOf(r, byId) {
     case "line.create": return `新建一条线：${r.line?.name}`;
     case "line.rename": return `线改名：${r.before?.name} → ${r.name}`;
     case "line.catalyst": return `更新了“${r.lineName}”的催化`;
+    case "line.ignition": return `“${r.lineName}”的起爆日写成 ${monthDay(r.date)}`;
     case "line.merge": return `把“${r.fromName}”并进“${r.intoName}”`;
     case "tag.bind": return `标签“${r.tag}”归到“${r.lineName}”`;
     case "tag.generic": return `标签“${r.tag}”标成泛标签，不成线`;
@@ -112,7 +142,8 @@ function textOf(r, byId) {
  *   store: the data store (readLines, appendLine); themes: the themes service;
  *   reasons: the reason book (reasonsFor, knownFor); dayBook: closed days
  *   (reasonsOf, days) or null; namer: { name(input) } or null (Task 10);
- *   askTimeoutMs: how long a look waits for an ask of the day's reasons.
+ *   askTimeoutMs: how long a look waits for an ask of the day's reasons;
+ *   answers: the answer book (line-answers.mjs, byId) or null, for adopt().
  */
 export function createLineService({
   store,
@@ -125,6 +156,7 @@ export function createLineService({
   log = () => {},
   namer = null,
   askTimeoutMs = ASK_TIMEOUT_MS,
+  answers = null,
 }) {
   let records = null;
   let folded = null;
@@ -452,6 +484,95 @@ export function createLineService({
     return { applied, refused };
   }
 
+  // Save a theme and record the change with the whole theme on both sides.
+  async function writeTheme(current, next, action, m) {
+    const saved = await themes.upsert(next);
+    const link = state().themes.get(current.id);
+    const planned = record({ kind: "theme.change", themeId: current.id, themeName: saved.name, lineId: link?.lineId ?? null, action, before: current, after: saved }, m);
+    return { saved, planned };
+  }
+
+  // Land an answer: the ignition and catalysts on the line, on its agent themes,
+  // and as proposals for the owner's. Returns the ids written and the themes proposed to.
+  async function applyAnswerNow({ lineId, day, run, resolved, themes: listedThemes }) {
+    const at = isoOf(now());
+    const m = () => meta(at, "model", { run, day, why: ANSWER_WHY });
+    const applied = [];
+    const proposals = [];
+    const keep = (planned) => { if (planned?.record) applied.push(planned.record.id); };
+    const ign = resolved?.ignition ?? {};
+    const picked = ign.kind === "picked" && !ign.notFound && typeof ign.date === "string" && typeof ign.driver === "string" && ign.driver !== "";
+    const driver = typeof ign.driver === "string" ? ign.driver : "";
+    const catalysts = (Array.isArray(resolved?.catalysts) ? resolved.catalysts : [])
+      .filter((c) => typeof c?.date === "string" && typeof c?.text === "string");
+    const newsOf = (item) => (Array.isArray(item?.news) ? item.news : []);
+
+    if (picked) keep(record({ kind: "line.ignition", lineId, date: ign.date }, m()));
+    if (driver !== "" || catalysts.length > 0) {
+      keep(record({
+        kind: "line.catalyst", lineId, catalyst: driver,
+        events: catalysts.map((c) => ({ date: c.date, what: c.text, evidence: newsOf(c).map((n) => n.title).filter((t) => typeof t === "string") })),
+        links: newsLinks([...newsOf(ign), ...catalysts.flatMap(newsOf)]),
+      }, m()));
+    }
+    if (!picked && catalysts.length === 0) return { applied, proposals };
+
+    const s = state();
+    const listed = themes.list();
+    for (const entry of Array.isArray(listedThemes) ? listedThemes : []) {
+      const themeId = typeof entry === "string" ? entry : entry?.themeId;
+      const current = listed.find((t) => t.id === themeId);
+      if (!current) { log(`答案落不到题材 ${themeId}：名单里没有`); continue; }
+      // Only a theme the ledger has as the agent's is written; anything else is the owner's.
+      const agent = s.themes.get(themeId)?.owner === "agent" && entry?.owner !== "owner";
+      if (!agent) { proposals.push(themeId); continue; }
+      const next = { ...current };
+      // An ignition the theme already has stays: moving it is the owner's.
+      if (picked && !current.ignition) next.ignition = { date: ign.date, driver };
+      if (catalysts.length > 0) next.catalysts = catalysts.map((c) => ({ date: c.date, text: c.text }));
+      if (sameTheme(next, current)) continue;
+      try {
+        keep((await writeTheme(current, next, "ignition", m())).planned);
+      } catch (error) {
+        log(`题材 ${themeId} 的起爆日没存上：${error?.message ?? error}`);
+      }
+    }
+    return { applied, proposals };
+  }
+
+  // The kept answer `answerId`, and the theme it names, for the owner to adopt from.
+  function answerAndTheme(answerId, themeId) {
+    const answer = answers?.byId?.(answerId) ?? null;
+    if (!answer) throw new RangeError(NO_ANSWER);
+    const theme = themes.list().find((t) => t.id === themeId);
+    if (!theme) throw new RangeError(NO_THEME);
+    if (!Array.isArray(answer.themeIds) || !answer.themeIds.includes(themeId)) throw new RangeError(NOT_ITS_THEME);
+    return { answer, theme };
+  }
+
+  async function adoptNow({ themeId, symbol, identity, suffix = null, answerId }) {
+    const { answer, theme } = answerAndTheme(answerId, themeId);
+    const proposed = (answer.answer?.stocks ?? []).find((x) => x.symbol === symbol);
+    if (!proposed || proposed.identity !== identity || (proposed.suffix ?? null) !== (suffix ?? null)) throw new RangeError(NOT_IN_ANSWER);
+    if (!membersOf(theme).some((x) => x.symbol === symbol)) throw new RangeError(NOT_ON_THEME);
+    const role = suffix ? `${identity}，${suffix}` : identity;
+    const swap = (list) => list.map((x) => (x.symbol === symbol ? { ...x, role } : x));
+    const next = { ...theme, cores: swap(theme.cores), followers: swap(theme.followers) };
+    if (sameTheme(next, theme)) return theme;
+    const m = meta(isoOf(now()), "owner", { run: answer.run, day: answer.day, why: ADOPT_WHY });
+    return (await writeTheme(theme, next, "role", m)).saved;
+  }
+
+  async function adoptIgnitionNow({ themeId, answerId }) {
+    const { answer, theme } = answerAndTheme(answerId, themeId);
+    const ign = answer.answer?.ignition ?? {};
+    if (typeof ign.date !== "string" || typeof ign.driver !== "string" || ign.driver === "") throw new RangeError(NO_IGNITION);
+    const next = { ...theme, ignition: { date: ign.date, driver: ign.driver } };
+    if (sameTheme(next, theme)) return theme;
+    const m = meta(isoOf(now()), "owner", { run: answer.run, day: answer.day, why: ADOPT_WHY });
+    return (await writeTheme(theme, next, "ignition", m)).saved;
+  }
+
   async function undoNow(recordId) {
     const all = load();
     // Filed under the day of the record it undoes, so the two are shown together.
@@ -464,7 +585,8 @@ export function createLineService({
       const current = themes.list().find((t) => t.id === target.themeId) ?? null;
       if (!sameTheme(current, target.after)) throw new RangeError(CHANGED_SINCE);
       if (target.before === null) themes.remove(target.themeId);
-      else await themes.upsert(target.before);
+      // upsert keeps what an input leaves out: say outright that these were not there.
+      else await themes.upsert({ ignition: null, catalysts: [], reasonWords: [], ...target.before });
     }
     append(planned.record);
   }
@@ -497,6 +619,12 @@ export function createLineService({
       return serial(() => closeNow(ready));
     },
     decide: (decisions, m) => serial(() => decideNow(decisions, m)),
+    /** @returns {Promise<{ applied: string[], proposals: string[] }>} record ids written; theme ids only proposed to */
+    applyAnswer: (input) => serial(() => applyAnswerNow(input)),
+    /** The owner adopts one stock's proposed identity on one theme. @throws {RangeError} */
+    adopt: (input) => serial(() => adoptNow(input)),
+    /** The owner takes an answer's ignition and driver onto a theme. @throws {RangeError} */
+    adoptIgnition: (input) => serial(() => adoptIgnitionNow(input)),
     undo: (recordId) => serial(() => undoNow(recordId)),
     changes,
     /** Resolves when the namer calls started so far have finished. */

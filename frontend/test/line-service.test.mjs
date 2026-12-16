@@ -9,6 +9,7 @@ import { LEDGER_FILE } from "../line-ledger.mjs";
 import { createLineService } from "../line-service.mjs";
 import { createNamer } from "../line-model.mjs";
 import { buildNamingEvidence, validateNaming } from "../line-naming.mjs";
+import { createAnswerBook } from "../line-answers.mjs";
 
 const NOW = "2026-12-14T03:00:00.000Z";
 const T1 = "2026-12-14T02:00:00.000Z";
@@ -44,8 +45,10 @@ async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer =
   const themes = slow ? { ...real, upsert: async (input) => { await new Promise((resolve) => setTimeout(resolve, 5)); return real.upsert(input); } } : real;
   let n = 0;
   const asked = [];
+  let a = 0;
+  const answers = createAnswerBook({ store, now: () => NOW, newId: () => `answer${++a}` });
   const lines = createLineService({
-    store, themes, dayBook, namer,
+    store, themes, dayBook, namer, answers,
     reasons: reasonBook ?? { reasonsFor: async (date, stocks) => { asked.push(date); return new Map([...reasons].filter(([symbol]) => stocks.some((s) => s.symbol === symbol))); } },
     now: () => new Date(NOW),
     newId: () => `id${++n}`,
@@ -53,7 +56,7 @@ async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer =
     ...(log ? { log } : {}),
   });
   const records = () => store.readLines(LEDGER_FILE).records;
-  return { store, themes, lines, records, asked };
+  return { store, themes, lines, records, asked, answers };
 }
 
 const namedLine = async (lines) => {
@@ -569,4 +572,174 @@ test("a full list is recorded once a trading day, by the day looked at", async (
   const full = (day) => lines.changes(day).filter((c) => c.text.startsWith("“国产算力”没放进名单"));
   assert.equal(full("2026-12-11").length, 1);
   assert.equal(full(DATE).length, 1);
+});
+
+// --- An answer's ignition and catalysts; the owner's adoption ------------------
+
+const news = (time, title, url) => ({ time, title, url });
+const RESOLVED = {
+  ignition: {
+    kind: "picked", date: "2026-11-30", driver: "周末发布量子算力政策，周一板块集体涨停", notFound: false,
+    news: [
+      news("2026-11-29 20:00", "量子算力政策发布，明确三年目标和配套资金安排，多地跟进出台细则", "https://example.com/n1"),
+      news("2026-11-30 08:00", "不是 https 的快讯", "http://example.com/n2"),
+    ],
+  },
+  catalysts: [{ date: "2026-12-05", text: "量子通信干线二期开工", news: [news("2026-12-05 09:00", "干线二期开工", "https://example.com/n3")] }],
+  stocks: [
+    { symbol: "sh600797", name: "浙大网新", identity: "总龙", suffix: null, since: "2026-12-01", basis: [], watch: null },
+    { symbol: "sz000409", name: "云鼎科技", identity: "补涨龙", suffix: "已断板", since: "2026-12-08", basis: [], watch: null },
+  ],
+  stage: { pick: "还在走", events: [] },
+  conclusion: "总龙还在走。",
+  unclear: [],
+};
+const QUANTUM = theme("quantum", "量子科技", ["sz002268"]);
+
+// The ledger with an owner's theme (量子科技) and line l1 with the agent's theme line-l1.
+async function answerSetup(t) {
+  const ready = await setup(t, { seed: [QUANTUM] });
+  await ready.lines.bootstrap();
+  await namedLine(ready.lines);
+  await ready.lines.look({ date: DATE, stocks: POOL, at: T1 });
+  assert.equal(ready.lines.state().themes.get("line-l1").owner, "agent");
+  assert.equal(ready.lines.state().themes.get("quantum").owner, "owner");
+  const kept = ready.answers.add({ lineId: "l1", lineName: "国产算力", day: DATE, run: "run1", themeIds: ["line-l1", "quantum"], resolved: RESOLVED, evidenceSummary: {} });
+  return { ...ready, answerId: kept.id };
+}
+const themeOf = (themes, id) => themes.list().find((x) => x.id === id);
+const rolesOf = (theme) => [...theme.cores, ...theme.followers].map((m) => `${m.symbol}:${m.role}`);
+
+test("applyAnswer writes the ignition of an agent theme and only proposes it for an owner's", async (t) => {
+  const { lines, themes, records } = await answerSetup(t);
+  const quantumBefore = themeOf(themes, "quantum");
+  const result = await lines.applyAnswer({
+    lineId: "l1", day: DATE, run: "run1", resolved: RESOLVED,
+    themes: [{ themeId: "line-l1", owner: "agent" }, { themeId: "quantum", owner: "owner" }],
+  });
+  assert.deepEqual(result.proposals, ["quantum"]);
+  const line = lines.state().lines.get("l1");
+  assert.equal(line.ignition, "2026-11-30");
+  assert.equal(line.catalyst, RESOLVED.ignition.driver);
+  assert.deepEqual(line.events, [{ date: "2026-12-05", what: "量子通信干线二期开工", evidence: ["干线二期开工"] }]);
+  assert.deepEqual(line.links, [
+    { label: [..."量子算力政策发布，明确三年目标和配套资金安排，多地跟进出台细则"].slice(0, 40).join(""), url: "https://example.com/n1" },
+    { label: "干线二期开工", url: "https://example.com/n3" },
+  ]);
+  const agent = themeOf(themes, "line-l1");
+  assert.deepEqual(agent.ignition, { date: "2026-11-30", driver: RESOLVED.ignition.driver });
+  assert.deepEqual(agent.catalysts, [{ date: "2026-12-05", text: "量子通信干线二期开工" }]);
+  assert.deepEqual(themeOf(themes, "quantum"), quantumBefore);
+  const written = records().filter((r) => result.applied.includes(r.id));
+  assert.deepEqual(written.map((r) => r.kind), ["line.ignition", "line.catalyst", "theme.change"]);
+  assert.ok(written.every((r) => r.by === "model" && r.run === "run1" && r.day === DATE));
+  const change = written.at(-1);
+  assert.equal(change.action, "ignition");
+  assert.equal(change.themeId, "line-l1");
+  assert.deepEqual(change.after, agent);
+  assert.ok(lines.changes(DATE).some((c) => c.text === "“国产算力”的起爆日写成 11-30"));
+  assert.ok(lines.changes(DATE).some((c) => c.text === "题材“国产算力”的起爆日写成 11-30" && c.canUndo));
+  // A model cannot move the line's ignition again; the theme's stays too.
+  const again = await lines.applyAnswer({
+    lineId: "l1", day: DATE, run: "run2", resolved: { ...RESOLVED, ignition: { ...RESOLVED.ignition, date: "2026-11-27" } },
+    themes: [{ themeId: "line-l1", owner: "agent" }],
+  });
+  assert.equal(lines.state().lines.get("l1").ignition, "2026-11-30");
+  assert.equal(themeOf(themes, "line-l1").ignition.date, "2026-11-30");
+  assert.ok(!records().some((r) => again.applied.includes(r.id) && r.kind === "line.ignition"));
+  // The agent keeps its theme at the next look.
+  await lines.look({ date: DATE, stocks: POOL, at: T2 });
+  assert.equal(lines.state().themes.get("line-l1").owner, "agent");
+});
+
+test("applyAnswer writes no ignition when the theme's was kept or none was found", async (t) => {
+  const { lines, themes } = await answerSetup(t);
+  const result = await lines.applyAnswer({
+    lineId: "l1", day: DATE, run: "run1",
+    resolved: { ...RESOLVED, ignition: { kind: "picked", date: "2026-11-30", driver: null, notFound: true, news: [] }, catalysts: [] },
+    themes: [{ themeId: "line-l1", owner: "agent" }],
+  });
+  assert.deepEqual(result, { applied: [], proposals: [] });
+  assert.equal(lines.state().lines.get("l1").ignition, null);
+  assert.equal(themeOf(themes, "line-l1").ignition, undefined);
+});
+
+test("applyAnswer never writes an identity", async (t) => {
+  const { lines, themes } = await answerSetup(t);
+  const before = { agent: rolesOf(themeOf(themes, "line-l1")), owner: rolesOf(themeOf(themes, "quantum")) };
+  await lines.applyAnswer({
+    lineId: "l1", day: DATE, run: "run1", resolved: RESOLVED,
+    themes: [{ themeId: "line-l1", owner: "agent" }, { themeId: "quantum", owner: "owner" }],
+  });
+  assert.deepEqual(rolesOf(themeOf(themes, "line-l1")), before.agent);
+  assert.deepEqual(rolesOf(themeOf(themes, "quantum")), before.owner);
+  assert.ok(!rolesOf(themeOf(themes, "line-l1")).some((r) => r.endsWith("总龙")));
+});
+
+test("adopt changes one member's role and nothing else", async (t) => {
+  const { lines, themes, records, answerId } = await answerSetup(t);
+  const before = themeOf(themes, "line-l1");
+  const saved = await lines.adopt({ themeId: "line-l1", symbol: "sz000409", identity: "补涨龙", suffix: "已断板", answerId });
+  const after = themeOf(themes, "line-l1");
+  assert.deepEqual(saved, after);
+  const expected = structuredClone(before);
+  expected.cores.find((m) => m.symbol === "sz000409").role = "补涨龙，已断板";
+  assert.deepEqual(after, expected);
+  const r = records().at(-1);
+  assert.equal(r.kind, "theme.change");
+  assert.equal(r.action, "role");
+  assert.equal(r.by, "owner");
+  assert.deepEqual(r.before, before);
+  assert.deepEqual(r.after, after);
+  assert.ok(lines.changes(DATE).some((c) => c.text === "采纳了题材“国产算力”里 云鼎科技 的身份：领涨 → 补涨龙，已断板"));
+  // What is not in the answer, or not on the theme, is refused.
+  await assert.rejects(lines.adopt({ themeId: "line-l1", symbol: "sh600797", identity: "总龙", suffix: null, answerId: "nope" }), RangeError);
+  await assert.rejects(lines.adopt({ themeId: "line-l1", symbol: "sh600126", identity: "总龙", suffix: null, answerId }), RangeError);
+  await assert.rejects(lines.adopt({ themeId: "line-l1", symbol: "sh600797", identity: "龙头", suffix: null, answerId }), RangeError);
+  await assert.rejects(lines.adopt({ themeId: "gone", symbol: "sh600797", identity: "总龙", suffix: null, answerId }), RangeError);
+  await assert.rejects(lines.adopt({ themeId: "quantum", symbol: "sh600797", identity: "总龙", suffix: null, answerId }), RangeError);
+  assert.deepEqual(themeOf(themes, "line-l1"), after);
+});
+
+test("after adopt the rules do not take an agent theme for hand-edited", async (t) => {
+  const { lines, themes, answerId } = await answerSetup(t);
+  await lines.adopt({ themeId: "line-l1", symbol: "sh600797", identity: "总龙", suffix: null, answerId });
+  await lines.look({ date: DATE, stocks: POOL, at: T2 });
+  await lines.look({ date: DATE, stocks: POOL, at: T3 });
+  assert.equal(lines.state().themes.get("line-l1").owner, "agent");
+  assert.equal(themeOf(themes, "line-l1").cores.find((m) => m.symbol === "sh600797").role, "总龙");
+  assert.ok(!lines.changes(DATE).some((c) => c.text.endsWith("你改过，以后归你管")));
+});
+
+test("adopt is undoable", async (t) => {
+  const { lines, themes, answerId } = await answerSetup(t);
+  const before = themeOf(themes, "line-l1");
+  await lines.adopt({ themeId: "line-l1", symbol: "sh600797", identity: "总龙", suffix: null, answerId });
+  const adopted = lines.changes(DATE).find((c) => c.text === "采纳了题材“国产算力”里 浙大网新 的身份：领涨 → 总龙");
+  assert.equal(adopted.canUndo, true);
+  await lines.undo(adopted.id);
+  assert.deepEqual(themeOf(themes, "line-l1"), before);
+  // Undoing an adoption does not hand the agent's theme to the owner.
+  assert.equal(lines.state().themes.get("line-l1").owner, "agent");
+  await lines.look({ date: DATE, stocks: POOL, at: T2 });
+  assert.equal(lines.state().themes.get("line-l1").owner, "agent");
+  assert.ok(lines.changes(DATE).some((c) => c.text === "撤回：采纳了题材“国产算力”里 浙大网新 的身份：领涨 → 总龙"));
+});
+
+test("adoptIgnition writes the answer's ignition into an owner's theme, undoably", async (t) => {
+  const { lines, themes, records, answerId } = await answerSetup(t);
+  const before = themeOf(themes, "quantum");
+  const saved = await lines.adoptIgnition({ themeId: "quantum", answerId });
+  assert.deepEqual(saved.ignition, { date: "2026-11-30", driver: RESOLVED.ignition.driver });
+  assert.deepEqual(themeOf(themes, "quantum"), { ...before, ignition: saved.ignition });
+  const r = records().at(-1);
+  assert.equal(r.kind, "theme.change");
+  assert.equal(r.action, "ignition");
+  assert.equal(r.by, "owner");
+  const change = lines.changes(DATE).find((c) => c.text === "题材“量子科技”的起爆日写成 11-30");
+  assert.ok(change);
+  await lines.undo(change.id);
+  assert.deepEqual(themeOf(themes, "quantum"), before);
+  await assert.rejects(lines.adoptIgnition({ themeId: "quantum", answerId: "nope" }), RangeError);
+  await assert.rejects(lines.adoptIgnition({ themeId: "domestic", answerId }), RangeError);
 });
