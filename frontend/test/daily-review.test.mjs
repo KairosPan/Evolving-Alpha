@@ -602,7 +602,7 @@ test("the hour follows the zone's own clock: after New York springs forward, and
 const TUESDAY = "2026-12-08";
 const tuesday = (hhmm) => Date.parse(`${TUESDAY}T${hhmm}:00+08:00`);
 // A session day with Monday already reviewed, and a stand-in for the service
-// behind the page's 今天最强的: `snap.stocks` is the pool it would show now.
+// behind the page's 最强行业: `snap.stocks` is the pool it would show now.
 async function session(t, { stocks = MONDAY_STOCKS, clock = tuesday("10:00"), ...options } = {}) {
   // `heldAt`, when set, is the time of the result the page's service still holds: nothing newer was read.
   // `sourceDate` is the source's own trading day, as the page's service passes it on.
