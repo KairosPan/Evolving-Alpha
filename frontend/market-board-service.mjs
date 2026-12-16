@@ -109,7 +109,7 @@ export function createMarketBoardService({
   lineOf = null, headlines = null, tableDays = TABLE_DAYS,
   // The "who leads" answer of a theme's line (`answerOf(themeId, today)`:
   // { latest: the line's newest answer record or null, failed: the reason
-  // its round failed on `today` or null }, or null), for the board only.
+  // its last round failed or null }, or null), for the board only.
   answerOf = null,
 }) {
   // Never rejects. A failed or unreadable snapshot, or one that answers
@@ -355,7 +355,13 @@ export function createMarketBoardService({
     // Every member in the list's order when the theme has identities; its
     // leaders only when it has none. Each with its track, today's facts
     // and, with identities, its events.
-    const identities = hasIdentities([...theme.cores, ...theme.followers]);
+    // An adopted identity counts unless it is its slot's default: a leader's
+    // 龙头 (领涨 in the agent's theme), a follower's 同题材观察.
+    const leaderDefault = AUTO_THEME_RE.test(theme.id) ? "领涨" : "龙头";
+    const identities = hasIdentities([
+      ...theme.cores.map((member) => ({ ...member, slotDefault: leaderDefault })),
+      ...theme.followers.map((member) => ({ ...member, slotDefault: "同题材观察" })),
+    ]);
     // The theme's ignition day and what drove it, as whoever reviewed it wrote: every gain is counted from it.
     const ignition = isText(theme.ignition?.date) && isText(theme.ignition.driver) ? { date: theme.ignition.date, driver: theme.ignition.driver } : null;
     const since = ignition?.date ?? null;

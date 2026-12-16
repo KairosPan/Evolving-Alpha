@@ -954,6 +954,35 @@ test("with no identity set the lead is the rule's: the highest board, and it is 
   assert.deepEqual(theme.lead, { symbol: "sh600001", name: "甲" });
 });
 
+test("an adopted 活口 shows on the board", async () => {
+  // The owner's theme: its leader left at 龙头 (the default), a follower adopted as 活口, another left at the default.
+  const theme = { id: "quantum", name: "量子科技", index: null, reasonWords: ["量子"],
+    cores: [{ symbol: "sz002268", name: "电科网安", role: "龙头" }],
+    followers: [{ symbol: "sh603232", name: "格尔软件", role: "活口" }, { symbol: "sz003029", name: "吉大正元", role: "同题材观察" }] };
+  const { service } = setup({ themes: [theme], records: QUANTUM_RECORDS, now: "2026-12-14T07:30:00Z" });
+  const shown = (await service.snapshot()).themes[0];
+  assert.equal(shown.identities, true);
+  assert.deepEqual(shown.members.map((m) => [m.name, m.short]), [["电科网安", "龙头"], ["格尔软件", "活口"], ["吉大正元", ""]]);
+  // So does one adopted as 淘汰, and a 龙头 adopted on a follower.
+  for (const role of ["淘汰", "龙头"]) {
+    const adopted = { ...theme, followers: [{ ...theme.followers[0], role }, theme.followers[1]] };
+    const board = (await setup({ themes: [adopted], records: QUANTUM_RECORDS, now: "2026-12-14T07:30:00Z" }).service.snapshot()).themes[0];
+    assert.deepEqual([board.identities, board.members.map((m) => m.short)], [true, ["龙头", role, ""]], role);
+  }
+});
+
+test("an adopted 龙头 on an agent theme shows", async () => {
+  // The agent's theme: its leaders are 领涨 by default; the owner adopted 龙头 for 甲.
+  const adopted = { ...AUTO_THEME, cores: [{ ...AUTO_THEME.cores[0], role: "龙头" }, AUTO_THEME.cores[1]] };
+  const { service } = setup({ themes: [adopted], records: AUTO_RECORDS, now: "2026-12-14T07:30:00Z" });
+  const shown = (await service.snapshot()).themes[0];
+  assert.equal(shown.identities, true);
+  assert.deepEqual(shown.members.map((m) => [m.name, m.short]), [["甲", "龙头"], ["乙", "领涨"]]);
+  // Nobody adopted anything: as before, both 领涨 and no identities.
+  const plain = (await setup({ themes: [AUTO_THEME], records: AUTO_RECORDS, now: "2026-12-14T07:30:00Z" }).service.snapshot()).themes[0];
+  assert.deepEqual([plain.identities, plain.members.map((m) => m.short)], [false, ["领涨", "领涨"]]);
+});
+
 test("no limit-up on the last day and no 总龙: no lead", async () => {
   const { service } = setup({ themes: [AUTO_THEME], records: new Map([["2026-12-11", AUTO_RECORDS.get("2026-12-11")]]), now: "2026-12-14T07:30:00Z" });
   const theme = (await service.snapshot()).themes[0];

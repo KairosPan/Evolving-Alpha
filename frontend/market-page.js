@@ -389,7 +389,7 @@ export function createMarketPage({
     const answer = answerOf(themes().find((theme) => theme.id === themeId));
     if (!answer || answer.id !== answerId || state.adopting) return;
     const stock = symbol === null ? null : list(answer.stocks).find((item) => item?.symbol === symbol);
-    if (symbol !== null && !stock) return;
+    if (symbol !== null && (!stock || stock.identity === "还看不出")) return;
     state.adopting = true;
     changed();
     const url = `/api/lines/answers/${encodeURIComponent(answerId)}/${stock ? "adopt" : "ignition"}`;
@@ -492,6 +492,7 @@ export function createMarketPage({
   }
   // How far a stock has risen since the theme's ignition day: "11-30 起爆以来 +110%".
   const gainText = (gain) => (isText(gain?.since) && finite(gain.percent) ? `${md(gain.since)} 起爆以来 ${pct(gain.percent, 0)}` : "");
+  const ownIgnition = (theme) => isText(theme.ignition?.date) && isText(theme.ignition.driver);
   // When the theme took off and what drove it that day, then what came after.
   function ignitionLines(theme) {
     const { ignition } = theme;
@@ -616,9 +617,9 @@ export function createMarketPage({
     return list(answer.stage?.events).map((id) => known.get(id)).filter((event) => event && isText(event.name))
       .map((event) => `${md(event.date)} ${isText(event.who) ? event.who : ""}${event.name}`).join("、");
   }
-  // The ignition line: the theme's kept day, the day the model picked (on an
-  // owner's theme a proposal, with 采纳起爆日 while the theme has another or
-  // none), or none picked.
+  // The ignition line of a theme without its own ignition: the kept day the
+  // answer carries, the day the model picked (on an owner's theme a
+  // proposal, with 采纳起爆日), or none picked.
   function answerIgnition(theme, answer) {
     const ign = answer.ignition ?? {};
     const by = (text) => `<span class="ans-by">${esc(text)}</span>`;
@@ -631,17 +632,20 @@ export function createMarketPage({
     }
     const driver = isText(ign.driver) && ign.notFound !== true ? ign.driver : null;
     if (ign.kind === "picked" && isText(ign.date)) {
-      if (theme.ignition?.date === ign.date) return `<p class="ans-ign"><strong>${esc(`${md(ign.date)} 起爆`)}</strong>${esc(`：${driver ?? theme.ignition.driver ?? ""}`)}</p>`;
-      const button = driver ? `<button type="button" class="wb-pill" data-market-page="adopt-ignition" data-theme-id="${esc(theme.id)}" data-answer-id="${esc(answer.id)}"${state.adopting ? " disabled" : ""}>采纳起爆日</button>` : "";
+      // Only the owner's theme waits for 采纳起爆日; the agent's takes the day itself.
+      const owners = !AUTO_THEME_RE.test(String(theme.id)) && driver;
+      const button = owners ? `<button type="button" class="wb-pill" data-market-page="adopt-ignition" data-theme-id="${esc(theme.id)}" data-answer-id="${esc(answer.id)}"${state.adopting ? " disabled" : ""}>采纳起爆日</button>` : "";
       return `<p class="ans-ign"><strong>${esc(`起爆日：模型提 ${md(ign.date)}`)}</strong>${esc(`：${driver ?? "没找到驱动"}`)}` +
-        `${driver ? by("这个题材归你管，点一下才写进去") : ""}${button}</p>`;
+        `${owners ? by("这个题材归你管，点一下才写进去") : ""}${button}</p>`;
     }
     if (ign.kind === "none") return `<p class="ans-ign"><strong>起爆日：</strong>${esc(driver ? `候选日模型一个都没挑；它说的驱动：${driver}` : "候选日模型一个都没挑，也没找到驱动")}</p>`;
     return "";
   }
   // The grey box: whose answer and from which close, the conclusion, the
   // stage with the events it stands on, the ignition, what came after, and
-  // what the judgment does not cover.
+  // what the judgment does not cover. A theme with its own ignition (the
+  // owner's or one kept) shows its own two lines as ever; the model's
+  // catalysts then come on one small line of their own.
   function answerBox(theme) {
     const answer = answerOf(theme);
     if (!answer) return "";
@@ -653,8 +657,10 @@ export function createMarketPage({
       `<span class="n">${esc(`${md(answer.day)} 收盘后出`)}</span><span>· 身份是提议，你点采纳才算</span></div>` +
       (isText(answer.conclusion) ? `<p class="ans-conclusion">${esc(answer.conclusion)}</p>` : "") +
       `<p class="ans-stage-line">这条线走到哪一步：<span class="ans-stage">${esc(stage)}</span>${reason ? `<span class="ans-why">${esc(reason)}</span>` : ""}</p>` +
-      answerIgnition(theme, answer) +
-      `<p class="ans-after">${esc(`之后：${later.length ? later.map((item) => `${md(item.date)} ${item.text}`).join("；") : "模型没写催化。"}`)}</p>` +
+      (ownIgnition(theme)
+        ? ignitionLines(theme) + (later.length ? `<p class="wb-cap">${esc(`模型提的催化：${later.map((item) => `${md(item.date)} ${item.text}`).join("；")}`)}</p>` : "")
+        : answerIgnition(theme, answer) +
+          `<p class="ans-after">${esc(`之后：${later.length ? later.map((item) => `${md(item.date)} ${item.text}`).join("；") : "模型没写催化。"}`)}</p>`) +
       (unclear.length ? `<p class="ans-after">${esc(`判法没说到的：${unclear.map((item) => item.text).join("；")}`)}</p>` : "") +
       "</div>";
   }
@@ -668,16 +674,20 @@ export function createMarketPage({
     const ids = `data-theme-id="${esc(theme.id)}" data-symbol="${esc(stock.symbol)}"`;
     const name = isText(stock.name) ? stock.name : isText(row?.name) ? row.name : stock.symbol;
     let mine = "";
-    if (theme.leadBy === "rule" && theme.lead?.symbol === stock.symbol && (!isText(row?.short) || row.short === "领涨")) {
-      mine = '<span class="ans-by">你定的</span><span class="role-pill is-plain">领涨</span><span class="ans-by">规则认的</span>';
+    // 领涨 is the rules', never the owner's.
+    if ((theme.leadBy === "rule" && theme.lead?.symbol === stock.symbol && !isText(row?.short)) || row?.short === "领涨") {
+      mine = '<span class="ans-by">规则认的</span><span class="role-pill is-plain">领涨</span>';
     } else if (isText(row?.short)) {
       mine = `<span class="ans-by">你定的</span><span class="role-pill is-${TONES.has(row.tone) ? row.tone : "plain"}">${esc(row.short)}</span>`;
     }
     const same = isText(row?.short) && row.short === stock.identity;
     // Only a stock on the theme's list (a member, a leader or a follower the board sends) can be adopted onto it.
     const onList = Boolean(row) || [theme.members, theme.leaders, theme.followers].some((items) => list(items).some((item) => item?.symbol === stock.symbol));
+    // 还看不出 is no identity: nothing to adopt.
+    const unsure = stock.identity === "还看不出";
     const right = same ? '<span class="ans-same">和你定的一样</span>' : !onList ? '<span class="ans-same">不在这个题材的名单里</span>'
-      : `<button type="button" class="ans-adopt" data-market-page="adopt" ${ids} data-answer-id="${esc(answer.id)}"${state.adopting ? " disabled" : ""}>采纳</button>`;
+      : unsure ? ""
+        : `<button type="button" class="ans-adopt" data-market-page="adopt" ${ids} data-answer-id="${esc(answer.id)}"${state.adopting ? " disabled" : ""}>采纳</button>`;
     const basis = list(stock.basis).filter((item) => isText(item?.date)).map((item) =>
       `<div class="ans-ev"><span class="n">${esc(md(item.date))}</span><span>${esc(item.name)}</span>` +
       `<span>${esc(isText(item.text) ? item.text : item.fact)}${isText(item.para) ? `<span class="ans-para">${esc(item.para)}</span>` : ""}</span></div>`).join("");
@@ -696,7 +706,7 @@ export function createMarketPage({
       `${isText(stock.since) ? `<span class="n ans-since">${esc(`${md(stock.since)} 起`)}</span>` : ""}${quote}<span class="ans-right">${right}</span></div>` + second +
       (basis ? `<div class="ans-basis">${basis}</div>` : "") +
       (isText(stock.watch) ? `<p class="ans-watch">${esc(`还要看：${stock.watch}`)}</p>` : "") +
-      (same || !onList ? "" : `<p class="ans-note">${ADOPT_NOTE}</p>`) + all + "</div>";
+      (same || !onList || unsure ? "" : `<p class="ans-note">${ADOPT_NOTE}</p>`) + all + "</div>";
   }
   function identities(theme, dates, picked) {
     const answer = answerOf(theme);

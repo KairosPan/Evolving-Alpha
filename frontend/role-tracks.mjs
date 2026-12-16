@@ -44,7 +44,11 @@ export const DEFAULT_ROLES = Object.freeze(["龙头", "同题材观察"]);
 // What makes a role's first piece an identity of the book (总龙, 补涨龙,
 // 前龙头, 中军, 前排, 助攻, 跟风, 容量参照…), and not one of the notes the
 // daily review writes into roles ("12-08 首板", "大飞机", "用户关注核心").
-const IDENTITY_WORDS = ["龙", "中军", "前排", "后排", "助攻", "跟风", "容量", "补涨", "卡位", "套利"];
+const IDENTITY_WORDS = ["龙", "中军", "前排", "后排", "助攻", "跟风", "容量", "补涨", "卡位", "套利", "活口", "淘汰"];
+// The identities a "who leads" answer proposes (line-answer-contract.mjs
+// IDENTITIES, less 还看不出, which is none): one the owner adopted is an
+// identity of the book, unless it is the default role of its slot.
+const ANSWER_IDENTITIES = new Set(["总龙", "前总龙", "龙头", "前龙头", "卡位", "补涨龙", "前补涨龙", "活口", "助攻", "跟风", "淘汰"]);
 const MAX_SHORT = 6;
 const SEPARATOR = /[，,；;。.（(：:、\s/|]/;
 // Days before the window read only to count a board run that began earlier.
@@ -99,9 +103,18 @@ export function shortRole(role) {
   return head && !/\d/.test(head) && [...head].length <= MAX_SHORT ? head : "";
 }
 
-/** Whether a label is an identity of the book, other than the defaults. */
-export const isIdentity = (short) =>
-  short !== "" && !DEFAULT_ROLES.includes(short) && IDENTITY_WORDS.some((word) => short.includes(word));
+/**
+ * Whether a label is an identity of the book, other than the defaults.
+ * `slotDefault`, when known, is the role a member in that slot gets when
+ * nobody set one (a theme's leaders: 龙头, or 领涨 in a theme the agent
+ * keeps; its followers: 同题材观察): an answer's identity other than that
+ * counts, so 龙头 adopted on a follower, or on a leader of the agent's theme, does.
+ */
+export const isIdentity = (short, slotDefault = undefined) => {
+  if (short === "") return false;
+  if (slotDefault !== undefined && ANSWER_IDENTITIES.has(short)) return short !== slotDefault;
+  return !DEFAULT_ROLES.includes(short) && IDENTITY_WORDS.some((word) => short.includes(word));
+};
 
 /**
  * How a label looks: "solid" (总龙, and the plain 龙头 of a theme without
@@ -113,8 +126,11 @@ export function roleTone(short) {
   return short.includes("龙") && !short.startsWith("前") ? "line" : "plain";
 }
 
-/** Whether any of a theme's members carries an identity of the book, not only the defaults or notes. */
-export const hasIdentities = (members) => members.some((member) => isIdentity(shortRole(member.role)));
+/**
+ * Whether any of a theme's members carries an identity of the book, not only
+ * the defaults or notes. A member may say its slot's default (`slotDefault`).
+ */
+export const hasIdentities = (members) => members.some((member) => isIdentity(shortRole(member.role), member.slotDefault));
 
 /**
  * One stock's days, oldest first, from LEAD_DAYS before the window to its

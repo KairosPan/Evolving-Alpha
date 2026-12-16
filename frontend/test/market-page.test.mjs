@@ -1231,11 +1231,11 @@ test("the conclusion shows the day it was made", async (t) => {
   assert.match(html, /<div class="ans-box"><div class="ans-top"><span class="ans-title">模型的答案<\/span><span class="n">12-14 收盘后出<\/span><span>· 身份是提议，你点采纳才算<\/span><\/div>/);
   assert.match(html, /<p class="ans-conclusion">电科网安仍是总龙，东信和平是龙头。<\/p>/);
   assert.match(html, /<p class="ans-stage-line">这条线走到哪一步：<span class="ans-stage">震荡<\/span><\/p>/, "no event of the board matches: no reason made up");
-  // The kept ignition is the theme's; what came after is the model's.
-  assert.match(html, /<strong>11-30 起爆<\/strong>：传闻和审查小组<span class="ans-by">你定的<\/span>/);
-  assert.match(html, /<p class="ans-after">之后：12-01 论文发布<\/p>/);
+  // The theme has its own ignition: its own two lines as ever, then the model's catalysts on a small line of their own.
+  assert.match(html, /<p class="wb-cap"><strong>11-30 起爆<\/strong>：传闻和审查小组<\/p><p class="wb-cap">之后：12-01 论文发布；12-02 联合声明<\/p><p class="wb-cap">模型提的催化：12-01 论文发布<\/p>/);
+  assert.doesNotMatch(html, /class="ans-after"|class="ans-ign"/);
   // The theme's own two lines are not said twice.
-  assert.doesNotMatch(html, /<p class="wb-cap"><strong>11-30 起爆<\/strong>/);
+  assert.equal(html.match(/<strong>11-30 起爆<\/strong>/g).length, 1);
   // The day-by-day table stays between the answer and the identities.
   const box = html.indexOf("模型的答案"), ids = html.indexOf("每只的身份");
   assert.ok(box > -1 && ids > box);
@@ -1312,6 +1312,53 @@ test("an ignition the model picked on an owner's theme waits for 采纳起爆日
   const k = await pageWith(t, { themes: [withAnswer(lost, { ignition: null, candidates: [] })] });
   assert.match(k.page.render(), /<strong>起爆日：模型提 12-02<\/strong>：没找到驱动/);
   assert.doesNotMatch(k.page.render(), /采纳起爆日/);
+});
+
+test("a theme with its own ignition: the model's catalysts only on their small line, none when it wrote none", async (t) => {
+  const quiet = answerOf();
+  quiet.latest.catalysts = [];
+  // The model picked another day: the theme's own day stands, with no 采纳起爆日.
+  quiet.latest.ignition = { kind: "picked", date: "2026-12-02", driver: "别的消息", notFound: false, news: [] };
+  const g = await pageWith(t, { themes: [withAnswer(quiet)] });
+  const html = g.page.render();
+  assert.match(html, /<p class="wb-cap"><strong>11-30 起爆<\/strong>：传闻和审查小组<\/p><p class="wb-cap">之后：12-01 论文发布；12-02 联合声明<\/p>/);
+  assert.doesNotMatch(html, /模型提的催化|模型没写催化|采纳起爆日|归你管|别的消息/);
+});
+
+test("a model-picked ignition on the agent's theme without one: its day and driver, no 采纳起爆日 and no 归你管", async (t) => {
+  const picked = answerOf();
+  picked.latest.ignition = { kind: "picked", date: "2026-12-02", driver: "DeepSeek 公布在华为昇腾上跑生产", notFound: false, news: [] };
+  const g = await pageWith(t, { themes: [withAnswer(picked, { id: "line-abc", ignition: null, catalysts: [], candidates: [] })] });
+  const html = g.page.render();
+  assert.match(html, /<p class="ans-ign"><strong>起爆日：模型提 12-02<\/strong>：DeepSeek 公布在华为昇腾上跑生产<\/p>/);
+  assert.match(html, /<p class="ans-after">之后：12-01 论文发布<\/p>/);
+  assert.doesNotMatch(html, /采纳起爆日|这个题材归你管/);
+});
+
+test("no 采纳 for 还看不出", async (t) => {
+  const unsure = answerOf();
+  unsure.latest.stocks[1] = { ...unsure.latest.stocks[1], identity: "还看不出", watch: "明天还板不板" };
+  const posts = [];
+  const g = await pageWith(t, { themes: [withAnswer(unsure)], post: (url) => { posts.push(url); return { theme: { id: "quantum" } }; } });
+  const html = g.page.render();
+  assert.match(html, /<span class="ans-prop">还看不出<\/span><span class="n ans-since">12-10 起<\/span>[^]*?<span class="ans-right"><\/span>/);
+  assert.doesNotMatch(html, /data-market-page="adopt"[^>]*data-symbol="sz002017"/);
+  assert.doesNotMatch(html, /采纳只换这一只的身份/);
+  // Nor is one sent by hand.
+  g.click("adopt", { themeId: "quantum", symbol: "sz002017", answerId: "ans-1" }); await settle();
+  assert.deepEqual(posts, []);
+});
+
+test("a rule-set 领涨 under 每只的身份 says 规则认的, not 你定的", async (t) => {
+  const named = answerOf();
+  const base = themeWith({});
+  const members = base.members.map((m) => (m.symbol === "sz002017" ? { ...m, short: "领涨", tone: "plain" } : m.symbol === "sz002268" ? { ...m, short: "", tone: "plain" } : m));
+  const g = await pageWith(t, { themes: [withAnswer(named, { members, leadBy: "rule", lead: { symbol: "sz002268", name: "电科网安" } })] });
+  const html = g.page.render();
+  // The rules' lead without a label, and a member the rules marked 领涨.
+  assert.match(html, /<strong>电科网安<\/strong><\/button><span class="ans-by">规则认的<\/span><span class="role-pill is-plain">领涨<\/span><span class="ans-by">模型提<\/span>/);
+  assert.match(html, /<strong>东信和平<\/strong><\/button><span class="ans-by">规则认的<\/span><span class="role-pill is-plain">领涨<\/span><span class="ans-by">模型提<\/span>/);
+  assert.doesNotMatch(html, /你定的<\/span><span class="role-pill is-plain">领涨/);
 });
 
 test("a failed round says 今天这一轮没出来 and why", async (t) => {
