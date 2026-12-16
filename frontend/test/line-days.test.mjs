@@ -65,7 +65,8 @@ test("the live lines: their themes, today's limit-ups first, eight at most", () 
   const records = new Map([["2026-12-01", day({ a: up("白酒") })], ["2026-12-02", day(ups)]]);
   const found = liveLinesOf({ state, records, dates: ["2026-12-01", "2026-12-02"] });
   assert.equal(found.length, 8);
-  assert.deepEqual(Object.keys(found[0]), ["lineId", "lineName", "themeIds", "lineUp", "words", "stocks"]);
+  assert.deepEqual(Object.keys(found[0]), ["lineId", "lineName", "themeIds", "lineUp", "words", "stocks", "tagKeys", "tags"]);
+  assert.deepEqual([found[0].tagKeys, found[0].tags], [[tagKey("抗量子密码")], ["抗量子密码"]], "the line's bound tags, for lineFactsOf");
   assert.equal(found[0].lineId, "l-a", "the most limit-ups first");
   assert.equal(found[0].lineUp, 4);
   assert.deepEqual(found[0].themeIds, ["quantum", "quantum2"], "a merged line's theme follows the line it went into");

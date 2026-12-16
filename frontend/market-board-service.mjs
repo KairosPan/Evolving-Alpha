@@ -15,7 +15,7 @@ import { getMarketSession, isKnownTradingDate, previousTradingDates } from "./ma
 import { cellOf, daysOf, eventsOf, evidenceOf, hasIdentities, outsideOf, roleTone, shortRole } from "./role-tracks.mjs";
 import { belongsTo, countsOf, roundStart } from "./line-days.mjs";
 import { ignitionCandidates } from "./line-ignition.mjs";
-import { alertsOf, columnsOf, conclusionAlertsOf, tableOf } from "./line-table.mjs";
+import { MAX_COLUMNS, alertsOf, columnsOf, conclusionAlertsOf, tableOf } from "./line-table.mjs";
 
 // The most codes market.quotes takes at once. A board's codes fit in one
 // group, so one board is one request to the quote source however many
@@ -261,7 +261,7 @@ export function createMarketBoardService({
   // `counts` are the theme's own limit-ups over the table's days and `from`
   // the table's first day. Without `withHeadlines` the candidates are the
   // rule's alone, with no headlines asked for.
-  function linePartsOf({ line, tracked, tagKeys, reasonWords, lineTags, ignition, events, daysFor, todayQuote, window, todayPool, records, counts, from, withHeadlines, modelDragon = null, conclusion = null }) {
+  function linePartsOf({ line, tracked, tagKeys, reasonWords, lineTags, ignition, events, daysFor, todayQuote, window, todayPool, records, counts, from, withHeadlines, modelDragon = null, conclusion = null, allColumns = false }) {
     const { tableDates, today } = window;
     // Who the rules take as the theme's lead: the owner's 总龙; else the 总龙
     // of the line's last answer (`modelDragon`, a member of the theme); else,
@@ -296,7 +296,8 @@ export function createMarketBoardService({
       }
     }
     // The table: from the ignition day; without one, from the round's first day; else the window's first day.
-    const picked = columnsOf(tracked, events, lead?.symbol ?? null);
+    // With `allColumns` (a line without a theme: its members are already the eight to show) every member is a column.
+    const picked = allColumns ? tracked.slice(0, MAX_COLUMNS) : columnsOf(tracked, events, lead?.symbol ?? null);
     const columns = picked.map((member) => ({ symbol: member.symbol, name: member.name, short: member.short, days: daysFor(member.symbol, tableDates) }));
     const table = { ...tableOf({ columns, records, from, dates: tableDates }), columns: picked.map(({ symbol, name, short }) => ({ symbol, name, short })) };
     // Candidate ignition days, each with the headlines of that day and the three before it.
@@ -345,8 +346,10 @@ export function createMarketBoardService({
   // `proposedDragon` is the model's last 总龙 for the theme (a symbol or
   // null), taken for the events, the lead and the columns when it is one of
   // the theme's members. `conclusion`: the line's last answer as the board
-  // shows it, for the alerts against it (the board only).
-  function themeFactsOf(theme, { window, records, stages, group, nameOf, todayQuote, todayPool, whole = false, stripRoles = false, proposedDragon = null, conclusion = null }) {
+  // shows it, for the alerts against it (the board only). For a line without
+  // a theme (lineFactsOf) `theme` is made of the line's limit-ups and `ofLine`
+  // is the line itself: no limit-up is off its list, and every member is a column.
+  function themeFactsOf(theme, { window, records, stages, group, nameOf, todayQuote, todayPool, whole = false, stripRoles = false, proposedDragon = null, conclusion = null, ofLine = null }) {
     const leaders = new Set(theme.cores.map((core) => core.symbol));
     const members = new Set([...theme.cores, ...theme.followers].map((member) => member.symbol));
     // Every member in the list's order when the theme has identities; its
@@ -376,8 +379,8 @@ export function createMarketBoardService({
       return { symbol, name: nameOf(symbol, name), role: typeof role === "string" ? role : "", short, days };
     });
     // The line the theme is linked to, with its tags; none when it cannot be read.
-    let line = null;
-    try {
+    let line = ofLine;
+    if (!line) try {
       const found = lineOf && window ? lineOf(theme.id) : null;
       if (found && isText(found.id)) line = found;
     } catch { /* no line */ }
@@ -395,7 +398,7 @@ export function createMarketBoardService({
     // The days the events are counted over: the tracks', or the table's from its first day.
     const eventDays = whole ? window.tableDates.filter((date) => date >= from) : window.dates;
     const compared = whole || identities;
-    const outside = compared ? outsideOf({ listed: members, words, dates: eventDays, records }) : new Map();
+    const outside = compared && !ofLine ? outsideOf({ listed: members, words, dates: eventDays, records }) : new Map();
     const scoped = whole ? tracked.map((member) => ({ ...member, days: member.days.filter((day) => day.date >= from) })) : tracked;
     const events = !compared ? new Map()
       : eventsOf(scoped, { records, live: window.live, stages, outside, dragonOf: dragonOfDays(scoped, proposedDragon) });
@@ -403,7 +406,7 @@ export function createMarketBoardService({
     const listedAs = isText(proposedDragon) ? [...theme.cores, ...theme.followers].find((member) => member.symbol === proposedDragon) : null;
     const modelDragon = listedAs ? { symbol: listedAs.symbol, name: tracked.find((member) => member.symbol === listedAs.symbol)?.name ?? nameOf(listedAs.symbol, listedAs.name) } : null;
     const parts = linePartsOf({ line, tracked, tagKeys, reasonWords, lineTags, ignition, events, daysFor, todayQuote, window, todayPool,
-      records, counts, from, withHeadlines: !whole, modelDragon, conclusion });
+      records, counts, from, withHeadlines: !whole, modelDragon, conclusion, allColumns: Boolean(ofLine) });
     return { ...facts, outside, events, parts };
   }
 
@@ -441,42 +444,98 @@ export function createMarketBoardService({
   // `proposedDragonOf(themeId) -> symbol | null`: the model's last 总龙 for
   // the theme, the events' dragon when the owner named none (dragonOfDays).
   async function factsOf({ date, stripRoles = false, proposedDragonOf = null } = {}) {
-    if (isKnownTradingDate(date) !== true) throw new Error(`factsOf: ${date} is not a known trading day`);
-    const tableDates = [...previousTradingDates(date, tableDays - 1).reverse(), date];
-    const window = { dates: tableDates.slice(-TRACK_DAYS), tableDates, today: date, live: false, done: true };
+    const { window, records, stages } = closedDay(date, "factsOf");
     const themeList = await themes.list();
     const sectors = await readSectors();
-    const records = readDays(window);
-    const stages = stagesOf(tableDates);
-    const nameOf = (symbol, ...candidates) => candidates.find((name) => realName(name, symbol)) ?? symbol;
     return themeList.map((theme) => {
       let proposedDragon = null;
       try {
         if (typeof proposedDragonOf === "function") proposedDragon = proposedDragonOf(theme.id) ?? null;
       } catch { /* no proposed dragon */ }
-      const { tracked, line, lineTags, ignition, events, parts } = themeFactsOf(theme, {
-        window, records, stages, group: sectors.groups.get(theme.id), nameOf, todayQuote: () => null, todayPool: null, whole: true, stripRoles, proposedDragon,
+      const facts = themeFactsOf(theme, {
+        window, records, stages, group: sectors.groups.get(theme.id), nameOf: closedNameOf, todayQuote: () => null, todayPool: null, whole: true, stripRoles, proposedDragon,
       });
-      return {
-        themeId: theme.id,
-        themeName: theme.name,
-        owner: line?.owner === "owner" || line?.owner === "agent" ? line.owner : null,
-        line: line ? { id: line.id, name: isText(line.name) ? line.name : "", tags: lineTags } : null,
-        ignition,
-        catalysts: catalystsOf(theme),
-        dates: tableDates,
-        from: parts.from,
-        members: tracked.map(({ symbol, name, short, days }) => ({ symbol, name, short, days })),
-        columns: parts.table.columns.map(({ symbol, name }) => ({ symbol, name })),
-        events,
-        counts: parts.counts,
-        candidates: parts.candidates,
-        stages: new Map(stages),
-        table: parts.table,
-        lead: parts.lead,
-        leadBy: parts.leadBy,
-      };
+      return closedFacts({ themeId: theme.id, themeName: theme.name, owner: facts.line?.owner, catalysts: catalystsOf(theme), facts, window, stages });
     });
+  }
+
+  // The closed day's facts of a line no theme is linked to, in the same shape
+  // as factsOf's (themeId, owner and ignition null, no catalysts). `line`:
+  // { id, name, tagKeys: Set|iterable, tags }. Its members are its limit-ups
+  // of this round over the table's days (by its tags and its name, as
+  // liveLinesOf counts them), the highest board first, then the earliest
+  // first seal, eight at most; their days stand on the day book alone (no
+  // daily bars: no gain, no volume). `proposedDragon`: the model's last 总龙
+  // of the line, the events' dragon when it is a member.
+  function lineFactsOf({ date, line, proposedDragon = null } = {}) {
+    if (!line || !isText(line.id)) throw new Error("lineFactsOf: no line");
+    const { window, records, stages } = closedDay(date, "lineFactsOf");
+    const name = isText(line.name) ? line.name : "";
+    const tagKeys = new Set(line.tagKeys ?? []);
+    const tags = Array.isArray(line.tags) ? line.tags.filter(isText) : [];
+    const counts = countsOf({ dates: window.tableDates, records, belongs: belongsTo({ tagKeys, words: [name].filter(isText) }) });
+    const from = roundStart(counts);
+    // Each limit-up of the round: its highest board, its first seal (day, then time) and its last name.
+    const seen = new Map();
+    for (const day of counts) {
+      if (from === null || day.date < from) continue;
+      for (const symbol of day.symbols) {
+        const entry = records.get(day.date)?.up?.[symbol] ?? {};
+        const board = Number.isSafeInteger(entry.s) && entry.s > 0 ? entry.s : 1;
+        const first = Number.isSafeInteger(entry.f) ? entry.f : Number.MAX_SAFE_INTEGER;
+        const known = seen.get(symbol);
+        if (!known) seen.set(symbol, { symbol, board, firstDate: day.date, firstTime: first, name: entry.n });
+        else {
+          known.board = Math.max(known.board, board);
+          if (realName(entry.n, symbol)) known.name = entry.n;
+        }
+      }
+    }
+    const cores = [...seen.values()]
+      .sort((a, b) => b.board - a.board || (a.firstDate < b.firstDate ? -1 : a.firstDate > b.firstDate ? 1 : a.firstTime - b.firstTime))
+      .slice(0, MAX_COLUMNS)
+      .map(({ symbol, name: stockName }) => ({ symbol, name: closedNameOf(symbol, stockName), role: "" }));
+    const asTheme = { id: null, name, cores, followers: [], reasonWords: [name].filter(isText), ignition: null };
+    const facts = themeFactsOf(asTheme, {
+      window, records, stages, group: null, nameOf: closedNameOf, todayQuote: () => null, todayPool: null, whole: true, stripRoles: true,
+      proposedDragon, ofLine: { id: line.id, name, tagKeys, tags },
+    });
+    return closedFacts({ themeId: null, themeName: name, owner: null, catalysts: [], facts, window, stages });
+  }
+
+  // The window, day records and stages of a closed trading day `date`: the
+  // table is it and the trading days before it. Nothing of the session is
+  // read (no quote, no today's pool) and nothing of the owner's.
+  function closedDay(date, who) {
+    if (isKnownTradingDate(date) !== true) throw new Error(`${who}: ${date} is not a known trading day`);
+    const tableDates = [...previousTradingDates(date, tableDays - 1).reverse(), date];
+    const window = { dates: tableDates.slice(-TRACK_DAYS), tableDates, today: date, live: false, done: true };
+    return { window, records: readDays(window), stages: stagesOf(tableDates) };
+  }
+  const closedNameOf = (symbol, ...candidates) => candidates.find((name) => realName(name, symbol)) ?? symbol;
+
+  // One ThemeFacts (the model's evidence) out of themeFactsOf's parts.
+  function closedFacts({ themeId, themeName, owner, catalysts, facts, window, stages }) {
+    const { tracked, line, lineTags, ignition, events, parts } = facts;
+    return {
+      themeId,
+      themeName,
+      owner: owner === "owner" || owner === "agent" ? owner : null,
+      line: line ? { id: line.id, name: isText(line.name) ? line.name : "", tags: lineTags } : null,
+      ignition,
+      catalysts,
+      dates: window.tableDates,
+      from: parts.from,
+      members: tracked.map(({ symbol, name, short, days }) => ({ symbol, name, short, days })),
+      columns: parts.table.columns.map(({ symbol, name }) => ({ symbol, name })),
+      events,
+      counts: parts.counts,
+      candidates: parts.candidates,
+      stages: new Map(stages),
+      table: parts.table,
+      lead: parts.lead,
+      leadBy: parts.leadBy,
+    };
   }
 
   // The line's last answer and today's failure for a theme, as the board shows
@@ -718,5 +777,5 @@ export function createMarketBoardService({
     };
   }
 
-  return { snapshot, factsOf };
+  return { snapshot, factsOf, lineFactsOf };
 }

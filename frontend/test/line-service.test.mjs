@@ -727,6 +727,16 @@ test("applyAnswer writes no ignition when the theme's was kept or none was found
   assert.equal(themeOf(themes, "line-l1").ignition, undefined);
 });
 
+test("applyAnswer for a line without a theme writes only the line: no theme, no proposal", async (t) => {
+  const { lines, themes, records } = await answerSetup(t);
+  const before = themes.list();
+  const result = await lines.applyAnswer({ lineId: "l1", day: DATE, run: "run1", resolved: RESOLVED, themes: [] });
+  assert.deepEqual(result.proposals, []);
+  assert.deepEqual(records().filter((r) => result.applied.includes(r.id)).map((r) => r.kind), ["line.ignition", "line.catalyst"]);
+  assert.equal(lines.state().lines.get("l1").ignition, "2026-11-30");
+  assert.deepEqual(themes.list(), before, "no theme is written");
+});
+
 test("applyAnswer never writes an identity", async (t) => {
   const { lines, themes } = await answerSetup(t);
   const before = { agent: rolesOf(themeOf(themes, "line-l1")), owner: rolesOf(themeOf(themes, "quantum")) };

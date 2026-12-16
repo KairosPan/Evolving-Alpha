@@ -335,6 +335,15 @@ test("GET /api/lines/answers answers a day's answers, a failed round with its re
   }
 });
 
+test("GET /api/lines/answers also answers a line without a theme (no theme ids), for the review tab", async (t) => {
+  const store = await tempStore(t);
+  store.appendLine("line-answers.jsonl", { ...KEPT_ANSWER, id: "a9", lineId: "L9", lineName: "商业航天", themeIds: [] });
+  const themes = createThemesService({ store, seed: QUANTUM_SEED, resolveNames: async () => new Map() });
+  const { call } = await serve(t, { store, themes, lineModel: fakeModel(), now: MONDAY_EVENING });
+  const day = await call("GET", "/api/lines/answers?date=2026-12-07", { token: null });
+  assert.deepEqual(day.data.answers.map((r) => [r.id, r.lineId, r.lineName, r.themeIds]), [["a9", "L9", "商业航天", []]]);
+});
+
 test("adopt takes the identity from the answer, not from the request", async (t) => {
   const { call, roles, store } = await answersServer(t);
   // An identity sent by the page is not taken: the request is refused and nothing changes.

@@ -77,7 +77,8 @@ const LINE_MAX_STOCKS = 20;
 
 /**
  * The live lines (at most 8, the most tagged limit-ups on the last day read
- * first): [{ lineId, lineName, themeIds, lineUp, words, stocks }]. `words`:
+ * first): [{ lineId, lineName, themeIds, lineUp, words, stocks, tagKeys, tags }].
+ * `tagKeys`/`tags`: the line's bound tags (keys, and as written). `words`:
  * the name, the bound tags and the names of what the line limited up in its
  * last 3 days read (20 stocks at most); `stocks`: Map symbol → name|null of
  * those. `themeIds`: the themes linked to the line (merges followed), in the
@@ -113,7 +114,8 @@ export function liveLinesOf({ state, records, dates, themeLinks = state.themes }
         if (!stocks.has(symbol)) stocks.set(symbol, typeof name === "string" && name ? name : null);
       }
     const words = [line.name, ...tags.map((item) => item.tag), ...[...stocks.values()].filter(Boolean)];
-    found.push({ lineId: line.id, lineName: line.name, themeIds: themesOf.get(line.id) ?? [], lineUp: read.at(-1)?.lineUp ?? 0, words, stocks });
+    found.push({ lineId: line.id, lineName: line.name, themeIds: themesOf.get(line.id) ?? [], lineUp: read.at(-1)?.lineUp ?? 0, words, stocks,
+      tagKeys: tags.map((item) => item.key), tags: tags.map((item) => item.tag) });
   }
   return found.sort((a, b) => b.lineUp - a.lineUp).slice(0, MAX_LIVE_LINES);
 }

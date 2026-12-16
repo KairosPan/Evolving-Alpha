@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createMarketBoardService } from "../market-board-service.mjs";
+import { createAnswerer } from "../line-answerer.mjs";
+import { createAnswerBook } from "../line-answers.mjs";
 import { createWorkbenchServer } from "../server.mjs";
 import { createCoreSectorService } from "../core-sector-service.mjs";
 import { INDICES, INDEX_NAMES } from "../market-defaults.js";
@@ -1169,4 +1171,92 @@ test("the model's 总龙 leads when the owner gave none", async () => {
   assert.equal(failedOnly.leadBy, "rule");
   assert.equal((await board(["龙头", "", "跟风"], { answerOf: null })).themes[0].answer, null);
   assert.equal((await board(["龙头", "", "跟风"], { answerOf: () => { throw new Error("坏了"); } })).themes[0].answer, null);
+});
+
+// ---- a line no theme is linked to (stage 2B task 14) ----
+
+// 商业航天: an old 3-board run, five quiet days, then 12-11 three first boards
+// and 12-14 a 2-board with eight first boards. Every day has one 机器人 stock.
+const SPACE_DAY = "2026-12-14";
+const SPACE_RECORDS = (() => {
+  const dates = [...previousTradingDates(SPACE_DAY, 7).reverse(), SPACE_DAY];
+  const robot = { sz000004: { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: "丁", r: "机器人" } };
+  const space = (s, f, n) => ({ s, b: 0, f, l: f, t: "换手板", n, r: "商业航天+卫星" });
+  const map = new Map(dates.slice(1, 6).map((date) => [date, dayRecord({ ...robot })]));
+  map.set(dates[0], dayRecord({ ...robot, sz009999: space(3, 93000, "旧航天") }));
+  map.set(dates[6], dayRecord({ ...robot, sz000001: space(1, 93000, "航天甲"), sz000002: space(1, 94000, "航天乙"), sz000003: space(1, 92000, "航天丙") }));
+  const last = { ...robot, sz000001: space(2, 93500, "航天甲"), sz000004: { s: 1, b: 0, f: 90000, l: 90000, t: "换手板", n: "丁", r: "机器人" } };
+  last.sz000005 = space(1, 91000, "航天丁");
+  for (let i = 0; i < 7; i += 1) last[`sz10000${i}`] = space(1, 100000 + i, `航天${i}号`);
+  map.set(SPACE_DAY, dayRecord(last));
+  return { dates, map };
+})();
+const SPACE_LINE = { id: "L9", name: "商业航天", tagKeys: new Set(["商业航天"]), tags: ["商业航天"] };
+
+test("lineFactsOf: a line without a theme, its round's limit-ups from the pools alone, with no gains", async () => {
+  const service = factsService({ themes: [], records: SPACE_RECORDS.map, tableDays: 8 });
+  const facts = await service.lineFactsOf({ date: SPACE_DAY, line: SPACE_LINE });
+  assert.deepEqual([facts.themeId, facts.themeName, facts.owner, facts.ignition, facts.catalysts], [null, "商业航天", null, null, []]);
+  assert.deepEqual(facts.line, { id: "L9", name: "商业航天", tags: ["商业航天"] });
+  assert.deepEqual(facts.dates, SPACE_RECORDS.dates);
+  // The round starts after the five quiet days: the old 3-board is not in it.
+  assert.equal(facts.from, SPACE_RECORDS.dates[6]);
+  // The highest board first, then the earliest first seal (the day, then the time); eight at most.
+  const order = ["sz000001", "sz000003", "sz000002", "sz000005", "sz100000", "sz100001", "sz100002", "sz100003"];
+  assert.deepEqual(facts.members.map((m) => m.symbol), order);
+  assert.deepEqual(facts.columns.map((c) => c.symbol), order, "every member is a column");
+  assert.ok(facts.members.every((m) => m.short === ""), "no identity: nobody gave one");
+  assert.deepEqual(facts.members.map((m) => m.name).slice(0, 2), ["航天甲", "航天丙"]);
+  // No daily bars: no gain anywhere, and no volume.
+  assert.ok(facts.members.every((m) => m.days.every((d) => d.gain === null || d.gain === undefined)));
+  assert.ok(facts.table.gains.every((gain) => gain === null));
+  const last = facts.table.rows.at(-1);
+  assert.deepEqual(last.cells[0], { k: "up", streak: 2, first: 93500, last: 93500, broken: 0, type: "换手", turnover: null, seal: null });
+  // The rule's lead, the candidates and the events, as a theme's.
+  assert.deepEqual([facts.leadBy, facts.lead], ["rule", { symbol: "sz000001", name: "航天甲" }]);
+  assert.deepEqual(facts.candidates.map((c) => [c.date, c.lineUp, c.why]), [[SPACE_RECORDS.dates[6], 3, "first"], [SPACE_DAY, 9, "jump"]]);
+  assert.ok(facts.events.get("sz000001").some((e) => e.date === SPACE_DAY && e.kind === "highest"));
+  assert.ok(![...facts.events.values()].flat().some((e) => /名单外/.test(e.fact ?? "")), "nothing is off the list: everything is the line's");
+  // The model's last 总龙 leads when it is one of them.
+  const proposed = await service.lineFactsOf({ date: SPACE_DAY, line: SPACE_LINE, proposedDragon: "sz000003" });
+  assert.deepEqual([proposed.leadBy, proposed.lead.symbol], ["model", "sz000003"]);
+  // Not a closed trading day, or no line: refused.
+  assert.throws(() => service.lineFactsOf({ date: "2026-12-13", line: SPACE_LINE }));
+  assert.throws(() => service.lineFactsOf({ date: SPACE_DAY }));
+});
+
+test("a line without a theme gets an answer from the pools alone, with no gains", async () => {
+  const service = factsService({ themes: [], records: SPACE_RECORDS.map, tableDays: 8 });
+  const book = createAnswerBook({ store: { readLines: () => ({ records: [], damaged: 0 }), appendLine: () => {} }, now: () => new Date("2026-12-14T21:00:00+08:00"), newId: () => "a1" });
+  const asked = [];
+  const applied = [];
+  const answerer = createAnswerer({
+    model: {
+      ready: async () => ({ ok: true }),
+      async request({ evidence }) {
+        asked.push(evidence);
+        return { status: "done", run: "run-1", output: {
+          ignition: { pick: evidence.ignition.candidates[0].id, notFound: true }, catalysts: [],
+          stocks: evidence.stocks.map((stock) => ({ stock: stock.id, identity: "还看不出", since: evidence.date, basis: [], watch: null })),
+          stage: { pick: "还看不出", events: [] }, conclusion: "还看不出谁领。", unclear: [] } };
+      },
+    },
+    board: { factsOf: (input) => service.factsOf(input), lineFactsOf: (input) => service.lineFactsOf(input) },
+    lines: { async applyAnswer(input) { applied.push(input); return { applied: [], proposals: [] }; } },
+    book,
+    judgment: () => ({ groups: [{ title: "总龙", items: [{ id: "j1", tag: "总龙", text: "总龙是身位最高、带着题材走的那只。" }] }], gaps: [] }),
+    liveLines: () => [{ lineId: "L9", lineName: "商业航天", themeIds: [], lineUp: 9, words: [], stocks: new Map(), tagKeys: ["商业航天"], tags: ["商业航天"] }],
+  });
+  const results = await answerer.answer({ date: SPACE_DAY, at: "2026-12-14T20:30:00+08:00" });
+  assert.deepEqual(results, [{ lineId: "L9", status: "done", run: "run-1" }]);
+  const [evidence] = asked;
+  assert.equal(evidence.lineName, "商业航天");
+  assert.equal(evidence.stocks.length, 8);
+  assert.ok(evidence.stocks.every((stock) => stock.gain === null), "no gains");
+  assert.ok(evidence.table.gains.every((gain) => gain === null));
+  assert.deepEqual(evidence.ignition.candidates.map((c) => c.date), [SPACE_RECORDS.dates[6], SPACE_DAY]);
+  // Kept under no theme; handed to the line's service with no theme to write.
+  const [record] = book.ofDay(SPACE_DAY);
+  assert.deepEqual([record.kind, record.lineId, record.themeIds], ["answer", "L9", []]);
+  assert.deepEqual(applied.map((input) => [input.lineId, input.themes]), [["L9", []]]);
 });

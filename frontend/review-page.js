@@ -2,8 +2,10 @@
 // then every day with looks): how the market's mode went through the day, the
 // closing review (自动复盘), the auction, the market's figures and their
 // reading from the day's latest look, and every look the workbench took. It
-// reads GET /api/mode/days, /api/mode/looks/:date, /api/review/:date and
-// /api/themes; its one write takes a theme off the list (DELETE /api/themes/:id).
+// reads GET /api/mode/days, /api/mode/looks/:date, /api/review/:date,
+// /api/themes and the day's "who leads" answers (/api/lines/answers?date=),
+// shown under the lines no theme is linked to; its one write takes a theme
+// off the list (DELETE /api/themes/:id).
 // The mode tab looks forward; everything that looks back is here.
 import { auctionHtml, cycleHtml, lookListHtml, observedHtml } from "./cycle-view.js";
 import { modeName } from "./mode-words.js";
@@ -145,8 +147,81 @@ function noteOf(line) {
   if (line.outcome === "held") return "前面已经放不下，这个没有再试。";
   return "";
 }
+// ---- the model's answer on a line no theme is linked to ----
+// The same words as the market page's answer box (market-page.js), without
+// 采纳: there is no theme to adopt into.
+const THEMELESS_NOTE = "这条线还没有题材，身份只记在答案里";
+const md = monthDay;
+const proposalText = (stock) => [stock.identity, stock.suffix].filter(isText).join("，");
+// The events the stage points at, as the answer's own basis names them; an id found in none is left out.
+function stageWhy(answer) {
+  const known = new Map();
+  for (const stock of list(answer.stocks)) for (const item of list(stock?.basis)) if (isText(item?.id) && !known.has(item.id)) known.set(item.id, { ...item, who: stock.name });
+  return list(answer.stage?.events).map((id) => known.get(id)).filter((event) => event && isText(event.name))
+    .map((event) => `${md(event.date)} ${isText(event.who) ? event.who : ""}${event.name}`).join("、");
+}
+function answerIgnition(answer) {
+  const ign = answer.ignition ?? {};
+  const driver = isText(ign.driver) && ign.notFound !== true ? ign.driver : null;
+  if ((ign.kind === "kept" || ign.kind === "picked") && isText(ign.date))
+    return `<p class="ans-ign"><strong>${esc(`起爆日：模型提 ${md(ign.date)}`)}</strong>${esc(`：${driver ?? "没找到驱动"}`)}</p>`;
+  if (ign.kind === "none") return `<p class="ans-ign"><strong>起爆日：</strong>${esc(driver ? `候选日模型一个都没挑；它说的驱动：${driver}` : "候选日模型一个都没挑，也没找到驱动")}</p>`;
+  return "";
+}
+function answerStock(stock) {
+  const name = isText(stock.name) ? stock.name : stock.symbol;
+  const basis = list(stock.basis).filter((item) => isText(item?.date)).map((item) =>
+    `<div class="ans-ev"><span class="n">${esc(md(item.date))}</span><span>${esc(item.name)}</span>` +
+    `<span>${esc(isText(item.text) ? item.text : item.fact)}${isText(item.para) ? `<span class="ans-para">${esc(item.para)}</span>` : ""}</span></div>`).join("");
+  return `<div class="ans-stock"><div class="ans-name"><strong>${esc(name)}</strong>` +
+    `<span class="ans-by">模型提</span><span class="ans-prop">${esc(proposalText(stock))}</span>` +
+    `${isText(stock.since) ? `<span class="n ans-since">${esc(`${md(stock.since)} 起`)}</span>` : ""}</div>` +
+    (basis ? `<div class="ans-basis">${basis}</div>` : "") +
+    (isText(stock.watch) ? `<p class="ans-watch">${esc(`还要看：${stock.watch}`)}</p>` : "") + "</div>";
+}
+// The grey box and each stock's proposed identity, from a kept answer record.
+function answerHtml(record) {
+  const answer = record.answer ?? {};
+  const stage = isText(answer.stage?.pick) ? answer.stage.pick : "还看不出";
+  const reason = stageWhy(answer);
+  const later = list(answer.catalysts).filter((item) => isText(item?.date) && isText(item.text));
+  const unclear = list(answer.unclear).filter((item) => isText(item?.text));
+  const stocks = list(answer.stocks).filter((stock) => isText(stock?.symbol) && isText(stock.identity));
+  return '<div class="ans-box"><div class="ans-top"><span class="ans-title">模型的答案</span>' +
+    `<span class="n">${esc(`${md(record.day)} 收盘后出`)}</span><span>${esc(`· ${THEMELESS_NOTE}`)}</span></div>` +
+    (isText(answer.conclusion) ? `<p class="ans-conclusion">${esc(answer.conclusion)}</p>` : "") +
+    `<p class="ans-stage-line">这条线走到哪一步：<span class="ans-stage">${esc(stage)}</span>${reason ? `<span class="ans-why">${esc(reason)}</span>` : ""}</p>` +
+    answerIgnition(answer) +
+    `<p class="ans-after">${esc(`之后：${later.length ? later.map((item) => `${md(item.date)} ${item.text}`).join("；") : "模型没写催化。"}`)}</p>` +
+    (unclear.length ? `<p class="ans-after">${esc(`判法没说到的：${unclear.map((item) => item.text).join("；")}`)}</p>` : "") +
+    "</div>" +
+    (stocks.length ? `<div class="lad-head ans-head"><h2>每只的身份</h2></div>${stocks.map(answerStock).join("")}` : "");
+}
+// The day's answers of lines without a theme, by line; and the reason of a
+// round that failed, by line, for a line with no answer that day.
+function themelessOf(answers) {
+  const byLine = new Map();
+  const failed = new Map();
+  for (const record of list(answers)) {
+    if (!isText(record?.lineId)) continue;
+    if (record.kind === "answer" && list(record.themeIds).length === 0 && isText(record.day)) byLine.set(record.lineId, record);
+    else if (record.kind === "answer.failed" && isText(record.reason)) failed.set(record.lineId, record.reason);
+  }
+  return { byLine, failed };
+}
+const HAS_THEME = new Set(["added", "listed"]);
+// Under a line: its answer when it has no theme, or the day's failed round.
+function lineAnswerHtml(line, themeless) {
+  if (!isText(line.lineId)) return "";
+  const record = themeless.byLine.get(line.lineId);
+  if (record) return answerHtml(record);
+  const reason = themeless.failed.get(line.lineId);
+  if (reason && !HAS_THEME.has(line.outcome)) return `<p class="ans-failed">${esc(`今天这一轮没出来：${reason.trim().replace(/[。.]+$/, "")}。`)}</p>`;
+  return "";
+}
+
 // A line whose theme the review added can take it off the list again.
-function lineHtml(line, closed, themeList) {
+function lineHtml(line, closed, themeList, themeless = themelessOf([])) {
   const tag = tagOf(line, closed);
   const rest = list(line.members).filter((member) => member?.symbol !== line.leader?.symbol);
   const note = noteOf(line);
@@ -155,16 +230,21 @@ function lineHtml(line, closed, themeList) {
     (line.outcome === "added" ? themeControl(line.themeId, line.themeName ?? line.industry, themeList) : "") + "</div>" +
     (line.leader ? `<p class="rv-lead">领涨 <b>${esc(nameOf(line.leader))}</b> ${esc(boards(line.leader.streak))}</p>` : "") +
     (rest.length ? `<div class="rv-chips">${rest.map(chip).join("")}</div>` : "") +
-    (note ? `<p class="wb-cap">${esc(note)}</p>` : "") + "</article>";
+    (note ? `<p class="wb-cap">${esc(note)}</p>` : "") + lineAnswerHtml(line, themeless) + "</article>";
 }
 const strongText = (group) => `${group.industry} ${group.limitUpCount} 家${group.leader ? `（领涨 ${nameOf(group.leader)} ${boards(group.leader.streak)}）` : ""}`;
 // A review grouped by industry (the reasons were out of reach) says so above its lines; a record without a basis is an old one and says nothing.
 const INDUSTRY_NOTE = "涨停原因暂时拿不到，这次是按行业分的，没有动名单。";
-function linesHtml(record, themeList) {
+function linesHtml(record, themeList, answers = []) {
   const lines = list(record.lines);
   const strongest = list(record.strongest).slice(0, 3);
-  const body = lines.length ? lines.map((line) => lineHtml(line, record.closed === true, themeList)).join("")
-    : '<p class="rv-none">没有够线的主线。</p>' + (strongest.length ? `<p class="wb-cap">${esc(`涨停最多的：${strongest.map(strongText).join("、")}`)}</p>` : "");
+  const themeless = themelessOf(answers);
+  // An answered line without a theme that is not among the review's lines comes after them, under its own name.
+  const shown = new Set(lines.map((line) => line?.lineId).filter(isText));
+  const rest = [...themeless.byLine.values()].filter((answer) => !shown.has(answer.lineId))
+    .map((answer) => `<article class="rv-line"><div class="rv-line-head"><b>${esc(isText(answer.lineName) ? answer.lineName : answer.lineId)}</b></div>${answerHtml(answer)}</article>`).join("");
+  const body = (lines.length ? lines.map((line) => lineHtml(line, record.closed === true, themeList, themeless)).join("")
+    : '<p class="rv-none">没有够线的主线。</p>' + (strongest.length ? `<p class="wb-cap">${esc(`涨停最多的：${strongest.map(strongText).join("、")}`)}</p>` : "")) + rest;
   const basis = record.basis === "industry" ? `<p class="wb-cap rv-basis">${INDUSTRY_NOTE}</p>` : "";
   return `<section class="rv-lines"><h2>主线</h2>${basis}${body}</section>`;
 }
@@ -241,9 +321,11 @@ const fold = (key, summary, body, opened) =>
  * the theme whose 删 asks once more, `deleting` the one being deleted.
  * `changes` and `model`: what the agent changed that day and its model's runs
  * (from the review answer); `undoArmed`/`undoing`: the change whose 撤回 asks
- * once more / is being undone.
+ * once more / is being undone. `answers`: the day's records of the "who
+ * leads" answers (GET /api/lines/answers?date=); those of lines without a
+ * theme are shown under their line.
  */
-export function reviewPageHtml({ days = [], selected = null, today = null, day = null, review = null, failed = false, reviewFailed = false, open = [], themeIds = null, armed = null, deleting = null, changes = [], model = null, undoArmed = null, undoing = null } = {}) {
+export function reviewPageHtml({ days = [], selected = null, today = null, day = null, review = null, failed = false, reviewFailed = false, open = [], themeIds = null, armed = null, deleting = null, changes = [], model = null, undoArmed = null, undoing = null, answers = [] } = {}) {
   const strip = dayStripHtml(days, selected ?? days[0] ?? null, today);
   if (!day) return `${strip}<p class="wb-empty">${failed ? "复盘这次没读到，稍后再试。" : "正在读取复盘。"}</p>`;
   const stale = failed ? '<p class="wb-warn"><span>复盘这次没读到，下面是上一次读到的。</span></p>' : "";
@@ -255,7 +337,7 @@ export function reviewPageHtml({ days = [], selected = null, today = null, day =
   const cut = structured && record.truncated === true
     ? `<p class="wb-warn rv-cut"><span>${esc(`涨停的太多，这里只看了前 ${record.received} 只。`)}</span></p>` : "";
   const middle = structured
-    ? `${cut}<div class="wb-two rv-two">${linesHtml(record, themeList)}<div>${ladderHtml(record.ladder)}${themesHtml(record.themes, themeList)}${changesHtml(changes, model, { armed: undoArmed, undoing })}</div></div>` +
+    ? `${cut}<div class="wb-two rv-two">${linesHtml(record, themeList, answers)}<div>${ladderHtml(record.ladder)}${themesHtml(record.themes, themeList)}${changesHtml(changes, model, { armed: undoArmed, undoing })}</div></div>` +
       `<p class="wb-cap rv-caveat">${esc(CAVEATS[record.basis] ?? CAVEAT)}</p>`
     // Without the structured record (an older review, or none yet), what the agent changed that day is still shown.
     : (isText(record?.text) ? `<p class="day-review-text">${esc(record.text)}</p>` : "") +
@@ -285,7 +367,8 @@ export function reviewPageHtml({ days = [], selected = null, today = null, day =
 export function createReviewPage({ onChange, timers = globalThis, getToken, toast = () => {}, onThemesChanged = () => {} }) {
   // `open`: the folds the user opened, kept open when the page is drawn again (today's every 20 s).
   // `themeIds`: the ids on the list now, null until read; `armed`/`deleting`: a theme's 删 in progress.
-  const state = { active: false, today: null, days: [], selected: null, day: null, review: null, failed: false, reviewFailed: false, open: new Set(), themeIds: null, armed: null, deleting: null, undoArmed: null, undoing: null };
+  // `answers`: the shown day's "who leads" records; one that could not be read keeps the last of the same day.
+  const state = { active: false, today: null, days: [], selected: null, day: null, review: null, failed: false, reviewFailed: false, open: new Set(), themeIds: null, armed: null, deleting: null, undoArmed: null, undoing: null, answers: [] };
   let timer, readId = 0;
   const shownDate = () => state.selected ?? state.days[0] ?? null;
 
@@ -322,10 +405,11 @@ export function createReviewPage({ onChange, timers = globalThis, getToken, toas
     if (!state.active || !date) return;
     const id = ++readId;
     try {
-      const [day, review, themes] = await Promise.all([
+      const [day, review, themes, answers] = await Promise.all([
         readJson(`/api/mode/looks/${encodeURIComponent(date)}`),
         readJson(`/api/review/${encodeURIComponent(date)}`).catch(() => undefined),
         readJson("/api/themes").catch(() => undefined),
+        readJson(`/api/lines/answers?date=${encodeURIComponent(date)}`).catch(() => undefined),
       ]);
       if (id !== readId) return;
       // A list that could not be read keeps the last one read.
@@ -339,6 +423,7 @@ export function createReviewPage({ onChange, timers = globalThis, getToken, toas
           state.review = review?.date === date ? review : null;
           state.reviewFailed = false;
         }
+        if (answers !== undefined) state.answers = answers?.date === date && Array.isArray(answers.answers) ? answers.answers : [];
         state.failed = false;
       }
     } catch {
@@ -434,6 +519,7 @@ export function createReviewPage({ onChange, timers = globalThis, getToken, toas
     state.selected = date;
     state.day = null;
     state.review = null;
+    state.answers = [];
     state.failed = false;
     state.reviewFailed = false;
     onChange();

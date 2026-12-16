@@ -55,8 +55,8 @@ function memoryStore() {
 }
 
 // Lines l1..lN, each with one theme t1..tN; `extra` themes are added as given.
-function setup({ count = 2, ready = { ok: true }, request = null, extra = [], liveExtra = {}, rules = ["主升期里高标断了是回踩。"], now = () => new Date("2026-12-02T21:00:00+08:00"), book: givenBook = null } = {}) {
-  const calls = { factsOf: [], liveLines: [], requests: [], applied: [], find: 0, rules: 0, judgment: 0, logs: [] };
+function setup({ count = 2, ready = { ok: true }, request = null, extra = [], liveExtra = {}, rules = ["主升期里高标断了是回踩。"], now = () => new Date("2026-12-02T21:00:00+08:00"), book: givenBook = null, lineFactsOf = null, moreLive = [] } = {}) {
+  const calls = { factsOf: [], lineFactsOf: [], liveLines: [], requests: [], applied: [], find: 0, rules: 0, judgment: 0, logs: [] };
   const ids = Array.from({ length: count }, (_, i) => i + 1);
   const board = {
     async factsOf({ date, stripRoles, proposedDragonOf }) {
@@ -67,10 +67,11 @@ function setup({ count = 2, ready = { ok: true }, request = null, extra = [], li
         ...extra.map((make) => make({ stripRoles })),
       ];
     },
+    ...(lineFactsOf ? { lineFactsOf(input) { calls.lineFactsOf.push(input); return lineFactsOf(input); } } : {}),
   };
   const liveLines = (date) => {
     calls.liveLines.push(date);
-    return ids.map((i) => ({ lineId: `l${i}`, lineName: `l${i}`, themeIds: [`t${i}`], lineUp: 20 - i, words: [], stocks: new Map(), ...(liveExtra[`l${i}`] ?? {}) }));
+    return [...ids.map((i) => ({ lineId: `l${i}`, lineName: `l${i}`, themeIds: [`t${i}`], lineUp: 20 - i, words: [], stocks: new Map(), ...(liveExtra[`l${i}`] ?? {}) })), ...moreLive];
   };
   const store = memoryStore();
   let n = 0;
@@ -279,7 +280,7 @@ test("paragraph numbers in the owner's rules are stripped, not a reason to fail"
   assert.deepEqual(store.lines.map((r) => r.kind), ["answer"]);
 });
 
-test("only the lines asked for, and a line with no theme gets no answer", async () => {
+test("only the lines asked for, and a line with no theme gets no answer from a board without lineFactsOf", async () => {
   const { answerer, calls } = setup({ count: 3, liveExtra: { l3: { lineId: "l9" } } });
   const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00", only: ["l2", "l9"] });
   assert.deepEqual(results.map((r) => r.lineId), ["l2"]);
@@ -301,4 +302,35 @@ test("the last answer's 总龙 is handed to factsOf", async () => {
   await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00", stripRoles: true });
   assert.equal(typeof calls.proposedDragonOf, "function");
   assert.deepEqual(["t1", "t2", "t3", "nope"].map((themeId) => calls.proposedDragonOf(themeId)), ["sz000011", null, null, null]);
+});
+
+test("a line without a theme is answered from board.lineFactsOf, under no theme, within the eight a day", async () => {
+  // Nine lines: l1..l8 with a theme, l9 with none and the most limit-ups. Its facts are a theme's with no theme.
+  const themeless = (input) => ({ ...themeFacts({ themeId: null, lineId: input.line.id, lineName: input.line.name, prefix: "90000" }), themeId: null, owner: null, ignition: null, candidates: [] });
+  const { answerer, calls, book } = setup({ count: 8, lineFactsOf: themeless,
+    moreLive: [{ lineId: "l9", lineName: "商业航天", themeIds: [], lineUp: 99, words: [], stocks: new Map(), tagKeys: ["商业航天"], tags: ["商业航天"] }] });
+  // An earlier answer of l9 named a 总龙: it is handed to lineFactsOf.
+  book.add({ lineId: "l9", lineName: "商业航天", day: "2026-12-01", run: "r", themeIds: [],
+    resolved: { stocks: [{ symbol: "sz900001", name: "甲", identity: "总龙", since: "2026-12-01", basis: [], watch: null }] }, evidenceSummary: {} });
+  const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.deepEqual(calls.lineFactsOf, [{ date: DATE, line: { id: "l9", name: "商业航天", tagKeys: ["商业航天"], tags: ["商业航天"] }, proposedDragon: "sz900001" }]);
+  // It counts toward the eight like any line: it goes first (most limit-ups), and l8 has no room.
+  assert.deepEqual(results.map((r) => r.lineId), ["l9", "l1", "l2", "l3", "l4", "l5", "l6", "l7"]);
+  assert.equal(calls.requests[0].lineName, "商业航天");
+  const kept = book.ofDay(DATE).find((r) => r.lineId === "l9");
+  assert.deepEqual(kept.themeIds, []);
+  assert.deepEqual(calls.applied.find((input) => input.lineId === "l9").themes, []);
+  assert.deepEqual(calls.applied.find((input) => input.lineId === "l1").themes, [{ themeId: "t1", owner: "agent" }]);
+  // Asked again the same day: answered already.
+  const again = await answerer.answer({ date: DATE, at: "2026-12-02T21:30:00+08:00", only: ["l9"] });
+  assert.deepEqual(again, [{ lineId: "l9", status: "skipped", reason: "这条线这一天已经有答案了。" }]);
+});
+
+test("a line without a theme whose facts cannot be read, or have nobody, is left out, logged", async () => {
+  const live = [{ lineId: "l8", lineName: "坏的", themeIds: [] }, { lineId: "l9", lineName: "空的", themeIds: [] }];
+  const { answerer, calls } = setup({ count: 1, moreLive: live,
+    lineFactsOf: ({ line }) => { if (line.id === "l8") throw new Error("读不到"); return { members: [] }; } });
+  const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.deepEqual(results.map((r) => r.lineId), ["l1"]);
+  assert.ok(calls.logs.some((line) => line.includes("没有题材的线没取到事实（坏的）：读不到")));
 });

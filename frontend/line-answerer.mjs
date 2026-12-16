@@ -6,8 +6,10 @@
 //   2. liveLines(date) once; board.factsOf({ date, stripRoles, proposedDragonOf })
 //      once, the dragon of each theme being its line's last answer's 总龙.
 //   3. The facts grouped by line (a line with two themes: one answer, the
-//      theme first on the list leading); lines already answered that day are
-//      left out; pickLines keeps those with news (8 at most).
+//      theme first on the list leading); a line no theme is linked to gets
+//      its facts from board.lineFactsOf (the pools alone), when the board has
+//      it; lines already answered that day are left out; pickLines keeps
+//      those with news (8 at most, the lines without a theme counted alike).
 //   4. One line at a time: evidence → model.request → resolveAnswer → book.add
 //      → lines.applyAnswer. A line whose turn failed is noted with book.fail;
 //      an error in one line is caught and the loop goes on. When the model
@@ -44,14 +46,14 @@ export function withoutParas(text) {
 /**
  * @param {{
  *   model: { ready(kind), request({ kind, evidence }) },
- *   board: { factsOf({ date, stripRoles, proposedDragonOf }) },
+ *   board: { factsOf({ date, stripRoles, proposedDragonOf }), lineFactsOf?({ date, line, proposedDragon }) },
  *   lines: { applyAnswer(input) } | (() => that),
  *   book: answer book (line-answers.mjs) | (() => that),
  *   archive: { find(query) } | null,
  *   judgment: who-leads file (raw or stripped) | (() => that),
  *   rules: () => string[] | Promise<string[]>,
  *   stageOf: (date) => string | null,
- *   liveLines: (date) => [{ lineId, lineName, themeIds, lineUp, words?, stocks?: Map }],
+ *   liveLines: (date) => [{ lineId, lineName, themeIds, lineUp, words?, stocks?: Map, tagKeys?, tags? }],
  *   wordsOf?: (themeId) => string[],          // the theme's reasonWords, for the news search
  *   nameOf?: (symbol, date) => string | null, // a limit-up's name off the day book
  *   log?: (line: string) => void,
@@ -98,10 +100,20 @@ export function createAnswerer({
     };
   }
 
+  // The 总龙 of the line's last answer before `date`; null when there is
+  // none, or the answer book cannot be read (the round reports that itself).
+  function lastDragonOf(lineId, date) {
+    try {
+      const record = value(book).latest(lineId, { before: date });
+      const dragon = list(record?.answer?.stocks).find((stock) => stock?.identity === "总龙");
+      return isText(dragon?.symbol) ? dragon.symbol : null;
+    } catch {
+      return null;
+    }
+  }
+
   // For factsOf: a theme's dragon as the model last named it, the 总龙 of
-  // its line's last answer before `date` (a theme on two lines: the first
-  // line's). Null when there is none, or the answer book cannot be read
-  // (the round reports that itself).
+  // its line's last answer before `date` (a theme on two lines: the first line's).
   function proposedDragonsOf(live, date) {
     const lineOfTheme = new Map();
     for (const line of live) {
@@ -112,17 +124,27 @@ export function createAnswerer({
     return (themeId) => {
       const lineId = lineOfTheme.get(themeId);
       if (!lineId) return null;
-      if (!byLine.has(lineId)) {
-        let symbol = null;
-        try {
-          const record = value(book).latest(lineId, { before: date });
-          const dragon = list(record?.answer?.stocks).find((stock) => stock?.identity === "总龙");
-          symbol = isText(dragon?.symbol) ? dragon.symbol : null;
-        } catch { /* no dragon */ }
-        byLine.set(lineId, symbol);
-      }
+      if (!byLine.has(lineId)) byLine.set(lineId, lastDragonOf(lineId, date));
       return byLine.get(lineId);
     };
+  }
+
+  // The facts of a line no theme is linked to (one ThemeFacts, themeId null),
+  // or null: the board cannot give them, they cannot be read, or the line
+  // has no limit-up in them.
+  function themelessFacts(line, date) {
+    if (typeof board.lineFactsOf !== "function") return null;
+    try {
+      const facts = board.lineFactsOf({
+        date,
+        line: { id: line.lineId, name: isText(line.lineName) ? line.lineName : "", tagKeys: list(line.tagKeys), tags: list(line.tags) },
+        proposedDragon: lastDragonOf(line.lineId, date),
+      });
+      return list(facts?.members).length ? facts : null;
+    } catch (error) {
+      say(`没有题材的线没取到事实（${line.lineName ?? line.lineId}）：${messageOf(error)}`);
+      return null;
+    }
   }
 
   function fail(lineId, date, run, reason) {
@@ -136,7 +158,8 @@ export function createAnswerer({
 
   async function answerLine({ entry, date, at, shared }) {
     const { lineId, lineName, themes, live } = entry;
-    const themeIds = themes.map((facts) => facts.themeId);
+    // A line without a theme has its facts under no theme: its answer names none.
+    const themeIds = themes.map((facts) => facts.themeId).filter(isText);
     const names = live.stocks instanceof Map ? live.stocks : new Map();
     const news = answerNewsOf({
       facts: themes,
@@ -178,7 +201,9 @@ export function createAnswerer({
       evidenceSummary: { from: lead.from, ignition: lead.ignition ?? null, columns: list(lead.columns).map(({ symbol, name }) => ({ symbol, name })) },
     });
     try {
-      await value(lines).applyAnswer({ lineId, day: date, run: reply.run, resolved, themes: themes.map((facts) => ({ themeId: facts.themeId, owner: facts.owner })) });
+      // No theme, nothing written to a theme and nothing proposed: only the line's ignition and catalyst.
+      await value(lines).applyAnswer({ lineId, day: date, run: reply.run, resolved,
+        themes: themes.filter((facts) => isText(facts.themeId)).map((facts) => ({ themeId: facts.themeId, owner: facts.owner })) });
     } catch (error) {
       say(`答案存下了，交给线的服务时出错（${lineName}）：${messageOf(error)}`);
     }
@@ -225,12 +250,16 @@ export function createAnswerer({
         room = Math.max(0, MAX_LINES - done.size);
         for (const line of live) {
           if (!isText(line?.lineId) || (keep && !keep.has(line.lineId))) continue;
-          const themes = byLine.get(line.lineId);
-          if (!themes?.length) continue; // a line with no theme gets no answer (yet)
           if (answers.has(line.lineId, date)) {
-            results.push({ lineId: line.lineId, status: "skipped", reason: ANSWERED_TODAY });
+            if (byLine.has(line.lineId) || (list(line.themeIds).length === 0 && typeof board.lineFactsOf === "function"))
+              results.push({ lineId: line.lineId, status: "skipped", reason: ANSWERED_TODAY });
             continue;
           }
+          // A line no theme is linked to: its facts from the pools alone. A
+          // line linked to a theme whose facts are missing gets none (as before).
+          const own = byLine.get(line.lineId);
+          const themes = own?.length ? own : list(line.themeIds).length === 0 ? [themelessFacts(line, date)].filter(Boolean) : [];
+          if (!themes.length) continue;
           entries.push({
             lineId: line.lineId,
             lineName: isText(line.lineName) ? line.lineName : themes[0].line.name,

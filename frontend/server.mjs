@@ -391,7 +391,8 @@ export function createWorkbenchServer({
   const lineAnswerer = () => createAnswerer({
     model: lineModelService(),
     // Built at the first answer, not with the lines service.
-    board: { factsOf: (input) => boardService().factsOf(input) },
+    // A line no theme is linked to is answered from the pools alone (lineFactsOf).
+    board: { factsOf: (input) => boardService().factsOf(input), lineFactsOf: (input) => boardService().lineFactsOf(input) },
     lines: () => lineService(),
     book: answerBook,
     archive: { find: (query) => flashArchive().find(query) },
