@@ -509,8 +509,9 @@ export function createLineService({
 
     if (picked) keep(record({ kind: "line.ignition", lineId, date: ign.date }, m()));
     if (driver !== "" || catalysts.length > 0) {
+      // No driver found is not "there is none": the line keeps the catalyst text it has.
       keep(record({
-        kind: "line.catalyst", lineId, catalyst: driver,
+        kind: "line.catalyst", lineId, catalyst: driver !== "" ? driver : lineOf(state(), lineId)?.catalyst ?? "",
         events: catalysts.map((c) => ({ date: c.date, what: c.text, evidence: newsOf(c).map((n) => n.title).filter((t) => typeof t === "string") })),
         links: newsLinks([...newsOf(ign), ...catalysts.flatMap(newsOf)]),
       }, m()));
@@ -519,6 +520,9 @@ export function createLineService({
 
     const s = state();
     const listed = themes.list();
+    // The line's ignition as it stands now: a theme never gets another date than it.
+    const lineIgnition = lineOf(s, lineId)?.ignition ?? null;
+    const dated = picked && (lineIgnition === null || lineIgnition === ign.date);
     for (const entry of Array.isArray(listedThemes) ? listedThemes : []) {
       const themeId = typeof entry === "string" ? entry : entry?.themeId;
       const current = listed.find((t) => t.id === themeId);
@@ -528,7 +532,7 @@ export function createLineService({
       if (!agent) { proposals.push(themeId); continue; }
       const next = { ...current };
       // An ignition the theme already has stays: moving it is the owner's.
-      if (picked && !current.ignition) next.ignition = { date: ign.date, driver };
+      if (dated && !current.ignition) next.ignition = { date: ign.date, driver };
       if (catalysts.length > 0) next.catalysts = catalysts.map((c) => ({ date: c.date, text: c.text }));
       if (sameTheme(next, current)) continue;
       try {

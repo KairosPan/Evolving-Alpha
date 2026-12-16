@@ -31,11 +31,19 @@ const isHttps = (url) => {
   try { return new URL(url).protocol === "https:"; } catch { return false; }
 };
 
+const DEFAULT_ROLES = new Set([LEADER_ROLE, FOLLOWER_ROLE]);
+
 // Members in theme shape: first four leaders, then up to twelve followers.
-function split(members) {
+// A stock that stays on the theme keeps a role that is not one of the rules'
+// two (an identity the owner adopted); the rest take the role of their place.
+function split(members, current = null) {
+  const kept = new Map([...(current?.cores ?? []), ...(current?.followers ?? [])]
+    .filter((m) => typeof m.role === "string" && !DEFAULT_ROLES.has(m.role))
+    .map((m) => [m.symbol, m.role]));
+  const roleOf = (m, role) => kept.get(m.symbol) ?? role;
   return {
-    cores: members.slice(0, MAX_CORES).map((m) => ({ symbol: m.symbol, name: m.name, role: LEADER_ROLE })),
-    followers: members.slice(MAX_CORES, MAX_CORES + MAX_FOLLOWERS).map((m) => ({ symbol: m.symbol, name: m.name, role: FOLLOWER_ROLE })),
+    cores: members.slice(0, MAX_CORES).map((m) => ({ symbol: m.symbol, name: m.name, role: roleOf(m, LEADER_ROLE) })),
+    followers: members.slice(MAX_CORES, MAX_CORES + MAX_FOLLOWERS).map((m) => ({ symbol: m.symbol, name: m.name, role: roleOf(m, FOLLOWER_ROLE) })),
   };
 }
 const usable = (members) => members.filter((m) => isSectorStockSymbol(m.symbol));
@@ -106,7 +114,7 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource }) {
       const seen = new Set(today.map((m) => m.symbol));
       const kept = membersOf(theme).filter((m) => !seen.has(m.symbol)).map((m) => ({ symbol: m.symbol, name: m.name }));
       let current = theme;
-      const next = { ...theme, ...split([...today, ...kept]) };
+      const next = { ...theme, ...split([...today, ...kept], theme) };
       // Only a change of who is on it counts: the same stocks in another order are left as they are.
       const had = new Set(membersOf(theme).map((m) => m.symbol));
       const has = membersOf(next).map((m) => m.symbol);

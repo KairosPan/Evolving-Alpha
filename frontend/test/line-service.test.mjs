@@ -743,3 +743,43 @@ test("adoptIgnition writes the answer's ignition into an owner's theme, undoably
   await assert.rejects(lines.adoptIgnition({ themeId: "quantum", answerId: "nope" }), RangeError);
   await assert.rejects(lines.adoptIgnition({ themeId: "domestic", answerId }), RangeError);
 });
+
+test("an answer without a driver keeps the line's catalyst text", async (t) => {
+  const { lines } = await answerSetup(t);
+  assert.equal(lines.state().lines.get("l1").catalyst, "国产算力催化");
+  await lines.applyAnswer({
+    lineId: "l1", day: DATE, run: "run1",
+    resolved: { ...RESOLVED, ignition: { kind: "picked", date: "2026-11-30", driver: null, notFound: true, news: [] } },
+    themes: [{ themeId: "line-l1", owner: "agent" }],
+  });
+  const line = lines.state().lines.get("l1");
+  assert.equal(line.catalyst, "国产算力催化");
+  assert.deepEqual(line.events.map((e) => e.what), ["量子通信干线二期开工"]);
+  assert.deepEqual(line.links.map((l) => l.url), ["https://example.com/n3"]);
+});
+
+test("an agent theme does not get a date other than the line's ignition", async (t) => {
+  const { lines, themes } = await answerSetup(t);
+  await lines.decide([{ kind: "line.ignition", lineId: "l1", date: "2026-11-27" }], OWNER);
+  const result = await lines.applyAnswer({
+    lineId: "l1", day: DATE, run: "run1", resolved: RESOLVED,
+    themes: [{ themeId: "line-l1", owner: "agent" }],
+  });
+  assert.equal(lines.state().lines.get("l1").ignition, "2026-11-27");
+  const agent = themeOf(themes, "line-l1");
+  assert.equal(agent.ignition, undefined);
+  // The catalysts still land.
+  assert.deepEqual(agent.catalysts, [{ date: "2026-12-05", text: "量子通信干线二期开工" }]);
+  assert.ok(result.applied.length > 0);
+});
+
+test("an adopted role survives a members change by the rules", async (t) => {
+  const { lines, themes, answerId } = await answerSetup(t);
+  await lines.adopt({ themeId: "line-l1", symbol: "sh600797", identity: "总龙", suffix: null, answerId });
+  const more = [...POOL, stock("sz000628", "高新发展", 1, 93400)];
+  await lines.look({ date: DATE, stocks: more.map((s) => ({ ...s, reasons: ["DeepSeek概念"] })), at: T2 });
+  const theme = themeOf(themes, "line-l1");
+  assert.ok([...theme.cores, ...theme.followers].some((m) => m.symbol === "sz000628"), "the rules changed the members");
+  assert.equal(theme.cores.find((m) => m.symbol === "sh600797").role, "总龙");
+  assert.equal(lines.state().themes.get("line-l1").owner, "agent");
+});
