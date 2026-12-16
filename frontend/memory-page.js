@@ -188,8 +188,8 @@ function bookPage(data, ui) {
     `<b>${esc(c.name)}</b><span>剩下 ${esc(c.left)} 段</span>${c.inApp > 0 ? `<span>另有 ${esc(c.inApp)} 段已在 app</span>` : ""}` +
     `<span>${c.carded ? "已整理成卡片" : "还是原文"}</span></button>`).join("");
   const right = isText(ui.query) ? searchResults(data, ui.query) : chosen ? chosenChapter(data, chosen) : "";
-  return `<p class="mem-lede">${esc(`一共 ${totals.paragraphs ?? 0} 段，${totals.inApp ?? 0} 段已在 app，剩下 ${totals.left ?? 0} 段。`)}</p>` +
-    `<label class="mem-search" for="memory-search">在卡片和原文里找<input id="memory-search" class="wb-in" type="search" autocomplete="off" spellcheck="false" value="${esc(ui.query ?? "")}"></label>` +
+  return `<div class="mem-toolbar"><p class="mem-lede">${esc(`一共 ${totals.paragraphs ?? 0} 段，${totals.inApp ?? 0} 段已在 app，剩下 ${totals.left ?? 0} 段。`)}</p>` +
+    `<label class="mem-search" for="memory-search">在卡片和原文里找<input id="memory-search" class="wb-in" type="search" autocomplete="off" spellcheck="false" value="${esc(ui.query ?? "")}"></label></div>` +
     `<div class="mem-book"><nav class="mem-chapters" aria-label="九章">${buttons}</nav><section class="mem-chosen">${right}</section></div>`;
 }
 

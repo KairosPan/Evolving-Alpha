@@ -305,8 +305,8 @@
   border-bottom: 1px solid var(--line);
 }
 .dialog-top h2 {
-  font-size: 15px;
-  font-weight: 550;
+  font-size: 18px;
+  font-weight: 600;
 }
 .dialog-body {
   padding: 26px;
@@ -335,13 +335,30 @@
 .modal .dialog-body {
   padding: 22px;
 }
+.modal .wb-form:first-child {
+  margin-top: 0;
+}
+.modal input[type="checkbox"] {
+  accent-color: var(--accent);
+}
 .modal p {
   font-size: 12px;
   color: #869779;
   line-height: 1.9;
 }
 .modal .dialog-actions {
+  justify-content: flex-end;
   padding: 15px 22px;
+}
+.dialog-actions [data-theme-editor="delete"] {
+  color: var(--up);
+  margin-right: auto;
+}
+@media (max-width: 480px) {
+  .modal .dialog-top, .modal .dialog-body, .modal .dialog-actions {
+    padding: 14px;
+  }
+  .modal .dialog-actions { flex-wrap: wrap; }
 }
 .toast {
   position: fixed;

@@ -78,19 +78,19 @@ function figuresHtml(day, record) {
   const snap = day.board?.snapshot;
   if (snap?.limitUp || snap?.limitDown || snap?.broken) {
     const { limitUp, limitDown, broken } = snap;
-    if (limitUp) tiles.push(["涨停", `${limitUp.count} 家`]);
-    if (limitDown) tiles.push(["跌停", `${limitDown.count} 家`]);
+    if (limitUp) tiles.push(["涨停", `${limitUp.count} 家`, " up"]);
+    if (limitDown) tiles.push(["跌停", `${limitDown.count} 家`, " down"]);
     if (broken && finite(broken.rate)) tiles.push(["炸板率", pct(broken.rate)]);
     if (limitUp) tiles.push(["最高", `${limitUp.maxHeight} 板`]);
     from = snap.waitingOpen || snap.phase === "pre" ? `上一交易日 ${monthDay(snap.date)} 收盘的数`
       : snap.phase === "mid" ? `盘中 ${clockOf(snap.servedAt)} 的数` : `${monthDay(snap.date)} 收盘的数`;
   } else if (record && finite(record.total)) {
-    tiles.push(["涨停", `${record.total} 家`]);
+    tiles.push(["涨停", `${record.total} 家`, " up"]);
     if (finite(record.topStreak)) tiles.push(["最高", `${record.topStreak} 板`]);
     from = record.live ? `${record.closed === true ? "收盘" : "盘中"} ${clockOf(record.at)} 的数` : "复盘时的数";
   }
   if (!tiles.length) return "";
-  return `<div class="wb-tiles rv-tiles">${tiles.map(([label, value]) => `<div><span>${esc(label)}</span><b class="n">${esc(value)}</b></div>`).join("")}</div>` +
+  return `<div class="wb-tiles rv-tiles">${tiles.map(([label, value, tone = ""]) => `<div><span>${esc(label)}</span><b class="n${tone}">${esc(value)}</b></div>`).join("")}</div>` +
     `<p class="wb-cap">${esc(from)}</p>`;
 }
 

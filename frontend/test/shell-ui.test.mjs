@@ -6,26 +6,28 @@ const shell = (options = {}) => renderShell({ tab: "holdings", phaseLabel: "盘�
 
 test("seven tabs in the agreed order (复盘 before 模式, 2026-12-09), the current one marked", () => {
   const html = shell();
-  assert.match(html, /href="#market"[^>]*>行情[\s\S]*href="#review"[^>]*>复盘[\s\S]*href="#mode"[^>]*>模式[\s\S]*href="#news"[^>]*>消息[\s\S]*href="#holdings"[^>]*aria-current="page"[^>]*>持仓[\s\S]*href="#memory"[^>]*>记忆[\s\S]*href="#evolution"[^>]*>进化/);
+  const links = [...html.matchAll(/<a href="#(\w+)"[^>]*><svg class="icon"[^>]*aria-hidden="true"><path d="[Mm][^"]+"\/><\/svg>([^<]+)<\/a>/g)];
+  assert.deepEqual(links.map(([, id, label]) => [id, label]), TABS);
+  assert.match(html, /href="#holdings" aria-current="page"/);
   assert.equal((html.match(/aria-current="page"/g) || []).length, 1);
-  assert.match(html, /wb-phase[^>]*>盘中[\s\S]*wb-clock[^>]*>10:42[\s\S]*<p>页<\/p>[\s\S]*data-action="theme"[^>]*>深色/);
+  assert.match(html, /class="wb-phase" data-phase="盘中">盘中<\/span> <b class="wb-clock" title="北京时间">10:42<\/b>/);
   assert.doesNotMatch(html, /模拟研究|sidebar|data-mode|模式未接入/);
   assert.deepEqual(TABS, [["market", "行情"], ["review", "复盘"], ["mode", "模式"], ["news", "消息"], ["holdings", "持仓"], ["memory", "记忆"], ["evolution", "进化"]]);
 });
 
-test("the shell has the markup the stylesheet expects: logo, labelled nav, page in <main>, footer", () => {
+test("the shell has a logo, labelled nav and accessible theme switch in its header, then the page in <main>", () => {
   const html = shell();
   assert.match(html, /^<div class="wb-page"><header class="wb-top"><div class="wb-logo">轮回<\/div><nav class="wb-nav" aria-label="一级栏">/);
-  assert.match(html, /<b class="wb-clock">10:42<\/b> <\/header><main><p>页<\/p><\/main><footer class="wb-foot"><button type="button" data-action="theme">深色<\/button><\/footer><\/div>$/);
+  assert.match(html, /10:42<\/b> <button type="button" data-action="theme" aria-label="切换到深色" title="切换到深色"><svg class="icon"[^>]*aria-hidden="true">.*?<\/svg><\/button><\/header><main><p>页<\/p><\/main><\/div>$/);
 });
 
-test("the mode chip goes at the end of the top bar and a notice between the bar and the page, both as given", () => {
+test("the mode chip goes before the theme switch and a notice between the bar and the page, both as given", () => {
   const html = shell({ chipHtml: '<button type="button" class="wb-chip"><b>修复</b></button>', noticeHtml: '<p class="wb-drill">合成演练</p>' });
-  assert.match(html, /<b class="wb-clock">10:42<\/b> <button type="button" class="wb-chip"><b>修复<\/b><\/button><\/header><p class="wb-drill">合成演练<\/p><main><p>页<\/p><\/main>/);
+  assert.match(html, /10:42<\/b> <button type="button" class="wb-chip"><b>修复<\/b><\/button><button type="button" data-action="theme".*?<\/button><\/header><p class="wb-drill">合成演练<\/p><main><p>页<\/p><\/main>/);
 });
 
-test("in dark the footer button offers light", () => {
-  assert.match(shell({ theme: "dark" }), /data-action="theme"[^>]*>浅色</);
+test("in dark the theme switch offers light", () => {
+  assert.match(shell({ theme: "dark" }), /data-action="theme" aria-label="切换到浅色" title="切换到浅色"><svg class="icon"[^>]*aria-hidden="true">.*?<\/svg><\/button>/);
 });
 
 test("the phase and clock are text; the page markup goes in as given", () => {
@@ -53,7 +55,7 @@ test("every tab is built: no placeholder is left", () => {
 
 test("a badge after a tab name, only for a positive count", () => {
   const html = (badges) => renderShell({ tab: "market", phaseLabel: "盘中", clock: "10:00", pageHtml: "", theme: "light", badges });
-  assert.match(html({ news: 3 }), /<a href="#news">消息<span class="wb-badge" aria-label="3 条新的注意">3<\/span><\/a>/);
+  assert.match(html({ news: 3 }), /<a href="#news"><svg[^>]*aria-hidden="true">.*?<\/svg>消息<span class="wb-badge" aria-label="3 条新的注意">3<\/span><\/a>/);
   assert.match(html({ news: 120 }), />99\+<\/span>/);
   assert.doesNotMatch(html({ news: 0 }), /wb-badge/);
   assert.doesNotMatch(html({}), /wb-badge/);
@@ -226,6 +228,20 @@ test("focus outside the root (a field in the open dialog) is not touched", () =>
   renderInto(root, FORM, doc);
   assert.equal(doc.activeElement, dialogField);
   assert.deepEqual(doc.getElementById("trade-symbol").focusCalls, []);
+});
+
+test("a redraw keeps the matching table offset but starts a different stock's detail at the top", () => {
+  const { doc } = fakeDocument();
+  const box = (scrollKey, scrollLeft = 0, scrollTop = 0) => ({ dataset: { scrollKey }, scrollLeft, scrollTop });
+  let boxes = [box("history-robotics", 60), box("detail-robotics-sh603278", 0, 120)];
+  const root = {
+    querySelectorAll: (selector) => selector === "[data-scroll-key]" ? boxes : [],
+    set innerHTML(html) { boxes = html.split(" ").map((key) => box(key)); },
+  };
+  renderInto(root, "detail-robotics-sh603278 history-robotics", doc);
+  assert.deepEqual(boxes, [box("detail-robotics-sh603278", 0, 120), box("history-robotics", 60)]);
+  renderInto(root, "detail-robotics-sz002050 history-robotics", doc);
+  assert.deepEqual(boxes, [box("detail-robotics-sz002050"), box("history-robotics", 60)]);
 });
 
 test("the window scroll comes back after the markup is replaced, and is left alone when it did not move", () => {

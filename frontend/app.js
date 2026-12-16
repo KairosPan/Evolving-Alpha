@@ -100,7 +100,10 @@ function activate({ tab, sub }) {
 // The phase and the clock change in place, without re-rendering the page under them.
 function showTopBar() {
   const phase = app.querySelector(".wb-phase"), clock = app.querySelector(".wb-clock");
-  if (phase) phase.textContent = state.phase;
+  if (phase) {
+    phase.textContent = state.phase;
+    phase.dataset.phase = state.phase;
+  }
   if (clock) clock.textContent = CLOCK.format(new Date());
 }
 // A failed read shows no phase and keeps the token from the last one that answered.
@@ -109,6 +112,7 @@ async function readSession() {
     const data = await readJson("/api/session");
     if (typeof data?.requestToken === "string" && data.requestToken) state.token = data.requestToken;
     state.phase = typeof data?.label === "string" && data.label.trim() ? data.label : NO_PHASE;
+    if (data?.sessionLabel === "午间休市") state.phase = "午休";
   } catch {
     state.phase = NO_PHASE;
   }

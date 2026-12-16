@@ -6,6 +6,7 @@
 import { createCoreSectorUI } from "./core-sector-ui.js";
 import { INDICES, INDEX_NAMES } from "./market-defaults.js";
 import { esc, readJson, writeJson } from "./page-io.js";
+import { icon } from "./shell-ui.js";
 import { createWatchEditor } from "./watch-editor.js";
 
 const HISTORY_TTL_MS = 300000;
@@ -42,6 +43,7 @@ const ALL_THEME = "先后比的是当天同题材的全部涨停，按同花顺�
 const AUTO_THEME_RE = /^(?:auto-\d{8}-|line-)/;
 // "先不动" on a 断板 question holds for the day it was asked on.
 const ASKED_KEY = "lunhui.market.roleAsked";
+const COLLAPSED_KEY = "lunhui.market.collapsedThemes";
 const CHEVRON = '<svg class="role-more" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"></path></svg>';
 const NOT_SAVED = "没保存上，稍后再试。";
 // A theme without its ignition day: the days its own limit-ups stood out (Task 10, the owner's canvas).
@@ -163,26 +165,51 @@ function track(row, dates) {
 const LEGEND = '<div class="track-legend"><span><span class="cell is-up">3</span>第几板，连着算</span><span><span class="cell is-one">2</span>一字板</span>' +
   '<span><span class="cell is-touch"></span>碰过板没封住</span><span><span class="cell is-down">跌</span>跌停</span><span><span class="cell is-none"></span>没板</span></div>';
 
-// Daily candles drawn like the old market page's chart; colours come from the stylesheet.
-function candles(name, bars) {
-  const w = 360, h = 200, left = 46, right = w - 6, top = 10, bottom = h - 24;
-  const min = Math.min(...bars.map((bar) => bar.low)), max = Math.max(...bars.map((bar) => bar.high));
-  const span = Math.max(max - min, max * 0.005, 0.01), lo = min - span * 0.08, hi = max + span * 0.08;
-  const x = (i) => left + ((right - left) * (i + 0.5)) / bars.length;
-  const y = (value) => top + ((hi - value) / (hi - lo)) * (bottom - top);
-  const at = (value) => value.toFixed(1);
-  const bw = Math.min(7, ((right - left) / bars.length) * 0.62);
-  const grid = [0, 1, 2, 3].map((i) => {
-    const value = lo + ((hi - lo) * i) / 3, yy = y(value);
-    return `<line x1="${left}" x2="${right}" y1="${at(yy)}" y2="${at(yy)}"/><text x="${left - 6}" y="${at(yy + 4)}" text-anchor="end">${price(value)}</text>`;
+// Compute moving averages before slicing, so the left of a short range
+// uses the preceding closes too. Never extend a line into missing history.
+const periods = [5, 10];
+const chartWidth = 524, plotWidth = 464;
+const average = (all, i, n) => i + 1 < n ? null :
+  all.slice(i + 1 - n, i + 1).reduce((sum, bar) => sum + bar.close, 0) / n;
+const barText = (bar) => `${bar.date}  开 ${price(bar.open)}  高 ${price(bar.high)}  低 ${price(bar.low)}  收 ${price(bar.close)}  量 ${count(bar.volumeShares)} 股`;
+
+function candles(name, all, range) {
+  const bars = range ? all.slice(-range) : all;
+  const averages = periods.map((n) => bars.map((_, i) => average(all, all.length - bars.length + i, n)));
+  const lines = averages.flat().filter(finite);
+  const min = Math.min(...bars.map((bar) => bar.low), ...lines);
+  const max = Math.max(...bars.map((bar) => bar.high), ...lines);
+  const volume = Math.max(0, ...bars.map((bar) => bar.volumeShares).filter(finite));
+  const span = Math.max(max - min, max * 0.005, 0.01), lo = min - span * 0.06, hi = max + span * 0.06;
+  const right = plotWidth, top = 14, bottom = 216, base = volume ? 282 : bottom;
+  const step = right / bars.length, width = Math.min(20, step * .68);
+  const x = (i) => step * (i + .5);
+  const y = (v) => top + ((hi - v) / (hi - lo)) * (bottom - top);
+  const at = (v) => v.toFixed(1);
+  const grid = Array.from({ length: 5 }, (_, i) => {
+    const value = lo + (hi - lo) * i / 4, yy = y(value);
+    return `<line x1="0" x2="${right}" y1="${at(yy)}" y2="${at(yy)}"/><text x="522" y="${at(yy + 4)}" text-anchor="end">${price(value)}</text>`;
   }).join("");
-  const body = bars.map((bar, i) =>
-    `<g class="${bar.close >= bar.open ? "up" : "down"}"><title>${esc(bar.date)} 开 ${price(bar.open)} 高 ${price(bar.high)} 低 ${price(bar.low)} 收 ${price(bar.close)} 量 ${count(bar.volumeShares)} 股</title>` +
-    `<line x1="${at(x(i))}" x2="${at(x(i))}" y1="${at(y(bar.high))}" y2="${at(y(bar.low))}"/>` +
-    `<rect x="${at(x(i) - bw / 2)}" y="${at(Math.min(y(bar.open), y(bar.close)))}" width="${at(bw)}" height="${at(Math.max(1, Math.abs(y(bar.open) - y(bar.close))))}"/></g>`).join("");
-  const dates = [0, Math.floor((bars.length - 1) / 2), bars.length - 1].map((i, j) =>
-    `<text x="${j === 0 ? left : j === 2 ? right : at(x(i))}" y="${h - 6}" text-anchor="${["start", "middle", "end"][j]}">${esc(bars[i].date)}</text>`).join("");
-  return `<svg class="wb-candles" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(name)}近 ${bars.length} 个交易日的日 K 线，${esc(bars[0].date)} 至 ${esc(bars.at(-1).date)}">${grid}${body}${dates}</svg>`;
+  const days = bars.map((bar, i) => {
+    const cx = at(x(i)), left = at(x(i) - width / 2);
+    const height = volume && finite(bar.volumeShares) ? 53 * bar.volumeShares / volume : 0;
+    return `<g class="${bar.close >= bar.open ? "up" : "down"}"><title>${esc(barText(bar))}</title>` +
+      `<line x1="${cx}" x2="${cx}" y1="${at(y(bar.high))}" y2="${at(y(bar.low))}"/>` +
+      `<rect x="${left}" y="${at(Math.min(y(bar.open), y(bar.close)))}" width="${at(width)}" height="${at(Math.max(1, Math.abs(y(bar.open) - y(bar.close))))}"/>` +
+      (height > 0 ? `<rect opacity=".65" x="${left}" y="${at(base - height)}" width="${at(width)}" height="${at(height)}"/>` : "") + "</g>";
+  }).join("");
+  const curves = averages.map((values, k) => {
+    const points = values.map((v, i) => finite(v) ? `${at(x(i))},${at(y(v))}` : "").join(" ").trim();
+    return points ? `<polyline class="ma-${periods[k]}" points="${points}"/>` : "";
+  }).join("");
+  const ticks = Math.min(5, bars.length);
+  const dates = Array.from({ length: ticks }, (_, j) => {
+    const i = Math.round(j * (bars.length - 1) / Math.max(ticks - 1, 1));
+    return `<text x="${j === 0 ? 0 : j === ticks - 1 ? right : at(x(i))}" y="${base + 22}" text-anchor="${j === 0 ? "start" : j === ticks - 1 ? "end" : "middle"}">${esc(md(bars[i].date))}</text>`;
+  }).join("");
+  const axis = volume ? `<line x1="0" x2="${right}" y1="${base}" y2="${base}"/><text x="522" y="${base - 20}" text-anchor="end">成交量</text>` : "";
+  return `<svg class="wb-candles" viewBox="0 0 ${chartWidth} ${base + 28}" role="img" aria-label="${esc(name)}近 ${bars.length} 个交易日的日 K 线，${esc(bars[0].date)} 至 ${esc(bars.at(-1).date)}">` +
+    `${grid}${days}${curves}${dates}${axis}<line class="chart-guide" y1="${top}" y2="${base}" hidden/></svg>`;
 }
 
 // The latest answer of a theme's line, as the board passes it; null without one.
@@ -198,6 +225,11 @@ export function createMarketPage({
   // The markup of a theme's entries from the news tab, or null to say the tab is not there.
   themeNews = null,
 }) {
+  // Keep the user's layout by theme ID, independent of the board's order and
+  // of the open tables within each theme. New themes start expanded.
+  let collapsed;
+  try { collapsed = new Set(list(JSON.parse(storage?.getItem?.(COLLAPSED_KEY) ?? "[]")).filter(isText)); }
+  catch { collapsed = new Set(); }
   const state = {
     active: false, view: "mine", paused: false, offline: globalThis.navigator?.onLine === false,
     board: null, boardFailed: false, loading: false,
@@ -205,6 +237,8 @@ export function createMarketPage({
     theme: null, symbol: null, // the selected theme and stock; the first of each when unset or gone
     open: null, // "themeId:symbol" of the stock whose history is unfolded
     reviewOpen: false, following: false,
+    range: 0, expanded: new Set(), // 0 shows all available daily candles
+    newsOpen: false,
     daily: null, dailyOpen: false, // the latest daily review as the server keeps it, and whether it is unfolded
     candidate: null, // "themeId:date" of the candidate ignition day unfolded; one at a time
     drivers: {}, // "themeId:date" -> the driver typed for that day
@@ -225,9 +259,17 @@ export function createMarketPage({
     else onChange();
   };
 
+  // On a single column the chart follows the selected row in the list.
+  const narrow = globalThis.matchMedia?.("(max-width: 970px)");
+  narrow?.addEventListener("change", changed);
+  const inlineChart = () => narrow?.matches && state.view === "mine";
   const themes = () => list(state.board?.themes);
   const selectedTheme = () => themes().find((theme) => theme.id === state.theme) ?? themes()[0] ?? null;
-  const selectedLeader = (theme = selectedTheme()) => rowsOf(theme).find((row) => row.symbol === state.symbol) ?? rowsOf(theme)[0] ?? null;
+  const selectedLeader = (theme = selectedTheme()) => {
+    const rows = rowsOf(theme);
+    return rows.find((row) => row.symbol === state.symbol) ??
+      list(theme?.yours).find((row) => row.symbol === state.symbol) ?? rows[0] ?? null;
+  };
   // A code's name as the board knows it, for the watchlist dialog.
   function nameOf(symbol) {
     const rows = [...themes().flatMap((theme) => [...rowsOf(theme), ...theme.leaders, ...theme.yours]), ...list(state.board?.others)];
@@ -253,6 +295,52 @@ export function createMarketPage({
     if (state.active && !state.paused && !state.offline && !document.hidden)
       timer = setTimeout(poll, state.board?.session?.isOpen ? 15000 : 60000);
   }
+
+  // The four index charts share the daily-bar budget with the leader's K.
+  // Keep only completed days. Today's point always follows the board, even
+  // when the history service has already supplied a bar for that date.
+  const trends = new Map();
+  const indexKey = (symbol) => `lunhui.index.v1.${symbol}`;
+  const validDay = (date) => typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+    finite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
+  const timelyIndex = (row) => INDICES.includes(row?.symbol) && QUIET_QUALITIES.has(row.quality) && finite(row.last) && row.last > 0;
+  function closedDays(bars, day) {
+    const byDate = new Map();
+    for (const bar of list(bars))
+      if (validDay(bar?.date) && bar.date < day && finite(bar.close) && bar.close > 0) byDate.set(bar.date, bar.close);
+    return [...byDate.keys()].sort().slice(-44).map((date) => ({ date, close: byDate.get(date) }));
+  }
+  function indexTrend(row) {
+    if (state.offline || state.boardFailed || !timelyIndex(row) || state.board?.calendarMissing) return [];
+    const entry = trends.get(row.symbol);
+    if (!entry?.bars.length || entry.day !== state.board?.session?.expectedQuoteDate) return [];
+    return [...entry.bars, { date: entry.day, close: row.last }];
+  }
+  async function loadIndexTrend(row, day) {
+    if (!timelyIndex(row) || trends.get(row.symbol)?.day === day) return;
+    const { symbol } = row;
+    const key = indexKey(symbol);
+    // Reserve the day before awaiting the read. A failed request is not
+    // retried by every board refresh, even if browser storage is blocked.
+    const entry = { day, bars: [] };
+    trends.set(symbol, entry);
+    try {
+      const saved = JSON.parse(storage?.getItem(key) ?? "null");
+      if (saved?.day === day) entry.bars = closedDays(saved.bars, day);
+    } catch { /* no usable local copy */ }
+    if (entry.bars.length) return;
+    let data;
+    try {
+      data = await read(key, `/api/market/history?symbol=${symbol}`);
+    } catch { return; }
+    if (!state.active || trends.get(symbol) !== entry || data?.symbol !== symbol ||
+        data.cache?.state === "stale" || data.cache?.state === "unavailable") return;
+    entry.bars = closedDays(data.bars, day);
+    if (!entry.bars.length) return;
+    try { storage?.setItem(key, JSON.stringify(entry)); } catch { /* keep in memory */ }
+    changed();
+  }
+
   // Reads the board, and the pool when that view shows; settles when both are done.
   async function readBoard() {
     clearTimeout(timer);
@@ -271,9 +359,13 @@ export function createMarketPage({
       if (data) state.board = data;
       state.boardFailed = !data;
       state.loading = false;
+      loadHistory(selectedLeader()?.symbol);
+      const day = data?.session?.expectedQuoteDate;
+      if (!state.offline && !data?.calendarMissing && validDay(day)) {
+        for (const row of data.indices) loadIndexTrend(row, day);
+      }
       changed();
       schedule();
-      loadHistory(selectedLeader()?.symbol);
     }
     await pool;
   }
@@ -325,7 +417,7 @@ export function createMarketPage({
       const data = await read("history", `/api/market/history?symbol=${encodeURIComponent(symbol)}`);
       const bars = list(data?.bars).filter(validBar);
       if (!bars.length) throw new Error("没有日 K");
-      history.set(symbol, { bars, adjustment: data.adjustment, at: Date.now() });
+      history.set(symbol, { bars, adjustment: data.adjustment, stale: data.cache?.state === "stale", at: Date.now() });
     } catch {
       if (id === historyId) historyFailed = symbol;
     } finally {
@@ -440,20 +532,38 @@ export function createMarketPage({
     else if (board && !SECTORS_IN_FULL.has(board.sectorState)) lines.push(STALE_SECTORS);
     return lines.map((text) => `<p class="wb-warn"><span>${esc(text)}</span></p>`).join("");
   }
+  function sparkline(row, look) {
+    const days = indexTrend(row);
+    if (days.length < 2) return "";
+    const values = days.map((day) => day.close);
+    const low = Math.min(...values), high = Math.max(...values);
+    const y = (v) => low === high ? 27 : 48 - 42 * (v - low) / (high - low);
+    const points = values.map((v, i) => `${(i * 128 / (days.length - 1)).toFixed(1)} ${y(v).toFixed(1)}`).join("L");
+    const id = `fill-${row.symbol}`;
+    const label = esc(`${row.name}近 ${days.length} 个交易日走势，${days[0].date} 至 ${days.at(-1).date}`);
+    return `<span class="index-period">近 ${days.length} 日</span><svg class="index-trend${look ? ` ${look}` : ""}" viewBox="0 0 132 60" role="img" aria-label="${label}"><title>${label}</title>` +
+      `<defs><linearGradient id="${id}" x1="0" x2="0" y1="0" y2="1"><stop stop-color="currentColor" stop-opacity=".22"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>` +
+      `<path d="M${points}V60H0Z" fill="url(#${id})"/><path class="index-line" d="M${points}"/>` +
+      `<circle cx="128" cy="${y(row.last).toFixed(1)}" r="2.6" fill="currentColor"/></svg>`;
+  }
   function indexStrip() {
     const rows = state.board?.indices ?? INDICES.map((symbol) => ({ symbol, name: INDEX_NAMES[symbol], last: null }));
     return `<div class="index-strip">${rows.map((row) => {
       const change = shownChange(row), note = flag(row);
-      return `<span><span>${esc(row.name)}</span> <b>${price(row.last)}</b> <span class="n${tone(change, 2) ? ` ${tone(change, 2)}` : ""}">${pct(change, 2)}</span>${note ? ` ${note}` : ""}</span>`;
+      const look = tone(change, 2);
+      return `<div><span>${esc(row.name)}</span> <b>${price(row.last)}</b> <span class="n${look ? ` ${look}` : ""}">${pct(change, 2)}</span>${note ? ` ${note}` : ""}` +
+        `${sparkline(row, look)}</div>`;
     }).join("")}</div>`;
   }
   const small = (parts) => {
     const text = parts.filter(isText).join("，");
     return text ? `<small>${esc(text)}</small>` : "";
   };
-  const stockRow = (row, nameBlock, fourth) => {
+  const stockRow = (row, nameBlock, fourth, theme, picked) => {
     const change = shownChange(row);
-    return `<div class="theme-row"><div>${nameBlock}</div><div>${price(row.last)}</div><div${cls(tone(change))}>${pct(change)}</div><div>${esc(fourth)}${flag(row)}</div></div>`;
+    const name = theme && row.kind !== "signal" && MAIN_BOARD.test(row.symbol)
+      ? `<button type="button" data-market-page="select" data-theme-id="${esc(theme.id)}" data-symbol="${esc(row.symbol)}" aria-pressed="${picked}">${nameBlock}</button>` : nameBlock;
+    return `<div class="theme-row"><div>${name}</div><div>${price(row.last)}</div><div${cls(tone(change))}>${pct(change)}</div><div>${esc(fourth)}${flag(row)}</div></div>`;
   };
   // The 断板 questions answered 先不动, as "date:theme:code"; a storage that
   // cannot be read or written keeps them for this page only.
@@ -580,7 +690,7 @@ export function createMarketPage({
     const gains = list(table.gains);
     const foot = columns.map((_, i) => (finite(gains[i]?.percent) ? `<td class="n${tone(gains[i].percent) ? ` ${tone(gains[i].percent)}` : ""}">${pct(gains[i].percent)}</td>` : "<td></td>")).join("");
     return `<div class="lad-head"><h2>逐日上板</h2><span>${esc(tableScope(theme, table))}</span></div>` +
-      `<div class="lad-wrap"><table class="lad"><thead><tr><th scope="col">日期</th><th scope="col">全场涨停 / 跌停</th>${head}</tr></thead>` +
+      `<div class="lad-wrap" data-scroll-key="history-${esc(theme.id)}"><table class="lad"><thead><tr><th scope="col">日期</th><th scope="col">全场涨停 / 跌停</th>${head}</tr></thead>` +
       `<tbody>${rows}</tbody>${columns.some((_, i) => finite(gains[i]?.percent)) ? `<tfoot><tr><th scope="row">起爆以来</th><td></td>${foot}</tr></tfoot>` : ""}</table></div>` +
       `<p class="wb-cap">${TABLE_NOTE}</p>`;
   }
@@ -708,12 +818,12 @@ export function createMarketPage({
       (isText(stock.watch) ? `<p class="ans-watch">${esc(`还要看：${stock.watch}`)}</p>` : "") +
       (same || !onList || unsure ? "" : `<p class="ans-note">${ADOPT_NOTE}</p>`) + all + "</div>";
   }
-  function identities(theme, dates, picked) {
+  function identities(theme, dates, picked, detail) {
     const answer = answerOf(theme);
     const stocks = list(answer?.stocks).filter((stock) => isText(stock?.symbol) && isText(stock.identity));
     if (!stocks.length) return "";
     return `<div class="lad-head ans-head"><h2>每只的身份</h2><span>${IDENTITY_NOTE}</span></div>` +
-      stocks.map((stock) => identityBlock(theme, answer, stock, dates, picked)).join("");
+      stocks.map((stock) => identityBlock(theme, answer, stock, dates, picked) + (stock.symbol === picked ? detail : "")).join("");
   }
   // One stock of a theme: its identity, name and today's facts (a button: it
   // picks the stock for the daily K, and unfolds its history when it has
@@ -731,7 +841,7 @@ export function createMarketPage({
       else by = "规则认的领涨";
     }
     const expand = events.length ? `aria-expanded="${state.open === key}"` : `aria-pressed="${picked}"`;
-    return `<div class="role-row"><button type="button" class="role-name" data-market-page="select" data-theme-id="${esc(theme.id)}" data-symbol="${esc(row.symbol)}" ${expand}>` +
+    return `<div class="role-row${picked ? " is-picked" : ""}"><button type="button" class="role-name" data-market-page="select" data-theme-id="${esc(theme.id)}" data-symbol="${esc(row.symbol)}" ${expand}>` +
       `<span>${pill}<strong>${esc(row.name)}</strong>${by ? `<span class="role-by">${by}</span>` : ""}${events.length ? CHEVRON : ""}</span>${small([row.evidence, gainText(row.gain), row.held ? "持仓" : ""])}</button>` +
       `<div>${price(row.last)}</div><div${cls(tone(change))}>${pct(change)}${flag(row)}</div>${track(row, dates)}</div>` +
       (events.length && state.open === key ? why(theme, row) : "");
@@ -739,14 +849,29 @@ export function createMarketPage({
   // A signal of the plan says whose it is and on what condition under the
   // name, and where it stands under the mode in force in the last column. A
   // drill's signal is marked as that.
-  const ownRow = (row) =>
+  const ownRow = (row, theme, picked) =>
     row.kind === "signal"
       ? stockRow(row, `<strong>${esc(row.name)}</strong>${small([row.drill === true ? "演练信号" : "信号", row.playbook, row.condition])}`, isText(row.note) ? row.note : "")
-      : stockRow(row, `<strong>${esc(row.name)}</strong>${small([row.kind === "holding" ? "持仓" : "自选"])}`, row.kind === "holding" ? row.note : "");
+      : stockRow(row, `<strong>${esc(row.name)}</strong>${small([row.kind === "holding" ? "持仓" : "自选"])}`, row.kind === "holding" ? row.note : "", theme, picked);
+  function breadthGraphic(b, label) {
+    if (!b || !(b.total > 0)) return esc(label);
+    const up = b.up * 100 / b.total, down = b.down * 100 / b.total;
+    const missing = b.total - b.up - b.down - b.flat;
+    return `<span class="breadth" title="${esc(label)}" role="img" aria-label="${esc(label)}"><span class="up">${count(b.up)} 涨</span>` +
+      `<svg viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="up" width="${up}" height="6"/><rect class="down" x="${100 - down}" width="${down}" height="6"/></svg>` +
+      `<span class="down">${count(b.down)} 跌</span>${missing > 0 ? ` · ${count(missing)} 只没数据` : ""}</span>`;
+  }
   function themeBlock(theme, selected) {
+    const open = !collapsed.has(theme.id);
+    const id = esc(theme.id), name = esc(theme.name);
     const index = theme.index && finite(theme.index.changePercent)
       ? `<span class="n${tone(theme.index.changePercent) ? ` ${tone(theme.index.changePercent)}` : ""}" title="${esc(theme.index.name)}">${pct(theme.index.changePercent)}</span>` : "";
-    const breadth = breadthText(theme.breadth);
+    const alerts = sessionAlerts(theme) + answerAlerts(theme) + failedBar(theme);
+    const question = roleAsk(theme);
+    const notice = !open && (alerts || question) ? '<span class="theme-notice">有提醒</span>' : "";
+    const head = `<article class="theme-group"><div class="theme-head"><button type="button" class="theme-toggle${selected ? " is-picked" : ""}" data-market-page="toggle-theme" data-theme-id="${id}" aria-expanded="${open}" title="${open ? "收起" : "展开"}${name}">` +
+      `<span class="theme-label">${name}</span>${index}${breadthGraphic(theme.breadth, breadthText(theme.breadth))}${notice}</button>`;
+    if (!open) return head + "</div></article>";
     const answer = answerOf(theme);
     // The stocks the answer speaks of are shown under 每只的身份; the rest stay as they were.
     const answered = new Set(list(answer?.stocks).filter((stock) => isText(stock?.symbol) && isText(stock.identity)).map((stock) => stock.symbol));
@@ -756,15 +881,28 @@ export function createMarketPage({
     const tracked = dates.length > 0 && all.some((row) => list(row.cells).length === dates.length);
     const lastDay = state.board?.session?.date === dates.at(-1) ? "今天" : md(dates.at(-1));
     const picked = selected ? selectedLeader(theme)?.symbol : null;
-    return `<div class="theme-head"><button type="button" data-market-page="select" data-theme-id="${esc(theme.id)}" aria-pressed="${selected}">${esc(theme.name)}</button>${index}` +
-      `${breadth ? `<span>${esc(breadth)}</span>` : ""}<button type="button" class="wb-pill" data-market-page="edit-theme" data-theme-id="${esc(theme.id)}" aria-label="改${esc(theme.name)}">改</button></div>` +
-      sessionAlerts(theme) + answerAlerts(theme) + failedBar(theme) +
-      (answer ? answerBox(theme) : ignitionLines(theme)) + candidateLines(theme) + roleAsk(theme) +
-      (answer ? boardTable(theme) + identities(theme, tracked ? dates : [], picked) +
+    const table = boardTable(theme);
+    const candidates = candidateLines(theme);
+    const pending = Boolean(candidates) && !list(theme.candidates).length;
+    const toggle = (key, title, glyph) => `<button type="button" class="group-toggle" data-market-page="disclose" data-theme-id="${esc(theme.id)}" data-part="${key}" aria-expanded="${state.expanded.has(key + theme.id)}">${glyph ? icon(glyph) : ""}${title}</button>`;
+    const fold = (key, body) => `<div class="group-fold"${state.expanded.has(key + theme.id) ? "" : " hidden"}>${body}</div>`;
+    const historyTable = table ? fold("table", table) : "";
+    const detail = selected && inlineChart() ? aside() : "";
+    // A symbol can also occur as a signal. Place the single narrow-screen
+    // chart at the stock itself, never at a duplicate signal row.
+    const ownIndex = !all.some((row) => row.symbol === picked) && !answered.has(picked)
+      ? theme.yours.findIndex((row) => row.symbol === picked && row.kind !== "signal") : -1;
+    return head + `<div class="theme-actions">${pending ? toggle("origin", "起爆日待定") : ""}${table ? toggle("table", "逐日上板", "grid") : ""}` +
+      `<button type="button" class="wb-pill" data-market-page="select" data-theme-id="${id}" aria-pressed="${selected}" aria-label="查看${name}的日 K 和消息" title="查看日 K 和消息">${icon("market")}</button>` +
+      `<button type="button" class="wb-pill" data-market-page="edit-theme" data-theme-id="${id}" aria-label="改${name}" title="编辑题材">${icon("edit")}</button></div></div>` +
+      alerts + (answer ? answerBox(theme) : ignitionLines(theme)) + (pending ? fold("origin", candidates) : candidates) + question +
+      historyTable + (answer ? identities(theme, tracked ? dates : [], picked, detail) +
         (rows.length && answered.size ? `<p class="ans-rest">${esc(`另外 ${rows.length} 只照旧列在下面，模型没给${rows.length === 1 ? "它" : "它们"}提身份。`)}</p>` : "") : "") +
-      (tracked && rows.length ? `<div class="track-head"><div><span class="n">${esc(md(dates[0]))}</span><span>${esc(lastDay)}</span></div></div>` : "") +
-      `${rows.map((row) => memberRow(theme, row, tracked ? dates : [], row.symbol === picked)).join("")}${theme.yours.map(ownRow).join("")}` +
-      (answer ? "" : boardTable(theme));
+      (rows.length || theme.yours.length ? `<div class="stock-head"><span>名称</span><span>现价</span><span>涨跌幅</span>` +
+        (tracked && rows.length ? `<div class="track-head"><div><span class="n">${esc(md(dates[0]))}</span><span>${esc(lastDay)}</span></div></div>` : "<span>备注</span>") + "</div>" : "") +
+      rows.map((row) => memberRow(theme, row, tracked ? dates : [], row.symbol === picked) + (row.symbol === picked ? detail : "")).join("") +
+      theme.yours.map((row, i) => ownRow(row, theme, row.symbol === picked) + (i === ownIndex ? detail : "")).join("") +
+      (picked ? "" : detail) + "</article>";
   }
   function mineView() {
     const board = state.board;
@@ -774,7 +912,7 @@ export function createMarketPage({
       `${isText(board.signalsNote) ? `<p class="wb-cap">${esc(board.signalsNote)}</p>` : ""}` +
       (themes().length ? themes().map((theme) => themeBlock(theme, theme.id === selected?.id)).join("") : `<p class="wb-empty">${esc(NO_THEMES)}</p>`) +
       `<div class="theme-head is-others"><span>不在这些题材里的</span><button type="button" class="wb-pill" data-market-page="edit-watch">编辑自选</button></div>` +
-      `${list(board.others).map(ownRow).join("")}<p><button type="button" class="wb-btn plain" data-market-page="add-theme">加一个题材</button></p>` +
+      `${list(board.others).map((row) => ownRow(row)).join("")}` +
       (themes().some((theme) => list(theme.track?.dates).length > 0) ? `${LEGEND}<p class="wb-cap">${esc(TRACK_NOTE)}</p>` : "") +
       '<p class="wb-cap">每个题材下面先是名单里的股票，再是当天预案在这个题材里的信号，然后是你的持仓和自选。</p>';
   }
@@ -823,16 +961,61 @@ export function createMarketPage({
     if (!MAIN_BOARD.test(leader.symbol)) return '<p class="wb-empty">这只票暂时没有日 K（只支持沪深主板）。</p>';
     const entry = history.get(leader.symbol);
     if (!entry) return `<p class="wb-empty">${historyFailed === leader.symbol ? "日 K 暂时拿不到。" : "正在读取日 K。"}</p>`;
-    return `${candles(leader.name, entry.bars)}<p class="wb-cap">近 ${entry.bars.length} 个交易日，${entry.adjustment === "qfq" ? "前复权" : "不复权"}</p>`;
+    const bars = entry.bars, range = state.range < bars.length ? state.range : 0;
+    const lines = periods.filter((n) => bars.length >= n).map((n) =>
+      `<span class="ma-${n}">MA${n}  ${price(average(bars, bars.length - 1, n))}</span>`).join("");
+    const options = [10, 20, 0].filter((n) => n < bars.length).map((n) =>
+      `<button type="button" data-market-page="range" data-range="${n}" aria-pressed="${n === range}">${n ? `${n} 日` : "全部"}</button>`).join("");
+    const note = historyFailed === leader.symbol || entry.stale ? " · 日线更新失败，显示上次数据" : "";
+    return `<div class="chart-tools"><div class="chart-legend">${lines}</div><div role="group" aria-label="日 K 范围">${options}</div></div>` +
+      `<div class="chart-plot">${candles(leader.name, bars, range)}<div class="chart-tip" hidden></div></div>` +
+      `<p class="wb-cap">近 ${range || bars.length} 个交易日，${entry.adjustment === "qfq" ? "前复权" : "不复权"} · 截至 ${esc(bars.at(-1).date)}${note}</p>`;
   }
-  // The right column follows the selected theme and stock.
+  // Read off the nearest day without re-rendering the page on pointer movement.
+  function inspectChart(event) {
+    const plot = event.target?.closest?.(".chart-plot");
+    if (!plot || !state.active) return;
+    const svg = plot.querySelector("svg"), tip = plot.querySelector(".chart-tip");
+    const guide = svg.querySelector(".chart-guide");
+    const all = history.get(selectedLeader()?.symbol)?.bars;
+    if (!all) return;
+    const bars = state.range ? all.slice(-state.range) : all;
+    const box = svg.getBoundingClientRect();
+    const ratio = (event.clientX - box.left) / box.width * chartWidth / plotWidth;
+    if (ratio < 0 || ratio > 1 || (event.type === "pointerout" && !plot.contains(event.relatedTarget))) {
+      tip.hidden = true;
+      guide.setAttribute("hidden", "");
+      return;
+    }
+    const i = Math.min(bars.length - 1, Math.floor(ratio * bars.length));
+    const at = (i + .5) * plotWidth / bars.length;
+    guide.setAttribute("x1", at);
+    guide.setAttribute("x2", at);
+    guide.removeAttribute("hidden");
+    tip.hidden = false;
+    tip.classList.toggle("is-right", ratio < .5);
+    tip.textContent = barText(bars[i]).replaceAll("  ", "\n");
+  }
+  document.addEventListener("pointerdown", inspectChart);
+  document.addEventListener("pointermove", inspectChart);
+  document.addEventListener("pointerout", inspectChart);
+
   function aside() {
     const theme = selectedTheme();
     if (!theme) return "";
     const leader = selectedLeader(theme);
+    const change = leader && shownChange(leader);
+    const role = leader?.short || ({ watch: "自选", holding: "持仓", signal: "信号" })[leader?.kind] || "龙头";
     const leaderPart = leader
-      ? `<h2>${esc(leader.name)} 日 K</h2><p class="wb-cap">${esc(`${theme.name}的${isText(leader.short) ? leader.short : "龙头"}${isText(leader.evidence) ? `，${leader.evidence}` : ""}`)}</p>${chart(leader)}` : "";
-    return `<aside>${leaderPart}<h2>${esc(theme.name)}的消息</h2>${themeNews ? themeNews(theme) : '<p class="wb-cap">消息还没接上。</p>'}</aside>`;
+      ? `<section class="quote-panel"><div class="quote-title"><div><h2>${esc(leader.name)} 日 K</h2><p class="wb-cap">${esc(`${theme.name}的${role}${isText(leader.evidence) ? `，${leader.evidence}` : ""}`)}</p></div>` +
+        `<span class="ticker">${esc(String(leader.symbol ?? "").toUpperCase())}</span><div class="quote-value ${tone(change, 2)}"><b>${price(leader.last)}</b> ${pct(change, 2)}${flag(leader)}</div></div>` +
+        `${chart(leader)}</section>` : "";
+    const news = themeNews ? themeNews(theme) : '<p class="wb-cap">消息还没接上。</p>';
+    const heading = `${esc(theme.name)}的消息`;
+    const feed = narrow?.matches
+      ? `<details class="quote-news" data-market-news${state.newsOpen ? " open" : ""}><summary>${heading}</summary>${news}</details>`
+      : `<section class="quote-news"><h2>${heading}</h2>${news}</section>`;
+    return `<aside class="market-detail" data-scroll-key="detail-${esc(theme.id)}-${esc(leader?.symbol ?? "")}">${leaderPart}${feed}</aside>`;
   }
   function freshness() {
     const board = state.board;
@@ -840,14 +1023,17 @@ export function createMarketPage({
     const parts = [`行情 ${board ? clock(board.servedAt, true) : "—"}，腾讯${session}`];
     if (isText(board?.sectorDate)) parts.push(`板块 ${board.sectorDate} 日线`);
     if (state.paused) parts.push("已暂停");
-    return `<p class="freshness">${esc(parts.join("；"))}<button type="button" data-market-page="refresh">刷新</button>` +
-      `<button type="button" data-market-page="pause">${state.paused ? "继续" : "暂停"}</button></p>`;
+    return `<p class="freshness"><span>${esc(parts.join("；"))}</span><button type="button" data-market-page="refresh" aria-busy="${state.loading}">${icon("refresh")}刷新</button>` +
+      `<button type="button" data-market-page="pause">${icon(state.paused ? "play" : "pause")}${state.paused ? "继续" : "暂停"}</button></p>`;
   }
   function render() {
-    return `${driftAlert()}${notices()}${indexStrip()}${dailyReview()}<div class="wb-two wide"><section><header><h1>题材和龙头</h1>` +
+    const review = dailyReview();
+    return `${driftAlert()}${notices()}${indexStrip()}<div class="market-status">${review ? `<div>${icon("pulse")}${review}</div>` : ""}${freshness()}</div>` +
+      `<div class="market-layout"><section class="market-list"><header><h1>${icon("mode")}题材和龙头</h1>` +
       `<div class="wb-seg" role="group" aria-label="看哪些题材">${VIEWS.map(([id, label]) =>
-        `<button type="button" data-market-page="view" data-view="${id}" aria-pressed="${state.view === id}">${label}</button>`).join("")}</div></header>` +
-      `${state.view === "top" ? strongestView() : mineView()}</section>${aside()}</div>${freshness()}` +
+        `<button type="button" data-market-page="view" data-view="${id}" aria-pressed="${state.view === id}">${label}</button>`).join("")}</div>` +
+      `<button type="button" class="add-theme" data-market-page="add-theme">${icon("add")}添加题材</button></header>` +
+      `${state.view === "top" ? strongestView() : mineView()}</section>${inlineChart() ? "" : aside()}</div>` +
       `<details data-market-page-review${state.reviewOpen ? " open" : ""}><summary>按日期回看题材</summary>${coreSectorUI.render()}</details>`;
   }
 
@@ -862,6 +1048,13 @@ export function createMarketPage({
       changed();
       if (view === "top") loadPool();
     }
+    if (action === "toggle-theme") {
+      if (collapsed.has(themeId)) collapsed.delete(themeId);
+      else collapsed.add(themeId);
+      const ids = themes().map((theme) => theme.id).filter((id) => collapsed.has(id));
+      try { storage?.setItem?.(COLLAPSED_KEY, JSON.stringify(ids)); } catch { /* keep for this page */ }
+      changed();
+    }
     if (action === "select") {
       state.theme = themeId ?? state.theme;
       state.symbol = symbol ?? null;
@@ -871,6 +1064,17 @@ export function createMarketPage({
       state.open = row && list(row.events).length && state.open !== key ? key : null;
       changed();
       loadHistory(selectedLeader()?.symbol);
+      if (inlineChart()) document.querySelector(".market-detail")?.scrollIntoView({ block: "nearest" });
+    }
+    if (action === "disclose") {
+      const key = el.dataset.part + themeId;
+      if (state.expanded.has(key)) state.expanded.delete(key);
+      else state.expanded.add(key);
+      changed();
+    }
+    if (action === "range" && ["10", "20", "0"].includes(el.dataset.range)) {
+      state.range = Number(el.dataset.range);
+      changed();
     }
     if (action === "refresh") poll();
     if (action === "pause") {
@@ -935,6 +1139,7 @@ export function createMarketPage({
   document.addEventListener("compositionend", typed);
   // <details> toggles do not bubble, so this listens while capturing.
   document.addEventListener("toggle", (event) => {
+    if (event.target?.matches?.("[data-market-news]")) state.newsOpen = event.target.open;
     if (event.target?.matches?.("[data-market-page-daily]")) state.dailyOpen = event.target.open;
     if (!event.target?.matches?.("[data-market-page-review]")) return;
     state.reviewOpen = event.target.open;
@@ -976,6 +1181,8 @@ export function createMarketPage({
       }
       // Leaving: whatever is still out is cancelled, and ignored if it lands.
       boardId++; poolId++; historyId++; themesId++; dailyId++;
+      // Returning can retry interrupted charts without refetching completed ones.
+      for (const symbol of trends.keys()) if (reads[indexKey(symbol)]) trends.delete(symbol);
       for (const kind of Object.keys(reads)) { reads[kind].abort(); delete reads[kind]; }
       state.loading = false;
       historyLoading = false;

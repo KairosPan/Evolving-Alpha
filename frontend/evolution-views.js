@@ -22,8 +22,8 @@ const row = (name, small, middle, middleClass, last) =>
 
 function problemHtml(problem) {
   const notBuilt = problem.code === "NO_STORE" || problem.code === "NO_LEDGER";
-  return `${notBuilt ? `<p class="wb-empty">${NOT_BUILT}</p><p class="wb-cap">${esc(problem.message)}</p>` : `<p class="wb-empty">${esc(problem.message)}</p>`}` +
-    '<p><a href="#mode">去模式栏看合成演练</a></p>';
+  return `<section class="evo-empty">${notBuilt ? `<p class="wb-empty">${NOT_BUILT}</p><p class="wb-cap">${esc(problem.message)}</p>` : `<p class="wb-empty">${esc(problem.message)}</p>`}` +
+    '<p><a href="#mode">去模式栏看合成演练</a></p></section>';
 }
 
 function waitingLine(item, today) {
