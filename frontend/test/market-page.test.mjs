@@ -155,6 +155,40 @@ test("the board renders themes, leaders first, then your stocks, then the rest",
   assert.doesNotMatch(html, /data-mode|模拟研究|合成/);
 });
 
+test("我关注的 lists the themes strongest first: limit-ups, then the highest streak, then the average change", async (t) => {
+  const theme = (id, name, strength) => ({ ...copy(BOARD.themes[0]), id, name, ...(strength === undefined ? {} : { strength }) });
+  const board = { ...copy(BOARD), themes: [
+    theme("calm", "甲题材", { limitUps: 0, topStreak: 0, averageChange: 1.5 }),
+    theme("blank", "乙题材", { limitUps: 0, topStreak: 0, averageChange: null }),
+    theme("tall", "丙题材", { limitUps: 1, topStreak: 4, averageChange: -2 }),
+    theme("wide", "丁题材", { limitUps: 3, topStreak: 1, averageChange: 0.4 }),
+    theme("short", "戊题材", { limitUps: 1, topStreak: 2, averageChange: 6 }),
+    theme("down", "己题材", { limitUps: 0, topStreak: 0, averageChange: -0.7 }),
+  ] };
+  const f = fixture(t, routes({ board }));
+  f.page.setActive(true); await settle();
+  const html = f.page.render();
+  const order = [...html.matchAll(/<span class="theme-label">([^<]+)<\/span>/g)].map((m) => m[1]);
+  assert.deepEqual(order, ["丁题材", "丙题材", "戊题材", "甲题材", "己题材", "乙题材"]);
+  // The count that puts a theme first is on its head; a theme with none says nothing.
+  assert.match(html, /丁题材<\/span><span class="n up">涨停 3 只<\/span>/);
+  assert.doesNotMatch(html, /甲题材<\/span><span class="n up">/);
+  assert.match(html, /题材按强度排：先比今天名单里涨停几只/);
+  // The strongest is picked by default, and stays picked when the order changes.
+  assert.match(html, /class="theme-toggle is-picked"[^>]*data-theme-id="wide"/);
+  board.themes.find((item) => item.id === "calm").strength.limitUps = 5;
+  f.click("refresh"); await settle();
+  const after = f.page.render();
+  assert.equal([...after.matchAll(/<span class="theme-label">([^<]+)<\/span>/g)][0][1], "甲题材");
+  assert.match(after, /class="theme-toggle is-picked"[^>]*data-theme-id="wide"/);
+
+  // A board that gives no strength keeps its own order.
+  const plain = { ...copy(BOARD), themes: [theme("b", "乙题材"), theme("a", "甲题材")] };
+  const g = fixture(t, routes({ board: plain }));
+  g.page.setActive(true); await settle();
+  assert.deepEqual([...g.page.render().matchAll(/<span class="theme-label">([^<]+)<\/span>/g)].map((m) => m[1]), ["乙题材", "甲题材"]);
+});
+
 test("switching to the strongest view fetches the pool and explains whose grouping it is", async (t) => {
   const f = fixture(t, routes({ board: BOARD, strongest: STRONGEST }));
   f.page.setActive(true); await settle();
@@ -394,7 +428,7 @@ test("no themes: the plain line, the others group and a way to add one", async (
   const f = fixture(t, routes({ board }));
   f.page.setActive(true); await settle();
   const html = f.page.render();
-  assert.match(html, /还没有题材。加一个题材，或者去&quot;今天最强的&quot;里点关注。/);
+  assert.match(html, /还没有题材。加一个题材，或者去&quot;最强行业&quot;里点关注。/);
   assert.match(markIcons(html), /<h1>\[icon\]题材和龙头<\/h1>.*?data-market-page="add-theme">\[icon\]添加题材<\/button><\/header>.*?不在这些题材里的.*?data-market-page="edit-watch".*?平安银行/s);
   assert.ok(!f.calls.some((c) => c.url.startsWith("/api/market/history")));
 });

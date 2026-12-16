@@ -51,7 +51,7 @@ const DAY_MS = 86_400_000;
 const calendarDaysBefore = (date, count) => Array.from({ length: count + 1 }, (_, i) =>
   new Date(Date.parse(`${date}T00:00:00Z`) - (count - i) * DAY_MS).toISOString().slice(0, 10));
 // During the session the board takes a limit-up pool at most this old: it
-// asks again no more often than that (the 今天最强的 view may ask sooner, and
+// asks again no more often than that (the 最强行业 view may ask sooner, and
 // the board then has the newer one).
 const POOL_AGE_MS = 120_000;
 // The pool read is cut off after this long; the board answers without it.
@@ -702,6 +702,19 @@ export function createMarketBoardService({
         flat: shown.filter((change) => change === 0).length,
         total: followers.length,
       } : null;
+      // How strong the theme is now, by the yardstick of the page's 最强行业:
+      // how many stocks on its list are in today's limit-up pool and the
+      // highest streak among them (both null with no pool for today), then
+      // the average change its leaders and followers show (null with none).
+      const sealedToday = todayPool
+        ? [...new Set([...theme.cores, ...theme.followers].map(({ symbol }) => symbol))].map((symbol) => todayPool.get(symbol)).filter(Boolean)
+        : null;
+      const changes = [...theme.cores.map(({ symbol }) => quoteOf(symbol).changePercent), ...followers.map((follower) => follower.changePercent)].filter(finite);
+      const strength = {
+        limitUps: sealedToday ? sealedToday.length : null,
+        topStreak: sealedToday ? Math.max(0, ...sealedToday.map((entry) => (Number.isSafeInteger(entry.streak) ? entry.streak : 1))) : null,
+        averageChange: changes.length ? changes.reduce((sum, change) => sum + change, 0) / changes.length : null,
+      };
       // A stock with a row of its own is not listed again as the owner's.
       const rowed = new Set(tracked.map(({ symbol }) => symbol));
       const broke = identities && window
@@ -711,6 +724,7 @@ export function createMarketBoardService({
         name: theme.name,
         index: index && { name: index.name, changePercent: index.changePercent, asOfDate: index.asOfDate },
         breadth,
+        strength,
         identities,
         track: window && { dates: window.dates, live: window.live },
         ignition,

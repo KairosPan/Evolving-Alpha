@@ -105,6 +105,8 @@ test("the whole board: every field the page reads; the index as the sector servi
     name: "机器人",
     index: { name: "机器人概念", changePercent: -0.8, asOfDate: "2026-12-04" },
     breadth: { up: 2, down: 0, flat: 0, total: 2 },
+    // No day, so no pool to count limit-ups in; every quote here is +1%.
+    strength: { limitUps: null, topStreak: null, averageChange: 1 },
     // No identities: the leaders alone, labelled 龙头; no day, so no track.
     identities: false,
     track: null,
@@ -1288,4 +1290,30 @@ test("a line without a theme gets an answer from the pools alone, with no gains"
   const [record] = book.ofDay(SPACE_DAY);
   assert.deepEqual([record.kind, record.lineId, record.themeIds], ["answer", "L9", []]);
   assert.deepEqual(applied.map((input) => [input.lineId, input.themes]), [["L9", []]]);
+});
+
+test("each theme says how strong it is: its stocks in today's pool, their highest streak, the average change it shows", async () => {
+  const list = [
+    { id: "robotics", name: "机器人", index: null, cores: [{ symbol: "sh603278", name: "大业股份", role: "龙头" }],
+      // A leader listed again as a follower counts once.
+      followers: [{ symbol: "sz002896", name: "中大力德" }, { symbol: "sz002050", name: "三花智控" }, { symbol: "sh603278", name: "大业股份" }] },
+    { id: "quiet", name: "安静", index: null, cores: [{ symbol: "sh600010", name: "包钢股份", role: "龙头" }], followers: [] },
+  ];
+  const changes = { sh603278: 10, sz002896: 4, sz002050: -2, sh600010: 0.5 };
+  const quoted = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.map((s) => q(s, 10, changes[s] ?? 0)) }) };
+  // sz300001 is in the pool but on no list.
+  const pool = { date: "2026-12-15", state: "ok", groups: [{ members: [{ symbol: "sh603278", streak: 3 }, { symbol: "sz002896", streak: 1 }, { symbol: "sz300001", streak: 5 }] }] };
+  const at = (poolDate) => setup({ themes: list, now: "2026-12-15T02:30:00Z", market: quoted,
+    strongest: { snapshot: async () => ({ ...pool, date: poolDate }) } }).service.snapshot();
+  const board = await at("2026-12-15");
+  assert.deepEqual(board.themes.map((theme) => theme.strength), [
+    { limitUps: 2, topStreak: 3, averageChange: 4 },
+    { limitUps: 0, topStreak: 0, averageChange: 0.5 },
+  ]);
+  // No pool for today: the counts say nothing, the average change stays.
+  const early = await at("2026-12-14");
+  assert.deepEqual(early.themes.map((theme) => theme.strength), [
+    { limitUps: null, topStreak: null, averageChange: 4 },
+    { limitUps: null, topStreak: null, averageChange: 0.5 },
+  ]);
 });

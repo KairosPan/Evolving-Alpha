@@ -302,7 +302,7 @@ export function createDailyReviewService({
   maxAttempts = 6,
   manualGapMs = 60_000,
   // During the session the pool is looked at this often, through `strongest`:
-  // the service behind the page's 今天最强的, so the two share one request
+  // the service behind the page's 最强行业, so the two share one request
   // window and the source is asked no more often than that page asks it.
   // Without `strongest` there are no looks during the session.
   strongest = null,
@@ -478,7 +478,7 @@ export function createDailyReviewService({
 
   // ---- during the session ----
 
-  // One look at today's pool as the page's 今天最强的 has it: the same picture
+  // One look at today's pool as the page's 最强行业 has it: the same picture
   // as the day's review, of the pool as it stands. A pool that could not be
   // read afresh leaves the last look as it is.
   async function look(today) {

@@ -3,7 +3,7 @@
 // the session has begun, otherwise (before 9:15, and from 9:15 to 9:30 while
 // today's pools are still empty) the previous trading day's close. Today's
 // limit-up pool comes through the strongest service (one request window with
-// 今天最强的); a past day's limit-up pool is asked by date and kept in memory,
+// 最强行业); a past day's limit-up pool is asked by date and kept in memory,
 // as are the last four days' (their highest board, and the previous day's
 // whole pool for 高低切). The limit-down, 炸板 and yesterday's-limit-up pools
 // come from the same Eastmoney page; the indices and turnover from the quote

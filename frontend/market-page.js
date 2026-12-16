@@ -18,7 +18,7 @@ const MAX_THEME_NAME = 12;
 const MAX_FOLLOWERS = 12;
 const MAIN_BOARD = /^(sh60\d{4}|sz00\d{4})$/;
 const MINUS = "−";
-const VIEWS = [["mine", "我关注的"], ["top", "今天最强的"]];
+const VIEWS = [["mine", "我关注的"], ["top", "最强行业"]];
 const STALE_QUOTES = "行情暂时拿不到，下面是上一次的数据。";
 const NO_QUOTES = "行情暂时拿不到。";
 const NO_CALENDAR = "交易日历只核实到 2026-12-31，价格日期没法核对。";
@@ -30,7 +30,7 @@ const STALE_SECTORS = "板块日线有一部分不是最新的，板块指数的
 // Sector states that need no sentence; any other one (stale, or one this page
 // does not know) may be missing followers' changes, breadth and 比板块强/弱.
 const SECTORS_IN_FULL = new Set(["fresh", "cached"]);
-const NO_THEMES = '还没有题材。加一个题材，或者去"今天最强的"里点关注。';
+const NO_THEMES = '还没有题材。加一个题材，或者去"最强行业"里点关注。';
 const POOL_DOWN = "涨停池暂时拿不到。";
 const ROLE_NOTE = "事件是行情算出来的，身份是你定的。P 号是《轮回》原文的段落。";
 const TRACK_NOTE = "题材和身份是你自己定的名单。没分身份的题材，你定的标龙头，自动复盘加的标领涨。轨迹是近 11 个交易日，今天那一格盘中跟着涨停池更新。名字下面的“起爆以来”，从题材起爆日的前一天收盘算到现在，全题材一个起点；起爆日是配着当天的驱动定的，没定起爆日的题材不比涨幅。";
@@ -106,6 +106,23 @@ const rowsOf = (theme) => (Array.isArray(theme?.members) ? theme.members
     ...leader, ...(AUTO_THEME_RE.test(String(theme?.id)) ? { short: "领涨", tone: "plain" } : { short: "龙头", tone: "solid" }),
     leader: true, cells: [], evidence: leader.streakText ?? "", events: [],
   })));
+// The themes strongest first, by the board's `strength`: today's limit-ups on
+// the list, then the highest streak among them, then the list's average
+// change. A theme without one of these numbers comes after those with it;
+// themes the numbers cannot tell apart keep the board's order.
+const STRENGTH_KEYS = ["limitUps", "topStreak", "averageChange"];
+export function byStrength(items) {
+  const compare = (a, b) => {
+    for (const key of STRENGTH_KEYS) {
+      const x = a.strength?.[key], y = b.strength?.[key];
+      if (finite(x) && finite(y) && x !== y) return y - x;
+      if (finite(x) !== finite(y)) return finite(x) ? -1 : 1;
+    }
+    return 0;
+  };
+  return [...items].sort(compare);
+}
+const STRENGTH_NOTE = "题材按强度排：先比今天名单里涨停几只，再比其中最高几板，再比名单里个股的平均涨幅。盘中跟着行情变。";
 const TONES = new Set(["solid", "line", "plain"]);
 // A seal time the pool gives as a number, 93400 for 09:34:00; "" for anything else.
 function hhmm(value) {
@@ -263,7 +280,7 @@ export function createMarketPage({
   const narrow = globalThis.matchMedia?.("(max-width: 970px)");
   narrow?.addEventListener("change", changed);
   const inlineChart = () => narrow?.matches && state.view === "mine";
-  const themes = () => list(state.board?.themes);
+  const themes = () => byStrength(list(state.board?.themes));
   const selectedTheme = () => themes().find((theme) => theme.id === state.theme) ?? themes()[0] ?? null;
   const selectedLeader = (theme = selectedTheme()) => {
     const rows = rowsOf(theme);
@@ -357,6 +374,9 @@ export function createMarketPage({
     } catch { /* counted as a failed read below */ }
     if (id === boardId) {
       if (data) state.board = data;
+      // The theme picked by default is the strongest at the first read; it
+      // stays picked when the order changes later in the session.
+      if (data && state.theme === null) state.theme = themes()[0]?.id ?? null;
       state.boardFailed = !data;
       state.loading = false;
       loadHistory(selectedLeader()?.symbol);
@@ -869,8 +889,10 @@ export function createMarketPage({
     const alerts = sessionAlerts(theme) + answerAlerts(theme) + failedBar(theme);
     const question = roleAsk(theme);
     const notice = !open && (alerts || question) ? '<span class="theme-notice">有提醒</span>' : "";
+    const ups = theme.strength?.limitUps;
+    const sealed = Number.isSafeInteger(ups) && ups > 0 ? `<span class="n up">涨停 ${ups} 只</span>` : "";
     const head = `<article class="theme-group"><div class="theme-head"><button type="button" class="theme-toggle${selected ? " is-picked" : ""}" data-market-page="toggle-theme" data-theme-id="${id}" aria-expanded="${open}" title="${open ? "收起" : "展开"}${name}">` +
-      `<span class="theme-label">${name}</span>${index}${breadthGraphic(theme.breadth, breadthText(theme.breadth))}${notice}</button>`;
+      `<span class="theme-label">${name}</span>${sealed}${index}${breadthGraphic(theme.breadth, breadthText(theme.breadth))}${notice}</button>`;
     if (!open) return head + "</div></article>";
     const answer = answerOf(theme);
     // The stocks the answer speaks of are shown under 每只的身份; the rest stay as they were.
@@ -914,6 +936,7 @@ export function createMarketPage({
       `<div class="theme-head is-others"><span>不在这些题材里的</span><button type="button" class="wb-pill" data-market-page="edit-watch">编辑自选</button></div>` +
       `${list(board.others).map((row) => ownRow(row)).join("")}` +
       (themes().some((theme) => list(theme.track?.dates).length > 0) ? `${LEGEND}<p class="wb-cap">${esc(TRACK_NOTE)}</p>` : "") +
+      (themes().length > 1 ? `<p class="wb-cap">${esc(STRENGTH_NOTE)}</p>` : "") +
       '<p class="wb-cap">每个题材下面先是名单里的股票，再是当天预案在这个题材里的信号，然后是你的持仓和自选。</p>';
   }
   const warnLine = (text) => `<p class="wb-warn"><span>${esc(text)}</span></p>`;

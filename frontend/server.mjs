@@ -288,7 +288,7 @@ export function createWorkbenchServer({
       themes: themesService(),
       lines: lineService(),
       // Its looks during the session read the pool through the same service
-      // as the page's 今天最强的, so the two share one request window.
+      // as the page's 最强行业, so the two share one request window.
       strongest: strongestService(),
       now,
       time: parseReviewTime(process.env.LUNHUI_REVIEW_TIME),

@@ -1673,7 +1673,7 @@ main > [data-market-page-review] {
   vertical-align: 2px;
 }
 
-/* A line of "今天最强的":
+/* A line of "最强行业":
    <div class="strongest-row"><div>IT服务</div><div>涨停 2 家</div><div><strong>领涨名</strong><small>3 连板，炸过 1 次</small></div>
      [<div class="up">+10.0%</div>]<div><button type="button" class="wb-pill">关注</button></div></div>
    The last cell always lands in the last column. */
