@@ -399,8 +399,13 @@ test("the server hands an answerer to its line service only while the model is o
     process.env.LUNHUI_LINES_MODEL = switchValue;
     const asked = [];
     const lineModel = { ...fakeModel(), ready: async (kind) => { asked.push(kind); return { ok: false, reason: "测试里不调模型。" }; } };
+    // The closed day is already in the day book with its reasons: the answerer does not wait for it.
+    const cache = await tempStore(t);
+    cache.writeJson("role-days.json", { v: 1, asked: 0, days: { "2026-12-07": {
+      up: Object.fromEntries(CANDIDATE_POOL.stocks.map((stock) => [stock.symbol, { s: stock.streak, b: 0, f: stock.firstSealTime, l: stock.firstSealTime, t: "换手板", n: stock.name, r: "新题材" }])),
+      broken: [], down: [], totals: { up: 3, broken: 0, down: 0 }, truncated: false, reasons: true, facts: true } } });
     const { call } = await serve(t, {
-      store: await tempStore(t), cache: await tempStore(t), lineModel,
+      store: await tempStore(t), cache, lineModel,
       poolFetchers: { up: async () => CANDIDATE_POOL, market: NO_POOLS.market }, now: MONDAY_EVENING,
     });
     assert.equal((await call("POST", "/api/review/run")).status, 200);

@@ -2,6 +2,10 @@
 // 核过的答案存进答案本，起爆日、驱动和之后的催化交给线的服务。
 //
 // One round, for a closed day:
+//   0. The day must be in the day book with its reasons: the answerer asks
+//      the book to fill it and waits (dayWaitMs at most, through the fill);
+//      still missing, no model is asked and the round says it is "waiting"
+//      (the lines service tries again later).
 //   1. model.ready("answer") — when it cannot run, nothing is gathered.
 //   2. liveLines(date) once; board.factsOf({ date, stripRoles, proposedDragonOf })
 //      once, the dragon of each theme being its line's last answer's 总龙.
@@ -10,7 +14,9 @@
 //      its facts from board.lineFactsOf (the pools alone), when the board has
 //      it; lines already answered that day are left out; pickLines keeps
 //      those with news (8 at most, the lines without a theme counted alike).
-//   4. One line at a time: evidence → model.request → resolveAnswer → book.add
+//   4. One line at a time: a headline with a paragraph number or a link is
+//      dropped (and so is such a rule, for every line), then evidence →
+//      model.request → resolveAnswer → book.add
 //      → lines.applyAnswer. A line whose turn failed is noted with book.fail;
 //      an error in one line is caught and the loop goes on. When the model
 //      turns a request down (cap reached, busy, switched off), the round stops
@@ -20,6 +26,9 @@ import { resolveAnswer } from "./line-answer-contract.mjs";
 
 export const ANSWERED_TODAY = "这条线这一天已经有答案了。";
 export const DIRTY_EVIDENCE = "证据里混进了段落号或链接";
+export const NOT_IN_DAY_BOOK = "收盘这一天还没进日线本（或还没带涨停原因），先不问模型，过一会儿再试。";
+const DAY_WAIT_MS = 2 * 60_000;
+const DAY_POLL_MS = 10_000;
 const ERRORED = "这一轮出错了，没出答案。";
 
 const isText = (value) => typeof value === "string" && value !== "";
@@ -27,11 +36,16 @@ const list = (value) => (Array.isArray(value) ? value : []);
 const value = (given) => (typeof given === "function" ? given() : given);
 const messageOf = (error) => error?.message ?? String(error);
 
+const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 // The owner's rules cite the book by paragraph ("（P" and four digits "）"); the model never
 // sees a paragraph number, so the citations are taken out and the rule kept.
 const PARA = String.raw`(?<![A-Za-z0-9])P\d{4}(?!\d)`;
 const PARA_GROUP = new RegExp(String.raw`[（(]\s*${PARA}(?:\s*[、，,；;]\s*${PARA})*\s*[）)]`, "g");
 // A run of bare citations (two of them joined by 、), with a separator before it and the space around it.
+const PARA_RE = new RegExp(PARA);
+// Text the model must never see: a paragraph number or a link.
+const isDirty = (text) => PARA_RE.test(text) || /https?:/.test(text);
 const PARA_BARE = new RegExp(String.raw`(\s*)(?:[、，,；;]\s*)?${PARA}(?:\s*[、，,；;]\s*${PARA})*(\s*)`, "g");
 export function withoutParas(text) {
   return text
@@ -57,20 +71,64 @@ export function withoutParas(text) {
  *   wordsOf?: (themeId) => string[],          // the theme's reasonWords, for the news search
  *   nameOf?: (symbol, date) => string | null, // a limit-up's name off the day book
  *   log?: (line: string) => void,
+ *   dayBook?: { reasonsOf(date), fill(dates) } | null, // the closed days; null: not waited for
+ *   dayWaitMs?: number, dayPollMs?: number, sleep?: (ms) => Promise, clock?: () => number,
  * }} deps
  */
 export function createAnswerer({
   model, board, lines, book, archive = null, judgment = null, rules = () => [], stageOf = () => null,
   liveLines, wordsOf = () => [], nameOf = null, log = () => {},
+  dayBook = null, dayWaitMs = DAY_WAIT_MS, dayPollMs = DAY_POLL_MS, sleep = realSleep, clock = () => Date.now(),
 }) {
   const say = (line) => {
     try { log(line); } catch { /* the log is best effort */ }
   };
 
+  // Whether the day book holds `date` with its reasons. Not yet: the book is
+  // asked to fill it, and each poll waits for that fill (or dayPollMs) until
+  // dayWaitMs have gone by.
+  async function dayLanded(date) {
+    if (!dayBook) return true;
+    const has = () => {
+      try { return dayBook.reasonsOf(date) != null; } catch { return false; }
+    };
+    if (has()) return true;
+    const deadline = clock() + dayWaitMs;
+    while (clock() < deadline) {
+      const tick = sleep(Math.max(0, Math.min(dayPollMs, deadline - clock())));
+      let filling;
+      try {
+        filling = Promise.resolve(dayBook.fill([date])).catch(() => {});
+      } catch {
+        filling = Promise.resolve();
+      }
+      await Promise.race([filling, tick]);
+      if (has()) return true;
+      await tick;
+      if (has()) return true;
+    }
+    return has();
+  }
+
+  // A headline the model must not see is left out, said in the log.
+  function cleanNews(news, lineName) {
+    const keep = (items) => list(items).filter((item) => {
+      if (!isDirty(String(item?.title ?? ""))) return true;
+      say(`答案的证据去掉了一条带段落号或链接的消息（${lineName}）：${item.title}`);
+      return false;
+    });
+    const candidates = news?.candidates instanceof Map ? news.candidates : new Map();
+    return { candidates: new Map([...candidates].map(([date, items]) => [date, keep(items)])), after: keep(news?.after) };
+  }
+
   async function gatherRules() {
     try {
-      // A rule left with nothing but its citations is dropped.
-      return list(await rules()).filter(isText).map(withoutParas).filter(isText);
+      // A rule left with nothing but its citations is dropped; so is one that still carries a paragraph number or a link.
+      return list(await rules()).filter(isText).map(withoutParas).filter(isText).filter((rule) => {
+        if (!isDirty(rule)) return true;
+        say(`答案用的规矩去掉了一条带段落号或链接的：${rule}`);
+        return false;
+      });
     } catch (error) {
       say(`答案用的规矩没取到：${messageOf(error)}`);
       return [];
@@ -161,7 +219,7 @@ export function createAnswerer({
     // A line without a theme has its facts under no theme: its answer names none.
     const themeIds = themes.map((facts) => facts.themeId).filter(isText);
     const names = live.stocks instanceof Map ? live.stocks : new Map();
-    const news = answerNewsOf({
+    const news = cleanNews(answerNewsOf({
       facts: themes,
       date,
       find: archive && typeof archive.find === "function" ? (query) => archive.find(query) : null,
@@ -173,16 +231,16 @@ export function createAnswerer({
         }
         return names.get(symbol) ?? null;
       },
-    });
+    }), lineName);
     const evidence = buildAnswerEvidence({
       date, at, lineId, lineName, facts: themes, news,
       judgment: shared.judgment, rules: shared.rules, stageToday: shared.stageToday,
       // The model's own earlier answer goes in even with the owner's roles taken out.
       previous: entry.previous,
     });
-    // Free text (an owner's driver or rule) could carry one; the model must never see it.
+    // The backstop: other free text (an owner's driver) could still carry one; the model must never see it.
     const text = JSON.stringify(evidence);
-    if (new RegExp(PARA).test(text) || /https?:/.test(text)) {
+    if (isDirty(text)) {
       say(`答案没问模型（${lineName}）：${DIRTY_EVIDENCE}`);
       return fail(lineId, date, null, DIRTY_EVIDENCE);
     }
@@ -215,9 +273,15 @@ export function createAnswerer({
      * Answer the lines of a closed trading day `date`. `at`: when (ISO).
      * `only`: line ids to keep to. `stripRoles`: take the owner's identities
      * out of the facts (the model's own earlier answer stays).
-     * @returns {Promise<Array<{ lineId, status: "done"|"failed"|"skipped", reason?, run? }>>}
+     * While the day is not in the day book, one { lineId: null, status:
+     * "waiting", reason } and no model asked.
+     * @returns {Promise<Array<{ lineId, status: "done"|"failed"|"skipped"|"waiting", reason?, run? }>>}
      */
     async answer({ date, at, only = null, stripRoles = false }) {
+      if (!(await dayLanded(date))) {
+        say(`答案这轮没问模型（${date}）：${NOT_IN_DAY_BOOK}`);
+        return [{ lineId: null, status: "waiting", reason: NOT_IN_DAY_BOOK }];
+      }
       const ready = await model.ready("answer");
       if (!ready?.ok) {
         say(`答案这轮没用上模型：${ready?.reason ?? "模型用不了。"}`);

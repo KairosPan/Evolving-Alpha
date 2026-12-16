@@ -32,7 +32,7 @@ import { randomUUID } from "node:crypto";
 import { LEDGER_FILE, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
 import { groupByLines, isMainGroup, lineCounts } from "./line-groups.mjs";
 import { QUIET_DAYS, planThemeSync } from "./line-themes.mjs";
-import { previousTradingDates } from "./market-calendar.mjs";
+import { getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { newsLinks } from "./line-naming.mjs";
 
 const NO_ROOM = "theme.noRoom";
@@ -42,6 +42,10 @@ const POOL_URL = "https://data.10jqka.com.cn/datacenterph/limitup/limtupInfo.htm
 const CHANGED_SINCE = "这个题材之后又改过，撤回会盖掉后来的改动。先在行情栏里改它。";
 const CLOSE_MIN_LIMIT_UPS = 3;
 const ASK_TIMEOUT_MS = 5_000;
+// A close's answer whose day was not in the day book yet is tried again this
+// often, this many times at most (same date).
+const ANSWER_RETRY_MS = 10 * 60_000;
+const ANSWER_RETRIES = 6;
 const DECIDE_BY = new Set(["model", "owner"]);
 const RULE_ONLY = "题材的归属和改动只由规则来记。";
 const UNREADABLE_RECORD = "这条记录看不懂，没有撤回。";
@@ -147,7 +151,11 @@ function textOf(r, byId) {
  *   answers: the answer book (line-answers.mjs, byId) or null, for adopt();
  *   answerer: { answer({ date, at }) } (line-answerer.mjs) or null: after each
  *   close, once its naming call has ended (named or not, and with nothing to
- *   name), the closed day is answered; settled() waits for it too.
+ *   name), the closed day is answered; settled() waits for it too. An answer
+ *   that comes back "waiting" (the day not in the day book yet) is tried
+ *   again every answerRetryMs, answerRetries times at most; no answer is
+ *   started while the session is open (inSession(now())), a retry that falls
+ *   in it is dropped, logged. setTimer/clearTimer: the retries' timers.
  */
 export function createLineService({
   store,
@@ -162,6 +170,15 @@ export function createLineService({
   askTimeoutMs = ASK_TIMEOUT_MS,
   answers = null,
   answerer = null,
+  inSession = (at) => getWorkbenchPhase(at).phase === "mid",
+  answerRetryMs = ANSWER_RETRY_MS,
+  answerRetries = ANSWER_RETRIES,
+  setTimer = (fn, ms) => {
+    const timer = setTimeout(fn, ms);
+    timer.unref?.();
+    return timer;
+  },
+  clearTimer = (timer) => clearTimeout(timer),
 }) {
   let records = null;
   let folded = null;
@@ -217,12 +234,41 @@ export function createLineService({
       .catch((error) => log(`起名没成（${input.kind}）：${error?.message ?? error}`)));
   }
 
-  // The close's "who leads" answers, once its naming call has ended (named or not).
-  function startAnswering(named, { date, at }) {
+  // The close's "who leads" answers, once its naming call has ended (named
+  // or not). Never during the session; a round that waits for the day book
+  // is tried again later (`tries`: the rounds tried so far for this close).
+  const retries = new Map(); // date -> the timer of its next try
+  function startAnswering(named, { date, at }, tries = 0) {
     if (!answerer) return;
+    if (retries.has(date)) {
+      clearTimer(retries.get(date));
+      retries.delete(date);
+    }
     keep(named
-      .then(() => answerer.answer({ date, at }))
+      .then(async () => {
+        let open = false;
+        try { open = inSession(now()); } catch { /* not known: not open */ }
+        if (open) {
+          log(`答案这轮没开（${date}）：盘中不为答案调模型`);
+          return;
+        }
+        const results = await answerer.answer({ date, at });
+        if (Array.isArray(results) && results.some((result) => result?.status === "waiting")) retryAnswering(date, tries + 1);
+      })
       .catch((error) => log(`答案这轮没成（${date}）：${error?.message ?? error}`)));
+  }
+  function retryAnswering(date, tries) {
+    if (tries > answerRetries) {
+      log(`答案 ${date} 等日线本，再试了 ${answerRetries} 次还没进来，这一天不再试`);
+      return;
+    }
+    log(`答案 ${date} 等日线本，${Math.round(answerRetryMs / 60_000)} 分钟后再试（第 ${tries} 次）`);
+    const timer = setTimer(() => {
+      if (retries.get(date) !== timer) return;
+      retries.delete(date);
+      startAnswering(Promise.resolve(), { date, at: isoOf(now()) }, tries);
+    }, answerRetryMs);
+    retries.set(date, timer);
   }
 
   function focusDay(date) {

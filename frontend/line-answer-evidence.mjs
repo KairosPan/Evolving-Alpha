@@ -150,7 +150,9 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
   }
 
   // The events of every member, from the theme it was taken from; oldest
-  // first, a day's in the list's order; the newest MAX_EVENTS kept.
+  // first, a day's in the list's order. Past MAX_EVENTS, the plain kinds
+  // (首板, 大跌还能板) are dropped first, oldest first, then the oldest of the
+  // rest (trimEvents).
   const order = [...members.keys()];
   const all = [];
   for (const [symbol, { member, facts: theme }] of members) {

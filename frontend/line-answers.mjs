@@ -41,6 +41,11 @@ export function createAnswerBook({ store, now, newId }) {
   const stamp = () => new Date(now()).toISOString();
 
   const has = (lineId, day) => answers(lineId).some((r) => r.day === day);
+  const lastDay = () => {
+    let day = null;
+    for (const r of records) if (day === null || r.day > day) day = r.day;
+    return day;
+  };
 
   return {
     /** How many lines of the file could not be read. */
@@ -79,6 +84,21 @@ export function createAnswerBook({ store, now, newId }) {
     /** The answer kept under `id`, or null (a failed round is not one). */
     byId(id) {
       return records.find((r) => r.kind === "answer" && r.id === id) ?? null;
+    },
+
+    /** The newest day any round (an answer or a failure, of any line) was for; null when none. */
+    lastDay,
+
+    /**
+     * Why the line's round failed on the last day a round ran for, when it
+     * failed that day and has no answer of it; else null.
+     */
+    failedLastRound(lineId) {
+      const day = lastDay();
+      if (day === null) return null;
+      const ofDay = records.filter((r) => r.day === day && r.lineId === lineId);
+      if (ofDay.some((r) => r.kind === "answer")) return null;
+      return ofDay.filter((r) => r.kind === "answer.failed").at(-1)?.reason ?? null;
     },
 
     /** The records (answers and failed rounds) of a day, in the order written. */

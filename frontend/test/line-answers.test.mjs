@@ -81,3 +81,22 @@ test("history says when an identity changed", async (t) => {
   assert.equal(h[2].identities[2].changedFrom, null);
   assert.deepEqual(book.history("none"), []);
 });
+
+test("a failed round stays the line's failure in the next session, until a newer answer or round", async (t) => {
+  const { book } = await setup(t);
+  assert.equal(book.failedLastRound("L1"), null, "no round yet");
+  add(book, "2026-12-11", resolved(stk("a", "总龙")));
+  book.fail({ lineId: "L1", day: "2026-12-14", run: null, reason: "依据不过" });
+  // Read on 12-15 (the board's today): the last round ran for 12-14 and L1 failed in it.
+  assert.equal(book.lastDay(), "2026-12-14");
+  assert.equal(book.failedLastRound("L1"), "依据不过");
+  assert.equal(book.failedLastRound("L2"), null, "another line did not fail");
+  // A newer round (another line answered for 12-15): L1's old failure is no longer the last round's.
+  add(book, "2026-12-15", resolved(), "L2");
+  assert.equal(book.failedLastRound("L1"), null);
+  // A failure and then an answer the same day: no failure shown.
+  book.fail({ lineId: "L1", day: "2026-12-16", run: null, reason: "依据不过" });
+  assert.equal(book.failedLastRound("L1"), "依据不过");
+  add(book, "2026-12-16", resolved());
+  assert.equal(book.failedLastRound("L1"), null);
+});

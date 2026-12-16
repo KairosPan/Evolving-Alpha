@@ -524,6 +524,19 @@ test("resolveAnswer adds 被卡位 to a 前龙头 with a cut-out event", () => {
   assert.equal(old.suffix, "被卡位");
 });
 
+test("resolveAnswer counts a cut-out only on or after the stock's since", () => {
+  const evidence = evidenceOf();
+  // 格尔软件 was cut out on 12-08: held as 前龙头 from 12-09 on, that cut-out is before its time.
+  const later = good(evidence);
+  later.stocks[1].since = "2026-12-09";
+  const resolved = resolveAnswer(validateAnswer(later, evidence), evidence);
+  assert.equal(resolved.stocks.find((s) => s.symbol === OLD).suffix, null);
+  // A weeding before its since is not counted either.
+  const helper = good(evidence);
+  helper.stocks[3].since = "2026-12-11";
+  assert.equal(resolveAnswer(validateAnswer(helper, evidence), evidence).stocks.find((s) => s.symbol === HELPER).suffix, null);
+});
+
 test("resolveAnswer adds 已断板 to a 总龙 that broke after its last seal", () => {
   const evidence = evidenceOf();
   const resolved = resolveAnswer(validateAnswer(good(evidence), evidence), evidence);

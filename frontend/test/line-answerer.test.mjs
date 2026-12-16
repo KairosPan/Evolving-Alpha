@@ -55,7 +55,7 @@ function memoryStore() {
 }
 
 // Lines l1..lN, each with one theme t1..tN; `extra` themes are added as given.
-function setup({ count = 2, ready = { ok: true }, request = null, extra = [], liveExtra = {}, rules = ["主升期里高标断了是回踩。"], now = () => new Date("2026-12-02T21:00:00+08:00"), book: givenBook = null, lineFactsOf = null, moreLive = [] } = {}) {
+function setup({ count = 2, ready = { ok: true }, request = null, extra = [], liveExtra = {}, rules = ["主升期里高标断了是回踩。"], now = () => new Date("2026-12-02T21:00:00+08:00"), book: givenBook = null, lineFactsOf = null, moreLive = [], find = null, deps = {} } = {}) {
   const calls = { factsOf: [], lineFactsOf: [], liveLines: [], requests: [], applied: [], find: 0, rules: 0, judgment: 0, logs: [] };
   const ids = Array.from({ length: count }, (_, i) => i + 1);
   const board = {
@@ -79,6 +79,7 @@ function setup({ count = 2, ready = { ok: true }, request = null, extra = [], li
   const model = {
     async ready(kind) {
       assert.equal(kind, "answer");
+      calls.ready = (calls.ready ?? 0) + 1;
       return ready;
     },
     async request({ kind, evidence }) {
@@ -93,12 +94,13 @@ function setup({ count = 2, ready = { ok: true }, request = null, extra = [], li
     board,
     lines: { async applyAnswer(input) { calls.applied.push(input); return { applied: [], proposals: [] }; } },
     book,
-    archive: { find: () => { calls.find += 1; return []; } },
+    archive: { find: (query) => { calls.find += 1; return find ? find(query) : []; } },
     judgment: () => { calls.judgment += 1; return { groups: [{ title: "总龙", items: [{ id: "j1", tag: "总龙", text: "总龙是身位最高、带着题材走的那只。" }] }], gaps: [] }; },
     rules: () => { calls.rules += 1; return rules; },
     stageOf: () => "发酵",
     liveLines,
     log: (line) => calls.logs.push(line),
+    ...deps,
   });
   return { answerer, calls, book, store };
 }
@@ -259,11 +261,79 @@ test("one answer for a line with two themes: members merged, the first theme lea
 });
 
 test("evidence carrying a paragraph number or a link is not sent", async () => {
-  const { answerer, calls, store } = setup({ count: 1, rules: ["照这一条来，见 https://example.test/x"] });
+  // The owner's driver is free text the answerer does not clean: the whole-evidence check catches it.
+  const dirty = ({ stripRoles }) => ({ ...themeFacts({ themeId: "t1", lineId: "l1", prefix: "00001", stripRoles }), ignition: { date: "2026-11-30", driver: "新规发布，见 https://example.test/x" } });
+  const { answerer, calls, store } = setup({ count: 0, extra: [dirty], moreLive: [{ lineId: "l1", lineName: "l1", themeIds: ["t1"], lineUp: 20, words: [], stocks: new Map() }] });
   const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
   assert.deepEqual(results.map((r) => [r.lineId, r.status, r.reason]), [["l1", "failed", "证据里混进了段落号或链接"]]);
   assert.equal(calls.requests.length, 0);
   assert.deepEqual(store.lines.map((r) => [r.kind, r.reason]), [["answer.failed", "证据里混进了段落号或链接"]]);
+});
+
+test("a headline or a rule with a paragraph number or a link is dropped, logged, and the line still answered", async () => {
+  const { answerer, calls, store } = setup({
+    count: 1,
+    rules: ["照这一条来，见 https://example.test/x", "主升期里高标断了是回踩。"],
+    find: () => [
+      { id: "f1", time: "2026-12-01 08:30", title: "l1 新规发布", url: "https://example.test/f1" },
+      { id: "f2", time: "2026-12-01 09:30", title: "l1 详见 http://example.test/f2", url: "https://example.test/f2" },
+      { id: "f3", time: "2026-12-02 08:30", title: "l1 按 P0403 讲是回踩", url: "https://example.test/f3" },
+    ],
+  });
+  const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.deepEqual(results.map((r) => [r.lineId, r.status]), [["l1", "done"]]);
+  assert.equal(calls.requests.length, 1);
+  assert.deepEqual(calls.requests[0].news.map((item) => item.title), ["l1 新规发布"]);
+  assert.deepEqual(calls.requests[0].rules, ["主升期里高标断了是回踩。"]);
+  assert.equal(calls.logs.filter((line) => line.includes("带段落号或链接")).length, 3);
+  assert.deepEqual(store.lines.map((r) => r.kind), ["answer"]);
+});
+
+// A day book whose closed day lands after `landsAfter` fills (never, when null).
+function fakeDayBook({ landsAfter = null } = {}) {
+  let fills = 0;
+  return {
+    get fills() { return fills; },
+    reasonsOf: (date) => (date === DATE && landsAfter !== null && fills >= landsAfter ? new Map([["sz000011", ["l1"]]]) : null),
+    fill: () => { fills += 1; return Promise.resolve(); },
+  };
+}
+// A clock that a fake sleep moves on.
+function fakeTime() {
+  const time = { now: 0, slept: [] };
+  time.clock = () => time.now;
+  time.sleep = async (ms) => { time.slept.push(ms); time.now += ms; };
+  return time;
+}
+
+test("no model call while the closed day is not in the day book", async () => {
+  const time = fakeTime();
+  const dayBook = fakeDayBook();
+  const { answerer, calls, store } = setup({ count: 1, deps: { dayBook, sleep: time.sleep, clock: time.clock, dayWaitMs: 120_000, dayPollMs: 10_000 } });
+  const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.deepEqual(results.map((r) => [r.lineId, r.status]), [[null, "waiting"]]);
+  assert.equal(calls.requests.length, 0);
+  assert.deepEqual([calls.factsOf.length, calls.liveLines.length, calls.ready ?? 0], [0, 0, 0], "nothing gathered, the model not even asked if it can run");
+  assert.equal(store.lines.length, 0, "no failure noted: the line was never tried");
+  // Waited two minutes at most, through the fills, a poll at a time.
+  assert.equal(time.now, 120_000);
+  assert.equal(dayBook.fills, 12);
+  assert.ok(calls.logs.some((line) => line.includes("还没进日线本")));
+});
+
+test("the answer waits for the day book and goes on once the day lands", async () => {
+  const time = fakeTime();
+  const dayBook = fakeDayBook({ landsAfter: 2 });
+  const { answerer, calls } = setup({ count: 1, deps: { dayBook, sleep: time.sleep, clock: time.clock } });
+  const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.deepEqual(results.map((r) => [r.lineId, r.status]), [["l1", "done"]]);
+  assert.equal(calls.requests.length, 1);
+  assert.equal(dayBook.fills, 2);
+  // Already in the book: no wait, no fill.
+  const landed = fakeDayBook({ landsAfter: 0 });
+  const again = setup({ count: 1, deps: { dayBook: landed, sleep: time.sleep, clock: time.clock } });
+  assert.deepEqual((await again.answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" })).map((r) => r.status), ["done"]);
+  assert.equal(landed.fills, 0);
 });
 
 test("paragraph numbers in the owner's rules are stripped, not a reason to fail", async () => {

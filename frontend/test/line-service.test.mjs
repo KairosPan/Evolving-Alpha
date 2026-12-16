@@ -36,7 +36,7 @@ const theme = (id, name, symbols, description = "") => ({
   followers: [], universeNote: "",
 });
 
-async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer = null, answerer = null, slow = false, reasonBook = null, askTimeoutMs, log } = {}) {
+async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer = null, answerer = null, slow = false, reasonBook = null, askTimeoutMs, log, now = NOW, session = null, timers = null } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "line-service-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = createStore({ dir });
@@ -50,8 +50,11 @@ async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer =
   const lines = createLineService({
     store, themes, dayBook, namer, answers, answerer,
     reasons: reasonBook ?? { reasonsFor: async (date, stocks) => { asked.push(date); return new Map([...reasons].filter(([symbol]) => stocks.some((s) => s.symbol === symbol))); } },
-    now: () => new Date(NOW),
+    now: () => new Date(now),
     newId: () => `id${++n}`,
+    // NOW is in the session: the answers are tested outside it unless the test says otherwise ("real": the calendar's).
+    ...(session === "real" ? {} : { inSession: typeof session === "function" ? session : () => session === true }),
+    ...(timers ? { setTimer: timers.set, clearTimer: timers.clear } : {}),
     ...(askTimeoutMs === undefined ? {} : { askTimeoutMs }),
     ...(log ? { log } : {}),
   });
@@ -321,6 +324,87 @@ test("settled waits for the answers too", async (t) => {
   answering.resolve();
   await waiting;
   assert.equal(finished, true);
+});
+
+// Timers a test fires by hand.
+function manualTimers() {
+  const pending = new Map();
+  let n = 0;
+  return {
+    pending,
+    set: (fn, ms) => { n += 1; pending.set(n, { fn, ms }); return n; },
+    clear: (id) => pending.delete(id),
+    fire() {
+      const [id, { fn }] = [...pending][0];
+      pending.delete(id);
+      fn();
+    },
+  };
+}
+
+test("the answer retries once the day lands", async (t) => {
+  const timers = manualTimers();
+  const rounds = [];
+  let landed = false;
+  const answerer = { answer: async (input) => { rounds.push(input); return landed ? [{ lineId: "l1", status: "done" }] : [{ lineId: null, status: "waiting", reason: "还没进日线本" }]; } };
+  const logged = [];
+  const { lines } = await setup(t, { answerer, timers, now: "2026-12-14T12:30:00.000Z", log: (line) => logged.push(line) });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: "2026-12-14T12:30:00.000Z" });
+  await lines.settled();
+  assert.equal(rounds.length, 1);
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [10 * 60_000], "tried again in ten minutes");
+  timers.fire();
+  await lines.settled();
+  assert.equal(rounds.length, 2);
+  assert.equal(timers.pending.size, 1, "still waiting: another try");
+  landed = true;
+  timers.fire();
+  await lines.settled();
+  assert.deepEqual(rounds.map((round) => round.date), [DATE, DATE, DATE], "the same date each time");
+  assert.equal(timers.pending.size, 0, "answered: no more tries");
+
+  // A day that never lands is tried six times more, then given up, logged.
+  const never = manualTimers();
+  const asked = [];
+  const waiting = { answer: async (input) => { asked.push(input.date); return [{ lineId: null, status: "waiting" }]; } };
+  const quiet = await setup(t, { answerer: waiting, timers: never, now: "2026-12-14T12:30:00.000Z", log: (line) => logged.push(line) });
+  await quiet.lines.closeDay({ date: DATE, stocks: POOL, at: "2026-12-14T12:30:00.000Z" });
+  await quiet.lines.settled();
+  while (never.pending.size) {
+    never.fire();
+    await quiet.lines.settled();
+  }
+  assert.equal(asked.length, 7);
+  assert.ok(logged.some((line) => line.includes("不再试")));
+});
+
+test("no answer is started during the session", async (t) => {
+  const asked = [];
+  const logged = [];
+  const answerer = { answer: async (input) => { asked.push(input.date); return []; } };
+  // 11:00 in Beijing on a trading day, by the real calendar.
+  const { lines } = await setup(t, { answerer, session: "real", log: (line) => logged.push(line) });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: NOW });
+  await lines.settled();
+  assert.deepEqual(asked, []);
+  assert.ok(logged.some((line) => line.includes("盘中不为答案调模型")));
+
+  // A retry that falls in the session is dropped, logged.
+  const timers = manualTimers();
+  let open = false;
+  const waiting = { answer: async (input) => { asked.push(input.date); return [{ lineId: null, status: "waiting" }]; } };
+  // Outside the session for the first round, inside it when the retry fires.
+  const later = await setup(t, { answerer: waiting, timers, session: () => open, log: (line) => logged.push(line) });
+  await later.lines.closeDay({ date: DATE, stocks: POOL, at: NOW });
+  await later.lines.settled();
+  assert.deepEqual(asked, [DATE]);
+  open = true;
+  const before = logged.filter((line) => line.includes("盘中不为答案调模型")).length;
+  timers.fire();
+  await later.lines.settled();
+  assert.deepEqual(asked, [DATE], "the retry in the session asked nothing");
+  assert.equal(logged.filter((line) => line.includes("盘中不为答案调模型")).length, before + 1);
+  assert.equal(timers.pending.size, 0, "and is not tried again");
 });
 
 test("decide applies what the ledger takes and reports what it refuses", async (t) => {

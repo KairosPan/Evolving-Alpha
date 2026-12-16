@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { buildAnswerEvidence } from "../line-answer-evidence.mjs";
 import { ANSWER_HINT, EXAMPLE_TEXT, validateAnswer } from "../line-answer-contract.mjs";
 import { runHarnessAnswer } from "./runner.mjs";
+import { answerPreset } from "./answer-plugin.mjs";
 
 const DATES = ["2026-12-09", "2026-12-10", "2026-12-11"];
 const day = (date, over = {}) => ({ date, known: true, sealed: false, one: false, touched: false, down: false, downIntraday: false,
@@ -241,4 +242,14 @@ test("evidence.json, output.json and harness.json are written to the run directo
   assert.equal(harness.toolCalls, 3);
   assert.equal(typeof harness.startedAt, "string");
   assert.equal(typeof harness.completedAt, "string");
+});
+
+test("a format example that cannot be built falls back to an empty one instead of failing the turn", () => {
+  const evidence = fixtureEvidence();
+  // The example's own check throws (an event list it cannot read): the turn still gets its tools.
+  Object.defineProperty(evidence, "events", { value: { find() { throw new TypeError("broken events"); } }, enumerable: true });
+  const preset = answerPreset(evidence);
+  const rules = JSON.parse(preset.reads.find(([name]) => name === "read_answer_rules")[2]);
+  assert.deepEqual(rules.formatExample, {});
+  assert.deepEqual(rules.instructions, ANSWER_HINT);
 });

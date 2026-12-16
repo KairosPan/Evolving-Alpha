@@ -349,11 +349,14 @@ function citedEvents(value, ix, i) {
 
 // The suffix the host adds to a stock's identity, from its events (the owner's
 // rulings): 被卡位; else 已淘汰 (not for 淘汰); else 已断板 for 总龙/龙头/补涨龙
-// not sealed on the table's last day with a 断板 after its last seal.
-function suffixOf(id, identity, evidence) {
+// not sealed on the table's last day with a 断板 after its last seal. A cut-out
+// or a weeding counts only on or after the day the stock has held its identity
+// (`since`): one before it belongs to an earlier part of its run.
+function suffixOf(id, identity, since, evidence) {
   const own = list(evidence.events).filter((event) => event.stock === id);
-  if (own.some((event) => event.kind === "cutOut")) return "被卡位";
-  if (identity !== "淘汰" && own.some((event) => event.kind === "weeded")) return "已淘汰";
+  const held = own.filter((event) => !isText(since) || !isText(event.date) || event.date >= since);
+  if (held.some((event) => event.kind === "cutOut")) return "被卡位";
+  if (identity !== "淘汰" && held.some((event) => event.kind === "weeded")) return "已淘汰";
   if (!RUNNING.has(identity)) return null;
   const column = list(evidence.table?.columns).findIndex((c) => c.stock === id);
   const rows = list(evidence.table?.rows);
@@ -396,7 +399,7 @@ export function resolveAnswer(answer, evidence) {
       symbol: hidden.stocks.get(stock.stock),
       name: nameOf.get(stock.stock),
       identity: stock.identity,
-      suffix: suffixOf(stock.stock, stock.identity, evidence),
+      suffix: suffixOf(stock.stock, stock.identity, stock.since, evidence),
       since: stock.since,
       basis: stock.basis.map((item) => {
         const event = hidden.eventOf.get(item.event);

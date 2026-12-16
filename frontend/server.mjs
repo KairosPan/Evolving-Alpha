@@ -406,6 +406,8 @@ export function createWorkbenchServer({
     },
     wordsOf: (themeId) => themesService().list().find((theme) => theme.id === themeId)?.reasonWords ?? [],
     nameOf: (symbol, date) => roleDayBook().days().get(date)?.up?.[symbol]?.n ?? null,
+    // The closed day must be in the day book with its reasons before any model is asked.
+    dayBook: roleDayBook(),
     log: (line) => console.log(line),
   });
   // One lines service per server, on lines.jsonl in the data directory.
@@ -463,18 +465,15 @@ export function createWorkbenchServer({
       answerOf: boardAnswerOf,
       now,
     }));
-  // A theme's line's newest answer, and why its round failed on `today` when it
-  // did and has no answer that day; null without a line.
-  function boardAnswerOf(themeId, today) {
+  // A theme's line's newest answer, and why its round failed on the last
+  // closed day the answer round ran for, when it did and has no answer that
+  // day; null without a line. Keyed on that day, not the board's today, so the
+  // failure stays shown in the next session until a newer answer or round.
+  function boardAnswerOf(themeId) {
     const line = boardLineOf(themeId);
     if (!line) return null;
     const book = answerBook();
-    let failed = null;
-    if (typeof today === "string") {
-      const ofDay = book.ofDay(today).filter((record) => record.lineId === line.id);
-      if (!ofDay.some((record) => record.kind === "answer")) failed = ofDay.filter((record) => record.kind === "answer.failed").at(-1)?.reason ?? null;
-    }
-    return { latest: book.latest(line.id), failed };
+    return { latest: book.latest(line.id), failed: book.failedLastRound(line.id) };
   }
   function boardLineOf(themeId) {
     try {
