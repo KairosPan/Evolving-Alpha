@@ -27,7 +27,7 @@ import { lineOf } from "./line-ledger.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createDayBook } from "./role-days.mjs";
 import { createFlashArchive } from "./flash-archive.mjs";
-import { belongsTo, countsOf, isLive } from "./line-days.mjs";
+import { lineTagsOf, liveLinesOf } from "./line-days.mjs";
 import { closingOf, readLooks } from "./look-log.mjs";
 import { createModeService } from "./mode-service.mjs";
 import { createMarketLooks } from "./market-looks.mjs";
@@ -438,17 +438,6 @@ export function createWorkbenchServer({
       return null;
     }
   }
-  // Each line's bound tags by the line they stand for now (merges followed): [{ key, tag }].
-  function lineTagsOf(state) {
-    const tagsOf = new Map();
-    for (const [key, bound] of state.tags) {
-      const id = lineOf(state, bound.lineId)?.id;
-      if (!id) continue;
-      if (!tagsOf.has(id)) tagsOf.set(id, []);
-      tagsOf.get(id).push({ key, tag: bound.tag });
-    }
-    return tagsOf;
-  }
   // Who the news tab follows: the holdings, the watchlist and today's real
   // signals by code (their announcements are asked for by code), and every
   // theme's name and member names as words a flash may mention. Each part that
@@ -501,35 +490,9 @@ export function createWorkbenchServer({
   // each with its words (name, bound tags, the names of what it limited up in
   // its last 3 days read, 20 at most) and those stocks by code. Read from the
   // lines ledger and the kept day records; anything unreadable throws.
-  const MAX_LIVE_LINES = 8, LINE_RECENT_DAYS = 3, LINE_MAX_STOCKS = 20;
   function liveLinesTracked() {
-    const state = lineService().state();
     const records = roleDayBook().days();
-    const dates = [...records.keys()].sort();
-    const tagsOf = lineTagsOf(state);
-    const found = [];
-    for (const line of state.lines.values()) {
-      if (line.mergedInto !== null) continue;
-      const tags = tagsOf.get(line.id) ?? [];
-      const belongs = belongsTo({ tagKeys: new Set(tags.map((item) => item.key)), words: [line.name] });
-      const counts = countsOf({ dates, records, belongs });
-      const streakOf = (date) => {
-        const entry = counts.find((item) => item.date === date);
-        return Math.max(0, ...(entry?.symbols ?? []).map((symbol) => records.get(date)?.up?.[symbol]?.s ?? 0));
-      };
-      if (!isLive(counts, { leaderStreakOf: streakOf })) continue;
-      const read = counts.filter((item) => item.read);
-      const stocks = new Map();
-      for (const day of read.slice(-LINE_RECENT_DAYS).reverse())
-        for (const symbol of day.symbols) {
-          if (stocks.size >= LINE_MAX_STOCKS) break;
-          const name = records.get(day.date)?.up?.[symbol]?.n;
-          if (!stocks.has(symbol)) stocks.set(symbol, typeof name === "string" && name ? name : null);
-        }
-      const words = [line.name, ...tags.map((item) => item.tag), ...[...stocks.values()].filter(Boolean)];
-      found.push({ latest: read.at(-1)?.lineUp ?? 0, words, stocks });
-    }
-    return found.sort((a, b) => b.latest - a.latest).slice(0, MAX_LIVE_LINES);
+    return liveLinesOf({ state: lineService().state(), records, dates: [...records.keys()].sort() });
   }
   // Every flash headline kept by day: one archive, written by the news service, read by the board.
   let archive;

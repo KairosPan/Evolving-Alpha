@@ -1,0 +1,242 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createAnswerer } from "../line-answerer.mjs";
+import { createAnswerBook } from "../line-answers.mjs";
+
+const DATE = "2026-12-02";
+const DATES = ["2026-11-26", "2026-11-27", "2026-11-30", "2026-12-01", DATE];
+
+const day = (date, over = {}) => ({ date, known: true, sealed: false, one: false, touched: false, down: false, downIntraday: false,
+  first: null, last: null, broken: null, streak: 0, previousStreak: 0, change: 1, gain: null, ...over });
+const up = (date, streak) => day(date, { sealed: true, streak, first: 93000, last: 93000, broken: 0, change: 10, gain: 20 });
+const cell = (d) => (d.sealed ? { k: "up", streak: d.streak, first: d.first, last: d.last, broken: d.broken, type: null, turnover: null, seal: null }
+  : { k: "none", change: d.change, volumeTimes: null });
+const event = (date, symbol, name, kind, fact, para = "P0773") => ({ name, kind, id: `${date}|${symbol}|${kind}`, date, fact, para });
+
+// One theme's facts in the shape board.factsOf gives. With `stripRoles` every
+// short is "" and there is no 助攻 (it needs the owner's 总龙), as factsOf does.
+function themeFacts({ themeId, lineId, lineName = lineId, owner = "agent", stripRoles = false, prefix = themeId, members: given = null }) {
+  const members = given ?? [
+    { symbol: `sz${prefix}1`, name: `${lineName}甲`, short: stripRoles ? "" : "总龙", days: DATES.map((d, i) => (i >= 2 ? up(d, i - 1) : day(d))) },
+    { symbol: `sz${prefix}2`, name: `${lineName}乙`, short: stripRoles ? "" : "跟风", days: DATES.map((d) => day(d)) },
+  ];
+  const events = new Map(members.map((m) => [m.symbol, [event(DATE, m.symbol, "首板", "firstBoard", "09:40 封板", "")]]));
+  if (!stripRoles) events.get(members[1].symbol).push(event(DATE, members[1].symbol, "助攻", "assist", `在${members[0].name}（总龙）封回之前`, "P0431"));
+  const rows = DATES.filter((d) => d >= "2026-11-30");
+  return {
+    themeId, themeName: themeId, owner, line: { id: lineId, name: lineName, tags: [] }, ignition: { date: "2026-11-30", driver: "新规发布" },
+    catalysts: [], dates: DATES, from: "2026-11-30",
+    members, columns: members.map(({ symbol, name }) => ({ symbol, name })), events,
+    counts: DATES.map((d) => ({ date: d, read: true, lineUp: 3, firstBoards: 1, marketUp: 60, marketDown: 5, symbols: [] })),
+    candidates: [], stages: new Map(),
+    table: {
+      from: "2026-11-30",
+      rows: rows.map((d) => ({ date: d, marketUp: 60, marketDown: 5, cells: members.map((m) => cell(m.days.find((x) => x.date === d))) })),
+      gains: members.map((m) => ({ symbol: m.symbol, percent: 20 })),
+      columns: members.map(({ symbol, name, short }) => ({ symbol, name, short })),
+    },
+    lead: null, leadBy: null,
+  };
+}
+
+// An answer the runner would have let through: every stock 还看不出.
+const answerFor = (evidence) => ({
+  ignition: { pick: "kept" },
+  catalysts: [],
+  stocks: evidence.stocks.map((stock) => ({ stock: stock.id, identity: "还看不出", since: evidence.date, basis: [], watch: null })),
+  stage: { pick: "还看不出", events: [] },
+  conclusion: "还看不出谁领。",
+  unclear: [],
+});
+
+function memoryStore() {
+  const lines = [];
+  return { lines, readLines: () => ({ records: lines.map((line) => JSON.parse(JSON.stringify(line))), damaged: 0 }), appendLine: (_file, record) => lines.push(record) };
+}
+
+// Lines l1..lN, each with one theme t1..tN; `extra` themes are added as given.
+function setup({ count = 2, ready = { ok: true }, request = null, extra = [], liveExtra = {}, rules = ["主升期里高标断了是回踩。"], now = () => new Date("2026-12-02T21:00:00+08:00"), book: givenBook = null } = {}) {
+  const calls = { factsOf: [], liveLines: [], requests: [], applied: [], find: 0, rules: 0, judgment: 0, logs: [] };
+  const ids = Array.from({ length: count }, (_, i) => i + 1);
+  const board = {
+    async factsOf({ date, stripRoles }) {
+      calls.factsOf.push({ date, stripRoles });
+      return [
+        ...ids.map((i) => themeFacts({ themeId: `t${i}`, lineId: `l${i}`, prefix: String(i).padStart(5, "0"), stripRoles })),
+        ...extra.map((make) => make({ stripRoles })),
+      ];
+    },
+  };
+  const liveLines = (date) => {
+    calls.liveLines.push(date);
+    return ids.map((i) => ({ lineId: `l${i}`, lineName: `l${i}`, themeIds: [`t${i}`], lineUp: 20 - i, words: [], stocks: new Map(), ...(liveExtra[`l${i}`] ?? {}) }));
+  };
+  const store = memoryStore();
+  let n = 0;
+  const book = givenBook ?? createAnswerBook({ store, now, newId: () => `a${++n}` });
+  const model = {
+    async ready(kind) {
+      assert.equal(kind, "answer");
+      return ready;
+    },
+    async request({ kind, evidence }) {
+      assert.equal(kind, "answer");
+      calls.requests.push(evidence);
+      if (request) return request(evidence, calls.requests.length);
+      return { status: "done", run: `run-${calls.requests.length}`, output: answerFor(evidence) };
+    },
+  };
+  const answerer = createAnswerer({
+    model,
+    board,
+    lines: { async applyAnswer(input) { calls.applied.push(input); return { applied: [], proposals: [] }; } },
+    book,
+    archive: { find: () => { calls.find += 1; return []; } },
+    judgment: () => { calls.judgment += 1; return { groups: [{ title: "总龙", items: [{ id: "j1", tag: "总龙", text: "总龙是身位最高、带着题材走的那只。" }] }], gaps: [] }; },
+    rules: () => { calls.rules += 1; return rules; },
+    stageOf: () => "发酵",
+    liveLines,
+    log: (line) => calls.logs.push(line),
+  });
+  return { answerer, calls, book, store };
+}
+
+test("a line answered today is not asked again", async () => {
+  const { answerer, calls, book } = setup();
+  const first = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.deepEqual(first.map((r) => [r.lineId, r.status]), [["l1", "done"], ["l2", "done"]]);
+  assert.equal(calls.requests.length, 2);
+  assert.ok(book.has("l1", DATE) && book.has("l2", DATE));
+  const second = await answerer.answer({ date: DATE, at: "2026-12-02T20:40:00+08:00" });
+  assert.equal(calls.requests.length, 2, "no model call for a line answered today");
+  assert.deepEqual(second.map((r) => [r.lineId, r.status]), [["l1", "skipped"], ["l2", "skipped"]]);
+  // What was stored and handed on.
+  const record = book.latest("l1");
+  assert.deepEqual(record.themeIds, ["t1"]);
+  assert.equal(record.run, "run-1");
+  assert.deepEqual(record.facts, { from: "2026-11-30", ignition: { date: "2026-11-30", driver: "新规发布" }, columns: [{ symbol: "sz000011", name: "l1甲" }, { symbol: "sz000012", name: "l1乙" }] });
+  assert.equal(record.answer.stocks[0].symbol, "sz000011", "resolved: the short ids turned back");
+  assert.deepEqual(calls.applied[0].themes, [{ themeId: "t1", owner: "agent" }]);
+  assert.equal(calls.applied[0].run, "run-1");
+  assert.equal(calls.applied[0].resolved, record.answer);
+});
+
+test("a failed line does not stop the others", async () => {
+  const { answerer, calls, book, store } = setup({
+    count: 3,
+    request: (evidence, n) => {
+      if (evidence.lineId === "l1") return { status: "failed", run: "run-x", reason: "模型这一轮没答出来。" };
+      if (evidence.lineId === "l2") throw new Error("boom");
+      return { status: "done", run: `run-${n}`, output: answerFor(evidence) };
+    },
+  });
+  const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.deepEqual(results.map((r) => [r.lineId, r.status]), [["l1", "failed"], ["l2", "failed"], ["l3", "done"]]);
+  assert.equal(results[0].reason, "模型这一轮没答出来。");
+  assert.equal(calls.requests.length, 3);
+  const failures = store.lines.filter((r) => r.kind === "answer.failed");
+  assert.deepEqual(failures.map((r) => [r.lineId, r.day, r.run]), [["l1", DATE, "run-x"], ["l2", DATE, null]]);
+  assert.equal(failures[0].reason, "模型这一轮没答出来。");
+  assert.ok(failures[1].reason.length > 0);
+  assert.ok(calls.logs.some((line) => line.includes("boom")));
+  assert.ok(!book.has("l1", DATE) && !book.has("l2", DATE) && book.has("l3", DATE));
+  assert.deepEqual(calls.applied.map((a) => a.lineId), ["l3"]);
+});
+
+test("at most eight lines and no more calls than the cap allows", async () => {
+  // Ten live lines, no cap: eight are asked, the most limit-ups first.
+  const wide = setup({ count: 10 });
+  const all = await wide.answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.equal(wide.calls.requests.length, 8);
+  assert.deepEqual(all.map((r) => r.lineId), ["l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8"]);
+  // A cap of three answers left today: the fourth call is turned down and
+  // nothing more is asked; the rest are skipped, not failed.
+  const capped = setup({
+    count: 10,
+    request: (evidence, n) => (n <= 3 ? { status: "done", run: `run-${n}`, output: answerFor(evidence) } : { status: "skipped", reason: "今天答案已经跑满 12 次。" }),
+  });
+  const results = await capped.answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.equal(capped.calls.requests.length, 4);
+  assert.deepEqual(results.map((r) => r.status), ["done", "done", "done", "skipped", "skipped", "skipped", "skipped", "skipped"]);
+  assert.ok(results.slice(3).every((r) => r.reason === "今天答案已经跑满 12 次。"));
+  assert.equal(capped.store.lines.filter((r) => r.kind === "answer.failed").length, 0);
+});
+
+test("nothing is gathered when the model cannot run", async () => {
+  const { answerer, calls } = setup({ ready: { ok: false, reason: "模型开关关着。" } });
+  const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.deepEqual(results, []);
+  assert.deepEqual(calls.factsOf, []);
+  assert.deepEqual(calls.liveLines, []);
+  assert.equal(calls.find + calls.rules + calls.judgment + calls.requests.length, 0);
+  assert.ok(calls.logs.some((line) => line.includes("模型开关关着。")));
+});
+
+test("the answer is filed under the day asked, not the day it ran", async () => {
+  // Run the morning after (Beijing 12-03 07:30) for 12-02.
+  const { answerer, calls, book } = setup({ count: 1, now: () => new Date("2026-12-03T07:30:00+08:00") });
+  await answerer.answer({ date: DATE, at: "2026-12-03T07:30:00+08:00" });
+  assert.deepEqual(calls.factsOf, [{ date: DATE, stripRoles: false }]);
+  assert.deepEqual(calls.liveLines, [DATE]);
+  assert.equal(calls.requests[0].date, DATE);
+  assert.equal(calls.requests[0].at, "2026-12-03T07:30:00+08:00");
+  assert.equal(book.latest("l1").day, DATE);
+  assert.equal(book.has("l1", "2026-12-03"), false);
+  assert.equal(calls.applied[0].day, DATE);
+});
+
+test("with stripRoles the evidence the model gets has no 总龙 anywhere", async () => {
+  // Yesterday's answer called the first stock 总龙.
+  const withYesterday = () => {
+    let n = 0;
+    const book = createAnswerBook({ store: memoryStore(), now: () => new Date("2026-12-01T21:00:00+08:00"), newId: () => `old${++n}` });
+    book.add({ lineId: "l1", lineName: "l1", day: "2026-12-01", run: "r0", themeIds: ["t1"],
+      resolved: { stocks: [{ symbol: "sz000011", name: "l1甲", identity: "总龙" }], stage: { pick: "还在走", events: [] } }, evidenceSummary: {} });
+    return book;
+  };
+  const { answerer, calls } = setup({ count: 1, book: withYesterday() });
+  await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00", stripRoles: true });
+  assert.deepEqual(calls.factsOf, [{ date: DATE, stripRoles: true }]);
+  const evidence = calls.requests[0];
+  for (const part of ["stocks", "events", "previous"]) assert.ok(!JSON.stringify(evidence[part]).includes("总龙"), part);
+  assert.ok(evidence.events.every((e) => e.kind !== "assist"));
+  // Without stripRoles the owner's 总龙 shows (the 助攻's fact) and yesterday's answer is there.
+  const control = setup({ count: 1, book: withYesterday() });
+  await control.answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  const shown = control.calls.requests[0];
+  assert.ok(JSON.stringify(shown.events).includes("总龙"));
+  assert.deepEqual(shown.previous, { date: "2026-12-01", identities: [{ stock: "s1", identity: "总龙" }], stage: "还在走" });
+});
+
+test("one answer for a line with two themes: members merged, the first theme leads", async () => {
+  const second = ({ stripRoles }) => {
+    const facts = themeFacts({ themeId: "t1b", lineId: "l1", lineName: "l1", owner: "owner", prefix: "00001", stripRoles });
+    // Shares the first theme's lead stock and adds one of its own.
+    facts.members[1] = { ...facts.members[1], symbol: "sz9990001", name: "l1丙" };
+    facts.columns = facts.members.map(({ symbol, name }) => ({ symbol, name }));
+    facts.from = "2026-11-27";
+    return facts;
+  };
+  const { answerer, calls, book } = setup({ count: 1, extra: [second], liveExtra: { l1: { themeIds: ["t1", "t1b"] } } });
+  const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.deepEqual(results.map((r) => [r.lineId, r.status]), [["l1", "done"]]);
+  assert.equal(calls.requests.length, 1);
+  assert.equal(calls.requests[0].table.from, "2026-11-30", "the first theme's table");
+  assert.deepEqual(book.latest("l1").themeIds, ["t1", "t1b"]);
+  assert.deepEqual(calls.applied[0].themes, [{ themeId: "t1", owner: "agent" }, { themeId: "t1b", owner: "owner" }]);
+});
+
+test("evidence carrying a paragraph number or a link is not sent", async () => {
+  const { answerer, calls, store } = setup({ count: 1, rules: ["照 P0403 来，见 https://example.test/x"] });
+  const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.deepEqual(results.map((r) => [r.lineId, r.status, r.reason]), [["l1", "failed", "证据里混进了段落号或链接"]]);
+  assert.equal(calls.requests.length, 0);
+  assert.deepEqual(store.lines.map((r) => [r.kind, r.reason]), [["answer.failed", "证据里混进了段落号或链接"]]);
+});
+
+test("only the lines asked for, and a line with no theme gets no answer", async () => {
+  const { answerer, calls } = setup({ count: 3, liveExtra: { l3: { lineId: "l9" } } });
+  const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00", only: ["l2", "l9"] });
+  assert.deepEqual(results.map((r) => r.lineId), ["l2"]);
+  assert.deepEqual(calls.requests.map((e) => e.lineId), ["l2"]);
+});

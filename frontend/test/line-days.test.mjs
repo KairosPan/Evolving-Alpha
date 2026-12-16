@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { belongsTo, countsOf, isLive, roundStart } from "../line-days.mjs";
+import { belongsTo, countsOf, isLive, liveLinesOf, roundStart } from "../line-days.mjs";
 import { tagKey } from "../line-ledger.mjs";
 
 const up = (reason, s = 1) => ({ s, b: 0, f: 93000, l: 93000, t: "换手板", n: "x", r: reason });
@@ -47,4 +47,32 @@ test("a line is live when it was a main line in the last five read days or had t
   assert.equal(isLive([3, 0, 0].map(c), { leaderStreakOf: (d) => (d === "d0" ? 3 : 0) }), true, "three with a three-board leader");
   assert.equal(isLive([3, 0, 0].map(c), { leaderStreakOf: () => 2 }), false);
   assert.equal(isLive([0, 0, 3].map(c), { leaderStreakOf: () => 1 }), true, "three on the last day");
+});
+
+test("the live lines: their themes, today's limit-ups first, eight at most", () => {
+  const line = (id, name, over = {}) => [id, { id, name, mergedInto: null, ...over }];
+  const lines = new Map([line("l-a", "量子"), line("l-b", "白酒"), line("l-c", "旧量子", { mergedInto: "l-a" }), line("l-d", "航天")]);
+  for (let i = 0; i < 8; i += 1) lines.set(`l-x${i}`, { id: `l-x${i}`, name: `机器人${i}号`, mergedInto: null });
+  const state = {
+    lines,
+    tags: new Map([[tagKey("抗量子密码"), { tag: "抗量子密码", lineId: "l-c" }]]),
+    themes: new Map([["quantum", { lineId: "l-a", owner: "owner" }], ["quantum2", { lineId: "l-c", owner: "agent" }], ["space", { lineId: "l-d", owner: "agent" }]]),
+  };
+  const ups = {};
+  for (let i = 0; i < 4; i += 1) ups[`q${i}`] = { ...up("抗量子密码"), n: `量子${i}` };
+  for (let i = 0; i < 3; i += 1) ups[`d${i}`] = { ...up("商业航天"), n: `航天${i}` };
+  for (let k = 0; k < 8; k += 1) for (let i = 0; i < 3; i += 1) ups[`r${k}${i}`] = { ...up(`机器人${k}号`), n: `机器人${k}${i}` };
+  const records = new Map([["2026-12-01", day({ a: up("白酒") })], ["2026-12-02", day(ups)]]);
+  const found = liveLinesOf({ state, records, dates: ["2026-12-01", "2026-12-02"] });
+  assert.equal(found.length, 8);
+  assert.deepEqual(Object.keys(found[0]), ["lineId", "lineName", "themeIds", "lineUp", "words", "stocks"]);
+  assert.equal(found[0].lineId, "l-a", "the most limit-ups first");
+  assert.equal(found[0].lineUp, 4);
+  assert.deepEqual(found[0].themeIds, ["quantum", "quantum2"], "a merged line's theme follows the line it went into");
+  assert.deepEqual(found[0].words, ["量子", "抗量子密码", "量子0", "量子1", "量子2", "量子3"]);
+  assert.equal(found[0].stocks.get("q0"), "量子0");
+  assert.ok(!found.some((item) => item.lineId === "l-b" || item.lineId === "l-c"), "not live, or merged");
+  // The theme links can be given in the theme list's order.
+  const ordered = liveLinesOf({ state, records, dates: ["2026-12-01", "2026-12-02"], themeLinks: [["quantum2", { lineId: "l-c" }], ["quantum", { lineId: "l-a" }]] });
+  assert.deepEqual(ordered[0].themeIds, ["quantum2", "quantum"]);
 });

@@ -1,6 +1,6 @@
 // 哪只涨停算这条线的、逐日数家数、这一轮从哪天起、这条线还活着没有。都是纯函数，不碰网络和文件。
 import { reasonTags } from "./ths-pool-provider.mjs";
-import { tagKey } from "./line-ledger.mjs";
+import { lineOf, tagKey } from "./line-ledger.mjs";
 
 export function belongsTo({ tagKeys = new Set(), words = [] } = {}) {
   const keys = tagKeys instanceof Set ? tagKeys : new Set(tagKeys);
@@ -57,4 +57,63 @@ export function isLive(counts, options = {}) {
   if (read.length === 0) return false;
   if (read[read.length - 1].lineUp >= 3) return true;
   return read.slice(-5).some((c) => c.lineUp >= 5 || (c.lineUp >= 3 && leaderStreakOf(c.date) >= 3));
+}
+
+// Each line's bound tags by the line they stand for now (merges followed): Map lineId → [{ key, tag }].
+export function lineTagsOf(state) {
+  const tagsOf = new Map();
+  for (const [key, bound] of state.tags) {
+    const id = lineOf(state, bound.lineId)?.id;
+    if (!id) continue;
+    if (!tagsOf.has(id)) tagsOf.set(id, []);
+    tagsOf.get(id).push({ key, tag: bound.tag });
+  }
+  return tagsOf;
+}
+
+export const MAX_LIVE_LINES = 8;
+const LINE_RECENT_DAYS = 3;
+const LINE_MAX_STOCKS = 20;
+
+/**
+ * The live lines (at most 8, the most tagged limit-ups on the last day read
+ * first): [{ lineId, lineName, themeIds, lineUp, words, stocks }]. `words`:
+ * the name, the bound tags and the names of what the line limited up in its
+ * last 3 days read (20 stocks at most); `stocks`: Map symbol → name|null of
+ * those. `themeIds`: the themes linked to the line (merges followed), in the
+ * order of `themeLinks` (iterable of [themeId, { lineId }], the ledger's own
+ * links by default). `records`: the kept day records by date; `dates` sorted.
+ */
+export function liveLinesOf({ state, records, dates, themeLinks = state.themes }) {
+  const tagsOf = lineTagsOf(state);
+  const themesOf = new Map();
+  for (const [themeId, link] of themeLinks ?? []) {
+    const id = link ? lineOf(state, link.lineId)?.id : null;
+    if (!id) continue;
+    if (!themesOf.has(id)) themesOf.set(id, []);
+    if (!themesOf.get(id).includes(themeId)) themesOf.get(id).push(themeId);
+  }
+  const found = [];
+  for (const line of state.lines.values()) {
+    if (line.mergedInto !== null) continue;
+    const tags = tagsOf.get(line.id) ?? [];
+    const belongs = belongsTo({ tagKeys: new Set(tags.map((item) => item.key)), words: [line.name] });
+    const counts = countsOf({ dates, records, belongs });
+    const streakOf = (date) => {
+      const entry = counts.find((item) => item.date === date);
+      return Math.max(0, ...(entry?.symbols ?? []).map((symbol) => records.get(date)?.up?.[symbol]?.s ?? 0));
+    };
+    if (!isLive(counts, { leaderStreakOf: streakOf })) continue;
+    const read = counts.filter((item) => item.read);
+    const stocks = new Map();
+    for (const day of read.slice(-LINE_RECENT_DAYS).reverse())
+      for (const symbol of day.symbols) {
+        if (stocks.size >= LINE_MAX_STOCKS) break;
+        const name = records.get(day.date)?.up?.[symbol]?.n;
+        if (!stocks.has(symbol)) stocks.set(symbol, typeof name === "string" && name ? name : null);
+      }
+    const words = [line.name, ...tags.map((item) => item.tag), ...[...stocks.values()].filter(Boolean)];
+    found.push({ lineId: line.id, lineName: line.name, themeIds: themesOf.get(line.id) ?? [], lineUp: read.at(-1)?.lineUp ?? 0, words, stocks });
+  }
+  return found.sort((a, b) => b.lineUp - a.lineUp).slice(0, MAX_LIVE_LINES);
 }

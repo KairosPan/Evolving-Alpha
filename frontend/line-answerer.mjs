@@ -1,0 +1,229 @@
+// 答案员：一个收过盘的交易日，挑出有新东西的线，每条线让模型答一轮"谁是龙头"，
+// 核过的答案存进答案本，起爆日、驱动和之后的催化交给线的服务。
+//
+// One round, for a closed day:
+//   1. model.ready("answer") — when it cannot run, nothing is gathered.
+//   2. board.factsOf({ date, stripRoles }) once; liveLines(date) once.
+//   3. The facts grouped by line (a line with two themes: one answer, the
+//      theme first on the list leading); lines already answered that day are
+//      left out; pickLines keeps those with news (8 at most).
+//   4. One line at a time: evidence → model.request → resolveAnswer → book.add
+//      → lines.applyAnswer. A line whose turn failed is noted with book.fail;
+//      an error in one line is caught and the loop goes on. When the model
+//      turns a request down (cap reached, busy, switched off), the round stops
+//      and the lines left are skipped, not failed.
+import { answerNewsOf, buildAnswerEvidence, judgmentForAnswer, pickLines } from "./line-answer-evidence.mjs";
+import { resolveAnswer } from "./line-answer-contract.mjs";
+
+export const ANSWERED_TODAY = "这条线这一天已经有答案了。";
+export const DIRTY_EVIDENCE = "证据里混进了段落号或链接";
+const ERRORED = "这一轮出错了，没出答案。";
+
+const isText = (value) => typeof value === "string" && value !== "";
+const list = (value) => (Array.isArray(value) ? value : []);
+const value = (given) => (typeof given === "function" ? given() : given);
+const messageOf = (error) => error?.message ?? String(error);
+
+/**
+ * @param {{
+ *   model: { ready(kind), request({ kind, evidence }) },
+ *   board: { factsOf({ date, stripRoles }) },
+ *   lines: { applyAnswer(input) } | (() => that),
+ *   book: answer book (line-answers.mjs) | (() => that),
+ *   archive: { find(query) } | null,
+ *   judgment: who-leads file (raw or stripped) | (() => that),
+ *   rules: () => string[] | Promise<string[]>,
+ *   stageOf: (date) => string | null,
+ *   liveLines: (date) => [{ lineId, lineName, themeIds, lineUp, words?, stocks?: Map }],
+ *   wordsOf?: (themeId) => string[],          // the theme's reasonWords, for the news search
+ *   nameOf?: (symbol, date) => string | null, // a limit-up's name off the day book
+ *   log?: (line: string) => void,
+ * }} deps
+ */
+export function createAnswerer({
+  model, board, lines, book, archive = null, judgment = null, rules = () => [], stageOf = () => null,
+  liveLines, wordsOf = () => [], nameOf = null, log = () => {},
+}) {
+  const say = (line) => {
+    try { log(line); } catch { /* the log is best effort */ }
+  };
+
+  async function gatherRules() {
+    try {
+      return list(await rules()).filter(isText);
+    } catch (error) {
+      say(`答案用的规矩没取到：${messageOf(error)}`);
+      return [];
+    }
+  }
+
+  function wordsFor(themeIds) {
+    const words = [];
+    for (const themeId of themeIds) {
+      try {
+        words.push(...list(wordsOf(themeId)).filter(isText));
+      } catch { /* no words for that theme */ }
+    }
+    return [...new Set(words)];
+  }
+
+  // The last answer before `date`, as the evidence takes it.
+  function previousOf(lineId, date) {
+    const record = value(book).latest(lineId, { before: date });
+    if (!record) return null;
+    return {
+      day: record.day,
+      answer: {
+        stocks: list(record.answer?.stocks).map((stock) => ({ symbol: stock?.symbol, identity: stock?.identity })),
+        stage: record.answer?.stage?.pick ?? null,
+      },
+    };
+  }
+
+  function fail(lineId, date, run, reason) {
+    try {
+      value(book).fail({ lineId, day: date, run: run ?? null, reason });
+    } catch (error) {
+      say(`答案没出来的这一笔没记上（${lineId}）：${messageOf(error)}`);
+    }
+    return { lineId, status: "failed", reason, ...(run ? { run } : {}) };
+  }
+
+  async function answerLine({ entry, date, at, stripRoles, shared }) {
+    const { lineId, lineName, themes, live } = entry;
+    const themeIds = themes.map((facts) => facts.themeId);
+    const names = live.stocks instanceof Map ? live.stocks : new Map();
+    const news = answerNewsOf({
+      facts: themes,
+      date,
+      find: archive && typeof archive.find === "function" ? (query) => archive.find(query) : null,
+      words: wordsFor(themeIds),
+      nameOf: (symbol, day) => {
+        if (nameOf) {
+          const name = nameOf(symbol, day);
+          if (isText(name)) return name;
+        }
+        return names.get(symbol) ?? null;
+      },
+    });
+    const evidence = buildAnswerEvidence({
+      date, at, lineId, lineName, facts: themes, news,
+      judgment: shared.judgment, rules: shared.rules, stageToday: shared.stageToday,
+      // With the roles taken out, no earlier answer's identities go in either.
+      previous: stripRoles ? null : entry.previous,
+    });
+    // Free text (an owner's driver or rule) could carry one; the model must never see it.
+    const text = JSON.stringify(evidence);
+    if (/P\d{4}/.test(text) || /https?:/.test(text)) {
+      say(`答案没问模型（${lineName}）：${DIRTY_EVIDENCE}`);
+      return fail(lineId, date, null, DIRTY_EVIDENCE);
+    }
+    const reply = await model.request({ kind: "answer", evidence });
+    if (reply?.status === "skipped") return { lineId, status: "skipped", reason: reply.reason, stop: true };
+    if (reply?.status !== "done") {
+      const reason = isText(reply?.reason) ? reply.reason : ERRORED;
+      say(`答案这一轮没出来（${lineName}）：${reason}`);
+      return fail(lineId, date, reply?.run, reason);
+    }
+    const resolved = resolveAnswer(reply.output, evidence);
+    const lead = themes[0];
+    // Filed under the day asked, not the day the model ran.
+    value(book).add({
+      lineId, lineName, day: date, run: reply.run, themeIds, resolved,
+      evidenceSummary: { from: lead.from, ignition: lead.ignition ?? null, columns: list(lead.columns).map(({ symbol, name }) => ({ symbol, name })) },
+    });
+    try {
+      await value(lines).applyAnswer({ lineId, day: date, run: reply.run, resolved, themes: themes.map((facts) => ({ themeId: facts.themeId, owner: facts.owner })) });
+    } catch (error) {
+      say(`答案存下了，交给线的服务时出错（${lineName}）：${messageOf(error)}`);
+    }
+    return { lineId, status: "done", run: reply.run };
+  }
+
+  return {
+    /**
+     * Answer the lines of a closed trading day `date`. `at`: when (ISO).
+     * `only`: line ids to keep to. `stripRoles`: take the owner's identities
+     * out of the facts (and leave out the earlier answers).
+     * @returns {Promise<Array<{ lineId, status: "done"|"failed"|"skipped", reason?, run? }>>}
+     */
+    async answer({ date, at, only = null, stripRoles = false }) {
+      const ready = await model.ready("answer");
+      if (!ready?.ok) {
+        say(`答案这轮没用上模型：${ready?.reason ?? "模型用不了。"}`);
+        return [];
+      }
+      let facts, live;
+      try {
+        facts = list(await board.factsOf({ date, stripRoles }));
+        live = list(liveLines(date));
+      } catch (error) {
+        say(`答案这轮没取到行情的事实：${messageOf(error)}`);
+        return [];
+      }
+      // The facts of each line, in the theme list's order.
+      const byLine = new Map();
+      for (const item of facts) {
+        const lineId = item?.line?.id;
+        if (!isText(lineId)) continue;
+        if (!byLine.has(lineId)) byLine.set(lineId, []);
+        byLine.get(lineId).push(item);
+      }
+      const keep = Array.isArray(only) ? new Set(only) : null;
+      const results = [];
+      const entries = [];
+      for (const line of live) {
+        if (!isText(line?.lineId) || (keep && !keep.has(line.lineId))) continue;
+        const themes = byLine.get(line.lineId);
+        if (!themes?.length) continue; // a line with no theme gets no answer (yet)
+        if (value(book).has(line.lineId, date)) {
+          results.push({ lineId: line.lineId, status: "skipped", reason: ANSWERED_TODAY });
+          continue;
+        }
+        entries.push({
+          lineId: line.lineId,
+          lineName: isText(line.lineName) ? line.lineName : themes[0].line.name,
+          themes, live: line, lineUp: line.lineUp,
+          previous: previousOf(line.lineId, date),
+        });
+      }
+      const picked = pickLines(entries.map((entry) => ({ lineId: entry.lineId, facts: entry.themes, previous: entry.previous, lineUp: entry.lineUp })), date);
+      if (!picked.length) return results;
+
+      let judgmentText = null;
+      try {
+        const file = value(judgment);
+        judgmentText = file ? judgmentForAnswer(file) : null;
+      } catch (error) {
+        say(`答案这轮没读到判法：${messageOf(error)}`);
+        return results;
+      }
+      let stageToday = null;
+      try { stageToday = stageOf(date) ?? null; } catch { /* no stage */ }
+      const shared = { judgment: judgmentText, rules: await gatherRules(), stageToday };
+
+      const byId = new Map(entries.map((entry) => [entry.lineId, entry]));
+      let stopped = null;
+      for (const lineId of picked) {
+        if (stopped) {
+          results.push({ lineId, status: "skipped", reason: stopped });
+          continue;
+        }
+        let result;
+        try {
+          result = await answerLine({ entry: byId.get(lineId), date, at, stripRoles, shared });
+        } catch (error) {
+          say(`答案这条线出错了（${byId.get(lineId).lineName}）：${messageOf(error)}`);
+          result = fail(lineId, date, null, ERRORED);
+        }
+        if (result.stop) {
+          stopped = result.reason;
+          say(`答案这轮停了：${stopped}`);
+          delete result.stop;
+        }
+        results.push(result);
+      }
+      return results;
+    },
+  };
+}
