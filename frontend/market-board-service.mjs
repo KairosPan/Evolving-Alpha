@@ -15,7 +15,7 @@ import { getMarketSession, isKnownTradingDate, previousTradingDates } from "./ma
 import { cellOf, daysOf, eventsOf, evidenceOf, hasIdentities, outsideOf, roleTone, shortRole } from "./role-tracks.mjs";
 import { belongsTo, countsOf, roundStart } from "./line-days.mjs";
 import { ignitionCandidates } from "./line-ignition.mjs";
-import { alertsOf, columnsOf, tableOf } from "./line-table.mjs";
+import { alertsOf, columnsOf, conclusionAlertsOf, tableOf } from "./line-table.mjs";
 
 // The most codes market.quotes takes at once. A board's codes fit in one
 // group, so one board is one request to the quote source however many
@@ -107,6 +107,10 @@ export function createMarketBoardService({
   // The line a theme is linked to (`lineOf(themeId)`: { id, name, tagKeys, tags, owner } or null),
   // and the kept flash headlines (`headlines({ dates, words, max })`, synchronous).
   lineOf = null, headlines = null, tableDays = TABLE_DAYS,
+  // The "who leads" answer of a theme's line (`answerOf(themeId, today)`:
+  // { latest: the line's newest answer record or null, failed: the reason
+  // its round failed on `today` or null }, or null), for the board only.
+  answerOf = null,
 }) {
   // Never rejects. A failed or unreadable snapshot, or one that answers
   // "unavailable" (the sector service does not throw on an outage: it marks
@@ -257,18 +261,22 @@ export function createMarketBoardService({
   // `counts` are the theme's own limit-ups over the table's days and `from`
   // the table's first day. Without `withHeadlines` the candidates are the
   // rule's alone, with no headlines asked for.
-  function linePartsOf({ line, tracked, tagKeys, reasonWords, lineTags, ignition, events, daysFor, todayQuote, window, todayPool, records, counts, from, withHeadlines }) {
+  function linePartsOf({ line, tracked, tagKeys, reasonWords, lineTags, ignition, events, daysFor, todayQuote, window, todayPool, records, counts, from, withHeadlines, modelDragon = null, conclusion = null }) {
     const { tableDates, today } = window;
-    // Who the rules take as the theme's lead: the owner's 总龙; else, of the
-    // theme's limit-ups on the window's last day (today during the session,
-    // or the last close), the highest board, a tie to the larger gain since
-    // the ignition day.
+    // Who the rules take as the theme's lead: the owner's 总龙; else the 总龙
+    // of the line's last answer (`modelDragon`, a member of the theme); else,
+    // of the theme's limit-ups on the window's last day (today during the
+    // session, or the last close), the highest board, a tie to the larger
+    // gain since the ignition day.
     let lead = null;
     let leadBy = null;
     const dragon = tracked.find((member) => member.short === "总龙");
     if (dragon) {
       lead = { symbol: dragon.symbol, name: dragon.name };
       leadBy = "owner";
+    } else if (modelDragon) {
+      lead = { symbol: modelDragon.symbol, name: modelDragon.name };
+      leadBy = "model";
     } else {
       const sealed = tracked.map((member) => ({ symbol: member.symbol, name: member.name, day: member.days.at(-1) }))
         .filter(({ day }) => day?.date === today && day.sealed)
@@ -288,7 +296,7 @@ export function createMarketBoardService({
       }
     }
     // The table: from the ignition day; without one, from the round's first day; else the window's first day.
-    const picked = columnsOf(tracked, events);
+    const picked = columnsOf(tracked, events, lead?.symbol ?? null);
     const columns = picked.map((member) => ({ symbol: member.symbol, name: member.name, short: member.short, days: daysFor(member.symbol, tableDates) }));
     const table = { ...tableOf({ columns, records, from, dates: tableDates }), columns: picked.map(({ symbol, name, short }) => ({ symbol, name, short })) };
     // Candidate ignition days, each with the headlines of that day and the three before it.
@@ -319,7 +327,9 @@ export function createMarketBoardService({
     // Alerts only when today's facts are today's: today's pool, or a member's quote of today.
     const fresh = Boolean(todayPool) || tracked.some((member) => todayQuote(member.symbol));
     const alerts = alertsOf({ members: tracked, live: window.live, fresh });
-    return { line: line ? { id: line.id, name: isText(line.name) ? line.name : "" } : null, lead, leadBy, table, candidates, candidatesNote, alerts, counts, from };
+    // The facts of the session against the line's last conclusion.
+    const conclusionAlerts = conclusion ? conclusionAlertsOf({ answer: conclusion, members: tracked, live: window.live, fresh }) : [];
+    return { line: line ? { id: line.id, name: isText(line.name) ? line.name : "" } : null, lead, leadBy, table, candidates, candidatesNote, alerts, conclusionAlerts, counts, from };
   }
 
   // One theme's facts, shared by the board and the closed day's facts: its
@@ -331,9 +341,12 @@ export function createMarketBoardService({
   // table's, and the events are counted over the table's days from its first
   // day on. With `stripRoles` every member is read as having no identity, so
   // no event and no lead leans on the owner's. With `whole`, the dragon the
-  // events count by is taken day by day (dragonOfDays): `proposedDragon` is
-  // the model's last 总龙 for the theme (a symbol or null).
-  function themeFactsOf(theme, { window, records, stages, group, nameOf, todayQuote, todayPool, whole = false, stripRoles = false, proposedDragon = null }) {
+  // events count by is taken day by day (dragonOfDays), on the board too:
+  // `proposedDragon` is the model's last 总龙 for the theme (a symbol or
+  // null), taken for the events, the lead and the columns when it is one of
+  // the theme's members. `conclusion`: the line's last answer as the board
+  // shows it, for the alerts against it (the board only).
+  function themeFactsOf(theme, { window, records, stages, group, nameOf, todayQuote, todayPool, whole = false, stripRoles = false, proposedDragon = null, conclusion = null }) {
     const leaders = new Set(theme.cores.map((core) => core.symbol));
     const members = new Set([...theme.cores, ...theme.followers].map((member) => member.symbol));
     // Every member in the list's order when the theme has identities; its
@@ -385,10 +398,12 @@ export function createMarketBoardService({
     const outside = compared ? outsideOf({ listed: members, words, dates: eventDays, records }) : new Map();
     const scoped = whole ? tracked.map((member) => ({ ...member, days: member.days.filter((day) => day.date >= from) })) : tracked;
     const events = !compared ? new Map()
-      : whole ? eventsOf(scoped, { records, live: window.live, stages, outside, dragonOf: dragonOfDays(scoped, proposedDragon) })
-        : eventsOf(scoped, { records, live: window.live, stages, outside });
+      : eventsOf(scoped, { records, live: window.live, stages, outside, dragonOf: dragonOfDays(scoped, proposedDragon) });
+    // The model's 总龙, when it is one of the theme's members (listed on the board or not).
+    const listedAs = isText(proposedDragon) ? [...theme.cores, ...theme.followers].find((member) => member.symbol === proposedDragon) : null;
+    const modelDragon = listedAs ? { symbol: listedAs.symbol, name: tracked.find((member) => member.symbol === listedAs.symbol)?.name ?? nameOf(listedAs.symbol, listedAs.name) } : null;
     const parts = linePartsOf({ line, tracked, tagKeys, reasonWords, lineTags, ignition, events, daysFor, todayQuote, window, todayPool,
-      records, counts, from, withHeadlines: !whole });
+      records, counts, from, withHeadlines: !whole, modelDragon, conclusion });
     return { ...facts, outside, events, parts };
   }
 
@@ -463,6 +478,36 @@ export function createMarketBoardService({
       };
     });
   }
+
+  // The line's last answer and today's failure for a theme, as the board shows
+  // them; null when there is neither or they cannot be read.
+  function answerFor(themeId, window) {
+    if (typeof answerOf !== "function") return null;
+    let got;
+    try {
+      got = answerOf(themeId, window?.today ?? null);
+    } catch {
+      return null;
+    }
+    const record = got?.latest;
+    const latest = record && isText(record.day) && record.answer && typeof record.answer === "object" ? {
+      id: record.id ?? null, day: record.day, run: record.run ?? null, lineId: record.lineId ?? null, lineName: record.lineName ?? null,
+      conclusion: record.answer.conclusion ?? null,
+      stage: record.answer.stage ?? null,
+      ignition: record.answer.ignition ?? null,
+      catalysts: Array.isArray(record.answer.catalysts) ? record.answer.catalysts : [],
+      // Each stock's proposed identity, the suffix the host added, the basis (with the paragraph) and what to watch.
+      stocks: Array.isArray(record.answer.stocks) ? record.answer.stocks : [],
+      unclear: Array.isArray(record.answer.unclear) ? record.answer.unclear : [],
+    } : null;
+    const failed = isText(got?.failed) ? got.failed : null;
+    return latest || failed ? { latest, failed } : null;
+  }
+  // The 总龙 an answer names, or null.
+  const dragonOfAnswer = (latest) => {
+    const found = (latest?.stocks ?? []).find((stock) => stock?.identity === "总龙");
+    return isText(found?.symbol) ? found.symbol : null;
+  };
 
   async function snapshot() {
     // A damaged themes or watchlist file is reported, not read around.
@@ -557,8 +602,10 @@ export function createMarketBoardService({
       const group = sectors.groups.get(theme.id);
       const observed = new Map((group?.cores ?? []).map((item) => [item.symbol, item]));
       const bars = new Map((group?.followers ?? []).map((item) => [item.symbol, item]));
+      const answer = answerFor(theme.id, window);
       const { leaders, members, identities, ignition, tracked, words, outside, events, parts: lines } =
-        themeFactsOf(theme, { window, records, stages, group, nameOf, todayQuote, todayPool });
+        themeFactsOf(theme, { window, records, stages, group, nameOf, todayQuote, todayPool,
+          proposedDragon: dragonOfAnswer(answer?.latest), conclusion: answer?.latest ?? null });
       // An index with no bar for the sector's day says nothing: it is null.
       const index = group?.index && group.index.status !== "missing" ? group.index : null;
       // The followers as the theme lists them, a leader or a repeat left out
@@ -625,6 +672,8 @@ export function createMarketBoardService({
         candidates: lines?.candidates ?? [],
         candidatesNote: lines?.candidatesNote ?? null,
         alerts: lines?.alerts ?? [],
+        // The line's last "who leads" answer, the reason its round failed today, and the session's facts against it.
+        answer: answer ? { latest: answer.latest, failedToday: answer.failed, alerts: lines?.conclusionAlerts ?? [] } : null,
         leaders: theme.cores.map(({ symbol, name }) => {
           const item = observed.get(symbol);
           return {

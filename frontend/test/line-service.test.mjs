@@ -36,7 +36,7 @@ const theme = (id, name, symbols, description = "") => ({
   followers: [], universeNote: "",
 });
 
-async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer = null, slow = false, reasonBook = null, askTimeoutMs, log } = {}) {
+async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer = null, answerer = null, slow = false, reasonBook = null, askTimeoutMs, log } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "line-service-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = createStore({ dir });
@@ -48,7 +48,7 @@ async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer =
   let a = 0;
   const answers = createAnswerBook({ store, now: () => NOW, newId: () => `answer${++a}` });
   const lines = createLineService({
-    store, themes, dayBook, namer, answers,
+    store, themes, dayBook, namer, answers, answerer,
     reasons: reasonBook ?? { reasonsFor: async (date, stocks) => { asked.push(date); return new Map([...reasons].filter(([symbol]) => stocks.some((s) => s.symbol === symbol))); } },
     now: () => new Date(NOW),
     newId: () => `id${++n}`,
@@ -258,6 +258,69 @@ test("closeDay hands over the unnamed candidates with three limit-ups", async (t
   await lines.closeDay({ date: DATE, stocks: POOL, at: "2026-12-14T07:20:00.000Z" });
   await lines.settled();
   assert.equal(calls.length, 1);
+});
+
+// A promise and the hands that settle it.
+const deferred = () => {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+};
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("the answer runs after the naming of the close, even with no candidates", async (t) => {
+  const order = [];
+  const naming = deferred();
+  const namer = { name: async (input) => { order.push(`name:${input.kind}`); await naming.promise; order.push("named"); } };
+  const answered = [];
+  const answerer = { answer: async (input) => { order.push("answer"); answered.push(input); return []; } };
+  const reasons = new Map([["sh600797", ["量子科技"]], ["sz000409", ["量子科技"]], ["sh600126", ["量子科技"]]]);
+  const { lines } = await setup(t, { namer, answerer, reasons });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: "2026-12-14T07:10:00.000Z" });
+  for (let i = 0; i < 5; i += 1) await tick();
+  assert.deepEqual(order, ["name:close"], "the answer waits for the naming");
+  naming.resolve();
+  await lines.settled();
+  assert.deepEqual(order, ["name:close", "named", "answer"]);
+  assert.deepEqual(answered, [{ date: DATE, at: "2026-12-14T07:10:00.000Z" }]);
+
+  // A naming that fails still lets the answer run.
+  const failing = { name: async () => { throw new Error("boom"); } };
+  const after = [];
+  const second = await setup(t, { namer: failing, answerer: { answer: async (input) => { after.push(input.date); } }, reasons, log: () => {} });
+  await second.lines.closeDay({ date: DATE, stocks: POOL, at: "2026-12-14T07:10:00.000Z" });
+  await second.lines.settled();
+  assert.deepEqual(after, [DATE]);
+
+  // No candidate to name (nothing with three limit-ups): answered all the same; so with no namer at all.
+  for (const options of [{ namer: { name: async () => { throw new Error("not asked"); } } }, {}]) {
+    const asked = [];
+    const quiet = await setup(t, { ...options, answerer: { answer: async (input) => { asked.push(input.date); } } });
+    await quiet.lines.closeDay({ date: DATE, stocks: POOL.slice(0, 2), at: "2026-12-14T07:10:00.000Z" });
+    await quiet.lines.settled();
+    assert.deepEqual(asked, [DATE]);
+  }
+  // An answerer that throws is logged; the close is not held up.
+  const logged = [];
+  const broken = await setup(t, { answerer: { answer: async () => { throw new Error("答案坏了"); } }, log: (line) => logged.push(line) });
+  await broken.lines.closeDay({ date: DATE, stocks: POOL, at: "2026-12-14T07:10:00.000Z" });
+  await broken.lines.settled();
+  assert.ok(logged.some((line) => line.includes("答案坏了")));
+});
+
+test("settled waits for the answers too", async (t) => {
+  const answering = deferred();
+  let finished = false;
+  const answerer = { answer: async () => { await answering.promise; finished = true; } };
+  const { lines } = await setup(t, { answerer });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: "2026-12-14T07:10:00.000Z" });
+  let settled = false;
+  const waiting = lines.settled().then(() => { settled = true; });
+  for (let i = 0; i < 5; i += 1) await tick();
+  assert.equal(settled, false, "settled is still waiting on the answer");
+  answering.resolve();
+  await waiting;
+  assert.equal(finished, true);
 });
 
 test("decide applies what the ledger takes and reports what it refuses", async (t) => {

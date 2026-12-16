@@ -2,7 +2,8 @@
 // bootstrap() makes a line of every theme on an empty ledger; look() groups a
 // limit-up pool by lines (line-groups.mjs), moves the theme list by the rules
 // (line-themes.mjs) and records each change; closeDay() hands the day's
-// unnamed candidates to the namer; decide() and undo() write decisions and
+// unnamed candidates to the namer and, once that call has ended, the closed
+// day to the answerer ("who leads"); decide() and undo() write decisions and
 // undos; changes() says in words what was changed about a trading day (the
 // record's `day`, else the Beijing date it was written).
 //
@@ -21,7 +22,7 @@
 // close) takes its turn, and an ask for them waits askTimeoutMs at most: what
 // the reason book already holds is used and the ask finishes in the background
 // for the next look. So a busy Tonghuashun gate never holds up an undo or a
-// decision. The namer is never awaited inside a look: its calls are kept for
+// decision. The namer (and the answerer) is never awaited inside a look or a close: its calls are kept for
 // settled().
 //
 // Besides the ledger kinds, the file keeps one note the fold skips:
@@ -143,7 +144,10 @@ function textOf(r, byId) {
  *   reasons: the reason book (reasonsFor, knownFor); dayBook: closed days
  *   (reasonsOf, days) or null; namer: { name(input) } or null (Task 10);
  *   askTimeoutMs: how long a look waits for an ask of the day's reasons;
- *   answers: the answer book (line-answers.mjs, byId) or null, for adopt().
+ *   answers: the answer book (line-answers.mjs, byId) or null, for adopt();
+ *   answerer: { answer({ date, at }) } (line-answerer.mjs) or null: after each
+ *   close, once its naming call has ended (named or not, and with nothing to
+ *   name), the closed day is answered; settled() waits for it too.
  */
 export function createLineService({
   store,
@@ -157,6 +161,7 @@ export function createLineService({
   namer = null,
   askTimeoutMs = ASK_TIMEOUT_MS,
   answers = null,
+  answerer = null,
 }) {
   let records = null;
   let folded = null;
@@ -197,13 +202,27 @@ export function createLineService({
     return planned;
   }
 
-  function startNaming(input) {
-    if (!namer || input.candidates.length === 0) return;
-    const call = Promise.resolve()
-      .then(() => namer.name(input))
-      .catch((error) => log(`起名没成（${input.kind}）：${error?.message ?? error}`))
-      .finally(() => naming.delete(call));
+  // A call kept until it ends, for settled(); it never rejects.
+  function keep(promise) {
+    const call = promise.finally(() => naming.delete(call));
     naming.add(call);
+    return call;
+  }
+
+  // Resolves when the naming call ends, named or not (at once when there is nothing to name).
+  function startNaming(input) {
+    if (!namer || input.candidates.length === 0) return Promise.resolve();
+    return keep(Promise.resolve()
+      .then(() => namer.name(input))
+      .catch((error) => log(`起名没成（${input.kind}）：${error?.message ?? error}`)));
+  }
+
+  // The close's "who leads" answers, once its naming call has ended (named or not).
+  function startAnswering(named, { date, at }) {
+    if (!answerer) return;
+    keep(named
+      .then(() => answerer.answer({ date, at }))
+      .catch((error) => log(`答案这轮没成（${date}）：${error?.message ?? error}`)));
   }
 
   function focusDay(date) {
@@ -437,11 +456,16 @@ export function createLineService({
   async function closeNow({ date, pool, tags, at }) {
     const s = state();
     const { basis, groups } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
-    if (basis !== "reason") return;
+    // The answers stand on the day book, not on this pool: they come even when it has no reasons.
+    if (basis !== "reason") {
+      startAnswering(Promise.resolve(), { date, at: isoOf(at) });
+      return;
+    }
     focusDay(date);
     const ready = groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS && !handed.close.has(g.key));
     for (const g of ready) handed.close.add(g.key);
-    startNaming({ kind: "close", date, at: isoOf(at), candidates: ready, state: s });
+    const named = startNaming({ kind: "close", date, at: isoOf(at), candidates: ready, state: s });
+    startAnswering(named, { date, at: isoOf(at) });
   }
 
   // The input of a look or a close with its pool and the day's tags, found
@@ -631,7 +655,7 @@ export function createLineService({
     adoptIgnition: (input) => serial(() => adoptIgnitionNow(input)),
     undo: (recordId) => serial(() => undoNow(recordId)),
     changes,
-    /** Resolves when the namer calls started so far have finished. */
+    /** Resolves when the namer and answerer calls started so far have finished. */
     async settled() {
       while (naming.size) await Promise.allSettled([...naming]);
     },

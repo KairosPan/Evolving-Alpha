@@ -120,6 +120,7 @@ test("the whole board: every field the page reads; the index as the sector servi
     candidates: [],
     candidatesNote: null,
     alerts: [],
+    answer: null,
     leaders: [{ symbol: "sh603278", name: "大业股份", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", streakText: "4 连板后开板", relativePercent: 3.9, held: false }],
     yours: [
       { symbol: "sz002896", name: "中大力德", kind: "holding", last: 10, changePercent: 1, quality: "current", qualityLabel: "实时", note: "持有 1200 股，浮盈 6.2%" },
@@ -1115,4 +1116,57 @@ test("factsOf gives candidates only when the theme has no ignition", async () =>
   assert.deepEqual([lit.candidates, lit.from, lit.ignition], [[], "2026-11-30", { date: "2026-11-30", driver: "抗量子密码" }]);
   // Events start at the ignition day.
   assert.ok([...lit.events.values()].flat().every((e) => e.date >= "2026-11-30"));
+});
+
+// ---- the answers on the board (stage 2B task 11) ----
+
+// The line's last answer, as the answer book keeps it: 格尔软件 is the model's 总龙.
+const MODEL_ANSWER = { id: "ans1", kind: "answer", lineId: "L1", lineName: "量子科技", day: previousTradingDates(DRAGON_DAY, 1)[0], run: "run1", themeIds: ["quantum"],
+  answer: {
+    ignition: { kind: "kept", date: "2026-11-30", driver: "抗量子密码", notFound: false, news: [] },
+    catalysts: [],
+    stocks: [
+      { symbol: "sh603232", name: "格尔软件", identity: "总龙", suffix: null, since: "2026-12-05",
+        basis: [{ id: "2026-12-05|sh603232|highest", date: "2026-12-05", kind: "highest", name: "身位最高", fact: "3 板", para: "P1616", text: "身位最高" }], watch: "看它能不能封住" },
+      { symbol: "sz002268", name: "电科网安", identity: "跟风", suffix: null, since: "2026-12-05", basis: [], watch: null },
+    ],
+    stage: { pick: "还在走", events: [] },
+    conclusion: "格尔软件是总龙。",
+    unclear: [],
+  } };
+
+test("the model's 总龙 leads when the owner gave none", async () => {
+  const asked = [];
+  const answerOf = (themeId, date) => { asked.push([themeId, date]); return { latest: MODEL_ANSWER, failed: null }; };
+  const board = (roles, extra = {}) => setup({ themes: [DRAGON_THEME(roles)], records: DRAGON_RECORDS, now: "2026-12-09T08:00:00Z", answerOf, ...extra }).service.snapshot();
+  const theme = (await board(["龙头", "", "跟风"])).themes[0];
+  assert.deepEqual(asked, [["quantum", DRAGON_DAY]]);
+  assert.deepEqual([theme.leadBy, theme.lead], ["model", { symbol: "sh603232", name: "格尔软件" }]);
+  // The model's 总龙 is a column, though the owner gave it no identity.
+  assert.ok(theme.table.columns.some((c) => c.symbol === "sh603232"));
+  // The events count the assists against it: 电科网安 and 吉大正元 sealed while it was open.
+  const assists = theme.members.flatMap((m) => m.events.filter((e) => e.date === DRAGON_DAY && ["助攻", "有助攻"].includes(e.name)).map((e) => [m.symbol, e.name]))
+    .sort((a, b) => a.join().localeCompare(b.join()));
+  assert.deepEqual(assists, [["sh603232", "有助攻"], ["sz002268", "助攻"], ["sz003029", "助攻"]]);
+  // The answer rides along: the line's last one, and no failure today.
+  assert.equal(theme.answer.latest.id, "ans1");
+  assert.equal(theme.answer.latest.day, MODEL_ANSWER.day);
+  assert.equal(theme.answer.latest.conclusion, "格尔软件是总龙。");
+  assert.deepEqual(theme.answer.latest.stocks.map((s) => [s.symbol, s.identity, s.suffix]), [["sh603232", "总龙", null], ["sz002268", "跟风", null]]);
+  assert.equal(theme.answer.latest.stocks[0].basis[0].para, "P1616");
+  assert.deepEqual([theme.answer.failedToday, theme.answer.alerts], [null, []]);
+
+  // The owner's 总龙 still comes first.
+  const owned = (await board(["总龙", "", "跟风"])).themes[0];
+  assert.deepEqual([owned.leadBy, owned.lead], ["owner", { symbol: "sz002268", name: "电科网安" }]);
+  // A model's 总龙 off the theme's list is not taken: the rules' lead.
+  const off = { ...MODEL_ANSWER, answer: { ...MODEL_ANSWER.answer, stocks: [{ ...MODEL_ANSWER.answer.stocks[0], symbol: "sz999999" }] } };
+  const ruled = (await board(["龙头", "", "跟风"], { answerOf: () => ({ latest: off, failed: null }) })).themes[0];
+  assert.equal(ruled.leadBy, "rule");
+  // Only a failure today: no answer to show but the reason; no answerOf (or one that throws): no answer at all.
+  const failedOnly = (await board(["龙头", "", "跟风"], { answerOf: () => ({ latest: null, failed: "模型这一轮超时了。" }) })).themes[0];
+  assert.deepEqual(failedOnly.answer, { latest: null, failedToday: "模型这一轮超时了。", alerts: [] });
+  assert.equal(failedOnly.leadBy, "rule");
+  assert.equal((await board(["龙头", "", "跟风"], { answerOf: null })).themes[0].answer, null);
+  assert.equal((await board(["龙头", "", "跟风"], { answerOf: () => { throw new Error("坏了"); } })).themes[0].answer, null);
 });

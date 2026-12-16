@@ -24,6 +24,10 @@ import { createLineService } from "./line-service.mjs";
 import { createReasonBook } from "./line-reasons.mjs";
 import { createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf, parseLinesModelSwitch, recentLimitUps } from "./line-model.mjs";
 import { lineOf } from "./line-ledger.mjs";
+import { createAnswerBook } from "./line-answers.mjs";
+import { createAnswerer } from "./line-answerer.mjs";
+import { readWhoLeads } from "./line-answer-evidence.mjs";
+import { isRealDate } from "./line-naming.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createDayBook } from "./role-days.mjs";
 import { createFlashArchive } from "./flash-archive.mjs";
@@ -37,7 +41,7 @@ import { createNewsService, readSettings, xueqiuUid } from "./news-service.mjs";
 import { createXueqiuChrome } from "./xueqiu-chrome.mjs";
 import { getWorkbenchPhase } from "./market-calendar.mjs";
 import { LedgerError } from "./trades-ledger.mjs";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
 const root = dirname(fileURLToPath(import.meta.url));
 // The naming model's runs (evidence and output, one folder a run). A folder of
@@ -157,6 +161,9 @@ export function createWorkbenchServer({
   // (line-model.mjs). Left out, the server builds them on the workbench's data.
   lines,
   lineModel,
+  // The "who leads" answers kept (line-answers.mjs). Left out, the server
+  // keeps them in the data directory (line-answers.jsonl).
+  answers,
   // Whether the lines ledger is started from the theme list when the server
   // listens (a no-op once it has records). Off unless asked for, so a server
   // built in a test never writes a ledger on its own.
@@ -343,19 +350,21 @@ export function createWorkbenchServer({
     }));
   // The naming model: on unless LUNHUI_LINES_MODEL says off. A value that
   // cannot be read turns it off (and says so) rather than stopping the server.
-  const lineModelService = () => {
-    if (lineModel) return lineModel;
-    let enabled;
+  let modelOn;
+  const linesModelOn = () => {
+    if (modelOn !== undefined) return modelOn;
     try {
-      enabled = parseLinesModelSwitch(process.env.LUNHUI_LINES_MODEL);
+      modelOn = parseLinesModelSwitch(process.env.LUNHUI_LINES_MODEL);
     } catch (error) {
       console.error(`${error.message}模型先关着。`);
-      enabled = false;
+      modelOn = false;
     }
-    return (lineModel = createLineModel({
-      store: workbenchStore(), directory: linesRunDir, enabled, now, log: (line) => console.log(line),
-    }));
+    return modelOn;
   };
+  const lineModelService = () =>
+    (lineModel ??= createLineModel({
+      store: workbenchStore(), directory: linesRunDir, enabled: linesModelOn(), now, log: (line) => console.log(line),
+    }));
   // What the namer reads besides the pool: the KOLs' posts and the flashes
   // the news tab already holds (nothing is fetched, nobody's tracked list is
   // read), and the text of the owner's rules in force. A flash is kept only
@@ -372,6 +381,32 @@ export function createWorkbenchServer({
   // The names of the stocks on each line's themes (merges followed), for the
   // namer: the theme list as the owner keeps it, nothing of the holdings.
   const namerMembers = (state) => lineMembersOf(themesService().list(), state);
+  // The "who leads" answers, one a line a day, in the data directory.
+  const answerBook = () => (answers ??= createAnswerBook({ store: workbenchStore(), now, newId: randomUUID }));
+  // The stage the last key look of a day judged, from the look log.
+  const stageOfDay = (date) => closingOf(readLooks(workbenchStore(), date).records)?.stage ?? null;
+  // The answerer of a closed day: the board's facts, the kept flashes, the
+  // who-leads judgment and the owner's rules; nothing of the holdings. Only
+  // while LUNHUI_LINES_MODEL is not off.
+  const lineAnswerer = () => createAnswerer({
+    model: lineModelService(),
+    // Built at the first answer, not with the lines service.
+    board: { factsOf: (input) => boardService().factsOf(input) },
+    lines: () => lineService(),
+    book: answerBook,
+    archive: { find: (query) => flashArchive().find(query) },
+    judgment: () => readWhoLeads(),
+    rules: namerRules,
+    stageOf: stageOfDay,
+    // The live lines as of `date`: the day records up to it.
+    liveLines: (date) => {
+      const records = new Map([...roleDayBook().days()].filter(([day]) => day <= date));
+      return liveLinesOf({ state: lineService().state(), records, dates: [...records.keys()].sort() });
+    },
+    wordsOf: (themeId) => themesService().list().find((theme) => theme.id === themeId)?.reasonWords ?? [],
+    nameOf: (symbol, date) => roleDayBook().days().get(date)?.up?.[symbol]?.n ?? null,
+    log: (line) => console.log(line),
+  });
   // One lines service per server, on lines.jsonl in the data directory.
   const lineService = () => {
     if (lines) return lines;
@@ -386,7 +421,8 @@ export function createWorkbenchServer({
     });
     return (lines = createLineService({
       store: workbenchStore(), themes: themesService(), reasons: lineReasons(), dayBook: roleDayBook(),
-      now, log: (line) => console.log(line), namer,
+      now, log: (line) => console.log(line), namer, answers: answerBook(),
+      answerer: linesModelOn() ? lineAnswerer() : null,
     }));
   };
   // The lines as the page shows them: merged-away lines left out, each with
@@ -418,13 +454,27 @@ export function createWorkbenchServer({
       strongest: strongestService(),
       dayBook: roleDayBook(),
       // The stage the last key look of a day judged, from the look log.
-      stageOf: (date) => closingOf(readLooks(workbenchStore(), date).records)?.stage ?? null,
+      stageOf: stageOfDay,
       // The line a theme is linked to (merges followed), its tags and who looks after the theme; null when unreadable.
       lineOf: boardLineOf,
       // The kept flash headlines: the news service's own archive.
       headlines: (query) => flashArchive().find(query),
+      answerOf: boardAnswerOf,
       now,
     }));
+  // A theme's line's newest answer, and why its round failed on `today` when it
+  // did and has no answer that day; null without a line.
+  function boardAnswerOf(themeId, today) {
+    const line = boardLineOf(themeId);
+    if (!line) return null;
+    const book = answerBook();
+    let failed = null;
+    if (typeof today === "string") {
+      const ofDay = book.ofDay(today).filter((record) => record.lineId === line.id);
+      if (!ofDay.some((record) => record.kind === "answer")) failed = ofDay.filter((record) => record.kind === "answer.failed").at(-1)?.reason ?? null;
+    }
+    return { latest: book.latest(line.id), failed };
+  }
   function boardLineOf(themeId) {
     try {
       const state = lineService().state();
@@ -544,6 +594,25 @@ export function createWorkbenchServer({
       token.length === expected.length &&
       timingSafeEqual(token, expected)
     );
+  };
+  const notFound = (message) => Object.assign(new Error(message), { httpStatus: 404, code: "NOT_FOUND" });
+  const isFilled = (value) => typeof value === "string" && value.trim() !== "";
+  // A kept answer by its id (a failed round is none), else 404.
+  const keptAnswer = (answerId) => {
+    let id;
+    try { id = decodeURIComponent(answerId); } catch { id = null; }
+    const answer = id ? answerBook().byId(id) : null;
+    if (!answer) throw notFound("没有这份答案，刷新页面后再试。");
+    return answer;
+  };
+  // An adoption by the lines service: its reasons for refusing are 400s.
+  const adoptThrough = async (adopt) => {
+    try {
+      return await adopt();
+    } catch (error) {
+      if (error instanceof RangeError) throw badRequest(error.message);
+      throw error;
+    }
   };
   const badRequest = (message) =>
     Object.assign(new Error(message), {
@@ -877,6 +946,51 @@ export function createWorkbenchServer({
       },
     },
     {
+      // A day's "who leads" answers: every record of the day (an answer, or a
+      // round that failed with its reason), and the model's count and switch.
+      path: /^\/api\/lines\/answers$/,
+      query: ["date"],
+      methods: {
+        GET: async (req, res, params, query) => {
+          const date = query.get("date");
+          if (typeof date !== "string" || !isRealDate(date)) throw badRequest("日期要写成 YYYY-MM-DD，比如 ?date=2026-12-14。");
+          json(res, 200, { date, answers: answerBook().ofDay(date), model: lineModelService().status() });
+        },
+      },
+    },
+    {
+      // The owner adopts one stock's identity from a kept answer onto one
+      // theme: the identity and its suffix are the answer's, never the page's.
+      path: /^\/api\/lines\/answers\/([^/]+)\/adopt$/,
+      methods: {
+        POST: async (req, res, [answerId]) => {
+          const input = await body(req);
+          if (!isPlainObject(input) || Object.keys(input).some((key) => key !== "themeId" && key !== "symbol") ||
+              !isFilled(input.themeId) || !isFilled(input.symbol))
+            throw badRequest("采纳只带题材编号和股票代码，身份照那份答案里的。");
+          const answer = keptAnswer(answerId);
+          const proposed = (answer.answer?.stocks ?? []).find((stock) => stock?.symbol === input.symbol);
+          if (!proposed) throw badRequest("这份答案里没有这只股票的这个身份。");
+          json(res, 200, { theme: await adoptThrough(() => lineService().adopt({
+            themeId: input.themeId, symbol: input.symbol, identity: proposed.identity, suffix: proposed.suffix ?? null, answerId: answer.id,
+          })) });
+        },
+      },
+    },
+    {
+      // The owner takes a kept answer's ignition day and driver onto one theme.
+      path: /^\/api\/lines\/answers\/([^/]+)\/ignition$/,
+      methods: {
+        POST: async (req, res, [answerId]) => {
+          const input = await body(req);
+          if (!isPlainObject(input) || Object.keys(input).some((key) => key !== "themeId") || !isFilled(input.themeId))
+            throw badRequest("写起爆日只带题材编号，日子和驱动照那份答案里的。");
+          const answer = keptAnswer(answerId);
+          json(res, 200, { theme: await adoptThrough(() => lineService().adoptIgnition({ themeId: input.themeId, answerId: answer.id })) });
+        },
+      },
+    },
+    {
       // The owner's 撤回 of one record of the lines ledger (a change of the
       // day's list); the ledger's reason for refusing is passed through.
       path: /^\/api\/lines\/undo$/,
@@ -955,9 +1069,9 @@ export function createWorkbenchServer({
     },
   ];
   const findApiRoute = (pathname) => {
-    for (const { path, methods } of apiRoutes) {
+    for (const { path, methods, query } of apiRoutes) {
       const match = path.exec(pathname);
-      if (match) return { methods, params: match.slice(1) };
+      if (match) return { methods, query: query ?? null, params: match.slice(1) };
     }
     return null;
   };
@@ -1106,7 +1220,9 @@ export function createWorkbenchServer({
           res.end();
           return;
         }
-        if (url.search) throw badRequest("这个接口不带查询参数。");
+        // A route that takes a query names its keys, each given once at most.
+        if (url.search && (!route.query || [...url.searchParams.keys()].some((key) => !route.query.includes(key) || url.searchParams.getAll(key).length > 1)))
+          throw badRequest(route.query ? `这个接口的查询参数只能是 ${route.query.join("、")}，各一个。` : "这个接口不带查询参数。");
         const write = !READ_METHODS.has(req.method);
         if (write && !guardWrite(req, "x-workbench-token")) {
           json(res, 403, {
@@ -1118,7 +1234,7 @@ export function createWorkbenchServer({
           return;
         }
         try {
-          await route.methods[req.method](req, res, route.params);
+          await route.methods[req.method](req, res, route.params, url.searchParams);
         } catch (error) {
           // A TypeError in a write is a fault here, not in the request: it is
           // logged, and the page is told plainly that nothing was recorded.
