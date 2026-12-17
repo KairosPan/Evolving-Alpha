@@ -35,7 +35,7 @@ import { randomUUID } from "node:crypto";
 import { LEDGER_FILE, ROUND_WHY, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
 import { groupByLines, isMainGroup, lineCounts } from "./line-groups.mjs";
 import { QUIET_DAYS, planThemeSync } from "./line-themes.mjs";
-import { getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
+import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { newsLinks } from "./line-naming.mjs";
 
 const NO_ROOM = "theme.noRoom";
@@ -79,6 +79,13 @@ const isoOf = (at) => new Date(at).toISOString();
 const dayOf = (r) => (typeof r?.day === "string" ? r.day : beijingDate(r?.at));
 // The instant a trading day closes (15:00 Beijing).
 const closeOf = (date) => Date.parse(`${date}T15:00:00+08:00`);
+// The latest trading day closed at `at` (Beijing): today after the close,
+// else the trading day before; null during the session or off the calendar.
+function latestClosedDay(at) {
+  const session = getMarketSession(at);
+  if (session.status === "postmarket") return session.date;
+  return session.expectedQuoteDate && session.expectedQuoteDate !== session.date ? session.expectedQuoteDate : null;
+}
 
 // Key-order-free structural form, so only values (and array order) matter.
 function canon(value) {
@@ -192,6 +199,7 @@ export function createLineService({
   answerRetries = ANSWER_RETRIES,
   closeRetryMs = CLOSE_RETRY_MS,
   closeRetries = CLOSE_RETRIES,
+  lastClosedDay = latestClosedDay,
   setTimer = (fn, ms) => {
     const timer = setTimeout(fn, ms);
     timer.unref?.();
@@ -697,6 +705,18 @@ export function createLineService({
     linkNewThemes(themes.list(), isoOf(now()));
   }
 
+  // At start: the latest closed trading day's answers are asked once, when
+  // not in the session (a close round cut short by a restart, or one that
+  // never came through). The answerer leaves out the lines answered that day.
+  function catchUpNow() {
+    if (!answerer || isOpen()) return;
+    let date = null;
+    try { date = lastClosedDay(now()); } catch { /* off the calendar: nothing */ }
+    if (!date) return;
+    log(`启动时补问 ${date} 还没有答案的线`);
+    startAnswering(Promise.resolve(null), { date, at: isoOf(now()) });
+  }
+
   // Who keeps a listed theme, as the owner or a session decides it: the
   // decision names the theme and the keeper only; the line is the one the
   // theme is linked to (a theme put on the list since the last look gets its
@@ -910,6 +930,8 @@ export function createLineService({
   return {
     state,
     bootstrap: () => serial(bootstrapNow),
+    /** At start, after bootstrap: ask the latest closed trading day's answers still missing (not in the session). */
+    catchUp: () => serial(catchUpNow),
     look: async (input) => {
       const ready = await withTags(input);
       return serial(() => lookNow(ready));

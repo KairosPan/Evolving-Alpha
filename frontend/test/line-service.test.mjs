@@ -577,6 +577,28 @@ test("the answer rounds take turns: a second one starts when the first has ended
   assert.deepEqual(started, [DATE, "2026-12-15"]);
 });
 
+test("at start the latest closed trading day's answers are asked once, outside the session", async (t) => {
+  // By the real calendar: Thursday 12-17 after the close; Saturday 12-19; Monday 12-21 before the open; Monday in the session.
+  for (const [at, want] of [
+    ["2026-12-17T08:00:00.000Z", "2026-12-17"],
+    ["2026-12-19T03:00:00.000Z", "2026-12-18"],
+    ["2026-12-21T00:30:00.000Z", "2026-12-18"],
+    ["2026-12-21T02:00:00.000Z", null],
+  ]) {
+    const asked = [];
+    const logged = [];
+    const answerer = { answer: async (input) => { asked.push(input); return []; } };
+    const { lines } = await setup(t, { answerer, now: at, session: "real", log: (line) => logged.push(line) });
+    await lines.catchUp();
+    await lines.settled();
+    assert.deepEqual(asked, want ? [{ date: want, at }] : [], at);
+    if (want) assert.ok(logged.some((line) => line.includes(`启动时补问 ${want}`)), at);
+  }
+  // Without an answerer (the model switched off) nothing is asked.
+  const { lines } = await setup(t, { now: "2026-12-17T08:00:00.000Z", session: "real" });
+  await lines.catchUp();
+});
+
 test("no answer is started during the session", async (t) => {
   const asked = [];
   const logged = [];

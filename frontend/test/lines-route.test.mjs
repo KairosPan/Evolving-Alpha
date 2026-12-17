@@ -36,11 +36,12 @@ async function tempStore(t) {
 
 // A stand-in for the lines service that keeps what the server asks of it.
 function fakeLines({ undo = async () => {} } = {}) {
-  const seen = { bootstrap: 0, undo: [], looks: [], changes: [] };
+  const seen = { bootstrap: 0, catchUp: 0, boot: [], undo: [], looks: [], changes: [] };
   return {
     seen,
     state: () => ({ lines: new Map(), tags: new Map(), themes: new Map() }),
-    bootstrap: async () => { seen.bootstrap += 1; },
+    bootstrap: async () => { seen.bootstrap += 1; seen.boot.push("bootstrap"); },
+    catchUp: async () => { seen.catchUp += 1; seen.boot.push("catchUp"); },
     look: async (input) => { seen.looks.push(input.date); return { basis: "industry", unlabelled: 0, lines: [] }; },
     closeDay: async () => {},
     undo: async (id) => { seen.undo.push(id); return undo(id); },
@@ -123,6 +124,8 @@ test("the server hands its line service to the review and boots it once it liste
   const lines = fakeLines();
   const { call } = await serve(t, { store, strongest, lines, lineModel: fakeModel(), bootLines: true, now: () => new Date("2026-12-08T02:00:30Z") });
   assert.equal(lines.seen.bootstrap, 1, "booted once it listens");
+  for (let i = 0; i < 50 && lines.seen.catchUp === 0; i++) await new Promise((res) => setTimeout(res, 5));
+  assert.deepEqual(lines.seen.boot, ["bootstrap", "catchUp"], "then the latest closed day's missing answers are asked");
   await call("POST", "/api/review/run");
   assert.deepEqual(lines.seen.looks, ["2026-12-08"], "the review looked through the server's line service");
   assert.equal(lines.seen.bootstrap, 1);
@@ -137,6 +140,8 @@ test("the server hands its line service to the review and boots it once it liste
   const { call: still } = await serve(t, { lines: failing, lineModel: fakeModel(), bootLines: true });
   assert.equal((await still("GET", "/api/session")).status, 200, "the server still answers");
   assert.ok(logged.some((line) => line.includes("磁盘满了")), "the failure is logged");
+  for (let i = 0; i < 50 && failing.seen.catchUp === 0; i++) await new Promise((res) => setTimeout(res, 5));
+  assert.equal(failing.seen.catchUp, 1, "the answers are asked all the same");
 });
 
 test("GET /api/lines answers the lines, their tags and listed themes, without the merged ones", async (t) => {

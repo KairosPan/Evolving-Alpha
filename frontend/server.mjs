@@ -1456,12 +1456,16 @@ export function createWorkbenchServer({
       );
     }
   });
-  // Before the review's timer, so the boot is first in the lines' queue.
+  // Before the review's timer, so the boot is first in the lines' queue. Then
+  // the latest closed trading day's answers still missing are asked (not in
+  // the session; nothing while the model is off), whatever came of the boot.
   if (bootLines)
     server.once("listening", () => {
       Promise.resolve()
         .then(() => lineService().bootstrap())
-        .catch((error) => console.error(`线的账本没起好：${error?.message ?? error}`));
+        .catch((error) => console.error(`线的账本没起好：${error?.message ?? error}`))
+        .then(() => (typeof lineService().catchUp === "function" ? lineService().catchUp() : undefined))
+        .catch((error) => console.error(`启动时没补问答案：${error?.message ?? error}`));
     });
   if (autoReview) {
     server.once("listening", () => reviewService().start());
