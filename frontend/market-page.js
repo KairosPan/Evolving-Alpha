@@ -16,7 +16,9 @@ const REVIEW_TTL_MS = 300000;
 const BOARD_TIMEOUT_MS = 20000;
 const MAX_THEME_NAME = 12;
 const MAX_FOLLOWERS = 12;
-const MAIN_BOARD = /^(sh60\d{4}|sz00\d{4})$/;
+// The codes a theme's stock can show its daily K for: the main board, and
+// ChiNext and STAR (the server reads those only for a stock on a theme's list).
+const CHARTED = /^(sh60\d{4}|sh688\d{3}|sz00\d{4}|sz30\d{4})$/;
 const MINUS = "−";
 const VIEWS = [["mine", "我关注的"], ["top", "最强行业"]];
 const STALE_QUOTES = "行情暂时拿不到，下面是上一次的数据。";
@@ -425,9 +427,9 @@ export function createMarketPage({
       changed();
     } catch { /* the review is an extra: the page stays as it is */ }
   }
-  // Daily bars for main-board codes only, kept for 300 seconds.
+  // Daily bars of a theme's stock, kept for 300 seconds.
   async function loadHistory(symbol) {
-    if (!symbol || !MAIN_BOARD.test(symbol)) return;
+    if (!symbol || !CHARTED.test(symbol)) return;
     const cached = history.get(symbol);
     if ((cached && Date.now() - cached.at < HISTORY_TTL_MS) || (historyLoading && historyFor === symbol)) return;
     const id = ++historyId;
@@ -581,7 +583,7 @@ export function createMarketPage({
   };
   const stockRow = (row, nameBlock, fourth, theme, picked) => {
     const change = shownChange(row);
-    const name = theme && row.kind !== "signal" && MAIN_BOARD.test(row.symbol)
+    const name = theme && row.kind !== "signal" && CHARTED.test(row.symbol)
       ? `<button type="button" data-market-page="select" data-theme-id="${esc(theme.id)}" data-symbol="${esc(row.symbol)}" aria-pressed="${picked}">${nameBlock}</button>` : nameBlock;
     return `<div class="theme-row"><div>${name}</div><div>${price(row.last)}</div><div${cls(tone(change))}>${pct(change)}</div><div>${esc(fourth)}${flag(row)}</div></div>`;
   };
@@ -981,7 +983,7 @@ export function createMarketPage({
       '<p class="wb-cap">按涨停家数排，领涨是其中连板最高的一只。分组和领涨都是行情源给的，不是你定的题材和龙头。</p>';
   }
   function chart(leader) {
-    if (!MAIN_BOARD.test(leader.symbol)) return '<p class="wb-empty">这只票暂时没有日 K（只支持沪深主板）。</p>';
+    if (!CHARTED.test(leader.symbol)) return '<p class="wb-empty">这只票暂时没有日 K。</p>';
     const entry = history.get(leader.symbol);
     if (!entry) return `<p class="wb-empty">${historyFailed === leader.symbol ? "日 K 暂时拿不到。" : "正在读取日 K。"}</p>`;
     const bars = entry.bars, range = state.range < bars.length ? state.range : 0;

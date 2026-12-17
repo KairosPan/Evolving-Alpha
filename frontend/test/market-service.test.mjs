@@ -569,3 +569,27 @@ test("validateQuoteSymbols trims, dedupes and sorts, needs input and caps at the
   assert.throws(() => validateQuoteSymbols(), RangeError);
   assert.throws(() => validateQuoteSymbols(["sz200001"]), RangeError);
 });
+
+test("history of a ChiNext or STAR code only when the caller says it is on a theme's list", async () => {
+  const h = harness();
+  const asked = [];
+  const service = createMarketService({
+    ...h.options,
+    fetchDailyBarsImpl: async (symbol) => {
+      asked.push(symbol);
+      return daily(symbol, [{ date: "2026-09-29", open: 10, close: 11, high: 12, low: 9, volumeShares: 1000 }]);
+    },
+  });
+  // By default the main board only, as for AI analysis.
+  await assert.rejects(service.history("sz300308"), RangeError);
+  await assert.rejects(service.history("sh688008"), RangeError);
+  assert.deepEqual(asked, []);
+  for (const symbol of ["sz300308", "sh688008", "sh600519"]) {
+    const result = await service.history(symbol, { listed: true });
+    assert.deepEqual([result.symbol, result.bars.length], [symbol, 1]);
+  }
+  assert.deepEqual(asked, ["sz300308", "sh688008", "sh600519"]);
+  // Still one code of the four boards: an index-like or Beijing code is not one.
+  await assert.rejects(service.history("bj830799", { listed: true }), RangeError);
+  await assert.rejects(service.history("sz300308,sh688008", { listed: true }), RangeError);
+});

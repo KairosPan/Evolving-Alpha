@@ -31,7 +31,8 @@ test("core-sector API validates dates, is read-only, and does not expand model o
     assert.equal((await fetch(`${endpoint}?${query}`)).status, 400);
   assert.equal((await fetch(endpoint, { method: "POST" })).status, 405);
   assert.equal(calls.length, 1);
-  assert.equal((await fetch(`${base}/api/market/history?symbol=sh688836`)).status, 400);
+  // A STAR code on no theme's list (the seed lists 宇树科技 sh688836) gets no daily K.
+  assert.equal((await fetch(`${base}/api/market/history?symbol=sh688999`)).status, 400);
   assert.equal((await fetch(`${base}/core-sector-ui.js`)).status, 200);
   assert.equal((await fetch(`${base}/core-sector-config.mjs`)).status, 404);
   assert.equal((await fetch(`${base}/sector-provider.mjs`)).status, 404);

@@ -477,20 +477,28 @@ test("selecting a watched stock in a theme switches its daily K and keeps the th
   assert.ok(f.calls.some((c) => c.url === "/api/market/history?symbol=sz002050"));
 });
 
-test("a leader off the main board gets a sentence, not a chart; select picks theme and leader", async (t) => {
+test("a leader on ChiNext or STAR gets its daily K like any other; select picks theme and leader", async (t) => {
   const board = copy(BOARD);
   board.themes[0].leaders.push({ ...row("sh688836", "宇树科技", 80.1, -1.2), streakText: "", relativePercent: -0.4, held: true });
+  board.themes[0].yours.push({ ...row("sz300718", "长盛轴承", 60.2, 2.1), kind: "holding", note: "持有 100 股" });
   board.themes.push({ ...copy(BOARD.themes[0]), id: "media", name: "传媒", yours: [], leaders: [{ ...row("sh600825", "新华传媒", 8.76, 0.9), streakText: "首板", relativePercent: 2, held: false }] });
+  board.themes.push({ ...copy(BOARD.themes[0]), id: "hardtech-optical", name: "硬科技·光模块", yours: [], leaders: [{ ...row("sz300308", "中际旭创", 416.75, 0.8), streakText: "", relativePercent: 0.3, held: false }] });
   const f = fixture(t, routes({ board }));
   f.page.setActive(true); await settle();
   let html = f.page.render();
   assert.match(html, /宇树科技<\/strong><\/span><small>持仓<\/small>/);
   assert.match(html, /data-market-page="select" data-theme-id="robotics" aria-pressed="true" aria-label="查看机器人的日 K 和消息"/);
+  // A holding of the theme on ChiNext can be picked like one on the main board.
+  assert.match(html, /data-market-page="select" data-theme-id="robotics" data-symbol="sz300718" aria-pressed="false"><strong>长盛轴承<\/strong>/);
   f.click("select", { themeId: "robotics", symbol: "sh688836" }); await settle();
   html = f.page.render();
-  assert.match(html, /<h2>宇树科技 日 K<\/h2>[\s\S]*这只票暂时没有日 K（只支持沪深主板）。/);
-  assert.doesNotMatch(html, /wb-candles/);
-  assert.ok(!f.calls.some((c) => c.url.includes("sh688836")));
+  assert.match(html, /<h2>宇树科技 日 K<\/h2>[\s\S]*<svg class="wb-candles"/);
+  assert.doesNotMatch(html, /只支持沪深主板/);
+  assert.ok(f.calls.some((c) => c.url === "/api/market/history?symbol=sh688836"));
+  f.click("select", { themeId: "hardtech-optical" }); await settle();
+  html = f.page.render();
+  assert.match(html, /<h2>中际旭创 日 K<\/h2>[\s\S]*<svg class="wb-candles"/);
+  assert.ok(f.calls.some((c) => c.url === "/api/market/history?symbol=sz300308"));
   f.click("select", { themeId: "media" }); await settle();
   html = f.page.render();
   assert.match(html, /data-market-page="select" data-theme-id="media" aria-pressed="true" aria-label="查看传媒的日 K 和消息"/);

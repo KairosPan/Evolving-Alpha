@@ -200,7 +200,9 @@ export function parseTencentKlines(payload, symbol) {
       close: numeric(row[2], { positive: true }),
       high: numeric(row[3], { positive: true }),
       low: numeric(row[4], { positive: true }),
-      volumeShares: scaled(row[5], 100),
+      // Lots, except on STAR, whose column already counts shares (checked
+      // 2026-12-16 against turnover / price: 澜起科技 28,710,004 on 12-10).
+      volumeShares: scaled(row[5], symbol.startsWith("sh688") ? 1 : 100),
     });
   }
   return {
