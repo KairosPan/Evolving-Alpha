@@ -92,13 +92,13 @@ test("each fetch is kept with its time, slot, rows and time taken; the same data
   assert.equal(file.fetches[2].error, "超时");
 });
 
-test("dayOf joins every version of every successful fetch; null when none succeeded", () => {
+test("dayOf keeps every version of every successful fetch in its texts; null when none succeeded", () => {
   const { archive } = archiveIn();
   assert.equal(archive.dayOf("2026-12-16"), null);
   archive.record("2026-12-16", { slot: "15:40", at: "2026-12-16T07:40:00.000Z", ok: true, ms: 1, data: [row("2026-12-16", "300608", "思特奇", "A；一")] });
   archive.record("2026-12-16", { slot: "17:30", at: "2026-12-16T09:30:00.000Z", ok: true, ms: 1, data: [row("2026-12-16", "300608", "思特奇", "B；二"), row("2026-12-16", "300608", "思特奇", "B；二")] });
   const day = archive.dayOf("2026-12-16");
-  assert.deepEqual(day.stocks[0].versions, [n("A；一"), n("B；二")]);
+  assert.deepEqual(day.texts, [n("A；一"), n("B；二")]);
   assert.equal(day.lastOkAt, "2026-12-16T09:30:00.000Z");
 });
 
@@ -109,4 +109,24 @@ test("files older than 60 days are emptied", () => {
   archive.prune();
   assert.deepEqual(store.readJson("kpl-reasons-2026-10-01.json", null).fetches, []);
   assert.equal(store.readJson("kpl-reasons-2026-11-01.json", null).fetches.length, 1);
+});
+
+test("today's stocks are those of the last successful fetch; every version of the day is kept for the history", () => {
+  const { archive } = archiveIn();
+  const a = [row("2026-12-16", "300608", "思特奇", "A;一"), row("2026-12-16", "600001", "甲", "X;y")];
+  archive.record("2026-12-16", { slot: "15:40", at: "2026-12-16T07:40:00.000Z", ok: true, ms: 1, data: a });
+  archive.record("2026-12-16", { slot: "17:30", at: "2026-12-16T09:30:00.000Z", ok: true, ms: 1, data: structuredClone(a) });
+  archive.record("2026-12-16", { slot: "preclose", at: "2026-12-16T12:10:00.000Z", ok: true, ms: 1, data: [row("2026-12-16", "300608", "思特奇", "B;二")] });
+  const day = archive.dayOf("2026-12-16");
+  assert.deepEqual(day.stocks.map((s) => [s.code, s.main]), [["300608", "B;二"]]);
+  assert.deepEqual(day.texts.sort(), ["A;一", "B;二", "X;y"]);
+});
+
+test("an answer with no row of the day is kept with its count of other days' rows, and is not a day had", () => {
+  const { archive } = archiveIn();
+  const entry = archive.record("2026-12-16", { slot: "backfill", at: "2026-12-16T10:00:00.000Z", ok: true, ms: 1, data: [row("2026-12-15", "600001", "甲", "X;y")] });
+  assert.equal(entry.otherDays, 1);
+  assert.equal(archive.dayOf("2026-12-16"), null);
+  archive.record("2026-12-17", { slot: "backfill", at: "2026-12-17T10:00:00.000Z", ok: true, ms: 1, data: [] });
+  assert.equal(archive.dayOf("2026-12-17"), null);
 });

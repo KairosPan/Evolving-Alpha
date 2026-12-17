@@ -68,6 +68,8 @@ export function createNewWordsService({
   let timer = null;
   let running = null;
   let prunedOn = null;
+  // The slots tried by this process ("date slot"), so an answer that could not be kept is not asked again.
+  const tried = new Set();
 
   // The latest trading day whose close has passed at `at`.
   function targetDate(at) {
@@ -101,13 +103,21 @@ export function createNewWordsService({
     const at = now().getTime();
     try {
       const data = await gate.run(() => fetchKpl(date));
-      archive.record(date, { slot, at: new Date(at).toISOString(), ok: true, ms: now().getTime() - at, data });
+      try {
+        archive.record(date, { slot, at: new Date(at).toISOString(), ok: true, ms: now().getTime() - at, data });
+      } catch (error) {
+        log(`盘后新词 ${date}（${slot}）开盘啦口径取到了但没存上：${error?.message ?? error}`);
+        return { ok: false, error: "取到了但没存上" };
+      }
       return { ok: true, error: null };
     } catch (error) {
       const words = failureWords(error, at);
       // A refusal by the gate asked nothing; only a slot's is kept, so the slot counts as done.
-      if (slot !== "backfill" || !String(error?.code ?? "").startsWith("ZZ_"))
-        archive.record(date, { slot, at: new Date(at).toISOString(), ok: false, ms: now().getTime() - at, error: words });
+      if (slot !== "backfill" || !String(error?.code ?? "").startsWith("ZZ_")) {
+        try {
+          archive.record(date, { slot, at: new Date(at).toISOString(), ok: false, ms: now().getTime() - at, error: words });
+        } catch { /* the slot is remembered in memory all the same */ }
+      }
       log(`盘后新词 ${date}（${slot}）开盘啦口径没取到：${words}`);
       return { ok: false, error: words, refused: String(error?.code ?? "").startsWith("ZZ_") };
     }
@@ -158,7 +168,10 @@ export function createNewWordsService({
     if (fetched.refused) return;
     try { getCacheStore().writeJson(BACKFILL_FILE, { v: 1, day: today, count: used + 1 }); } catch { /* counted in the gate all the same */ }
     // The history just became whole: the day's words are read again with it.
-    if (fetched.ok && missing.length === 1) runRule(date, "backfill", { ok: archive.dayOf(date) !== null, error: null });
+    if (fetched.ok && missing.length === 1) {
+      const last = latestOf(date);
+      runRule(date, "backfill", last ? { ok: last.kplOk === true, error: last.kplError ?? null } : { ok: archive.dayOf(date) !== null, error: null });
+    }
   }
 
   async function step() {
@@ -171,7 +184,8 @@ export function createNewWordsService({
     const date = targetDate(at);
     if (!date) return;
     const due = slotsOf(date).filter((slot) => slot.at <= at).at(-1);
-    if (due && !archive.fetches(date).some((item) => item.slot === due.slot)) {
+    if (due && !tried.has(`${date} ${due.slot}`) && !archive.fetches(date).some((item) => item.slot === due.slot)) {
+      tried.add(`${date} ${due.slot}`);
       if (beforeRun) {
         try { await beforeRun(date); } catch { /* the day book is an extra */ }
       }

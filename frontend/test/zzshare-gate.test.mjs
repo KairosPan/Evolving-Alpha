@@ -96,3 +96,23 @@ test("asks go one at a time", async () => {
   await Promise.all([gate.run(task), gate.run(task), gate.run(task)]);
   assert.equal(most, 1);
 });
+
+test("two gates on one state keep the spacing between them, also after a wait", async () => {
+  const state = memoryState();
+  const clock = { at: T0 };
+  const otherAsks = [];
+  let other;
+  let first = true;
+  const mine = createZzshareGate({ now: () => new Date(clock.at), state, sleep: async (ms) => {
+    // While this one sleeps, the other process asks.
+    if (first) { first = false; await other.run(async () => { otherAsks.push(clock.at); }); }
+    clock.at += ms;
+  } });
+  other = createZzshareGate({ now: () => new Date(clock.at), state, sleep: async (ms) => { clock.at += ms; } });
+  await other.run(async () => { otherAsks.push(clock.at); });
+  clock.at += 1000;
+  const asked = [];
+  await mine.run(async () => { asked.push(clock.at); });
+  assert.equal(otherAsks.length, 2);
+  assert.ok(asked[0] - otherAsks[1] >= 3500, `${asked[0] - otherAsks[1]}`);
+});

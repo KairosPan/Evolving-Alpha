@@ -73,20 +73,17 @@ export function createZzshareGate({
   const refuse = (code, message) => Object.assign(new Error(message), { code });
 
   async function ask(task) {
-    let at = time();
-    load(at);
-    if (held.stopped) throw refuse("ZZ_STOPPED", `${name}今天停了，明天再问。`);
-    if (at < held.coolUntil) throw refuse("ZZ_COOLING", `${name}没回应，先停一会儿。`);
-    if (held.asks >= maxPerDay) throw refuse("ZZ_DAY_FULL", `${name}今天问够了 ${maxPerDay} 次。`);
-    const wait = held.lastAt + spacingMs - at;
-    if (wait > 0) {
-      await sleep(wait);
+    let at;
+    // Another process may ask, fail or use the day while this one waits: looked at again after each wait.
+    for (;;) {
       at = time();
       load(at);
-      // Another process may have asked, failed or used the day meanwhile.
       if (held.stopped) throw refuse("ZZ_STOPPED", `${name}今天停了，明天再问。`);
       if (at < held.coolUntil) throw refuse("ZZ_COOLING", `${name}没回应，先停一会儿。`);
       if (held.asks >= maxPerDay) throw refuse("ZZ_DAY_FULL", `${name}今天问够了 ${maxPerDay} 次。`);
+      const wait = held.lastAt + spacingMs - at;
+      if (wait <= 0) break;
+      await sleep(wait);
     }
     held.asks += 1;
     held.lastAt = at;

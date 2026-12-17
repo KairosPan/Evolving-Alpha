@@ -77,45 +77,67 @@ const sameData = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * The kept answers. record(date, { slot, at, ok, ms, error, data }) adds one
- * fetch; data the same as the day's last successful one is kept as
- * `same: true`. dayOf(date) is kplDayOf over every successful fetch's rows
- * (each fetch's versions count), with `lastOkAt` and `fetches`; null when none
- * succeeded. fetches(date) is the day's list. prune() empties files older
- * than `keepDays` (the store has no delete).
+ * fetch, with how many rows were of another day (`otherDays`); data the same
+ * as the day's last successful one is kept as `same: true`. dayOf(date) is the
+ * day as had: `stocks` (kplDayOf) of the last successful fetch, `texts` every
+ * version of every successful fetch (for "seen before"), `lastOkAt` and
+ * `fetches`; null when no successful fetch had a stock of the day. fetches(date)
+ * is the day's list. prune() empties files older than `keepDays` (the store has
+ * no delete).
+ *
+ * The files and what is built from them are held in memory: this archive is
+ * the one writer in its process, and the new words read twenty days of
+ * several megabytes each, every minute of an evening. A second workbench's
+ * writes are seen after a restart.
  */
 export function createKplArchive({ getStore, now = () => new Date(), keepDays = 60 }) {
+  const files = new Map();
+  const days = new Map();
   const read = (date) => {
+    if (files.has(date)) return files.get(date);
+    let file = null;
     try {
-      const file = getStore().readJson(FILE(date), null);
-      if (file?.v === 1 && Array.isArray(file.fetches)) return file;
+      const saved = getStore().readJson(FILE(date), null);
+      if (saved?.v === 1 && Array.isArray(saved.fetches)) file = saved;
     } catch { /* a damaged file counts as empty; the next record replaces it */ }
-    return { v: 1, date, fetches: [] };
+    file ??= { v: 1, date, fetches: [] };
+    files.set(date, file);
+    return file;
   };
   function record(date, { slot, at, ok, ms = null, error = null, data = null }) {
     if (!DATE_RE.test(date)) throw new RangeError("日期不对。");
-    const file = read(date);
+    const file = structuredClone(read(date));
     const entry = { at, slot, ok: ok === true, ms: Number.isFinite(ms) ? Math.round(ms) : null };
     if (entry.ok) {
       entry.rows = Array.isArray(data) ? data.length : 0;
+      entry.otherDays = kplDayOf(data, date).otherDays;
       const last = [...file.fetches].reverse().find((item) => item.ok && Array.isArray(item.data));
       if (last && sameData(last.data, data)) entry.same = true;
       else entry.data = data;
     } else entry.error = isText(error) ? error : "没取到";
     file.fetches.push(entry);
     getStore().writeJson(FILE(date), file);
+    files.set(date, file);
+    days.delete(date);
     return entry;
   }
-  function dayOf(date) {
+  function build(date) {
     const file = read(date);
-    const oks = file.fetches.filter((item) => item.ok);
-    if (!oks.length) return null;
-    let rows = [];
-    let current = [];
-    for (const item of oks) {
+    let current = null;
+    const texts = new Set();
+    for (const item of file.fetches) {
+      if (!item.ok) continue;
       if (Array.isArray(item.data)) current = item.data;
-      rows = rows.concat(current);
+      if (!current) continue;
+      for (const stock of kplDayOf(current, date).stocks) stock.versions.forEach((text) => texts.add(text));
     }
-    return { ...kplDayOf(rows, date), lastOkAt: oks.at(-1).at, fetches: file.fetches };
+    const latest = current ? kplDayOf(current, date) : null;
+    if (!latest?.stocks.length) return null;
+    return { ...latest, texts: [...texts], lastOkAt: file.fetches.filter((item) => item.ok).at(-1).at, fetches: file.fetches };
+  }
+  function dayOf(date) {
+    if (!days.has(date)) days.set(date, build(date));
+    return days.get(date);
   }
   function prune() {
     const store = getStore();
@@ -123,6 +145,8 @@ export function createKplArchive({ getStore, now = () => new Date(), keepDays = 
     for (const name of store.names("kpl-reasons-")) {
       const date = FILE_RE.exec(name)?.[1];
       if (!date || date >= cutoff) continue;
+      files.delete(date);
+      days.delete(date);
       try {
         const file = store.readJson(name, null);
         if (Array.isArray(file?.fetches) && file.fetches.length === 0) continue;

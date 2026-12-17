@@ -218,3 +218,28 @@ test("the quote is the head and the clause that mentions the word, from the comm
   const jepa = result.words.find((entry) => entry.word === "JEPA");
   assert.equal(jepa.holders[0].quote, "物理AI;……自己已经彻底攻克了联合嵌入预测架构(JEPA),并将开源相关成果。");
 });
+
+test("a source with no stock today is not used, and says it came back empty", () => {
+  const result = run({ kpl: [], ths: [ths("600001", "甲", "香精"), ths("600002", "乙", "香精")] });
+  assert.equal(result.sources.kpl.used, false);
+  assert.equal(result.sources.kpl.why, "empty");
+  const view = newWordsView({ result, kplAt: null, kplOk: true }, {});
+  assert.equal(view.notes[0], "开盘啦口径今天取回来没有当天的涨停原因，下面只按同花顺口径认的。");
+});
+
+test("one source down and the other short is worded as it is", () => {
+  const result = findNewWords({ date: "2026-12-16", today: { kpl: null, ths: [ths("600001", "甲", "香精")] }, history: { kpl: full(), ths: { days: 5, texts: [] } }, total: 1 });
+  const view = newWordsView({ result, kplOk: false, kplError: "zzshare 15:40 没回应" }, {});
+  assert.equal(view.notes[0], "开盘啦口径今天没取到（zzshare 15:40 没回应），同花顺口径的历史不够（5/20 天），认不了新词。");
+});
+
+test("the quote finds an English word as a whole word", () => {
+  const body = "MATCHING 技术很早就有,今年的 MATCH 法案引发关注。";
+  const result = run({ kpl: [kpl("600001", "甲", `跨境;${body}`), kpl("600002", "乙", `跨境;${body}`)] }, { kplTexts: ["跨境 技术"] });
+  assert.equal(result.words.find((e) => e.word === "MATCH").holders[0].quote, "跨境;……今年的 MATCH 法案引发关注。");
+});
+
+test("a holder known only by code on one side takes its name from the other", () => {
+  const result = run({ kpl: [kpl("601777", "千里科技", "X;JEPA")], ths: [ths("601777", "601777", "JEPA"), ths("300608", "思特奇", "JEPA")] });
+  assert.deepEqual(result.words[0].holders.map((h) => h.name).sort(), ["千里科技", "思特奇"].sort());
+});

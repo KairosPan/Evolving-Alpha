@@ -102,7 +102,9 @@ function quoteOf(row, words) {
   if (!row.body) return null;
   const word = words.find((w) => appears(w, row.body));
   if (!word) return null;
-  const at = fold(row.body).indexOf(fold(word));
+  const at = isLatin(word)
+    ? fold(row.body).search(new RegExp(`(?<![A-Za-z0-9])${esc(fold(word))}(?![A-Za-z0-9])`))
+    : fold(row.body).indexOf(fold(word));
   const before = row.body.slice(0, at);
   const from = Math.max(...[",", "，", "。", ";", "；", "\n"].map((mark) => before.lastIndexOf(mark))) + 1;
   const rest = row.body.slice(at);
@@ -130,7 +132,7 @@ export function findNewWords({ date, today, history, total = 0, generic = [], ea
   for (const name of ["kpl", "ths"]) {
     const rows = Array.isArray(today?.[name]) ? today[name] : null;
     const days = Number.isSafeInteger(history?.[name]?.days) ? history[name].days : 0;
-    const why = rows === null ? "down" : days < HISTORY_DAYS ? "history" : null;
+    const why = rows === null ? "down" : rows.length === 0 ? "empty" : days < HISTORY_DAYS ? "history" : null;
     sources[name] = { used: why === null, stocks: rows ? rows.length : null, historyDays: days, ...(why ? { why } : {}) };
   }
   const rowsOf = (name) => (sources[name].used ? today[name] : []);
@@ -147,6 +149,8 @@ export function findNewWords({ date, today, history, total = 0, generic = [], ea
     for (const row of among) {
       if (!words.some((word) => appears(word, row.main))) continue;
       const holder = holders.get(row.code) ?? { code: row.code, name: row.name, bj: row.bj === true, from: [], quote: null };
+      // A side that knows the stock only by its code takes the other side's name.
+      if (holder.name === row.code && row.name && row.name !== row.code) holder.name = row.name;
       if (!holder.from.includes(row.src)) holder.from.push(row.src);
       if (row.src === "kpl" && !holder.quote) holder.quote = quoteOf(row, words);
       holders.set(row.code, holder);
@@ -164,7 +168,7 @@ export function findNewWords({ date, today, history, total = 0, generic = [], ea
   }
 
   if (!sources.kpl.used && !sources.ths.used) {
-    result.reason = sources.kpl.why === "history" || sources.ths.why === "history" ? "history" : "down";
+    result.reason = sources.kpl.why === "history" && sources.ths.why === "history" ? "history" : "down";
     return result;
   }
   const genericKeys = new Set((Array.isArray(generic) ? generic : []).map(tagKey));
@@ -250,9 +254,9 @@ export function newWordsFor({ date, kplOf, thsOf, earlier = [], generic = [], us
   const history = { kpl: { days: 0, texts: [] }, ths: { days: 0, texts: [] } };
   for (const day of previousTradingDates(date, HISTORY_DAYS)) {
     const pastKpl = useKpl ? kplOf(day) : null;
-    if (pastKpl?.stocks) {
+    if (pastKpl?.stocks?.length) {
       history.kpl.days += 1;
-      for (const stock of pastKpl.stocks) history.kpl.texts.push(...stock.versions);
+      history.kpl.texts.push(...(pastKpl.texts ?? pastKpl.stocks.flatMap((stock) => stock.versions)));
     }
     const pastThs = thsRowsOf(thsOf(day));
     if (pastThs) {
@@ -324,14 +328,23 @@ export function newWordsView(record, { themes = [], state = null } = {}) {
   const sources = result.sources ?? {};
   const notes = [];
   const kplUsed = sources.kpl?.used === true, thsUsed = sources.ths?.used === true;
-  if (!kplUsed && !thsUsed) notes.push(result.reason === "history" ? "两个口径的历史都还不够 20 个交易日，还认不了新词。" : "两个口径今天都没取到，认不了新词。");
-  else if (!kplUsed && sources.kpl?.why === "down")
-    notes.push(`开盘啦口径今天没取到（${record.kplError || "zzshare 没回应"}），下面只按同花顺口径认的。`);
-  else if (!kplUsed && sources.kpl?.why === "history")
-    notes.push(`开盘啦口径的历史还在补（${sources.kpl.historyDays}/${HISTORY_DAYS} 天），下面只按同花顺口径认的。`);
-  else if (!thsUsed) notes.push(sources.ths?.why === "history"
-    ? `同花顺口径的历史不够（${sources.ths.historyDays}/${HISTORY_DAYS} 天），下面只按开盘啦口径认的。`
-    : "同花顺口径今天没拿到，下面只按开盘啦口径认的。");
+  const why = (name) => sources[name]?.why;
+  const kplWords = {
+    down: `开盘啦口径今天没取到（${record?.kplError || "zzshare 没回应"}）`,
+    empty: "开盘啦口径今天取回来没有当天的涨停原因",
+    history: `开盘啦口径的历史还在补（${sources.kpl?.historyDays ?? 0}/${HISTORY_DAYS} 天）`,
+  }[why("kpl")];
+  const thsWords = {
+    down: "同花顺口径今天没拿到",
+    empty: "同花顺口径今天没拿到",
+    history: `同花顺口径的历史不够（${sources.ths?.historyDays ?? 0}/${HISTORY_DAYS} 天）`,
+  }[why("ths")];
+  if (!kplUsed && !thsUsed)
+    notes.push(why("kpl") === "history" && why("ths") === "history"
+      ? `两个口径的历史都还不够 ${HISTORY_DAYS} 个交易日，还认不了新词。`
+      : `${kplWords}，${thsWords}，认不了新词。`);
+  else if (!kplUsed) notes.push(`${kplWords}，下面只按同花顺口径认的。`);
+  else if (!thsUsed) notes.push(`${thsWords}，下面只按开盘啦口径认的。`);
   const taken = clockOf(record?.kplAt);
   const words = Array.isArray(result.words) ? result.words : [];
   const items = words.slice(0, PAGE_MAX).map((entry) => {

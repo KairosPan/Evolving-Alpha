@@ -127,3 +127,21 @@ test("the words of the two trading days before come back as reported before", as
   assert.equal(view.items.length, 0);
   assert.deepEqual(view.earlier, ["前几天报过：JEPA 今天开盘啦口径 2 家、同花顺口径 0 家，还没交模型认（交给模型认是下一段，还没上线）"]);
 });
+
+test("on a Saturday and on Monday before the close, the day is Friday's; its next-morning fetch is Saturday 08:40", async () => {
+  const r = rig({ start: bj("2026-12-18", "15:00") });
+  await r.at("2026-12-19", "08:40");
+  await r.at("2026-12-21", "09:00");
+  assert.deepEqual(slotsOf(r.archive, "2026-12-18"), ["morning"]);
+  assert.deepEqual(slotsOf(r.archive, "2026-12-21"), []);
+});
+
+test("a slot whose answer could not be kept is still not asked again", async () => {
+  const r = rig();
+  const record = r.archive.record;
+  r.archive.record = () => { throw new Error("disk full"); };
+  await r.at("2026-12-16", "15:40");
+  await r.at("2026-12-16", "15:41");
+  r.archive.record = record;
+  assert.equal(r.asked.length, 1);
+});
