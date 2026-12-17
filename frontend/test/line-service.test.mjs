@@ -665,6 +665,71 @@ test("an agent theme is reordered by order alone once a trading day; a change of
   assert.equal(lines.changes(next).filter((c) => c.text === "题材“国产算力”换了成员：只调了先后").length, 1);
 });
 
+// A theme a session put on the list and the owner handed to the agent: its
+// line has no tag yet, only the theme's own words (reasonWords). The rules
+// read the day's limit-ups by those words, as the board and the answers do.
+const CYBER = {
+  id: "auto-20261217-02", name: "网络安全·AI安全", description: "2026-12-17 Claude 收盘后补的：谷歌推出网络安全模型", index: null,
+  cores: [{ symbol: "sz002467", name: "二六三", role: "12-17 8天6板，09:55 封" }],
+  followers: [{ symbol: "sz300369", name: "绿盟科技", role: "12-17 炸板；AI安全，摸过 20cm 没封住" }],
+  universeNote: "核心是板数最多的二六三", reasonWords: ["网络安全", "AI安全", "数据安全"],
+};
+const CYBER_POOL = [
+  stock("sz002467", "二六三", 3, 95500), stock("sh600654", "中安科", 1, 95000), stock("sh600850", "电科数字", 1, 95400),
+  stock("sh600776", "东方通信", 1, 100100), stock("sz002368", "太极股份", 1, 102200),
+];
+const CYBER_REASONS = new Map([
+  ["sz002467", ["网络安全", "云通信"]], ["sh600654", ["网络安全", "安防"]], ["sh600850", ["数据安全", "央企"]],
+  ["sh600776", ["AI安全", "通信"]], ["sz002368", ["数据安全", "国资云"]],
+]);
+const handToAgent = async (lines, themeId) => {
+  const given = await lines.decide([{ kind: "theme.link", themeId, owner: "agent", why: "12-17 所有者让交给 agent" }], OWNER);
+  assert.equal(given.applied, 1, JSON.stringify(given.refused));
+};
+
+test("a theme handed to the agent follows the day's limit-ups by its own words while its line has no tag", async (t) => {
+  const { lines, themes } = await setup(t, { seed: [CYBER], reasons: CYBER_REASONS });
+  await lines.bootstrap();
+  await handToAgent(lines, CYBER.id);
+  await lines.look({ date: DATE, stocks: CYBER_POOL, at: T1 });
+  const now = themes.list()[0];
+  assert.deepEqual(now.cores.map((m) => m.name), ["二六三", "中安科", "电科数字", "东方通信"]);
+  assert.deepEqual(now.followers.map((m) => m.name), ["太极股份", "绿盟科技"]);
+  // The notes the session wrote stay with their stocks.
+  assert.equal(now.cores[0].role, "12-17 8天6板，09:55 封");
+  assert.equal(now.followers[1].role, "12-17 炸板；AI安全，摸过 20cm 没封住");
+  assert.equal(lines.state().themes.get(CYBER.id).owner, "agent");
+  assert.ok(lines.changes(DATE).some((c) => c.text === "题材“网络安全·AI安全”换了成员：加 中安科、电科数字、东方通信、太极股份"));
+});
+
+test("a handed theme whose words found no limit-up for five closed days is retired; one day with one keeps it", async (t) => {
+  const quietDays = (hitOn = null) => {
+    const days = new Map(CLOSED.map((d) => [d, { up: { sz000001: { s: 1, r: d === hitOn ? "数据安全+国资云" : "别的+题材" } }, reasons: true }]));
+    return { days: () => days, reasonsOf: (date) => (days.has(date) ? new Map([["sz000001", days.get(date).up.sz000001.r.split("+")]]) : null) };
+  };
+  {
+    const { lines, themes } = await setup(t, { seed: [CYBER], reasons: new Map(), dayBook: quietDays() });
+    await lines.bootstrap();
+    await handToAgent(lines, CYBER.id);
+    await lines.look({ date: DATE, stocks: POOL.map((s) => ({ ...s, reasons: ["别的"] })), at: T1 });
+    assert.deepEqual(themes.list(), []);
+    assert.ok(lines.changes(DATE).some((c) => c.text === "撤掉题材“网络安全·AI安全”：这条线连续 5 个交易日没有涨停。"));
+  }
+  const { lines, themes } = await setup(t, { seed: [CYBER], reasons: new Map(), dayBook: quietDays("2026-12-09") });
+  await lines.bootstrap();
+  await handToAgent(lines, CYBER.id);
+  await lines.look({ date: DATE, stocks: POOL.map((s) => ({ ...s, reasons: ["别的"] })), at: T1 });
+  assert.deepEqual(themes.list().map((x) => x.id), [CYBER.id]);
+});
+
+test("the owner's own theme is not moved by its words: only lines' tags append to it", async (t) => {
+  const { lines, themes } = await setup(t, { seed: [CYBER], reasons: CYBER_REASONS });
+  await lines.bootstrap();
+  await lines.look({ date: DATE, stocks: CYBER_POOL, at: T1 });
+  assert.deepEqual(themes.list()[0], { ...themes.list()[0], cores: CYBER.cores, followers: CYBER.followers });
+  assert.deepEqual(lines.changes(DATE), []);
+});
+
 test("a line no tag is bound to is never counted quiet: its agent theme stays", async (t) => {
   // The bootstrap line of an industry theme, its stocks limiting up every day under tags no line has.
   const seed = [theme("auto-20261205-01", "游戏Ⅱ", ["sz000409"], "2026-12-05 收盘后自动加的：游戏Ⅱ")];

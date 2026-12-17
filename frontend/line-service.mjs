@@ -83,6 +83,10 @@ function canon(value) {
   return value;
 }
 const sameTheme = (a, b) => JSON.stringify(canon(a ?? null)) === JSON.stringify(canon(b ?? null));
+// A limit-up's whole reason ("a+b"), as the day book keeps it or from its tags;
+// a word counts when it is found anywhere in it (line-days.mjs belongsTo).
+const reasonText = (reason) => (typeof reason === "string" ? reason : Array.isArray(reason) ? reason.join("+") : "");
+const hasWord = (text, words) => text !== "" && words.some((word) => text.includes(word));
 
 // --- Words for the changes list ---------------------------------------------
 
@@ -342,23 +346,28 @@ export function createLineService({
 
   // Closed trading days before `date` in a row without a limit-up on the line,
   // up to QUIET_DAYS; a day not kept or kept without reasons stops the count.
-  // A line no tag is bound to (itself or through a line merged into it) cannot
-  // be seen limiting up, so it is never counted quiet.
+  // A limit-up is the line's by a bound tag, or by one of `words` (an agent
+  // theme's own) found in its whole reason. A line no tag is bound to (itself
+  // or through a line merged into it), given no words, cannot be seen limiting
+  // up, so it is never counted quiet.
   function quietOf(date, s) {
     const cache = new Map();
     const days = dayBook ? dayBook.days() : new Map();
     const tagged = new Set([...s.tags.values()].map((bound) => lineOf(s, bound.lineId)?.id).filter(Boolean));
-    return (lineId) => {
-      if (cache.has(lineId)) return cache.get(lineId);
+    return (lineId, words = []) => {
+      const key = `${lineId}\u0000${words.join("\u0001")}`;
+      if (cache.has(key)) return cache.get(key);
       let quiet = 0;
-      if (dayBook && tagged.has(lineId)) {
+      if (dayBook && (tagged.has(lineId) || words.length > 0)) {
         for (const day of previousTradingDatesImpl(date, QUIET_DAYS)) {
           if (!dayBook.reasonsOf(day) || !days.get(day)) break;
-          if ((lineCounts(days.get(day).up, s).get(lineId) ?? 0) > 0) break;
+          const up = days.get(day).up;
+          if ((lineCounts(up, s).get(lineId) ?? 0) > 0) break;
+          if (words.length && Object.values(up ?? {}).some((entry) => hasWord(reasonText(entry?.r), words))) break;
           quiet += 1;
         }
       }
-      cache.set(lineId, quiet);
+      cache.set(key, quiet);
       return quiet;
     };
   }
@@ -509,6 +518,7 @@ export function createLineService({
         poolSource: { label: `同花顺涨停池（${date}）`, url: POOL_URL },
         lastUp: lastUpOf(date),
         reordered: reorderedOn(date),
+        byWords: (words) => pool.filter((stock) => hasWord(reasonText(tags.get(stock.symbol)), words)),
       });
       results = await applyActions(actions, when, s, date);
       s = state();

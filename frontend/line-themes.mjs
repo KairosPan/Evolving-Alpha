@@ -14,6 +14,7 @@ import { lineOf } from "./line-ledger.mjs";
 import { isMainGroup } from "./line-groups.mjs";
 import { isSectorStockSymbol } from "./core-sector-service.mjs";
 import { noRoomReason } from "./themes-service.mjs";
+import { leaderOrder } from "./strongest-service.mjs";
 
 export const QUIET_DAYS = 5;
 const MAX_CORES = 4;
@@ -103,16 +104,35 @@ const pick = (theme) => canon(Object.fromEntries(COMPARED.map((k) => [k, theme[k
 const handEdited = (theme, last) => JSON.stringify(pick(theme)) !== JSON.stringify(pick(last));
 const membersOf = (theme) => [...(theme.cores ?? []), ...(theme.followers ?? [])];
 
+/** A theme's own words for the limit-up reasons (reasonWords), trimmed, each once. */
+export const wordsOf = (theme) => [...new Set((Array.isArray(theme?.reasonWords) ? theme.reasonWords : [])
+  .filter((w) => typeof w === "string").map((w) => w.trim()).filter(Boolean))];
+
+// The line's group of the day with the limit-ups its agent theme's words found
+// added (each stock once, in leader order); null when there is neither.
+function withWords(group, found, line) {
+  if (!found.length) return group ?? null;
+  const members = [...(group?.members ?? [])];
+  for (const stock of found) if (!members.some((m) => m.symbol === stock.symbol)) members.push(stock);
+  members.sort(leaderOrder);
+  return { key: `line:${line.id}`, lineId: line.id, name: line.name, tag: null, candidate: false, ...group, members, limitUpCount: members.length, leader: members[0] };
+}
+
 /**
  * Plan what the theme list should do for today's groups.
  * `lastUp(symbol)`: the last closed day the stock limited up, or null (who an
  * agent theme lets go first when it is full). `reordered`: the agent themes
  * already reordered by order alone on the day looked at (once a day is all).
- * @param {{ state: object, groups: object[], themes: object[], quiet: (lineId: string) => number, poolSource: object,
- *   lastUp?: (symbol: string) => string|null, reordered?: Set<string> }} input
+ * An agent theme with words of its own (reasonWords: a theme a session made
+ * and the owner handed over, its line maybe without a tag yet) also counts the
+ * limit-ups whose reason holds one of them: `byWords(words)` gives those of
+ * the day, `quiet(lineId, words)` counts its quiet days by them too. The
+ * owner's themes go by the lines' tags only.
+ * @param {{ state: object, groups: object[], themes: object[], quiet: (lineId: string, words?: string[]) => number, poolSource: object,
+ *   lastUp?: (symbol: string) => string|null, reordered?: Set<string>, byWords?: (words: string[]) => object[] }} input
  * @returns {object[]} actions, in theme order, creates last
  */
-export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp = () => null, reordered = new Set() }) {
+export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp = () => null, reordered = new Set(), byWords = () => [] }) {
   const actions = [];
   const byLine = new Map(groups.filter((g) => g.lineId).map((g) => [g.lineId, g]));
   const haveTheme = new Set();
@@ -134,9 +154,10 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
       else push("relink", theme, line.id, null, `这条线并进了“${line.name}”，题材改挂到它上面。`);
       continue;
     }
-    const group = byLine.get(line.id);
+    const words = agent ? wordsOf(theme) : [];
+    const group = withWords(byLine.get(line.id), words.length ? byWords(words) : [], line);
     const others = themes.filter((t) => t.id !== theme.id);
-    if (agent && quiet(line.id) >= QUIET_DAYS && !(group && group.limitUpCount > 0)) {
+    if (agent && quiet(line.id, words) >= QUIET_DAYS && !(group && group.limitUpCount > 0)) {
       push("retire", theme, line.id, null, `这条线连续 ${QUIET_DAYS} 个交易日没有涨停。`);
       continue;
     }
