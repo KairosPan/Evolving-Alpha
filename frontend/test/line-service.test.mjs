@@ -609,6 +609,19 @@ test("an agent theme is retired only when five closed days are known and quiet",
   assert.equal(lines.state().themes.get("auto-20261205-01").owner, "owner");
 });
 
+// The day book keeps the whole reason as Tonghuashun writes it ("a+b"), not a list of tags.
+test("an agent theme whose line limited up the day before is not retired by a look without its limit-ups yet", async (t) => {
+  const seed = [theme("auto-20261205-01", "游戏Ⅱ", ["sz000409"], "2026-12-05 收盘后自动加的：游戏Ⅱ")];
+  const days = new Map(CLOSED.map((d, i) => [d, { up: { sz000409: { s: 1, b: 0, f: null, l: null, t: null, r: i === 0 ? "网络游戏+游戏" : "别的" } }, reasons: true }]));
+  const dayBook = { days: () => days, reasonsOf: (date) => (days.has(date) ? new Map([["sz000409", days.get(date).up.sz000409.r.split("+")]]) : null) };
+  const { lines, themes } = await setup(t, { seed, dayBook });
+  await lines.bootstrap();
+  await tagLineOf(lines, "auto-20261205-01", "游戏");
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  assert.deepEqual(themes.list().map((x) => x.id), ["auto-20261205-01"], "it limited up on 12-11: one quiet day is not five");
+  assert.equal(lines.changes(DATE).some((c) => c.text.startsWith("撤掉题材")), false);
+});
+
 test("a line no tag is bound to is never counted quiet: its agent theme stays", async (t) => {
   // The bootstrap line of an industry theme, its stocks limiting up every day under tags no line has.
   const seed = [theme("auto-20261205-01", "游戏Ⅱ", ["sz000409"], "2026-12-05 收盘后自动加的：游戏Ⅱ")];
