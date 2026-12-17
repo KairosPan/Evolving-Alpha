@@ -416,3 +416,140 @@ test("the server hands an answerer to its line service only while the model is o
   const off = await ran("off");
   assert.ok(!off.includes("answer"), "with the model off, no answerer is handed over");
 });
+
+// ---- decisions of the owner and of agent sessions ----
+
+const ROBOT_SEED = [
+  { id: "robotics", name: "机器人", description: "", index: null, cores: [{ symbol: "sz000001", name: "平安银行", role: "龙头" }], followers: [], universeNote: "" },
+  { id: "auto-20261215-02", name: "人形机器人·物理AI", description: "2026-12-15 收盘后自动加的：人形机器人 涨停 6 家", index: null, cores: [{ symbol: "sz000002", name: "万科Ａ", role: "龙头" }], followers: [], universeNote: "" },
+];
+
+async function decisionsServer(t) {
+  const store = await tempStore(t);
+  const themes = createThemesService({ store, seed: ROBOT_SEED, resolveNames: async () => new Map() });
+  let n = 0;
+  const lines = createLineService({ store, themes, reasons: null, now: () => new Date("2026-12-17T08:00:00Z"), newId: () => `rec${++n}` });
+  await lines.bootstrap();
+  const served = await serve(t, { store, themes, lines, lineModel: fakeModel(), now: () => new Date("2026-12-17T08:00:00Z") });
+  const lineOfTheme = (id) => lines.state().themes.get(id).lineId;
+  const post = (payload, options = {}) => served.call("POST", "/api/lines/decisions", { headers: JSON_HEADERS, body: JSON.stringify(payload), ...options });
+  return { ...served, store, themes, lines, lineOfTheme, post };
+}
+
+test("POST /api/lines/decisions records the owner's decisions, each with its reason, and they can be undone", async (t) => {
+  const { post, call, lines, lineOfTheme, store } = await decisionsServer(t);
+  const robot = lineOfTheme("robotics");
+  const humanoid = lineOfTheme("auto-20261215-02");
+  const done = await post({ by: "owner", decisions: [
+    { kind: "tag.bind", tag: "人形机器人", lineId: humanoid, why: "人形机器人是物理AI这条线" },
+    { kind: "line.merge", from: humanoid, into: robot, why: "12-17 所有者让并的" },
+    { kind: "line.rename", lineId: robot, name: "物理AI·机器人", why: "12-17 所有者定的名字" },
+  ] });
+  assert.equal(done.status, 200);
+  assert.deepEqual(done.data.refused, []);
+  assert.deepEqual(done.data.records.map((r) => [r.kind, r.text]), [
+    ["tag.bind", "标签“人形机器人”归到“人形机器人·物理AI”"],
+    ["line.merge", "把“人形机器人·物理AI”并进“机器人”"],
+    ["line.rename", "线改名：机器人 → 物理AI·机器人"],
+  ]);
+  assert.equal(done.data.applied, 3);
+  assert.ok(store.readLines("lines.jsonl").records.slice(-3).every((r) => r.by === "owner" && r.why !== ""));
+  const view = (await call("GET", "/api/lines")).data.lines;
+  assert.deepEqual(view.map((l) => [l.name, l.tags]), [["物理AI·机器人", ["人形机器人"]]]);
+
+  // The same again changes nothing and refuses nothing: a script can run twice.
+  const again = await post({ by: "owner", decisions: [
+    { kind: "line.merge", from: humanoid, into: robot, why: "12-17 所有者让并的" },
+    { kind: "line.rename", lineId: robot, name: "物理AI·机器人", why: "12-17 所有者定的名字" },
+  ] });
+  assert.deepEqual([again.status, again.data.applied, again.data.refused, again.data.records], [200, 0, [], []]);
+
+  // The review lists them and each can be undone.
+  const review = lines.changes("2026-12-17");
+  const rename = review.find((c) => c.text === "线改名：机器人 → 物理AI·机器人");
+  assert.deepEqual([rename.by, rename.canUndo], ["owner", true]);
+  assert.equal((await call("POST", "/api/lines/undo", { headers: JSON_HEADERS, body: JSON.stringify({ id: rename.id }) })).status, 200);
+  assert.equal(lines.state().lines.get(robot).name, "机器人");
+});
+
+test("a session's decisions are its own, with the reason shown in the day's changes", async (t) => {
+  const { post, lineOfTheme, lines } = await decisionsServer(t);
+  const done = await post({ by: "session", decisions: [
+    { kind: "line.create", line: { id: "jepa1", name: "JEPA" }, why: "两只涨停写着 JEPA 世界模型" },
+    { kind: "tag.bind", tag: "JEPA", lineId: "jepa1", why: "JEPA 就是这条线" },
+    { kind: "tag.generic", tag: "国企改革", why: "太泛，哪条线都沾" },
+    { kind: "theme.link", themeId: "auto-20261215-02", owner: "owner", why: "会话觉得该归所有者" },
+  ] });
+  assert.equal(done.status, 200);
+  assert.deepEqual(done.data.refused, []);
+  assert.deepEqual(done.data.records.map((r) => r.kind), ["line.create", "tag.bind", "tag.generic", "theme.link"]);
+  assert.equal(lines.state().themes.get("auto-20261215-02").lineId, lineOfTheme("auto-20261215-02"));
+  const shown = lines.changes("2026-12-17").filter((c) => c.by === "session");
+  assert.deepEqual(shown.map((c) => [c.text, c.why]), [
+    ["新建一条线：JEPA", "两只涨停写着 JEPA 世界模型"],
+    ["标签“JEPA”归到“JEPA”", "JEPA 就是这条线"],
+    ["标签“国企改革”标成泛标签，不成线", "太泛，哪条线都沾"],
+    ["题材“人形机器人·物理AI”收回给你管", "会话觉得该归所有者"],
+  ]);
+});
+
+test("a refused decision is answered with its place and the ledger's reason; the rest still go on", async (t) => {
+  const { post, lineOfTheme } = await decisionsServer(t);
+  const done = await post({ by: "session", decisions: [
+    { kind: "tag.bind", tag: "机器人", lineId: "nope", why: "x" },
+    { kind: "tag.bind", tag: "机器人", lineId: lineOfTheme("robotics"), why: "机器人就是这条线" },
+    { kind: "theme.link", themeId: "gone", owner: "agent", why: "x" },
+  ] });
+  assert.equal(done.status, 200);
+  assert.equal(done.data.applied, 1);
+  assert.deepEqual(done.data.refused, [
+    { index: 0, kind: "tag.bind", reason: "没有这条线。" },
+    { index: 2, kind: "theme.link", reason: "名单里没有这个题材，刷新页面后再试。" },
+  ]);
+});
+
+test("POST /api/lines/decisions takes only the owner or a session, these kinds, and a reason for each", async (t) => {
+  const { post, call, store } = await decisionsServer(t);
+  const count = store.readLines("lines.jsonl").records.length;
+  const tag = { kind: "tag.generic", tag: "国企改革", why: "太泛" };
+  const bad = [
+    [{ decisions: [tag] }, "by"],
+    [{ by: "model", decisions: [tag] }, "by"],
+    [{ by: "rule", decisions: [tag] }, "by"],
+    [{ by: "owner" }, "decisions"],
+    [{ by: "owner", decisions: [] }, "decisions"],
+    [{ by: "owner", decisions: [tag], more: 1 }, "by"],
+    [{ by: "owner", decisions: [{ kind: "tag.generic", tag: "国企改革" }] }, "why"],
+    [{ by: "owner", decisions: [{ kind: "tag.generic", tag: "国企改革", why: "  " }] }, "why"],
+    [{ by: "owner", decisions: [{ kind: "tag.generic", tag: "国企改革", why: "x".repeat(301) }] }, "why"],
+    [{ by: "owner", decisions: [{ kind: "line.catalyst", lineId: "x", catalyst: "y", why: "z" }] }, "kind"],
+    [{ by: "owner", decisions: [{ kind: "line.ignition", lineId: "x", date: "2026-12-01", why: "z" }] }, "kind"],
+    [{ by: "owner", decisions: [{ kind: "theme.change", themeId: "robotics", why: "z" }] }, "kind"],
+    [{ by: "owner", decisions: [{ kind: "tag.generic", tag: "国企改革", why: "z", lineId: "x" }] }, "tag.generic"],
+    [{ by: "owner", decisions: [{ kind: "theme.link", themeId: "robotics", owner: "agent", lineId: "x", why: "z" }] }, "theme.link"],
+    [{ by: "owner", decisions: [{ kind: "theme.link", themeId: "robotics", owner: "someone", why: "z" }] }, "theme.link"],
+    [{ by: "owner", decisions: [{ kind: "line.create", line: { id: "Bad-Id", name: "x" }, why: "z" }] }, "line.create"],
+    [{ by: "owner", decisions: [{ kind: "line.create", line: { name: "x", more: 1 }, why: "z" }] }, "line.create"],
+    [{ by: "owner", decisions: [tag], run: "x" }, "by"],
+    [{ by: "owner", decisions: Array.from({ length: 51 }, () => tag) }, "decisions"],
+    [[tag], "by"],
+  ];
+  for (const [payload, word] of bad) {
+    const refused = await post(payload);
+    assert.equal(refused.status, 400, JSON.stringify(payload).slice(0, 120));
+    assert.ok(refused.data.error.message.length > 0);
+  }
+  assert.equal(store.readLines("lines.jsonl").records.length, count, "nothing written for a refused request");
+  // A write like the others: token, same origin, JSON.
+  const body = JSON.stringify({ by: "owner", decisions: [tag] });
+  assert.equal((await call("POST", "/api/lines/decisions", { token: null, headers: JSON_HEADERS, body })).status, 403);
+  assert.equal((await call("POST", "/api/lines/decisions", { headers: { ...JSON_HEADERS, Origin: "https://example.com" }, body })).status, 403);
+  assert.equal((await call("POST", "/api/lines/decisions", { headers: { ...JSON_HEADERS, "Sec-Fetch-Site": "cross-site" }, body })).status, 403);
+  assert.equal((await call("POST", "/api/lines/decisions", { headers: { "Content-Type": "text/plain" }, body })).status, 415);
+  assert.deepEqual([(await call("GET", "/api/lines/decisions")).status, (await call("GET", "/api/lines/decisions")).allow], [405, "POST"]);
+  assert.equal(store.readLines("lines.jsonl").records.length, count);
+  // A request of many decisions with long reasons still fits.
+  const many = Array.from({ length: 50 }, (_, i) => ({ kind: "tag.generic", tag: `泛标签${i}`, why: "这个标签太泛了，哪条线都沾一点，不成线。".repeat(10) }));
+  const fits = await call("POST", "/api/lines/decisions", { headers: JSON_HEADERS, body: JSON.stringify({ by: "session", decisions: many }) });
+  assert.deepEqual([fits.status, fits.data.applied], [200, 50]);
+});

@@ -1061,3 +1061,85 @@ test("an adopted role survives a members change by the rules", async (t) => {
   assert.equal(theme.cores.find((m) => m.symbol === "sh600797").role, "总龙");
   assert.equal(lines.state().themes.get("line-l1").owner, "agent");
 });
+
+// ---- decisions of the owner and of agent sessions (POST /api/lines/decisions) ----
+
+const SESSION = { by: "session", run: null, why: "" };
+
+test("a session's decisions go on the record as the session's, each with its reason, and the changes show them", async (t) => {
+  const { lines, records } = await setup(t);
+  const result = await lines.decide([
+    { ...line("l1", "国产算力"), why: "四只涨停都写着算力" },
+    { ...bind("DeepSeek概念", "l1"), why: "DeepSeek概念就是国产算力这条线" },
+  ], SESSION);
+  assert.equal(result.applied, 2);
+  assert.deepEqual(result.records.map((r) => [r.kind, r.by]), [["line.create", "session"], ["tag.bind", "session"]]);
+  assert.ok(records().every((r) => r.by === "session" && r.run === null));
+  assert.deepEqual(lines.changes(DATE).map((c) => [c.text, c.why, c.by, c.canUndo]), [
+    ["新建一条线：国产算力", "四只涨停都写着算力", "session", false],
+    ["标签“DeepSeek概念”归到“国产算力”", "DeepSeek概念就是国产算力这条线", "session", true],
+  ]);
+  // Undone by the owner, the tag is fixed against the session as against the model.
+  await lines.undo(lines.changes(DATE).find((c) => c.text.startsWith("标签")).id);
+  const again = await lines.decide([{ ...bind("DeepSeek概念", "l1"), why: "再试一次" }], SESSION);
+  assert.deepEqual(again.refused.map((r) => r.reason), ["这个标签的归属你撤回过，agent 不能再改。"]);
+});
+
+test("a new line without an id gets a short one", async (t) => {
+  const { lines } = await setup(t);
+  const { kind, line: body } = line(undefined, "量子科技");
+  delete body.id;
+  const result = await lines.decide([{ kind, line: body, why: "新线" }], SESSION);
+  assert.equal(result.applied, 1);
+  const id = result.records[0].line.id;
+  assert.match(id, /^[a-z0-9]{1,12}$/);
+  assert.equal(lines.state().lines.get(id).name, "量子科技");
+});
+
+test("a listed theme is handed to the agent and back; the model cannot, and no other theme decision is taken", async (t) => {
+  const { lines, records, themes } = await setup(t, { seed: [theme("jepa", "JEPA", ["sh600797"])] });
+  await lines.bootstrap();
+  const lineId = lines.state().themes.get("jepa").lineId;
+  const given = await lines.decide([{ kind: "theme.link", themeId: "jepa", owner: "agent", why: "所有者点名的题材，交给 agent 跟" }], SESSION);
+  assert.deepEqual([given.applied, given.refused], [1, []]);
+  assert.deepEqual(lines.state().themes.get("jepa"), { lineId, owner: "agent" });
+  const handed = records().at(-1);
+  assert.deepEqual([handed.kind, handed.by, handed.themeName, handed.lineId, handed.owner], ["theme.link", "session", "JEPA", lineId, "agent"]);
+  assert.deepEqual(handed.theme, themes.list()[0], "the theme as it stood, for the hand-edit check");
+  assert.deepEqual(lines.changes(DATE).map((c) => [c.text, c.why, c.by, c.canUndo]), [
+    ["题材“JEPA”交给 agent 管", "所有者点名的题材，交给 agent 跟", "session", true],
+  ]);
+  // Handed over again: nothing to do.
+  assert.deepEqual(await lines.decide([{ kind: "theme.link", themeId: "jepa", owner: "agent", why: "再交一次" }], SESSION), { applied: 0, refused: [], records: [] });
+
+  const count = records().length;
+  const notListed = { kind: "theme.link", themeId: "nope", owner: "agent", why: "x" };
+  const otherLine = { kind: "theme.link", themeId: "jepa", owner: "owner", lineId: "elsewhere", why: "x" };
+  const change = { kind: "theme.change", themeId: "jepa", lineId, action: "rename", before: null, after: null, why: "x" };
+  const refused = await lines.decide([notListed, otherLine, change], SESSION);
+  assert.deepEqual(refused.refused.map((r) => [r.decision, r.reason]), [
+    [notListed, "名单里没有这个题材，刷新页面后再试。"],
+    [otherLine, "交给谁管只改归谁管，不改题材挂在哪条线上。"],
+    [change, "题材的归属和改动只由规则来记。"],
+  ]);
+  const byModel = await lines.decide([{ kind: "theme.link", themeId: "jepa", owner: "owner" }], MODEL);
+  assert.deepEqual(byModel.refused.map((r) => r.reason), ["题材的归属和改动只由规则来记。"]);
+  assert.equal(records().length, count);
+
+  // The owner takes it back himself: from then on no session hands it over.
+  await lines.decide([{ kind: "theme.link", themeId: "jepa", owner: "owner", why: "我自己管" }], OWNER);
+  assert.equal(lines.changes(DATE).at(-1).text, "题材“JEPA”收回给你管");
+  const blocked = await lines.decide([{ kind: "theme.link", themeId: "jepa", owner: "agent", why: "再交给 agent" }], SESSION);
+  assert.deepEqual(blocked.refused.map((r) => r.reason), ["这个题材归谁管是你定的，agent 不能再改。"]);
+});
+
+test("a theme put on the list since the last look gets its line before it is handed over", async (t) => {
+  const { lines, themes } = await setup(t);
+  await lines.bootstrap();
+  await themes.upsert(theme("jepa", "JEPA", ["sh600797"]));
+  const given = await lines.decide([{ kind: "theme.link", themeId: "jepa", owner: "agent", why: "会话刚加的题材交给 agent" }], SESSION);
+  assert.equal(given.applied, 1);
+  const link = lines.state().themes.get("jepa");
+  assert.equal(link.owner, "agent");
+  assert.equal(lines.state().lines.get(link.lineId).name, "JEPA");
+});

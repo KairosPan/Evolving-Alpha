@@ -4,7 +4,11 @@
 // randomness: the caller passes record ids and times in `meta`.
 //
 // One record per JSONL line in lines.jsonl:
-//   { v: 1, id, at, by: "rule"|"model"|"owner", run, why, evidence, day?, kind, ...decision fields, ...before }
+//   { v: 1, id, at, by: "rule"|"model"|"owner"|"session", run, why, evidence, day?, kind, ...decision fields, ...before }
+// `by`: the rules, the model, the owner (on the page, or said by him and
+// written down by a session), or an agent session on its own judgment. A
+// session is an agent as the model is: the owner can undo what it did, and
+// it cannot change what the owner fixed.
 // `day` (YYYY-MM-DD, from meta.day) is the trading day the record is about,
 // when that is not the Beijing date of `at` (a review the morning after).
 // The nine decision kinds and what their records add:
@@ -15,7 +19,12 @@
 //   line.merge    { from, into, fromName, intoName }
 //   tag.bind      { tag, lineId, lineName, before: { lineId: string|null, lineName: string|null, generic: boolean } }
 //   tag.generic   { tag, before: { lineId: string|null, lineName: string|null } }
-//   theme.link    { themeId, themeName?, lineId, lineName, owner, before: { lineId, lineName, owner }|null }
+//   theme.link    { themeId, themeName?, lineId, lineName, owner, before: { lineId, lineName, owner }|null, theme? }
+//     theme: the whole theme as it stood when it was handed to the agent; the
+//     fold takes it as what the agent last wrote, so the hand-edit check
+//     starts from it. Who keeps a theme is fixed against the agent (model,
+//     session) once the owner linked it himself or undid an agent's link or
+//     change of it.
 //   theme.change  { themeId, themeName?, lineId, action, before, after }   (whole theme objects or null)
 //     action: create, rename, members, append, retire (the rules); role (the
 //     owner adopted an identity); ignition (an answer's ignition and catalysts)
@@ -43,12 +52,14 @@ export const MAX_LINE_NAME = 12;
 export const ROUND_WHY = Object.freeze({ intraday: "盘中起名", close: "收盘后起名" });
 
 const KINDS = new Set(["line.create", "line.rename", "line.catalyst", "line.ignition", "line.merge", "tag.bind", "tag.generic", "theme.link", "theme.change"]);
-const BY = new Set(["rule", "model", "owner"]);
+const BY = new Set(["rule", "model", "owner", "session"]);
+const AGENTS = new Set(["model", "session"]);
 const OWNERS = new Set(["agent", "owner"]);
 const ACTIONS = new Set(["create", "rename", "members", "append", "retire", "role", "ignition"]);
 
 const FIXED_TAG = "这个标签的归属你撤回过，agent 不能再改。";
 const FIXED_MERGE = "这两条线你拆开过，agent 不能再并。";
+const FIXED_THEME = "这个题材归谁管是你定的，agent 不能再改。";
 const NO_LINE = "没有这条线。";
 const BAD_NAME = `线的名字要有 1 到 ${MAX_LINE_NAME} 个字。`;
 const NO_RECORD = "没有这条记录。";
@@ -97,6 +108,7 @@ function emptyState() {
     generic: new Map(),
     fixed: new Set(),
     fixedMerges: new Set(),
+    fixedThemes: new Set(),
     themes: new Map(),
     last: new Map(),
     undone: new Set(),
@@ -173,6 +185,8 @@ function applyForward(s, r) {
     case "theme.link": {
       if (!isId(r.themeId) || !isId(r.lineId) || !OWNERS.has(r.owner)) return false;
       s.themes.set(r.themeId, { lineId: r.lineId, owner: r.owner });
+      if (r.owner === "agent" && isObject(r.theme)) s.last.set(r.themeId, clone(r.theme));
+      if (r.by === "owner") s.fixedThemes.add(r.themeId);
       return true;
     }
     case "theme.change": {
@@ -235,6 +249,7 @@ function applyUndo(s, t) {
     case "theme.link": {
       if (isObject(t.before) && isId(before.lineId) && OWNERS.has(before.owner)) s.themes.set(t.themeId, { lineId: before.lineId, owner: before.owner });
       else s.themes.delete(t.themeId);
+      if (AGENTS.has(t.by)) s.fixedThemes.add(t.themeId);
       return;
     }
     case "theme.change": {
@@ -244,6 +259,7 @@ function applyUndo(s, t) {
       const kept = (t.action === "role" || t.action === "ignition") && now ? now.owner : "owner";
       s.themes.set(t.themeId, { lineId: now ? now.lineId : t.lineId ?? null, owner: kept });
       s.last.set(t.themeId, clone(t.before));
+      if (kept === "owner") s.fixedThemes.add(t.themeId);
       return;
     }
   }
@@ -282,8 +298,9 @@ function baseOf(meta) {
 
 const nameOf = (s, bound) => (bound ? lineOf(s, bound.lineId)?.name ?? null : null);
 
-// The record fields for one decision, or { refused } / { noop }.
-function plan(s, d, owner) {
+// The record fields for one decision by `by`, or { refused } / { noop }.
+function plan(s, d, by) {
+  const owner = by === "owner";
   switch (d.kind) {
     case "line.create": {
       const l = d.line;
@@ -354,7 +371,9 @@ function plan(s, d, owner) {
       const now = s.themes.get(d.themeId);
       // A link to a merged-away line is not the same: moving it onto the survivor is a change.
       if (now && now.owner === d.owner && now.lineId === line.id) return { noop: true };
-      return { fields: { themeId: d.themeId, lineId: line.id, lineName: line.name, owner: d.owner, before: now ? { lineId: now.lineId, lineName: nameOf(s, now), owner: now.owner } : null } };
+      if (AGENTS.has(by) && s.fixedThemes.has(d.themeId) && now?.owner !== d.owner) return { refused: FIXED_THEME };
+      const theme = d.owner === "agent" && isObject(d.theme) && d.theme.id === d.themeId ? { theme: clone(d.theme) } : {};
+      return { fields: { themeId: d.themeId, lineId: line.id, lineName: line.name, owner: d.owner, before: now ? { lineId: now.lineId, lineName: nameOf(s, now), owner: now.owner } : null, ...theme } };
     }
     case "theme.change": {
       if (!isId(d.themeId) || !ACTIONS.has(d.action) || !(d.lineId === null || d.lineId === undefined || isId(d.lineId))) return { refused: UNREADABLE };
@@ -376,7 +395,7 @@ function plan(s, d, owner) {
 export function planDecision(state, decision, meta) {
   const base = baseOf(meta);
   if (!isObject(decision) || !KINDS.has(decision.kind)) return { refused: UNREADABLE };
-  const result = plan(state, decision, base.by === "owner");
+  const result = plan(state, decision, base.by);
   if (!result.fields) return result;
   const named = decision.kind.startsWith("theme.") && typeof decision.themeName === "string" ? { themeName: decision.themeName } : {};
   return { record: { ...result.fields, ...named, ...base, kind: decision.kind } };

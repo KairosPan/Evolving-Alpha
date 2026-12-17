@@ -66,6 +66,60 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const READ_METHODS = new Set(["GET", "HEAD"]);
 const isPlainObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
+
+// The decisions the owner or an agent session may write into the lines
+// ledger (POST /api/lines/decisions), with the keys each must carry besides
+// kind, why and evidence. Catalysts, ignitions and theme changes are not
+// among them: the model and the rules write those.
+const DECISION_KEYS = Object.freeze({
+  "line.create": ["line"],
+  "line.rename": ["lineId", "name"],
+  "line.merge": ["from", "into"],
+  "tag.bind": ["tag", "lineId"],
+  "tag.generic": ["tag"],
+  "theme.link": ["themeId", "owner"],
+});
+const DECISION_BY = new Set(["owner", "session"]);
+const NEW_LINE_KEYS = ["id", "name", "catalyst", "pending"];
+const NEW_LINE_ID_RE = /^[a-z0-9]{1,12}$/;
+const MAX_DECISIONS = 50;
+const MAX_WHY = 300;
+const MAX_EVIDENCE = 20;
+const DECISIONS_BODY_LIMIT = 64 * 1024;
+const isFilledText = (value) => typeof value === "string" && value.trim() !== "";
+
+// What is wrong with a request of decisions, in words for the caller, or null.
+function decisionsProblem(input) {
+  if (!isPlainObject(input) || Object.keys(input).some((key) => key !== "by" && key !== "decisions") || !DECISION_BY.has(input.by))
+    return "要带 by 和 decisions：by 只能是 owner（所有者定的，会话代记）或 session（会话自己判断的）。";
+  const { decisions } = input;
+  if (!Array.isArray(decisions) || decisions.length === 0 || decisions.length > MAX_DECISIONS)
+    return `decisions 要是 1 到 ${MAX_DECISIONS} 条决定。`;
+  for (const [i, d] of decisions.entries()) {
+    const at = `第 ${i + 1} 条`;
+    if (!isPlainObject(d) || !Object.hasOwn(DECISION_KEYS, d.kind))
+      return `${at}：只收建线（line.create）、改名（line.rename）、并线（line.merge）、标签归线（tag.bind）、泛标签（tag.generic）和题材归谁管（theme.link）。`;
+    const keys = DECISION_KEYS[d.kind];
+    if (Object.keys(d).some((key) => !["kind", "why", "evidence", ...keys].includes(key)) || keys.some((key) => d[key] === undefined))
+      return `${at}（${d.kind}）要带 ${keys.join("、")}，另外只能带 why 和 evidence。`;
+    if (!isFilledText(d.why) || [...d.why.trim()].length > MAX_WHY) return `${at}要带一句原因（why），${MAX_WHY} 字以内。`;
+    if (d.evidence !== undefined && (!Array.isArray(d.evidence) || d.evidence.length > MAX_EVIDENCE || !d.evidence.every((e) => typeof e === "string")))
+      return `${at}的 evidence 要是最多 ${MAX_EVIDENCE} 个文字。`;
+    if (keys.some((key) => key !== "line" && !isFilledText(d[key]))) return `${at}（${d.kind}）的 ${keys.join("、")} 要是文字。`;
+    if (d.kind === "theme.link" && d.owner !== "agent" && d.owner !== "owner")
+      return `${at}：题材交给 agent 写 owner: "agent"，收回给所有者写 owner: "owner"。`;
+    if (d.kind === "line.create") {
+      const line = d.line;
+      if (!isPlainObject(line) || Object.keys(line).some((key) => !NEW_LINE_KEYS.includes(key)) || !isFilledText(line.name))
+        return `${at}：新线要带名字（line.name），另外只能带 id、catalyst、pending。`;
+      if (line.id !== undefined && (typeof line.id !== "string" || !NEW_LINE_ID_RE.test(line.id)))
+        return `${at}：新线的编号只能是 1 到 12 个小写字母或数字；不写就自动给一个。`;
+      if ((line.catalyst !== undefined && typeof line.catalyst !== "string") || (line.pending !== undefined && typeof line.pending !== "boolean"))
+        return `${at}：新线的 catalyst 要是文字，pending 要是 true 或 false。`;
+    }
+  }
+  return null;
+}
 // Request bodies: invalid UTF-8 throws. ignoreBOM keeps a leading BOM in the
 // text, so such a body still fails JSON.parse as it did before.
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -1000,6 +1054,29 @@ export function createWorkbenchServer({
             throw badRequest("写起爆日只带题材编号，日子和驱动照那份答案里的。");
           const answer = keptAnswer(answerId);
           json(res, 200, { theme: await adoptThrough(() => lineService().adoptIgnition({ themeId: input.themeId, answerId: answer.id })) });
+        },
+      },
+    },
+    {
+      // Decisions about the lines, by the owner (said by him, written down by
+      // a session) or by an agent session on its own judgment: lines, tags and
+      // who keeps a listed theme, each with its reason. They are taken in
+      // order; what the ledger refuses comes back with its place and reason,
+      // the rest are written. One already in effect is neither, so a caller
+      // can send the same again.
+      path: /^\/api\/lines\/decisions$/,
+      methods: {
+        POST: async (req, res) => {
+          const input = await body(req, DECISIONS_BODY_LIMIT);
+          const problem = decisionsProblem(input);
+          if (problem) throw badRequest(problem);
+          const service = lineService();
+          const result = await service.decide(input.decisions, { by: input.by, run: null, why: "" });
+          json(res, 200, {
+            applied: result.applied,
+            records: result.records.map((r) => ({ id: r.id, kind: r.kind, text: service.describe(r), ...(r.kind === "line.create" ? { lineId: r.line.id } : {}) })),
+            refused: result.refused.map(({ decision, reason }) => ({ index: input.decisions.indexOf(decision), kind: decision.kind, reason })),
+          });
         },
       },
     },

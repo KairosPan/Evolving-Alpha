@@ -280,11 +280,12 @@ function themesHtml(themes, themeList) {
 }
 
 // What the agent changed that day, each with an undo; `undo`: { armed, undoing } the change asking once more / being undone.
-// Under a change of the model's, the reason it gave for it (`why`), when the server has one.
+// Under a change of the model's or a session's, the reason it gave for it (`why`), when the server has one.
 const UNDO_LABEL = "撤回";
 const UNDO_CONFIRM = "确定撤回？再点一次";
 const UNDOING = "正在撤回…";
-const BY_WORDS = { rule: "规则", model: "模型", owner: "你" };
+// session: an agent session (a conversation with the owner) deciding on its own.
+const BY_WORDS = { rule: "规则", model: "模型", owner: "你", session: "会话" };
 function undoControl(change, undo) {
   if (change.undone === true) return '<span class="rv-gone">已撤回</span>';
   if (change.canUndo !== true || !isText(change.id)) return "";
