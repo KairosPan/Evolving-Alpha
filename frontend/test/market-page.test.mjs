@@ -267,8 +267,8 @@ test("everything placed into the page is escaped", async (t) => {
 
 test("the follow request: leader as the core, the rest of the group as followers, blank names left out", async (t) => {
   const strongest = copy(STRONGEST);
-  const members = Array.from({ length: 15 }, (_, i) => leaderOf(`sz0020${String(10 + i)}`, i === 1 ? "  " : i === 2 ? null : `股${i}`, 1, 0, 93000 + i, "IT服务"));
-  strongest.groups[0] = { industry: "一个名字超过十二个字的行业分组示例", limitUpCount: 15, leader: members[0], members };
+  const members = Array.from({ length: 25 }, (_, i) => leaderOf(`sz0020${String(10 + i)}`, i === 1 ? "  " : i === 2 ? null : `股${i}`, 1, 0, 93000 + i, "IT服务"));
+  strongest.groups[0] = { industry: "一个名字超过十二个字的行业分组示例", limitUpCount: 25, leader: members[0], members };
   const f = fixture(t, routes({ board: BOARD, strongest }));
   f.page.setActive(true); await settle();
   f.click("view", { view: "top" }); await settle();
@@ -281,7 +281,7 @@ test("the follow request: leader as the core, the rest of the group as followers
   assert.equal(body.name, "一个名字超过十二个字的行");
   assert.equal(body.index, null);
   assert.deepEqual(body.cores, [{ symbol: "sz002010", name: "股0" }]);
-  assert.equal(body.followers.length, 12);
+  assert.equal(body.followers.length, 20);
   assert.deepEqual(body.followers.slice(0, 3), [{ symbol: "sz002011" }, { symbol: "sz002012" }, { symbol: "sz002013", name: "股3" }]);
   // Saved: back to the first view, the board asked again.
   const boards = f.calls.filter((c) => c.url === "/api/market/board").length;
