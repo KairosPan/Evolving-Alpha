@@ -211,3 +211,10 @@ test("the view: a short kpl history, and earlier words with where they stand", (
   assert.equal(view.empty, "今天没有新词。");
   assert.deepEqual(view.earlier, ["前几天报过：JEPA 今天开盘啦口径 3 家、同花顺口径 2 家，已在名单（题材 JEPA）"]);
 });
+
+test("the quote is the head and the clause that mentions the word, from the comma before it to the end of its sentence", () => {
+  const body = "据2026年12月14日报道,12月13日晚,博士生发文称,自己已经彻底攻克了联合嵌入预测架构(JEPA),并将开源相关成果。\n\n1. 物理AI:很长的依据";
+  const result = run({ kpl: [kpl("600001", "甲", `物理AI;${body}`), kpl("600002", "乙", `物理AI;${body}`)] }, { kplTexts: ["物理AI 数据安全"] });
+  const jepa = result.words.find((entry) => entry.word === "JEPA");
+  assert.equal(jepa.holders[0].quote, "物理AI;……自己已经彻底攻克了联合嵌入预测架构(JEPA),并将开源相关成果。");
+});

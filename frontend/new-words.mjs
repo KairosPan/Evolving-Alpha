@@ -95,15 +95,20 @@ function counted(word, genericKeys) {
   return !genericKeys.has(tagKey(word));
 }
 
-// A sentence of a 开盘啦 reason to show beside a word: its head, and the body
-// around the word's first mention, cut to QUOTE_MAX characters.
+// What of a 开盘啦 reason to show beside a word: its head, and the clause of
+// the body that first mentions the word (from the comma or stop before it to
+// the end of its sentence), cut to QUOTE_MAX characters.
 function quoteOf(row, words) {
   if (!row.body) return null;
   const word = words.find((w) => appears(w, row.body));
   if (!word) return null;
   const at = fold(row.body).indexOf(fold(word));
-  const from = Math.max(0, at - 40), to = Math.min(row.body.length, at + word.length + 40);
-  const text = `${row.head};${from > 0 ? "……" : ""}${row.body.slice(from, to).replace(/\s+/g, " ")}${to < row.body.length ? "……" : ""}`;
+  const before = row.body.slice(0, at);
+  const from = Math.max(...[",", "，", "。", ";", "；", "\n"].map((mark) => before.lastIndexOf(mark))) + 1;
+  const rest = row.body.slice(at);
+  const stop = rest.search(/[。\n]/);
+  const to = stop < 0 ? row.body.length : at + stop + (rest[stop] === "。" ? 1 : 0);
+  const text = `${row.head};${from > 0 ? "……" : ""}${row.body.slice(from, to).trim()}`;
   return chars(text) > QUOTE_MAX ? `${[...text].slice(0, QUOTE_MAX - 1).join("")}…` : text;
 }
 
