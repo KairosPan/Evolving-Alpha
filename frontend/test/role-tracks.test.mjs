@@ -354,3 +354,35 @@ test("eventsOf takes the dragon it is given", () => {
   // Given as A, the same as the owner's 总龙.
   assert.deepEqual(named(eventsOf(members, { records, dragonOf: () => symbols.A }).get(symbols.C)), ["12-09 首板", "12-09 助攻 P1206"]);
 });
+
+test("the first day read is a board with the pool's count: the day before counts as one board fewer, and nobody is cut out by it", () => {
+  // A member just added: no daily bars yet, only the day records. 12-02 is its fourth board.
+  const records = new Map([
+    ["2026-12-02", record({ sz002281: { s: 4, b: 0, f: 93500, l: 93500, t: "换手板" } })],
+    ["2026-12-03", record({})],
+  ]);
+  const dates = DATES.slice(2, 4);
+  const added = daysOf("sz002281", { dates, records });
+  assert.deepEqual(added.map((day) => [day.streak, day.previousStreak]), [[4, 3], [0, 4]]);
+  // Its neighbours on the list, not read yet either, had no board the day before: none was cut out.
+  const members = [
+    { symbol: "sz002281", name: "光迅科技", short: "跟风", days: added },
+    { symbol: "sz300308", name: "中际旭创", short: "中军", days: daysOf("sz300308", { dates, records }) },
+    { symbol: "sz300502", name: "新易盛", short: "中军", days: daysOf("sz300502", { dates, records }) },
+  ];
+  const events = eventsOf(members, { records });
+  assert.deepEqual([...events.values()].flat().filter((e) => e.name === "卡位" || e.name === "被卡位"), []);
+});
+
+test("卡位 needs a stock that had at least one board the day before", () => {
+  // Whatever the cutter's count of the day before says, a stock with no board then broke no run.
+  const day = (more) => ({ sealed: false, streak: 0, previousStreak: 0, one: false, touched: false, first: null, last: null, broken: null, known: true, change: -1, ...more });
+  const members = [
+    { symbol: "A", name: "甲", short: "跟风", days: [{ date: "2026-12-02", ...day({ sealed: true, streak: 3, previousStreak: 0, first: 93500, last: 93500, broken: 0 }) }] },
+    { symbol: "B", name: "乙", short: "跟风", days: [{ date: "2026-12-02", ...day() }] },
+    { symbol: "C", name: "丙", short: "跟风", days: [{ date: "2026-12-02", ...day({ previousStreak: 1, touched: true }) }] },
+  ];
+  const events = eventsOf(members, { records: new Map() });
+  assert.deepEqual(events.get("B"), []);
+  assert.deepEqual(events.get("C").map((e) => [e.name, e.fact]), [["被卡位", "1 连板后断板，碰过板没封住；甲封住 3 板"]]);
+});
