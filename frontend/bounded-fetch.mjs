@@ -20,7 +20,8 @@ function discard(body) {
  *   headers?: Record<string, string>, label: string }} options
  *   `label` names the source in error messages, e.g. "涨停池".
  * @returns {Promise<unknown>} the parsed JSON
- * Errors carry `code`: PROVIDER_TIMEOUT, PROVIDER_HTTP_ERROR,
+ * Errors carry `code`: PROVIDER_TIMEOUT, PROVIDER_HTTP_ERROR (with the
+ * response's `status` when it had one),
  * RESPONSE_TOO_LARGE, PROVIDER_FORMAT (not UTF-8, or not JSON). A failure
  * thrown by `fetchImpl` itself (e.g. a network TypeError) passes through
  * unchanged. Bad settings are a TypeError before any request.
@@ -61,7 +62,8 @@ export async function fetchBoundedText(url, { fetchImpl = fetch, timeoutMs = 700
     }
     if (!response?.ok) {
       discard(response?.body);
-      throw error("PROVIDER_HTTP_ERROR", `${label}数据源暂不可用。`);
+      throw Object.assign(error("PROVIDER_HTTP_ERROR", `${label}数据源暂不可用。`),
+        Number.isSafeInteger(response?.status) ? { status: response.status } : {});
     }
     if (Number(response.headers?.get?.("content-length")) > maxBytes) {
       discard(response.body);

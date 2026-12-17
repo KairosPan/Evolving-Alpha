@@ -102,3 +102,8 @@ test("a network failure passes through once; bad settings never call fetch", asy
     await assert.rejects(fetchBoundedJson(URL_, options), TypeError);
   assert.equal(calls, 1);
 });
+
+test("an error status is passed on with the error, so a caller can tell a 406 from a 500", async () => {
+  await assert.rejects(fetchBoundedJson(URL_, { ...base, fetchImpl: async () => new Response("no", { status: 406 }) }),
+    { code: "PROVIDER_HTTP_ERROR", status: 406 });
+});
