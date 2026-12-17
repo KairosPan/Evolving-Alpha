@@ -662,3 +662,10 @@ test("the model's reason is shown under its change; a change without one has no 
   assert.doesNotMatch(changesOf(page({ changes: CHANGES })), /理由/, "rows from an older server carry no reason");
   assert.match(changesOf(page({ changes: [{ ...CHANGES[0], why: "<b>x</b>" }] })), /理由：&lt;b&gt;x&lt;\/b&gt;/);
 });
+
+test("a change an agent session made says so, with its reason under it", () => {
+  const section = changesOf(page({ changes: [{ ...CHANGES[0], by: "session", run: null, why: "两只涨停写着 JEPA 世界模型" }] }));
+  assert.match(section, /<small>会话<\/small>/);
+  assert.match(section, /<small class="rv-change-why">理由：两只涨停写着 JEPA 世界模型<\/small>/);
+  assert.match(section, /data-change-id="r1">撤回<\/button>/);
+});

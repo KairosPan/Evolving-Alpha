@@ -386,3 +386,62 @@ test("a theme change may adopt a role or write an ignition, and undoing it keeps
   assert.equal(s.themes.get("t1").owner, "agent");
   assert.deepEqual(s.last.get("t1"), before);
 });
+
+// ---- decisions a session records (by "session") ----
+
+const FIXED_TAG = "这个标签的归属你撤回过，agent 不能再改。";
+const FIXED_THEME = "这个题材归谁管是你定的，agent 不能再改。";
+
+test("a session's decision is its own on the record and is held back as the model's is", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "tag.bind", tag: "算力", lineId: "l1" }, meta(3, { by: "session", run: null, why: "六只涨停都写着算力" }));
+  assert.deepEqual([r.at(-1).by, r.at(-1).why], ["session", "六只涨停都写着算力"]);
+  r = apply(r, { kind: "line.merge", from: "l2", into: "l1" }, meta(4, { by: "session" }));
+  r = undo(r, "r4", meta(5, { by: "owner" }));
+  r = undo(r, "r3", meta(6, { by: "owner" }));
+  const s = foldLedger(r);
+  assert.equal(s.tags.has(tagKey("算力")), false, "undone, the tag is unbound as with the model's");
+  assert.deepEqual(planDecision(s, { kind: "tag.bind", tag: "算力", lineId: "l2" }, meta(7, { by: "session" })), { refused: FIXED_TAG });
+  assert.deepEqual(planDecision(s, { kind: "line.merge", from: "l2", into: "l1" }, meta(7, { by: "session" })), { refused: "这两条线你拆开过，agent 不能再并。" });
+  assert.ok(planDecision(s, { kind: "tag.bind", tag: "算力", lineId: "l2" }, meta(7, { by: "owner" })).record, "the owner is not held back");
+  // An ignition already set is the owner's to move, as with the model.
+  let lit = apply(twoLines(), { kind: "line.ignition", lineId: "l1", date: "2026-12-01" }, meta(3));
+  assert.deepEqual(planDecision(foldLedger(lit), { kind: "line.ignition", lineId: "l1", date: "2026-12-02" }, meta(4, { by: "session" })), { refused: "起爆日已经定了，要改先撤回。" });
+  assert.throws(() => planDecision(foldLedger([]), line("l1", "x"), meta(1, { by: "someone" })), TypeError);
+});
+
+test("a theme handed to the agent keeps the theme as it stood, so the hand-edit check starts from it", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "theme.link", themeId: "t1", lineId: "l1", owner: "owner" }, meta(3, { by: "rule" }));
+  const theme = { id: "t1", name: "JEPA", cores: [{ symbol: "sh600000", name: "浦发银行", role: "龙头" }] };
+  r = apply(r, { kind: "theme.link", themeId: "t1", lineId: "l1", owner: "agent", theme }, meta(4, { by: "session" }));
+  assert.deepEqual(r.at(-1).theme, theme);
+  assert.deepEqual(r.at(-1).before, { lineId: "l1", lineName: "国产算力", owner: "owner" });
+  const s = foldLedger(r);
+  assert.deepEqual(s.themes.get("t1"), { lineId: "l1", owner: "agent" });
+  assert.deepEqual(s.last.get("t1"), theme);
+  // A theme of another id, or one handed back to the owner, is not kept.
+  const other = planDecision(foldLedger(r), { kind: "theme.link", themeId: "t1", lineId: "l1", owner: "owner", theme }, meta(5, { by: "session" }));
+  assert.equal("theme" in other.record, false);
+  const wrong = planDecision(foldLedger(twoLines()), { kind: "theme.link", themeId: "t2", lineId: "l1", owner: "agent", theme }, meta(5, { by: "session" }));
+  assert.equal("theme" in wrong.record, false);
+});
+
+test("who keeps a theme, once the owner said it or undid an agent's say, is not the agent's to change", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "theme.link", themeId: "t1", lineId: "l1", owner: "owner" }, meta(3, { by: "rule" }));
+  r = apply(r, { kind: "theme.link", themeId: "t1", lineId: "l1", owner: "agent" }, meta(4, { by: "session" }));
+  r = undo(r, "r4", meta(5, { by: "owner" }));
+  let s = foldLedger(r);
+  assert.equal(s.themes.get("t1").owner, "owner");
+  assert.deepEqual(planDecision(s, { kind: "theme.link", themeId: "t1", lineId: "l1", owner: "agent" }, meta(6, { by: "session" })), { refused: FIXED_THEME });
+  assert.deepEqual(planDecision(s, { kind: "theme.link", themeId: "t1", lineId: "l1", owner: "agent" }, meta(6, { by: "model" })), { refused: FIXED_THEME });
+  // The rules still keep the link on the line it moved to.
+  assert.ok(planDecision(s, { kind: "theme.link", themeId: "t1", lineId: "l2", owner: "owner" }, meta(6, { by: "rule" })).record);
+  // The owner says it himself: from then on no session moves it either way.
+  r = apply(r, { kind: "theme.link", themeId: "t2", lineId: "l2", owner: "agent" }, meta(6, { by: "rule" }));
+  r = apply(r, { kind: "theme.link", themeId: "t2", lineId: "l2", owner: "owner" }, meta(7, { by: "owner" }));
+  s = foldLedger(r);
+  assert.deepEqual(planDecision(s, { kind: "theme.link", themeId: "t2", lineId: "l2", owner: "agent" }, meta(8, { by: "session" })), { refused: FIXED_THEME });
+  assert.ok(planDecision(s, { kind: "theme.link", themeId: "t2", lineId: "l2", owner: "agent" }, meta(8, { by: "owner" })).record);
+});

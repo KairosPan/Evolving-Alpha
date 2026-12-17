@@ -6,8 +6,8 @@
 // unnamed candidates to the namer and, once that call has ended, the closed
 // day to the answerer ("who leads"); decide() and undo() write decisions and
 // undos; changes() says in words what was changed about a trading day (the
-// record's `day`, else the Beijing date it was written), with the model's own
-// reason for each; recheck() reads a review's candidates again from the
+// record's `day`, else the Beijing date it was written), with the agent's own
+// reason for each (the model's or a session's); recheck() reads a review's candidates again from the
 // ledger as it stands (the model answers after the day's review is saved).
 //
 // A "who leads" answer (line-answer-contract.mjs, Resolved) lands through
@@ -49,9 +49,12 @@ const ASK_TIMEOUT_MS = 5_000;
 // often, this many times at most (same date).
 const ANSWER_RETRY_MS = 10 * 60_000;
 const ANSWER_RETRIES = 6;
-const DECIDE_BY = new Set(["model", "owner"]);
+const DECIDE_BY = new Set(["model", "owner", "session"]);
+const AGENT_BY = new Set(["model", "session"]);
 const ROUND_WORDS = new Set(Object.values(ROUND_WHY));
 const RULE_ONLY = "题材的归属和改动只由规则来记。";
+const NOT_LISTED = "名单里没有这个题材，刷新页面后再试。";
+const KEEPER_ONLY = "交给谁管只改归谁管，不改题材挂在哪条线上。";
 const UNREADABLE_RECORD = "这条记录看不懂，没有撤回。";
 const NO_ANSWER = "没有这份答案，刷新页面后再试。";
 const NO_THEME = "没有这个题材，刷新页面后再试。";
@@ -131,6 +134,8 @@ function textOf(r, byId) {
     case "tag.generic": return `标签“${r.tag}”标成泛标签，不成线`;
     case "theme.link": {
       const name = r.themeName ?? r.themeId;
+      // Handed over or taken back by the owner or a session (the rules only follow the list).
+      if (r.by === "owner" || r.by === "session") return r.owner === "owner" ? `题材“${name}”收回给你管` : `题材“${name}”交给 agent 管`;
       if (r.before && r.before.lineId !== r.lineId) return `题材“${name}”改挂到“${r.lineName}”这条线上`;
       return r.owner === "owner" ? `题材“${name}”你改过，以后归你管` : `题材“${name}”交给 agent 管`;
     }
@@ -562,27 +567,55 @@ export function createLineService({
     linkNewThemes(themes.list(), isoOf(now()));
   }
 
-  // Decisions from the model or the owner: lines and tags only; what the theme
-  // list gets is the rules' to record. A decision's own reason and evidence
-  // (`why`, `evidence`: the model gives them one decision at a time) go on its
-  // record; the call's stand in for a decision that has none.
+  // Who keeps a listed theme, as the owner or a session decides it: the
+  // decision names the theme and the keeper only; the line is the one the
+  // theme is linked to (a theme put on the list since the last look gets its
+  // line first), and a theme handed to the agent goes on the record whole.
+  function keeperDecision(decision, at) {
+    if (decision.lineId !== undefined) return { refused: KEEPER_ONLY };
+    const listed = themes.list();
+    const theme = listed.find((t) => t.id === decision.themeId);
+    if (!theme) return { refused: NOT_LISTED };
+    if (!state().themes.has(theme.id)) linkNewThemes(listed, at);
+    const link = state().themes.get(theme.id);
+    if (!link) return { refused: NOT_LISTED };
+    return { decision: { kind: "theme.link", themeId: theme.id, themeName: theme.name, lineId: link.lineId, owner: decision.owner, theme } };
+  }
+
+  // Decisions from the model, the owner or an agent session: lines and tags;
+  // the owner and a session also say who keeps a listed theme (theme.link).
+  // What the theme list gets is the rules' to record. A decision's own reason
+  // and evidence (`why`, `evidence`: the model gives them one decision at a
+  // time) go on its record; the call's stand in for a decision that has none.
+  // A new line without an id gets a short one.
   function decideNow(decisions, m) {
-    if (!DECIDE_BY.has(m?.by)) throw new TypeError("decide meta.by must be model or owner");
+    if (!DECIDE_BY.has(m?.by)) throw new TypeError("decide meta.by must be model, owner or session");
     const at = isoOf(now());
     let applied = 0;
     const refused = [];
+    const records = [];
     for (const decision of Array.isArray(decisions) ? decisions : []) {
       const kind = typeof decision?.kind === "string" ? decision.kind : "";
-      if (!kind.startsWith("line.") && !kind.startsWith("tag.")) { refused.push({ decision, reason: RULE_ONLY }); continue; }
+      let taken = decision;
+      if (kind === "theme.link" && m.by !== "model") {
+        const keeper = keeperDecision(decision, at);
+        if (keeper.refused) { refused.push({ decision, reason: keeper.refused }); continue; }
+        taken = keeper.decision;
+      } else if (!kind.startsWith("line.") && !kind.startsWith("tag.")) {
+        refused.push({ decision, reason: RULE_ONLY });
+        continue;
+      } else if (kind === "line.create" && decision.line !== null && typeof decision.line === "object" && decision.line.id === undefined) {
+        taken = { ...decision, line: { ...decision.line, id: shortId() } };
+      }
       const own = {
         ...(typeof decision.why === "string" && decision.why.trim() ? { why: decision.why.trim() } : {}),
         ...(Array.isArray(decision.evidence) ? { evidence: decision.evidence } : {}),
       };
-      const planned = planDecision(state(), decision, meta(at, m.by, { ...m, ...own }));
-      if (planned.record) { append(planned.record); applied += 1; }
+      const planned = planDecision(state(), taken, meta(at, m.by, { ...m, ...own }));
+      if (planned.record) { append(planned.record); applied += 1; records.push(planned.record); }
       else if (planned.refused) refused.push({ decision, reason: planned.refused });
     }
-    return { applied, refused };
+    return { applied, refused, records };
   }
 
   // Save a theme and record the change with the whole theme on both sides.
@@ -708,9 +741,10 @@ export function createLineService({
         // An ownership link the rules wrote would only be written again at the next look.
         const ruleLink = r.kind === "theme.link" && r.by === "rule";
         const canUndo = r.kind !== "undo" && r.kind !== NO_ROOM && !ruleLink && !undone && Boolean(planUndo(s, all, r.id, probe).record);
-        // The model's own reason for the change. A record made before each
-        // decision kept its reason holds only which round it was: no reason.
-        const why = r.by === "model" && typeof r.why === "string" && !ROUND_WORDS.has(r.why) ? r.why : "";
+        // The agent's own reason for the change (the model's or a session's).
+        // A model's record made before each decision kept its reason holds
+        // only which round it was: no reason.
+        const why = AGENT_BY.has(r.by) && typeof r.why === "string" && !ROUND_WORDS.has(r.why) ? r.why : "";
         return { id: r.id, at: r.at, by: r.by, run: r.run ?? null, text: textOf(r, byId), why, undone, canUndo };
       });
   }
@@ -763,6 +797,8 @@ export function createLineService({
     adoptIgnition: (input) => serial(() => adoptIgnitionNow(input)),
     undo: (recordId) => serial(() => undoNow(recordId)),
     changes,
+    /** What one record changed, in the words of the changes list. */
+    describe: (record) => textOf(record, new Map(load().map((r) => [r.id, r]))),
     recheck,
     /** Resolves when the namer and answerer calls started so far have finished. */
     async settled() {
