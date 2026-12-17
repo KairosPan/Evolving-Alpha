@@ -2840,6 +2840,21 @@ main > [data-market-page-review] {
 .rv-line .wb-cap {
   margin-top: 8px;
 }
+.rv-words {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.rv-words-head {
+  font-size: 16px;
+  font-weight: 600;
+}
+.rv-word {
+  padding: 10px 0 0;
+}
+.rv-word .wb-cap {
+  margin-top: 4px;
+}
 .rv-none {
   padding: 14px 0 0;
   border-top: 1px solid var(--line);

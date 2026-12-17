@@ -104,7 +104,7 @@ test("a day's review comes with the day's changes and the model's count", async 
   const { call } = await serve(t, { review, lines, lineModel: fakeModel(status) });
   const day = await call("GET", "/api/review/2026-12-07");
   assert.equal(day.status, 200);
-  assert.deepEqual(Object.keys(day.data).sort(), ["changes", "date", "live", "model", "review"]);
+  assert.deepEqual(Object.keys(day.data).sort(), ["changes", "date", "live", "model", "newWords", "review"]);
   assert.equal(day.data.review.headline, "主线：量子科技");
   assert.deepEqual(day.data.changes.map((c) => [c.id, c.text, c.canUndo]), [["r1", "新建题材“量子科技”", true]]);
   assert.deepEqual(day.data.model, status);

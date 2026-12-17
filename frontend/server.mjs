@@ -31,6 +31,9 @@ import { isRealDate } from "./line-naming.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createDayBook } from "./role-days.mjs";
 import { createFlashArchive } from "./flash-archive.mjs";
+import { createKplArchive } from "./kpl-reasons.mjs";
+import { createNewWordsService } from "./new-words-service.mjs";
+import { createZzshareGate, zzshareGateStateIn } from "./zzshare-gate.mjs";
 import { lineTagsOf, liveLinesOf } from "./line-days.mjs";
 import { closingOf, readLooks } from "./look-log.mjs";
 import { createModeService } from "./mode-service.mjs";
@@ -211,6 +214,14 @@ export function createWorkbenchServer({
   // second pool source, and kept in the cache directory; without one, none.
   roleDays,
   review,
+  // The new words after the close (new-words-service.mjs). Left out, the
+  // server builds it: the 开盘啦口径 reasons through the zzshare gate, kept in
+  // the cache directory, the runs in the data directory.
+  newWords,
+  // Whether the new words' timer runs with the server (starts when it listens,
+  // stops when it closes). Off unless asked for, so a server built in a test
+  // never asks zzshare on its own.
+  autoNewWords = false,
   // The lines (line-service.mjs) and the naming model's cap and switch
   // (line-model.mjs). Left out, the server builds them on the workbench's data.
   lines,
@@ -477,6 +488,42 @@ export function createWorkbenchServer({
     dayBook: roleDayBook(),
     log: (line) => console.log(line),
   });
+  // A closed day's Tonghuashun reasons for the new words: the day book's, else
+  // the day's reason book (pool-reasons.json: tags only, no names) while it is
+  // still that day's; null when neither has it.
+  function thsDayOf(date) {
+    const kept = roleDayBook().days().get(date);
+    if (kept?.reasons === true) return kept;
+    try {
+      const book = cacheStore().readJson("pool-reasons.json", null);
+      if (book?.v !== 1 || book.date !== date || !isPlainObject(book.reasons)) return null;
+      const up = {};
+      for (const [symbol, tags] of Object.entries(book.reasons))
+        if (Array.isArray(tags) && tags.length) up[symbol] = { s: 1, f: null, n: null, r: tags.filter((tag) => typeof tag === "string").join("+") };
+      return { up, totals: { up: Object.keys(up).length }, reasons: true };
+    } catch {
+      return null;
+    }
+  }
+  // At most this long for the day book to fetch a closed day before the new words run without it.
+  const DAY_BOOK_WAIT_MS = 150_000;
+  const newWordsService = () =>
+    (newWords ??= createNewWordsService({
+      store: workbenchStore(),
+      getCacheStore: cacheStore,
+      // Every ask to zzshare goes through this one gate, kept in the cache directory.
+      gate: createZzshareGate({ now, state: zzshareGateStateIn(cacheStore) }),
+      archive: createKplArchive({ getStore: cacheStore, now }),
+      thsOf: thsDayOf,
+      // The day book fetches the closed day's Tonghuashun pools (through its gate) before a run.
+      beforeRun: (date) => Promise.race([
+        Promise.resolve(roleDayBook().fill([date])),
+        new Promise((done) => setTimeout(done, DAY_BOOK_WAIT_MS).unref?.()),
+      ]),
+      generic: () => [...lineService().state().generic.values()],
+      reviewDueAt: (date) => reviewService().dueAt?.(date) ?? null,
+      now,
+    }));
   // One lines service per server, on lines.jsonl in the data directory.
   const lineService = () => {
     if (lines) return lines;
@@ -1002,7 +1049,14 @@ export function createWorkbenchServer({
           } catch (error) {
             console.error(`${date} 的改动没读出来：${error?.message ?? error}`);
           }
-          json(res, 200, { ...day, changes, model: lineModelService().status() });
+          // The new words of the day are an extra too, read against the list and the ledger as they are now.
+          let words = null;
+          try {
+            words = newWordsService().viewOf(date, { themes: themesService().list(), state: lineService().state() }) ?? null;
+          } catch (error) {
+            console.error(`${date} 的盘后新词没读出来：${error?.message ?? error}`);
+          }
+          json(res, 200, { ...day, changes, model: lineModelService().status(), newWords: words });
         },
       },
     },
@@ -1467,6 +1521,10 @@ export function createWorkbenchServer({
     server.once("listening", () => reviewService().start());
     server.once("close", () => reviewService().stop());
   }
+  if (autoNewWords) {
+    server.once("listening", () => newWordsService().start());
+    server.once("close", () => newWordsService().stop());
+  }
   if (watchSignals) server.once("listening", () => modeService().startWatch());
   if (autoNews) {
     server.once("listening", () => newsService().start());
@@ -1490,7 +1548,8 @@ if (
 ) {
   // A review time that cannot be read stops the start, with its reason.
   parseReviewTime(process.env.LUNHUI_REVIEW_TIME);
-  createWorkbenchServer({ autoReview: true, bootLines: true, watchSignals: true, keyLooks: true, xueqiuChrome: true, autoNews: true }).listen(port, "127.0.0.1", () =>
+  // LUNHUI_NEW_WORDS=off keeps the new words' timer (and its asks to zzshare) off.
+  createWorkbenchServer({ autoReview: true, autoNewWords: process.env.LUNHUI_NEW_WORDS !== "off", bootLines: true, watchSignals: true, keyLooks: true, xueqiuChrome: true, autoNews: true }).listen(port, "127.0.0.1", () =>
     console.log(`Lunhui workbench: http://127.0.0.1:${port}`),
   );
 }

@@ -669,3 +669,29 @@ test("a change an agent session made says so, with its reason under it", () => {
   assert.match(section, /<small class="rv-change-why">理由：两只涨停写着 JEPA 世界模型<\/small>/);
   assert.match(section, /data-change-id="r1">撤回<\/button>/);
 });
+
+const NEW_WORDS = {
+  date: "2026-12-07", header: "盘后新词（前 20 个交易日两个口径的涨停原因里都没出现过、今天至少 2 家带着）：",
+  notes: ["开盘啦口径今天没取到（zzshare 20:10 没回应），下面只按同花顺口径认的。"],
+  items: [{ title: "JEPA（也写作 LeCun）：3 家——千里科技、思特奇、天奇股份", lines: ["开盘啦口径 3 家、同花顺口径 0 家（20:10 取的）", "原因摘一句：思特奇“<b>物理AI</b>”（别人写的，没核实）", "去向：还没交模型认"] }],
+  more: "另有 2 个", empty: null, earlier: ["前几天报过：香精 今天开盘啦口径 1 家、同花顺口径 2 家，已在名单（题材 香精）"],
+};
+
+test("the new words come after the main lines, in the lines' section, escaped", () => {
+  const html = reviewPageHtml({ days: ["2026-12-07"], day: DAY, review: { ...REVIEW, review: FULL, newWords: NEW_WORDS } });
+  const lines = html.slice(html.indexOf('<section class="rv-lines">'), html.indexOf("</section>", html.indexOf('<section class="rv-lines">')));
+  const shown = text(lines);
+  assert.ok(shown.indexOf("通用设备") < shown.indexOf("盘后新词"), "after the main lines");
+  for (const part of [NEW_WORDS.header, NEW_WORDS.notes[0], NEW_WORDS.items[0].title, "开盘啦口径 3 家、同花顺口径 0 家（20:10 取的）", "去向：还没交模型认", "另有 2 个", NEW_WORDS.earlier[0]])
+    assert.ok(shown.includes(part), part);
+  assert.ok(!lines.includes("<b>物理AI</b>"), "the quote is escaped");
+});
+
+test("without new words the lines' section is as before; a day with only new words still shows them", () => {
+  const plain = reviewPageHtml({ days: ["2026-12-07"], day: DAY, review: { ...REVIEW, review: FULL } });
+  assert.ok(!text(plain).includes("盘后新词"));
+  const empty = reviewPageHtml({ days: ["2026-12-07"], day: DAY, review: { ...REVIEW, review: FULL, newWords: { ...NEW_WORDS, notes: [], items: [], more: null, earlier: [], empty: "今天没有新词。" } } });
+  assert.ok(text(empty).includes("今天没有新词。"));
+  const old = reviewPageHtml({ days: ["2026-12-07"], day: DAY, review: { ...REVIEW, newWords: NEW_WORDS } });
+  assert.ok(text(old).includes("JEPA（也写作 LeCun）"));
+});

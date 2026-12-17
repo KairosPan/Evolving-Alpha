@@ -241,7 +241,20 @@ function lineHtml(line, closed, themeList, themeless = themelessOf([])) {
 const strongText = (group) => `${group.industry} ${group.limitUpCount} 家${group.leader ? `（领涨 ${nameOf(group.leader)} ${boards(group.leader.streak)}）` : ""}`;
 // A review grouped by industry (the reasons were out of reach) says so above its lines; a record without a basis is an old one and says nothing.
 const INDUSTRY_NOTE = "涨停原因暂时拿不到，这次是按行业分的，没有动名单。";
-function linesHtml(record, themeList, answers = []) {
+// The day's new words after the close (new-words-service.mjs), as the server
+// words them: after the main lines, never numbered with them. Plain text, escaped.
+function newWordsHtml(view) {
+  if (!view || !isText(view.header)) return "";
+  const texts = (value) => list(value).filter(isText);
+  const items = list(view.items).filter((item) => isText(item?.title)).map((item) =>
+    `<div class="rv-word"><p><b>${esc(`· ${item.title}`)}</b></p>${texts(item.lines).map((line) => `<p class="wb-cap">${esc(line)}</p>`).join("")}</div>`).join("");
+  return `<div class="rv-words"><p class="rv-words-head">${esc(view.header)}</p>` +
+    texts(view.notes).map((note) => `<p class="wb-cap rv-basis">${esc(note)}</p>`).join("") + items +
+    (isText(view.more) ? `<p class="wb-cap">${esc(view.more)}</p>` : "") +
+    (isText(view.empty) ? `<p class="rv-none">${esc(view.empty)}</p>` : "") +
+    texts(view.earlier).map((line) => `<p class="wb-cap">${esc(line)}</p>`).join("") + "</div>";
+}
+function linesHtml(record, themeList, answers = [], newWords = null) {
   const lines = list(record.lines);
   const strongest = list(record.strongest).slice(0, 3);
   const themeless = themelessOf(answers);
@@ -252,7 +265,7 @@ function linesHtml(record, themeList, answers = []) {
   const body = (lines.length ? lines.map((line) => lineHtml(line, record.closed === true, themeList, themeless)).join("")
     : '<p class="rv-none">没有够线的主线。</p>' + (strongest.length ? `<p class="wb-cap">${esc(`涨停最多的：${strongest.map(strongText).join("、")}`)}</p>` : "")) + rest;
   const basis = record.basis === "industry" ? `<p class="wb-cap rv-basis">${INDUSTRY_NOTE}</p>` : "";
-  return `<section class="rv-lines"><h2>主线</h2>${basis}${body}</section>`;
+  return `<section class="rv-lines"><h2>主线</h2>${basis}${body}${newWordsHtml(newWords)}</section>`;
 }
 
 // The streaks of the day, highest first, one row a height.
@@ -346,10 +359,11 @@ export function reviewPageHtml({ days = [], selected = null, today = null, day =
   const cut = structured && record.truncated === true
     ? `<p class="wb-warn rv-cut"><span>${esc(`涨停的太多，这里只看了前 ${record.received} 只。`)}</span></p>` : "";
   const middle = structured
-    ? `${cut}<div class="wb-two rv-two">${linesHtml(record, themeList, answers)}<div>${ladderHtml(record.ladder)}${themesHtml(record.themes, themeList)}${changesHtml(changes, model, { armed: undoArmed, undoing })}</div></div>` +
+    ? `${cut}<div class="wb-two rv-two">${linesHtml(record, themeList, answers, review?.newWords)}<div>${ladderHtml(record.ladder)}${themesHtml(record.themes, themeList)}${changesHtml(changes, model, { armed: undoArmed, undoing })}</div></div>` +
       `<p class="wb-cap rv-caveat">${esc(CAVEATS[record.basis] ?? CAVEAT)}</p>`
     // Without the structured record (an older review, or none yet), what the agent changed that day is still shown.
     : (isText(record?.text) ? `<p class="day-review-text">${esc(record.text)}</p>` : "") +
+      (review?.newWords ? `<section class="rv-lines">${newWordsHtml(review.newWords)}</section>` : "") +
       (list(changes).length ? changesHtml(changes, model, { armed: undoArmed, undoing }) : "");
   const opened = new Set(open);
   const snap = day.board?.snapshot;

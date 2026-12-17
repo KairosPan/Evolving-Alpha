@@ -163,3 +163,31 @@ test("GET /api/review/<date> answers that day's review; a date that is not a day
   assert.equal((await call("POST", "/api/review/2026-12-07")).status, 405);
   assert.deepEqual(asked, ["2026-12-07", "2026-02-30"]);
 });
+
+test("GET /api/review/<date> carries the day's new words, read against the list and the ledger; a failing reader leaves them null", async (t) => {
+  const review = { status: () => ({}), reviewOf: (date) => ({ date, review: null, live: null }), start() {}, stop() {} };
+  const seen = [];
+  const newWords = {
+    viewOf: (date, context) => {
+      seen.push({ date, themes: Array.isArray(context.themes), ledger: context.state?.tags instanceof Map });
+      if (date === "2026-12-15") throw new Error("坏了");
+      return { date, header: "盘后新词（…）：", items: [] };
+    },
+    start() {}, stop() {},
+  };
+  const { call } = await serve(t, { review, newWords, store: await tempStore(t) });
+  const ok = await call("GET", "/api/review/2026-12-16");
+  assert.deepEqual(ok.data.newWords, { date: "2026-12-16", header: "盘后新词（…）：", items: [] });
+  assert.deepEqual(seen[0], { date: "2026-12-16", themes: true, ledger: true });
+  const broken = await call("GET", "/api/review/2026-12-15");
+  assert.deepEqual([broken.status, broken.data.newWords], [200, null]);
+});
+
+test("with autoNewWords the new words' timer starts when the server listens and stops when it closes", async (t) => {
+  const seen = { start: 0, stop: 0 };
+  const newWords = { viewOf: () => null, start: () => seen.start++, stop: () => seen.stop++ };
+  const { close } = await serve(t, { newWords, autoNewWords: true });
+  assert.deepEqual(seen, { start: 1, stop: 0 });
+  await close();
+  assert.deepEqual(seen, { start: 1, stop: 1 });
+});
