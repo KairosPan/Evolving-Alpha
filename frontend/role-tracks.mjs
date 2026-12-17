@@ -200,13 +200,15 @@ export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = 
       previousVolume: isToday && live ? usable.find((bar) => bar.date === dates.at(-2))?.volumeShares ?? null : daily?.previous?.volumeShares ?? null,
     });
   }
-  // Consecutive sealed closes. The first day read takes the pool's own count.
+  // Consecutive sealed closes. The first day read takes the pool's own count,
+  // and the day before it, not read, one board fewer (a stock just added to a
+  // list has no daily closes yet: its fourth board had three before it).
   // And the gain since the theme's ignition day: from the close before it.
   const base = typeof since === "string" ? usable.findLast((bar) => bar.date < since)?.close ?? null : null;
   days.forEach((day, i) => {
     const prior = days[i - 1];
     day.streak = !day.sealed ? 0 : prior ? (prior.sealed ? prior.streak + 1 : 1) : day.sourceStreak ?? 1;
-    day.previousStreak = prior?.streak ?? 0;
+    day.previousStreak = prior ? prior.streak : day.sealed ? day.streak - 1 : 0;
     day.previousLast = prior?.sealed ? prior.last : null;
     day.gain = finite(base) && day.date >= since && finite(day.close) ? (day.close / base - 1) * 100 : null;
     day.since = day.gain === null ? null : since;
@@ -437,7 +439,8 @@ export function eventsOf(members, { records = new Map(), live = false, stages = 
     }
 
     // 卡位: a member reaches three boards or more while one at least as high
-    // the day before fails the same day.
+    // the day before fails the same day. One without a board the day before
+    // had no run to lose, whatever the cutter's count says.
     // A stock off the list can cut in on a member, or be cut out by one;
     // only members get the event.
     // The one cut out gets one event that names everyone who cut in that day.
@@ -445,7 +448,7 @@ export function eventsOf(members, { records = new Map(), live = false, stages = 
     for (const one of promoted) {
       const { member, day } = one;
       if (day.streak < 3) continue;
-      const beaten = all.filter(({ member: other, day: d }) => other !== member && !d.sealed && d.previousStreak >= day.previousStreak);
+      const beaten = all.filter(({ member: other, day: d }) => other !== member && !d.sealed && d.previousStreak >= 1 && d.previousStreak >= day.previousStreak);
       if (!beaten.length) continue;
       if (!member.outside)
         add(member.symbol, date, "卡位", `${day.streak} 板${hhmm(day.last) ? ` ${hhmm(day.last)} ` : ""}封住；${beaten.map(named).join("、")}同一天断板`, "cutIn");

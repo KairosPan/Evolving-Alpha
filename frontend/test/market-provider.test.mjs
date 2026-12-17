@@ -224,6 +224,15 @@ test("fetchQuotes decodes GBK Chinese bytes through GB18030 and uses only the fi
   assert.equal(result[0].quotedAt, "2026-09-30T15:00:00+08:00");
 });
 
+test("STAR daily bars already count shares: only the other boards convert lots", () => {
+  // 澜起科技 2026-12-10: 28,710,004 shares traded (turnover / price); Tencent's column says the same.
+  const star = kline("sh688008", "qfqday", [["2026-12-10", "150.28", "147.40", "153.23", "145.78", "28710004.000"]]);
+  assert.equal(parseTencentKlines(star, "sh688008").bars[0].volumeShares, 28710004);
+  // 中际旭创 the same day: 388,672 lots.
+  const chinext = kline("sz300308", "qfqday", [["2026-12-10", "410.30", "413.55", "428.08", "408.10", "388672.000"]]);
+  assert.equal(parseTencentKlines(chinext, "sz300308").bars[0].volumeShares, 38867200);
+});
+
 test("invalid GB18030 bytes are rejected rather than displayed with replacement characters", async () => {
   await assert.rejects(
     fetchQuotes(["sh600519"], {

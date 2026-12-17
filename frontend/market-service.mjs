@@ -497,8 +497,11 @@ export function createMarketService({
     };
   }
 
-  async function history(input) {
-    const symbols = validateSymbols(input);
+  // `listed`: the server has checked the code is on a theme's list, so a
+  // ChiNext or STAR stock may be read too (to look at; analysis and the
+  // watchlist stay on the main board).
+  async function history(input, { listed = false } = {}) {
+    const symbols = listed ? validateQuoteSymbols(input) : validateSymbols(input);
     if (symbols.length !== 1)
       throw new RangeError("历史行情一次仅支持一个证券。");
     const symbol = symbols[0];

@@ -6,7 +6,7 @@ import { createMarketService, validateSymbols } from "./market-service.mjs";
 import { fetchDailyBars, fetchQuotes } from "./market-provider.mjs";
 import { createDailyBarGate, gateStateIn } from "./daily-bar-gate.mjs";
 import { createAnalysisService } from "./analysis-service.mjs";
-import { barCacheIn, createCoreSectorService } from "./core-sector-service.mjs";
+import { barCacheIn, createCoreSectorService, isSectorStockSymbol } from "./core-sector-service.mjs";
 import { createStore, resolveCacheDir, resolveDataDir } from "./workbench-store.mjs";
 import { createHoldingsService } from "./holdings-service.mjs";
 import { createMemoryService } from "./memory-service.mjs";
@@ -293,6 +293,19 @@ export function createWorkbenchServer({
       now,
       time: parseReviewTime(process.env.LUNHUI_REVIEW_TIME),
     }));
+  // Whether a code is a ChiNext or STAR stock on one of the themes' lists:
+  // the daily K is shown for it, though the rest of the market API keeps to
+  // the main board. Main-board codes go the old way.
+  const isListedStock = (value) => {
+    const symbol = typeof value === "string" ? value.trim().toLowerCase() : "";
+    if (!isSectorStockSymbol(symbol) || /^(?:sh60|sz00)/.test(symbol)) return false;
+    try {
+      return themesService().list().some((theme) =>
+        [...theme.cores, ...theme.followers].some((stock) => stock.symbol === symbol));
+    } catch {
+      return false; // a list that cannot be read admits nothing beyond the main board
+    }
+  };
   // Daily bars are kept apart from the owner's files: reading the board saves
   // them, and a GET must never create the data directory.
   const cacheStore = () => (cache ??= createStore({ dir: resolveCacheDir() }));
@@ -1290,12 +1303,14 @@ export function createWorkbenchServer({
         pathname === "/api/market/snapshot" ||
         pathname === "/api/market/history"
       ) {
-        // HEAD never performs an upstream request. All symbols pass the fixed market allowlist.
-        const symbols = validateSymbols(
-          pathname.endsWith("history")
-            ? [url.searchParams.get("symbol") || "sh000001"]
-            : url.searchParams.get("symbols") || undefined,
-        );
+        // HEAD never performs an upstream request. All symbols pass the fixed
+        // market allowlist; a daily K also takes a ChiNext or STAR stock on
+        // one of the themes' lists (to look at only).
+        const asked = pathname.endsWith("history")
+          ? [url.searchParams.get("symbol") || "sh000001"]
+          : url.searchParams.get("symbols") || undefined;
+        const listed = pathname.endsWith("history") && isListedStock(asked[0]);
+        const symbols = listed ? [asked[0].trim().toLowerCase()] : validateSymbols(asked);
         if (pathname.endsWith("history") && symbols.length !== 1)
           throw new RangeError("Expected one symbol");
         if (req.method === "HEAD") {
@@ -1305,7 +1320,7 @@ export function createWorkbenchServer({
         }
         const data = pathname.endsWith("snapshot")
           ? await market.snapshot(symbols)
-          : await market.history(symbols[0]);
+          : await market.history(symbols[0], listed ? { listed } : undefined);
         res.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8",
           "Cache-Control": "no-store",

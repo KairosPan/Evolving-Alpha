@@ -45,3 +45,23 @@ test("a read the gate holds reaches the page as daily bars not available, not as
   assert.equal(sectors.status, 200);
   assert.equal((await sectors.json()).cache.state, "unavailable");
 });
+
+test("a ChiNext or STAR stock on a theme's list gets its daily K through the same reader; one off every list does not", async (t) => {
+  const asked = [];
+  const listed = { list: () => [{ id: "hardtech-optical", name: "硬科技·光模块", index: null,
+    cores: [{ symbol: "sz300308", name: "中际旭创", role: "中军" }], followers: [{ symbol: "sh688008", name: "澜起科技" }] }] };
+  const base = await start(t, { themes: listed, readDailyBars: async (symbol) => { asked.push(symbol); return bars(symbol); } });
+  for (const symbol of ["sz300308", "sh688008"]) {
+    const res = await fetch(`${base}/api/market/history?symbol=${symbol}`);
+    assert.equal(res.status, 200);
+    const history = await res.json();
+    assert.deepEqual([history.symbol, history.bars.length], [symbol, 3]);
+  }
+  assert.deepEqual(asked, ["sz300308", "sh688008"]);
+  // Off the list, the main board only, as before; nothing is read for it.
+  assert.equal((await fetch(`${base}/api/market/history?symbol=sz300502`)).status, 400);
+  assert.equal((await fetch(`${base}/api/market/history?symbol=sh688256`, { method: "HEAD" })).status, 400);
+  // A HEAD of a listed one reads nothing either.
+  assert.equal((await fetch(`${base}/api/market/history?symbol=sz300308`, { method: "HEAD" })).status, 200);
+  assert.deepEqual(asked, ["sz300308", "sh688008"]);
+});
