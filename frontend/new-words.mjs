@@ -16,6 +16,8 @@
 // Seen before: English by the whole word (a letter or digit next to it makes
 // another word; a hyphen is a break), Han by containing.
 import { tagKey, lineOf } from "./line-ledger.mjs";
+import { isBeijingCode, normalizeReason } from "./kpl-reasons.mjs";
+import { previousTradingDates } from "./market-calendar.mjs";
 
 export const RULE_VERSION = "v1";
 export const HISTORY_DAYS = 20;
@@ -209,6 +211,54 @@ export function findNewWords({ date, today, history, total = 0, generic = [], ea
   result.words.sort((a, b) => b.holders.length - a.holders.length || b.topStreak - a.topStreak || a.firstSeal - b.firstSeal);
   for (const item of result.words) { if (!Number.isFinite(item.firstSeal)) item.firstSeal = null; }
   return result;
+}
+
+/**
+ * A kept Tonghuashun day (role-days.json: { up: { sh600000: { s, f, n, r } },
+ * totals, reasons }) as rows for the rule: the whole reason is the head.
+ * Null for a day kept without reasons.
+ */
+export function thsRowsOf(record) {
+  if (!isObject(record) || !isObject(record.up) || record.reasons !== true) return null;
+  const rows = [];
+  for (const [symbol, entry] of Object.entries(record.up)) {
+    const reason = typeof entry?.r === "string" ? normalizeReason(entry.r) : "";
+    if (!reason) continue;
+    const code = symbol.replace(/^[a-z]{2}/, "");
+    rows.push({ code, name: typeof entry.n === "string" && entry.n ? entry.n : code, bj: symbol.startsWith("bj") || isBeijingCode(code),
+      versions: [reason], main: reason, head: reason, body: "",
+      streak: Number.isSafeInteger(entry.s) ? entry.s : 1, firstSeal: Number.isSafeInteger(entry.f) ? entry.f : null });
+  }
+  return rows;
+}
+
+/**
+ * The rule run for one day from what is kept: `kplOf(date)` a 开盘啦 day as
+ * kplDayOf gives it (null when not had), `thsOf(date)` a Tonghuashun day as
+ * role-days keeps it (null when not had). The history is the 20 trading days
+ * before `date`; `useKpl: false` leaves the 开盘啦 source out altogether (the
+ * fallback, and its replay).
+ */
+export function newWordsFor({ date, kplOf, thsOf, earlier = [], generic = [], useKpl = true }) {
+  const kplDay = useKpl ? kplOf(date) : null;
+  const thsRecord = thsOf(date);
+  const history = { kpl: { days: 0, texts: [] }, ths: { days: 0, texts: [] } };
+  for (const day of previousTradingDates(date, HISTORY_DAYS)) {
+    const pastKpl = useKpl ? kplOf(day) : null;
+    if (pastKpl?.stocks) {
+      history.kpl.days += 1;
+      for (const stock of pastKpl.stocks) history.kpl.texts.push(...stock.versions);
+    }
+    const pastThs = thsRowsOf(thsOf(day));
+    if (pastThs) {
+      history.ths.days += 1;
+      for (const row of pastThs) history.ths.texts.push(row.main);
+    }
+  }
+  const kplRows = kplDay?.stocks ?? null;
+  const thsRows = thsRowsOf(thsRecord);
+  const total = Math.max(kplRows?.length ?? 0, thsRows?.length ?? 0, Number.isSafeInteger(thsRecord?.totals?.up) ? thsRecord.totals.up : 0);
+  return findNewWords({ date, today: { kpl: kplRows, ths: thsRows }, history, total, generic, earlier });
 }
 
 /**
