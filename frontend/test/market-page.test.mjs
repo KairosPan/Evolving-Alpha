@@ -825,6 +825,33 @@ test("the latest daily review sits folded under the index strip, and stays unfol
   assert.doesNotMatch(f.page.render(), /data-market-page-daily open/);
 });
 
+const rounds = (day, over = {}) => ({ day, today: true, tried: 5, ok: 2, failed: 3, naming: { tried: 4, ok: 1 }, answers: { tried: 1, ok: 1 }, reasons: ["步数用完了", "超时了"], lastOk: false, ...over });
+
+test("the line says how many of the day's model runs did not come through, and why, while the last one did not either", async (t) => {
+  const shown = async (model) => {
+    const f = fixture(t, routes({ board: BOARD, review: { ...REVIEW, model } }));
+    f.page.setActive(true); await settle();
+    return /<summary>([^<]*)<\/summary>/.exec(f.page.render())?.[1];
+  };
+  assert.equal(await shown({ enabled: true, rounds: { "2026-12-07": rounds("2026-12-07") } }),
+    "12-07 收盘复盘：加了 1 个题材：IT服务Ⅱ；模型今天 3 轮没成：步数用完了、超时了");
+  assert.equal(await shown({ enabled: true, rounds: { "2026-12-07": rounds("2026-12-07", { today: false }) } }),
+    "12-07 收盘复盘：加了 1 个题材：IT服务Ⅱ；模型当天 3 轮没成：步数用完了、超时了", "not today: 当天");
+  for (const model of [
+    { enabled: true, rounds: { "2026-12-07": rounds("2026-12-07", { lastOk: true }) } },
+    { enabled: true, rounds: { "2026-12-07": rounds("2026-12-07", { failed: 0, ok: 5, reasons: [], lastOk: true }) } },
+    { enabled: true, rounds: { "2026-12-06": rounds("2026-12-06") } },
+    { enabled: true, rounds: {} },
+    null,
+    undefined,
+  ]) assert.equal(await shown(model), "12-07 收盘复盘：加了 1 个题材：IT服务Ⅱ", JSON.stringify(model));
+  // The session's look shows the day of the look.
+  const look = { v: 1, live: true, date: "2026-12-08", at: "2026-12-08T02:00:00.000Z", headline: "没有新主线", text: "2026-12-08 盘中\n\n没有新主线" };
+  const f = fixture(t, routes({ board: BOARD, review: { ...REVIEW, live: look, model: { enabled: true, rounds: { "2026-12-08": rounds("2026-12-08", { failed: 2, reasons: ["步数用完了"] }) } } } }));
+  f.page.setActive(true); await settle();
+  assert.match(f.page.render(), /<summary>12-08 盘中 10:00：没有新主线；模型今天 2 轮没成：步数用完了<\/summary>/);
+});
+
 test("a day whose review could not be made is said plainly; before the first review nothing is shown", async (t) => {
   const failed = { review: null, pending: { date: "2026-12-07", dueAt: "2026-12-07T12:30:00.000Z", message: "涨停池暂时拿不到。", retrying: true }, schedule: REVIEW.schedule };
   const f = fixture(t, routes({ board: BOARD, review: failed }));

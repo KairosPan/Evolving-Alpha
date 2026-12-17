@@ -2,6 +2,7 @@
 // Pure: the caller passes the pool, a reasons lookup and the ledger state.
 import { tagKey, lineOf } from "./line-ledger.mjs";
 import { leaderOrder, rankIndustries } from "./strongest-service.mjs";
+import { reasonTags } from "./ths-pool-provider.mjs";
 
 // A main line: five limit-ups, or three led by a three-board stock.
 export const LINE_RULES = Object.freeze({ minLimitUps: 5, ladderLimitUps: 3, ladderStreak: 3 });
@@ -64,12 +65,16 @@ export function groupByLines(stocks, reasonsOf, state) {
   return { basis: "reason", groups, unlabelled };
 }
 
+// A closed day's reason for one stock as tags: the day book keeps
+// Tonghuashun's whole text ("a+b"); a list is taken as it is.
+const tagsOfEntry = (entry) => (typeof entry?.r === "string" ? reasonTags(entry.r) : Array.isArray(entry?.r) ? entry.r : []);
+
 /** How many limit-ups each line had on a closed day (a stock once per line). */
 export function lineCounts(dayUp, state) {
   const counts = new Map();
   for (const entry of Object.values(dayUp ?? {})) {
     const lines = new Set();
-    for (const tag of entry?.r ?? []) {
+    for (const tag of tagsOfEntry(entry)) {
       const bound = state.tags.get(tagKey(tag));
       const target = bound && !state.generic.has(tagKey(tag)) ? lineOf(state, bound.lineId) : null;
       if (target) lines.add(target.id);

@@ -104,3 +104,15 @@ test("lineCounts counts a closed day's limit-ups per line", () => {
   const counts = lineCounts({ sh600797: { r: ["华为昇腾", "华为 昇腾"] }, sz000721: {}, sz000409: { r: ["浙江国资"] } }, state);
   assert.deepEqual([...counts], [["l1", 1]]);
 });
+
+// The day book keeps Tonghuashun's whole reason ("a+b+c"), not a list: read
+// a letter at a time, no tag was ever found, every tagged line looked quiet.
+test("lineCounts reads the whole reason the day book keeps, tag by tag", () => {
+  const counts = lineCounts({
+    sh600797: { r: "DeepSeek概念+华为昇腾+智算云服务" },
+    sz000409: { r: "华为 昇腾＋智能矿山" },
+    sh600126: { r: "浙江国资+杭钢云算力" },
+    sz000721: { r: null },
+  }, state);
+  assert.deepEqual([...counts], [["l1", 2]]);
+});
