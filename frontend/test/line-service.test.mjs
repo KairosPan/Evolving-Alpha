@@ -641,6 +641,30 @@ test("a full agent theme lets go first the default members the day book never sa
   for (const stays of ["跟17", "跟18", "跟19", "杭钢股份", "航锦科技", "恒为科技"]) assert.ok(names.includes(stays), `${stays} stays`);
 });
 
+test("an agent theme is reordered by order alone once a trading day; a change of who is on it is not held back", async (t) => {
+  const { lines, themes } = await setup(t);
+  await namedLine(lines);
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  const first = () => themes.list().find((x) => x.id === "line-l1").cores[0].name;
+  assert.equal(first(), "浙大网新");
+  const lead = (symbol, streak) => POOL.map((s) => (s.symbol === symbol ? { ...s, streak } : s));
+  await lines.look({ date: DATE, stocks: lead("sh603496", 4), at: T2 });
+  assert.equal(first(), "恒为科技", "today's highest board goes first");
+  await lines.look({ date: DATE, stocks: lead("sz000818", 5), at: T3 });
+  assert.equal(first(), "恒为科技", "not twice the same day");
+  const reorders = () => lines.changes(DATE).filter((c) => c.text === "题材“国产算力”换了成员：只调了先后");
+  assert.equal(reorders().length, 1);
+  // A new stock that day: its change is made.
+  await lines.look({ date: DATE, stocks: [...lead("sz000818", 5), { ...stock("sz000628", "高新发展", 1, 93400), reasons: ["DeepSeek概念"] }], at: T4 });
+  assert.equal(first(), "航锦科技");
+  assert.ok(lines.changes(DATE).some((c) => c.text === "题材“国产算力”换了成员：加 高新发展"));
+  // The next trading day it may be reordered again.
+  const next = "2026-12-15";
+  await lines.look({ date: next, stocks: [...lead("sh600126", 6), { ...stock("sz000628", "高新发展", 1, 93400), reasons: ["DeepSeek概念"] }], at: "2026-12-15T02:00:00.000Z" });
+  assert.equal(first(), "杭钢股份");
+  assert.equal(lines.changes(next).filter((c) => c.text === "题材“国产算力”换了成员：只调了先后").length, 1);
+});
+
 test("a line no tag is bound to is never counted quiet: its agent theme stays", async (t) => {
   // The bootstrap line of an industry theme, its stocks limiting up every day under tags no line has.
   const seed = [theme("auto-20261205-01", "游戏Ⅱ", ["sz000409"], "2026-12-05 收盘后自动加的：游戏Ⅱ")];

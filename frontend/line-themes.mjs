@@ -106,12 +106,13 @@ const membersOf = (theme) => [...(theme.cores ?? []), ...(theme.followers ?? [])
 /**
  * Plan what the theme list should do for today's groups.
  * `lastUp(symbol)`: the last closed day the stock limited up, or null (who an
- * agent theme lets go first when it is full).
+ * agent theme lets go first when it is full). `reordered`: the agent themes
+ * already reordered by order alone on the day looked at (once a day is all).
  * @param {{ state: object, groups: object[], themes: object[], quiet: (lineId: string) => number, poolSource: object,
- *   lastUp?: (symbol: string) => string|null }} input
+ *   lastUp?: (symbol: string) => string|null, reordered?: Set<string> }} input
  * @returns {object[]} actions, in theme order, creates last
  */
-export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp = () => null }) {
+export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp = () => null, reordered = new Set() }) {
   const actions = [];
   const byLine = new Map(groups.filter((g) => g.lineId).map((g) => [g.lineId, g]));
   const haveTheme = new Set();
@@ -146,14 +147,17 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
       const kept = membersOf(theme).filter((m) => !seen.has(m.symbol)).map((m) => ({ symbol: m.symbol, name: m.name }));
       let current = theme;
       const next = { ...theme, ...split(fit([...today, ...kept], theme, lastUp, seen), theme) };
-      // Only a change of who is on it counts: the same stocks in another order are left as they are.
       const had = new Set(membersOf(theme).map((m) => m.symbol));
       const has = membersOf(next).map((m) => m.symbol);
-      if (has.length !== had.size || has.some((symbol) => !had.has(symbol))) {
+      const moved = has.length !== had.size || has.some((symbol) => !had.has(symbol));
+      // The same stocks: only when today's highest board is not first, once a day.
+      const top = today[0];
+      const reorder = !moved && top && theme.cores?.[0]?.symbol !== top.symbol && !reordered.has(theme.id);
+      if (moved || reorder) {
         const reason = noRoomReason(others, next);
         if (reason !== null) push("noRoom", theme, line.id, null, reason);
         else {
-          push("members", theme, line.id, next, "按今天这条线涨停的股票，领涨的排前面。");
+          push("members", theme, line.id, next, moved ? "按今天这条线涨停的股票，领涨的排前面。" : `今天这条线身位最高的${top.name}不在第一位，只调先后（一天一次）。`);
           current = next;
         }
       }

@@ -374,6 +374,17 @@ export function createLineService({
     return (symbol) => last.get(symbol) ?? null;
   }
 
+  // The themes the rules reordered by order alone (the same stocks before and
+  // after) on trading day `day`: once a day is all they get.
+  function reorderedOn(day) {
+    const ids = new Set();
+    const symbolsOf = (theme) => membersOf(theme).map((m) => m.symbol).sort().join(",");
+    for (const r of load())
+      if (r.kind === "theme.change" && r.action === "members" && r.by === "rule" && dayOf(r) === day && symbolsOf(r.before) === symbolsOf(r.after))
+        ids.add(r.themeId);
+    return ids;
+  }
+
   const recordedNoRoom = (themeId, day) =>
     load().some((r) => r.kind === NO_ROOM && r.themeId === themeId && dayOf(r) === day);
 
@@ -497,6 +508,7 @@ export function createLineService({
         state: s, groups, themes: listed, quiet: quietOf(date, s),
         poolSource: { label: `同花顺涨停池（${date}）`, url: POOL_URL },
         lastUp: lastUpOf(date),
+        reordered: reorderedOn(date),
       });
       results = await applyActions(actions, when, s, date);
       s = state();

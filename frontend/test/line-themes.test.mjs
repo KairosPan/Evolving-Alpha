@@ -187,11 +187,31 @@ test("an agent theme already matching today plans nothing", () => {
   assert.deepEqual(run(r, [mainGroup("l1", NAMES5)], [agentTheme()]), []);
 });
 
-test("an agent theme with today's stocks in another order is left as it is", () => {
+// Only the order changed, and today's highest board is not first: reordered,
+// once a day (`reordered`: the themes reordered by order alone already that day).
+test("an agent theme whose highest board today is not first is reordered, once a day", () => {
   let r = base();
   r = apply(r, written(agentTheme()));
-  const reordered = mainGroup("l1", ["恒为科技:4", "航锦科技:3", "杭钢股份:2", "云鼎科技:2", "浙大网新:1"]);
-  assert.deepEqual(run(r, [reordered], [agentTheme()]), []);
+  const today = mainGroup("l1", ["恒为科技:4", "航锦科技:3", "杭钢股份:2", "云鼎科技:2", "浙大网新:1"]);
+  const theme = agentTheme();
+  const actions = run(r, [today], [theme]);
+  assert.deepEqual(actions.map((a) => a.kind), ["members"]);
+  assert.equal(actions[0].why, "今天这条线身位最高的恒为科技不在第一位，只调先后（一天一次）。");
+  assert.deepEqual(actions[0].after.cores.map((m) => m.name), ["恒为科技", "航锦科技", "杭钢股份", "云鼎科技"]);
+  assert.deepEqual(actions[0].after.followers.map((m) => [m.name, m.role]), [["浙大网新", "同题材观察"]]);
+  assert.equal(actions[0].before, theme);
+  assert.deepEqual(run(r, [today], [agentTheme()], () => 0, { reordered: new Set(["line-l1"]) }), [], "already reordered today");
+  // The highest board already first, the rest in another order: left as it is.
+  const sameTop = mainGroup("l1", ["浙大网新:4", "恒为科技:3", "航锦科技:2", "杭钢股份:2", "云鼎科技:1"]);
+  assert.deepEqual(run(r, [sameTop], [agentTheme()]), []);
+});
+
+test("a change of who is on the theme is made whatever was reordered that day", () => {
+  let r = base();
+  r = apply(r, written(agentTheme()));
+  const actions = run(r, [mainGroup("l1", ["新龙:5", ...NAMES5])], [agentTheme()], () => 0, { reordered: new Set(["line-l1"]) });
+  assert.deepEqual(actions.map((a) => a.kind), ["members"]);
+  assert.equal(actions[0].after.cores[0].name, "新龙");
 });
 
 test("a line whose owner's theme the owner deleted gets no theme made again", () => {
