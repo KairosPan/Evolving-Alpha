@@ -622,6 +622,25 @@ test("an agent theme whose line limited up the day before is not retired by a lo
   assert.equal(lines.changes(DATE).some((c) => c.text.startsWith("撤掉题材")), false);
 });
 
+test("a full agent theme lets go first the default members the day book never saw limit up", async (t) => {
+  const follower = (i) => ({ symbol: `sh6011${String(i).padStart(2, "0")}`, name: `跟${i}`, role: "同题材观察" });
+  const followers = Array.from({ length: 20 }, (_, i) => follower(i));
+  const cores = [POOL[0], POOL[1], { symbol: "sh601200", name: "甲" }, { symbol: "sh601201", name: "乙" }].map((s) => ({ symbol: s.symbol, name: s.name, role: "领涨" }));
+  const seed = [{ ...theme("auto-20261205-01", "国产算力", [], "2026-12-05 收盘后自动加的：国产算力"), cores, followers }];
+  // On 12-11 every member limited up but 跟0, 跟1, 跟2 (they sit near the top of the followers).
+  const up = Object.fromEntries([...cores, ...followers.slice(3)].map((m) => [m.symbol, { s: 1, r: "DeepSeek概念+华为昇腾" }]));
+  const days = new Map([["2026-12-11", { up, reasons: true }]]);
+  const dayBook = { days: () => days, reasonsOf: (date) => (days.has(date) ? new Map(Object.keys(up).map((s) => [s, ["DeepSeek概念", "华为昇腾"]])) : null) };
+  const { lines, themes } = await setup(t, { seed, dayBook });
+  await lines.bootstrap();
+  await tagLineOf(lines, "auto-20261205-01", "DeepSeek概念");
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  const names = [...themes.list()[0].cores, ...themes.list()[0].followers].map((m) => m.name);
+  assert.equal(names.length, 24);
+  for (const gone of ["跟0", "跟1", "跟2"]) assert.ok(!names.includes(gone), `${gone} goes`);
+  for (const stays of ["跟17", "跟18", "跟19", "杭钢股份", "航锦科技", "恒为科技"]) assert.ok(names.includes(stays), `${stays} stays`);
+});
+
 test("a line no tag is bound to is never counted quiet: its agent theme stays", async (t) => {
   // The bootstrap line of an industry theme, its stocks limiting up every day under tags no line has.
   const seed = [theme("auto-20261205-01", "游戏Ⅱ", ["sz000409"], "2026-12-05 收盘后自动加的：游戏Ⅱ")];

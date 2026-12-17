@@ -363,6 +363,17 @@ export function createLineService({
     };
   }
 
+  // The last closed day on or before `date` each stock limited up, from the
+  // day book: (symbol) => date | null (never seen in the days it keeps).
+  function lastUpOf(date) {
+    const last = new Map();
+    for (const [day, record] of dayBook ? dayBook.days() : new Map()) {
+      if (!(day <= date)) continue;
+      for (const symbol of Object.keys(record?.up ?? {})) if (!(last.get(symbol) >= day)) last.set(symbol, day);
+    }
+    return (symbol) => last.get(symbol) ?? null;
+  }
+
   const recordedNoRoom = (themeId, day) =>
     load().some((r) => r.kind === NO_ROOM && r.themeId === themeId && dayOf(r) === day);
 
@@ -485,6 +496,7 @@ export function createLineService({
       const actions = planThemeSync({
         state: s, groups, themes: listed, quiet: quietOf(date, s),
         poolSource: { label: `同花顺涨停池（${date}）`, url: POOL_URL },
+        lastUp: lastUpOf(date),
       });
       results = await applyActions(actions, when, s, date);
       s = state();

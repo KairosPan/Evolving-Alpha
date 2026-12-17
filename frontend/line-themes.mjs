@@ -23,6 +23,7 @@ const LEADER_ROLE = "领涨";
 const FOLLOWER_ROLE = "同题材观察";
 const UNIVERSE_NOTE = "名单是这条线当天涨停的股票，由 agent 按涨停原因归的；改动都记在复盘栏的“agent 改了什么”里。";
 const FOLLOWERS_FULL = `跟着走的已满 ${MAX_FOLLOWERS} 只。`;
+const placedFull = (left) => `已满 ${MAX_CORES + MAX_FOLLOWERS} 只，你或会话放的不挤掉，今天有 ${left} 只涨停没放进去。`;
 const COMPARED = ["id", "name", "description", "index", "cores", "followers", "universeNote", "sources"];
 
 export const themeIdOf = (lineId) => `line-${lineId}`;
@@ -32,6 +33,33 @@ const isHttps = (url) => {
 };
 
 const DEFAULT_ROLES = new Set([LEADER_ROLE, FOLLOWER_ROLE]);
+const MAX_MEMBERS = MAX_CORES + MAX_FOLLOWERS;
+// Later than any trading day: today's limit-ups are the most recent of all.
+const TODAY = "9999-12-31";
+
+// The stocks on a theme with a note of their own (not one of the rules' two):
+// the owner's or a session's picks, or an identity the owner adopted.
+const placedOf = (theme) => new Set([...(theme?.cores ?? []), ...(theme?.followers ?? [])]
+  .filter((m) => typeof m.role === "string" && m.role !== "" && !DEFAULT_ROLES.has(m.role))
+  .map((m) => m.symbol));
+
+// The members kept when there are more than a theme holds. The placed ones go
+// last; before them the default member longest without a limit-up (never
+// seen is longest), the one further down first on a tie. `lastUp(symbol)`:
+// the last closed day it limited up, or null; `today`: the day's limit-ups.
+// The rest keep their order.
+function fit(members, current, lastUp, today) {
+  const over = members.length - MAX_MEMBERS;
+  if (over <= 0) return members;
+  const placed = placedOf(current);
+  const last = (symbol) => (today.has(symbol) ? TODAY : lastUp(symbol) ?? "");
+  const going = members
+    .map((m, i) => ({ symbol: m.symbol, i, placed: placed.has(m.symbol), last: last(m.symbol) }))
+    .sort((a, b) => Number(a.placed) - Number(b.placed) || (a.last < b.last ? -1 : a.last > b.last ? 1 : 0) || b.i - a.i)
+    .slice(0, over);
+  const gone = new Set(going.map((x) => x.symbol));
+  return members.filter((m) => !gone.has(m.symbol));
+}
 
 // Members in theme shape: first four leaders, then up to twenty followers.
 // A stock that stays on the theme keeps a role that is not one of the rules'
@@ -77,10 +105,13 @@ const membersOf = (theme) => [...(theme.cores ?? []), ...(theme.followers ?? [])
 
 /**
  * Plan what the theme list should do for today's groups.
- * @param {{ state: object, groups: object[], themes: object[], quiet: (lineId: string) => number, poolSource: object }} input
+ * `lastUp(symbol)`: the last closed day the stock limited up, or null (who an
+ * agent theme lets go first when it is full).
+ * @param {{ state: object, groups: object[], themes: object[], quiet: (lineId: string) => number, poolSource: object,
+ *   lastUp?: (symbol: string) => string|null }} input
  * @returns {object[]} actions, in theme order, creates last
  */
-export function planThemeSync({ state, groups, themes, quiet, poolSource }) {
+export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp = () => null }) {
   const actions = [];
   const byLine = new Map(groups.filter((g) => g.lineId).map((g) => [g.lineId, g]));
   const haveTheme = new Set();
@@ -114,7 +145,7 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource }) {
       const seen = new Set(today.map((m) => m.symbol));
       const kept = membersOf(theme).filter((m) => !seen.has(m.symbol)).map((m) => ({ symbol: m.symbol, name: m.name }));
       let current = theme;
-      const next = { ...theme, ...split([...today, ...kept], theme) };
+      const next = { ...theme, ...split(fit([...today, ...kept], theme, lastUp, seen), theme) };
       // Only a change of who is on it counts: the same stocks in another order are left as they are.
       const had = new Set(membersOf(theme).map((m) => m.symbol));
       const has = membersOf(next).map((m) => m.symbol);
@@ -126,6 +157,9 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource }) {
           current = next;
         }
       }
+      // Today's limit-ups that stayed out so that no placed stock was let go.
+      const left = today.filter((m) => !has.includes(m.symbol)).length;
+      if (left > 0) push("noRoom", theme, line.id, null, placedFull(left));
       if (line.name !== current.name) {
         actions.push({ kind: "rename", themeId: theme.id, lineId: line.id, before: current, after: { ...current, name: line.name }, why: `线改名叫“${line.name}”。` });
       }
