@@ -24,7 +24,7 @@ const LEADER_ROLE = "领涨";
 const FOLLOWER_ROLE = "同题材观察";
 const UNIVERSE_NOTE = "名单是这条线当天涨停的股票，由 agent 按涨停原因归的；改动都记在复盘栏的“agent 改了什么”里。";
 const FOLLOWERS_FULL = `跟着走的已满 ${MAX_FOLLOWERS} 只。`;
-const placedFull = (left) => `已满 ${MAX_CORES + MAX_FOLLOWERS} 只，你或会话放的不挤掉，今天有 ${left} 只涨停没放进去。`;
+const placedFull = (left, placed) => `已满 ${MAX_CORES + MAX_FOLLOWERS} 只，${placed ? "你或会话放的不挤掉，" : ""}今天有 ${left} 只涨停没放进去。`;
 const COMPARED = ["id", "name", "description", "index", "cores", "followers", "universeNote", "sources"];
 
 export const themeIdOf = (lineId) => `line-${lineId}`;
@@ -186,9 +186,9 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
           current = next;
         }
       }
-      // Today's limit-ups that stayed out so that no placed stock was let go.
+      // Today's limit-ups that stayed out (so that no placed stock was let go, or more than the theme holds).
       const left = today.filter((m) => !has.includes(m.symbol)).length;
-      if (left > 0) push("noRoom", theme, line.id, null, placedFull(left));
+      if (left > 0) push("noRoom", theme, line.id, null, placedFull(left, placedOf(theme).size > 0));
       if (line.name !== current.name) {
         actions.push({ kind: "rename", themeId: theme.id, lineId: line.id, before: current, after: { ...current, name: line.name }, why: `线改名叫“${line.name}”。` });
       }

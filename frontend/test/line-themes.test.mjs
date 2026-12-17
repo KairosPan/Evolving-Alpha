@@ -172,6 +172,16 @@ test("a full theme with a few default members lets those go for today's limit-up
   assert.equal(names.filter((n) => n.startsWith("放") || ["甲二", "甲三", "甲四"].includes(n)).length, 20, "all twenty placed ones stay");
 });
 
+test("more limit-ups in a day than a theme holds: the lowest go, and the note does not blame placed stocks there are none of", () => {
+  let r = base();
+  r = apply(r, written(agentTheme()));
+  const names = [...NAMES5, ...Array.from({ length: 21 }, (_, i) => `新${kanji(i)}:1`)];
+  const actions = run(r, [mainGroup("l1", names)], [agentTheme()]);
+  assert.deepEqual(actions.map((a) => a.kind), ["members", "noRoom"]);
+  assert.equal([...actions[0].after.cores, ...actions[0].after.followers].length, 24);
+  assert.equal(actions[1].why, "已满 24 只，今天有 2 只涨停没放进去。");
+});
+
 test("a theme with room loses nobody", () => {
   let r = base();
   const theme = agentTheme({ followers: [placed("放一"), member("恒为科技", "同题材观察")] });
