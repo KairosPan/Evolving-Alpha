@@ -614,6 +614,8 @@ export function createDailyReviewService({
     status,
     reviewOf,
     tick,
+    // When the timer reviews `date` (ms), for the new words' fetch before it; null with the timer off.
+    dueAt: (date) => (time && validDate(date) ? dueAt(date) : null),
     // Asked for by hand: reviews the latest completed trading day now, whatever
     // the hour, and looks at today's pool if its session has begun.
     run: () => settle(async () => {

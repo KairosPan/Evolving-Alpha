@@ -946,3 +946,12 @@ test("a candidate whose naming the owner undid says so, not that it waits for th
   assert.match(review.text, /1\. DeepSeek概念：涨停 5 家，领涨 电科网安（3 连板）。“DeepSeek概念”的归属你撤回过，agent 不能再改，所以没有归到线上。/);
   assert.doesNotMatch(review.text, /等模型/);
 });
+
+test("dueAt(date) is when that day's review is due on the timer's clock, null with the timer off", () => {
+  const base = { store: {}, themes: {}, lines: { look: async () => ({}), closeDay: async () => {} } };
+  const ny = createDailyReviewService({ ...base, timeZone: "America/New_York", time: { hour: 7, minute: 30 } });
+  // 12-16's close settles at 15:05 Beijing; the next 07:30 in New York is 20:30 Beijing.
+  assert.equal(new Date(ny.dueAt("2026-12-16")).toISOString(), "2026-12-16T12:30:00.000Z");
+  assert.equal(createDailyReviewService({ ...base, time: null }).dueAt("2026-12-16"), null);
+  assert.equal(ny.dueAt("2026/12/16"), null);
+});

@@ -132,7 +132,7 @@ export function findNewWords({ date, today, history, total = 0, generic = [], ea
   const rows = [...rowsOf("kpl").map((row) => ({ ...row, src: "kpl" })), ...rowsOf("ths").map((row) => ({ ...row, src: "ths" }))];
   // Today's Tonghuashun rows, by code: streaks, first seals and tags for whoever holds a word.
   const thsByCode = new Map((Array.isArray(today?.ths) ? today.ths : []).map((row) => [row.code, row]));
-  const result = { version: RULE_VERSION, date, sources, words: [], earlier: [] };
+  const result = { version: RULE_VERSION, date, total, sources, words: [], earlier: [] };
 
   // Who among today's rows (both sources, whether or not used for words) holds a word, by main version.
   const allRows = [...(Array.isArray(today?.kpl) ? today.kpl.map((row) => ({ ...row, src: "kpl" })) : []),
@@ -342,7 +342,8 @@ export function newWordsView(record, { themes = [], state = null } = {}) {
   });
   const earlier = (Array.isArray(result.earlier) ? result.earlier : []).map((item) =>
     `前几天报过：${item.word} 今天开盘啦口径 ${item.kpl} 家、同花顺口径 ${item.ths} 家，${destinationWords(destinationOf(item, { themes, state }))}`);
-  const busy = Number.isSafeInteger(record?.total) && record.total >= BUSY_DAY;
+  const total = record?.total ?? result.total;
+  const busy = Number.isSafeInteger(total) && total >= BUSY_DAY;
   return {
     date: record?.date ?? null,
     at: record?.at ?? null,
