@@ -943,6 +943,15 @@ export function createMarketPage({
       '<p class="wb-cap">每个题材下面先是名单里的股票，再是当天预案在这个题材里的信号，然后是你的持仓和自选。</p>';
   }
   const warnLine = (text) => `<p class="wb-warn"><span>${esc(text)}</span></p>`;
+  // Half a sentence after the line: how many of that day's model runs did not
+  // come through and why, while the last one did not either (the server's
+  // model.rounds of that day); nothing otherwise.
+  function roundsNote(date) {
+    const rounds = state.daily?.model?.rounds?.[date];
+    if (!rounds || !finite(rounds.failed) || rounds.failed <= 0 || rounds.lastOk === true) return "";
+    const reasons = list(rounds.reasons).filter(isText);
+    return `；模型${rounds.today === true ? "今天" : "当天"} ${rounds.failed} 轮没成${reasons.length ? `：${reasons.join("、")}` : ""}`;
+  }
   // One line, folded to its headline: the server's look at today's pool while
   // the day has no review yet (盘中, or 收盘 once the market has closed, with
   // the time the pool stood so), else the latest day's review. Above it, the day a review could not be made for.
@@ -955,7 +964,7 @@ export function createMarketPage({
     const [shown, label] = usable(live) ? [live, `${live.closed === true ? "收盘" : "盘中"} ${clock(live.at)}`] : usable(review) ? [review, "收盘复盘"] : [null, ""];
     if (!shown) return failed;
     return `${failed}<details class="day-review" data-market-page-daily${state.dailyOpen ? " open" : ""}>` +
-      `<summary>${esc(`${shown.date.slice(5)} ${label}：${shown.headline}`)}</summary><div class="day-review-text">${esc(shown.text)}</div></details>`;
+      `<summary>${esc(`${shown.date.slice(5)} ${label}：${shown.headline}${roundsNote(shown.date)}`)}</summary><div class="day-review-text">${esc(shown.text)}</div></details>`;
   }
   const stalePool = (receivedAt) => `涨停池这次没拿到，下面是 ${clock(receivedAt)} 的。`;
   function poolRow(group, followed) {

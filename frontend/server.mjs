@@ -513,6 +513,36 @@ export function createWorkbenchServer({
       model: lineModelService().status(),
     };
   }
+  // How the model's runs about trading day `date` went (line-model.mjs
+  // roundsOf), or null when that cannot be said: the reviews answer without it.
+  function roundsOn(date) {
+    try {
+      const model = lineModelService();
+      return typeof model.roundsOf === "function" ? model.roundsOf(date) : null;
+    } catch (error) {
+      console.error(`模型 ${date} 的轮数没读出来：${error?.message ?? error}`);
+      return null;
+    }
+  }
+  // The review's state with how the model's runs went on the days its line
+  // may show (the session's look, the latest review): { enabled, rounds: { date: … } },
+  // null when that cannot be said.
+  function withModelRounds(state) {
+    const days = [...new Set([state?.live?.date, state?.review?.date].filter((date) => typeof date === "string" && isRealDate(date)))];
+    let model = null;
+    try {
+      const rounds = {};
+      for (const date of days) {
+        const found = roundsOn(date);
+        if (found === null) throw new Error("no rounds");
+        rounds[date] = found;
+      }
+      model = { enabled: lineModelService().status().enabled, rounds };
+    } catch {
+      model = null;
+    }
+    return { ...state, model };
+  }
   const boardService = () =>
     (board ??= createMarketBoardService({
       themes: themesService(),
@@ -980,7 +1010,7 @@ export function createWorkbenchServer({
     {
       path: /^\/api\/review$/,
       methods: {
-        GET: async (req, res) => json(res, 200, reviewService().status()),
+        GET: async (req, res) => json(res, 200, withModelRounds(reviewService().status())),
       },
     },
     {
@@ -1002,7 +1032,7 @@ export function createWorkbenchServer({
           } catch (error) {
             console.error(`${date} 的改动没读出来：${error?.message ?? error}`);
           }
-          json(res, 200, { ...day, changes, model: lineModelService().status() });
+          json(res, 200, { ...day, changes, model: { ...lineModelService().status(), rounds: roundsOn(date) } });
         },
       },
     },

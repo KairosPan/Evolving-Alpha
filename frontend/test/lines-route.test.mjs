@@ -48,8 +48,9 @@ function fakeLines({ undo = async () => {} } = {}) {
     changes: (date) => { seen.changes.push(date); return [{ id: "r1", at: "2026-12-07T07:00:00.000Z", by: "rule", run: null, text: "新建题材“量子科技”", undone: false, canUndo: true }]; },
   };
 }
+const roundsOf = (day) => ({ day, today: false, tried: 3, ok: 1, failed: 2, naming: { tried: 3, ok: 1 }, answers: { tried: 0, ok: 0 }, reasons: ["步数用完了"], lastOk: false });
 const fakeModel = (status = { enabled: true, date: "2026-12-07", runs: 2, max: 8, last: null }) =>
-  ({ status: () => status, ready: async () => ({ ok: true }), request: async () => ({ status: "skipped", reason: "x" }) });
+  ({ status: () => status, roundsOf, ready: async () => ({ ok: true }), request: async () => ({ status: "skipped", reason: "x" }) });
 
 test("an undo needs the token and the record's id", async (t) => {
   const lines = fakeLines();
@@ -108,9 +109,30 @@ test("a day's review comes with the day's changes and the model's count", async 
   assert.deepEqual(Object.keys(day.data).sort(), ["changes", "date", "live", "model", "review"]);
   assert.equal(day.data.review.headline, "主线：量子科技");
   assert.deepEqual(day.data.changes.map((c) => [c.id, c.text, c.canUndo]), [["r1", "新建题材“量子科技”", true]]);
-  assert.deepEqual(day.data.model, status);
+  assert.deepEqual(day.data.model, { ...status, rounds: roundsOf("2026-12-07") }, "with how the model's runs about that day went");
   assert.deepEqual(lines.seen.changes, ["2026-12-07"]);
   assert.equal((await call("GET", "/api/review/2026-02-30")).status, 400);
+});
+
+test("the review's line comes with how the model's runs went on the days it may show; a model that cannot say leaves it out", async (t) => {
+  const review = {
+    status: () => ({ review: { date: "2026-12-07", headline: "主线：量子科技", text: "…" }, live: { date: "2026-12-08", headline: "盘中", text: "…" }, pending: null, schedule: null }),
+    reviewOf: (date) => ({ date, review: null, live: null }),
+    run: async () => ({ review: { date: "2026-12-07", headline: "主线：量子科技", text: "…" }, live: null, pending: null, schedule: null }),
+    start() {}, stop() {},
+  };
+  const { call } = await serve(t, { review, lines: fakeLines(), lineModel: fakeModel() });
+  const got = await call("GET", "/api/review");
+  assert.equal(got.status, 200);
+  assert.deepEqual(got.data.model, { enabled: true, rounds: { "2026-12-08": roundsOf("2026-12-08"), "2026-12-07": roundsOf("2026-12-07") } });
+  assert.equal(got.data.review.headline, "主线：量子科技");
+
+  const broken = { ...fakeModel(), roundsOf: () => { throw new Error("流水坏了"); } };
+  const { call: other } = await serve(t, { review, lines: fakeLines(), lineModel: broken });
+  const still = await other("GET", "/api/review");
+  assert.deepEqual([still.status, still.data.model, still.data.review.headline], [200, null, "主线：量子科技"]);
+  const day = await other("GET", "/api/review/2026-12-07");
+  assert.deepEqual([day.status, day.data.model.rounds], [200, null]);
 });
 
 test("the server hands its line service to the review and boots it once it listens", async (t) => {
