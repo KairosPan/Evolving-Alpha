@@ -94,6 +94,53 @@ test("bootstrap makes a line of every theme and says who keeps it", async (t) =>
   assert.deepEqual(lines.changes(DATE), []);
 });
 
+// A theme put on the list after the ledger began (by the owner on the page, or by an agent session
+// through the theme list) had no line: the namer never saw it among the lines and made a second line
+// for the same stocks, nothing was appended to it, and no answer was made for it.
+test("a theme added after the start gets a line of its own at the next look, kept by the owner", async (t) => {
+  const seed = [theme("domestic-compute", "国产算力", ["sh600797"], "国产算力的说明")];
+  const { lines, themes, records } = await setup(t, { seed });
+  await lines.bootstrap();
+  assert.equal(records().length, 2);
+  await themes.upsert(theme("auto-20261217-02", "网络安全", ["sz002467"], "2026-12-17 Claude 盘中补的：网络安全"));
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  const link = lines.state().themes.get("auto-20261217-02");
+  assert.equal(link?.owner, "owner");
+  const made = lines.state().lines.get(link.lineId);
+  assert.deepEqual([made.name, made.catalyst, made.pending], ["网络安全", "2026-12-17 Claude 盘中补的：网络安全", false]);
+  // Once: another look and a restart write nothing more for it.
+  const count = records().length;
+  await lines.look({ date: DATE, stocks: POOL, at: T2 });
+  await lines.bootstrap();
+  assert.equal(records().length, count);
+  // Like the start, it is the list mirrored, not a decision: not among the day's changes.
+  assert.deepEqual(lines.changes(DATE).filter((c) => c.text.includes("网络安全")), []);
+});
+
+test("a restart gives a line to a theme added while the ledger already had records", async (t) => {
+  const seed = [theme("domestic-compute", "国产算力", ["sh600797"])];
+  const { lines, themes } = await setup(t, { seed });
+  await lines.bootstrap();
+  await themes.upsert(theme("jepa", "JEPA", ["sh601777"], "所有者点名的"));
+  await lines.bootstrap();
+  assert.equal(lines.state().themes.get("jepa")?.owner, "owner");
+  assert.equal(lines.state().lines.get(lines.state().themes.get("jepa").lineId).name, "JEPA");
+});
+
+test("the close hands the namer the new theme's line among the lines", async (t) => {
+  let handed = null;
+  const seed = [theme("domestic-compute", "国产算力", ["sh600797"])];
+  const { lines, themes } = await setup(t, { seed, namer: { name: async (input) => { handed = input; } } });
+  await lines.bootstrap();
+  await themes.upsert(theme("auto-20261217-02", "网络安全", ["sz002467"]));
+  // Five limit-ups under a tag no line has: a candidate the close hands over.
+  await lines.closeDay({ date: DATE, stocks: POOL, at: T1 });
+  await lines.settled();
+  assert.deepEqual(handed.candidates.map((c) => c.tag), ["DeepSeek概念"]);
+  const link = handed.state.themes.get("auto-20261217-02");
+  assert.equal(handed.state.lines.get(link?.lineId)?.name, "网络安全");
+});
+
 test("a named main line gets its theme at a look, once, and the change is on record", async (t) => {
   const { lines, themes } = await setup(t);
   await namedLine(lines);
