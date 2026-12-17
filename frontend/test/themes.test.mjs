@@ -49,7 +49,7 @@ test("the seed is listed without writing; upsert adds, remove drops; a theme tha
   themes.remove("lighting");
   assert.equal(themes.list().length, 4);
   for (const bad of [{ id: "Bad" }, { name: "" }, { cores: [] }, { cores: [{ symbol: "bj830001" }] }, { index: { symbol: "1090" } },
-                     { followers: Array.from({ length: 13 }, (_, i) => ({ symbol: `sz0020${String(i).padStart(2, "0")}` })) }])
+                     { followers: Array.from({ length: 21 }, (_, i) => ({ symbol: `sz0020${String(i).padStart(2, "0")}` })) }])
     await assert.rejects(() => themes.upsert({ id: "x", name: "题材", index: null, cores: [{ symbol: "sh601985" }], followers: [], ...bad }), RangeError);
 });
 
@@ -172,7 +172,7 @@ test("list() hands out copies: changing one changes neither the seed nor the nex
   assert.equal(themes.list().at(-1).name, "题材");
 });
 
-test("limits: 16 themes, 1 to 4 leaders, up to 12 followers, 12-character names, 32-character ids, no code twice in a theme", async (t) => {
+test("limits: 16 themes, 1 to 4 leaders, up to 20 followers, 12-character names, 32-character ids, no code twice in a theme", async (t) => {
   const { themes } = await serviceIn(t);
   // The four seed themes and twelve more.
   for (const id of ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]) await themes.upsert(valid({ id }));
@@ -185,8 +185,8 @@ test("limits: 16 themes, 1 to 4 leaders, up to 12 followers, 12-character names,
   const accepted = [
     { name: "一二三四五六七八九十甲乙" },
     { cores: codes(4) },
-    { followers: codes(12) },
-    { cores: codes(4), followers: codes(12, 4) },
+    { followers: codes(20) },
+    { cores: codes(4), followers: codes(20, 4) },
     { id: "a".repeat(32) },
     { id: "0-a-" },
     { index: { symbol: "BK1090", name: "机器人概念" } },
@@ -204,7 +204,7 @@ test("limits: 16 themes, 1 to 4 leaders, up to 12 followers, 12-character names,
   const refused = [
     { name: "一二三四五六七八九十甲乙丙" },
     { cores: codes(5) },
-    { followers: codes(13) },
+    { followers: codes(21) },
     { id: "a".repeat(33) },
     { id: "-a" },
     { id: "a_b" },
@@ -633,7 +633,7 @@ test("PUT with the real service: a theme that breaks a rule is 400 with its reas
     }
     assert.fail(`upsert(${JSON.stringify(input)}) should have refused`);
   };
-  for (const change of [{ name: "" }, { cores: [] }, { cores: [{ symbol: "bj830001" }] }, { cores: [{ symbol: "sh689001" }] }, { index: { symbol: "1090" } }, { followers: codes(13) }, { index: undefined }]) {
+  for (const change of [{ name: "" }, { cores: [] }, { cores: [{ symbol: "bj830001" }] }, { cores: [{ symbol: "sh689001" }] }, { index: { symbol: "1090" } }, { followers: codes(21) }, { index: undefined }]) {
     const body = { ...nuclear, ...change };
     const res = await send("PUT", "/api/themes/nuclear", body);
     assert.equal(res.status, 400, JSON.stringify(change));

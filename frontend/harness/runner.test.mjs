@@ -74,7 +74,7 @@ function toolContext(turn) {
   assert.deepEqual(turn.tools.map((tool) => tool.name), [
     "read_market_snapshot", "read_strategy_context", "submit_analysis",
   ]);
-  assert.equal(turn.maxSteps, 6);
+  assert.equal(turn.maxSteps, 8);
   assert.equal(turn.maxToolCalls, 10);
   assert.match(turn.instructions, /只读行情研究员/);
   assert.match(turn.task, /submit_analysis/);

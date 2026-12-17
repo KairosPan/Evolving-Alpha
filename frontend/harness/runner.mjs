@@ -11,8 +11,19 @@ import { answerPreset } from "./answer-plugin.mjs";
 
 const MAX_INPUT_BYTES = 256 * 1024;
 const MAX_OUTPUT_BYTES = 32 * 1024;
-const MAX_STEPS = 6;
+// A turn is not three responses (read, submit, reply): the pinned model reaches
+// the tools through the CLI's `exec`, whose output is cut at about 10,000
+// tokens a response, so it pages through the evidence, and the closing reply
+// after an accepted submission is a response too. A 38 KB line took five
+// reads, the submission and the reply (seven, 2026-12-16; over the six this
+// was then, so the accepted answer was thrown away). Eight is the most the
+// runtime takes.
+const MAX_STEPS = 8;
 const MAX_TOOL_CALLS = 10;
+// How to read in one response: the script's first line may raise the cut (the
+// inputs are 256 KiB at most, so this covers them whole). With this line the
+// same 38 KB line took four responses (2026-12-17).
+const READ_WHOLE = '\n读取工具返回的内容很长，默认只显示前一万个 token，其余会被截掉。经 exec 读取时，在脚本第一行写 // @exec: {"max_output_tokens": 80000}，把两份内容一次完整输出，不要分几次翻页。';
 const privateWrite = (path, text) => writeFile(path, text, { mode: 0o600, flag: "wx" });
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
@@ -85,7 +96,7 @@ async function runTurn({ directory, preset, options, invoke, validate }) {
   const startedAt = new Date().toISOString();
   const result = await invoke({
     directory,
-    instructions: preset.instructions,
+    instructions: preset.instructions + READ_WHOLE,
     task: preset.task,
     tools,
     maxSteps: MAX_STEPS,

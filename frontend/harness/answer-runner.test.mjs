@@ -95,7 +95,7 @@ test("Codex gets only the answer tools, with the frozen evidence and a checked f
   const evidence = fixtureEvidence();
   const runDirectory = join(dir, "run");
   const result = await runHarnessAnswer({ evidence, runDirectory }, async (turn) => {
-    assert.equal(turn.maxSteps, 6);
+    assert.equal(turn.maxSteps, 8);
     assert.equal(turn.maxToolCalls, 10);
     assert.equal(turn.timeoutMs, 180000);
     assert.deepEqual(turn.tools.map((tool) => tool.name), ["read_answer_evidence", "read_answer_rules", "submit_answer"]);
@@ -173,10 +173,28 @@ test("a submission that fails the check is fed back with its category", async (t
   await assert.rejects(stat(join(dir, "bad", "output.json")), { code: "ENOENT" });
 });
 
+// The shape the pinned model gave a large line (人形机器人·物理AI on 2026-12-16, 38 KB of evidence and rules):
+// a tool result reaches it at most 10,000 tokens a response, so the reads took five responses, the
+// submission was the sixth and the closing reply the seventh. Three tool calls, as always.
+test("a turn that pages through a large line's evidence fits the budget", async (t) => {
+  const dir = await temporary(t);
+  const evidence = fixtureEvidence();
+  const result = await runHarnessAnswer({ evidence, runDirectory: join(dir, "paged") }, async (turn) => {
+    const [readEvidence, readRules, submit] = turn.tools;
+    const e = exec();
+    await readEvidence.execute({}, e);
+    await readRules.execute({}, e);
+    await submit.execute({ output: JSON.stringify(validOutput(evidence)) }, e);
+    return { ...completed, metrics: { ...completed.metrics, steps: 7 } };
+  });
+  assert.deepEqual(result.output, validateAnswer(validOutput(evidence), evidence));
+  assert.equal(result.harness.steps, 7);
+});
+
 test("the host re-checks the submission with its own copy of the evidence", async (t) => {
   const dir = await temporary(t);
   for (const [label, change, code] of [
-    ["steps", { metrics: { ...completed.metrics, steps: 7 } }, "HARNESS_BUDGET_EXCEEDED"],
+    ["steps", { metrics: { ...completed.metrics, steps: 9 } }, "HARNESS_BUDGET_EXCEEDED"],
     ["calls", { metrics: { ...completed.metrics, toolCalls: 11 } }, "HARNESS_BUDGET_EXCEEDED"],
     ["failed", { exitCode: 1 }, "HARNESS_INCOMPLETE"],
     ["aborted", {}, "ABORTED"],

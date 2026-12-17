@@ -8,7 +8,7 @@ import { esc, writeJson } from "./page-io.js";
 
 const MAX_NAME = 12;
 const MAX_CORES = 4;
-const MAX_FOLLOWERS = 12;
+const MAX_FOLLOWERS = 20;
 const SEPARATORS = /[\s,，;；、]+/;
 const FIELDS = ["theme-name", "theme-index", "theme-cores", "theme-followers"];
 const DELETE_LABEL = "删掉这个题材";

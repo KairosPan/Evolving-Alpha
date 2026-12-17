@@ -17,7 +17,7 @@ import { noRoomReason } from "./themes-service.mjs";
 
 export const QUIET_DAYS = 5;
 const MAX_CORES = 4;
-const MAX_FOLLOWERS = 12;
+const MAX_FOLLOWERS = 20;
 // 领涨, not 龙头: 龙头 is the owner's to give (settled 2026-12-15).
 const LEADER_ROLE = "领涨";
 const FOLLOWER_ROLE = "同题材观察";
@@ -33,7 +33,7 @@ const isHttps = (url) => {
 
 const DEFAULT_ROLES = new Set([LEADER_ROLE, FOLLOWER_ROLE]);
 
-// Members in theme shape: first four leaders, then up to twelve followers.
+// Members in theme shape: first four leaders, then up to twenty followers.
 // A stock that stays on the theme keeps a role that is not one of the rules'
 // two (an identity the owner adopted); the rest take the role of their place.
 function split(members, current = null) {
@@ -50,7 +50,7 @@ const usable = (members) => members.filter((m) => isSectorStockSymbol(m.symbol))
 
 /**
  * The theme a line gets: its limit-up stocks of the day in leader order, the
- * first four as leaders and the next twelve as followers. `poolSource` and the
+ * first four as leaders and the next twenty as followers. `poolSource` and the
  * line's remembered (https) links are the sources.
  */
 export function themeForLine(line, group, { poolSource }) {

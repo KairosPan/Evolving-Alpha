@@ -15,7 +15,7 @@ const REVIEW_TTL_MS = 300000;
 // The board waits for the holdings, the quotes and up to 8 s of sector data.
 const BOARD_TIMEOUT_MS = 20000;
 const MAX_THEME_NAME = 12;
-const MAX_FOLLOWERS = 12;
+const MAX_FOLLOWERS = 20;
 // The codes a theme's stock can show its daily K for: the main board, and
 // ChiNext and STAR (the server reads those only for a stock on a theme's list).
 const CHARTED = /^(sh60\d{4}|sh688\d{3}|sz00\d{4}|sz30\d{4})$/;
@@ -102,7 +102,8 @@ const isPool = (data) => typeof data?.state === "string" && Array.isArray(data.g
   data.groups.every((group) => isText(group?.industry) && group.leader && Array.isArray(group.members));
 
 // A theme's rows: its members as the board lists them (every member, by
-// identity, or the leaders alone), or, from a board without them, its leaders labelled 龙头.
+// identity, or the leaders and the follower the rules take as the lead), or,
+// from a board without them, its leaders labelled 龙头.
 const rowsOf = (theme) => (Array.isArray(theme?.members) ? theme.members
   : list(theme?.leaders).map((leader) => ({
     ...leader, ...(AUTO_THEME_RE.test(String(theme?.id)) ? { short: "领涨", tone: "plain" } : { short: "龙头", tone: "solid" }),

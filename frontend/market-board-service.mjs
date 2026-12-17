@@ -256,45 +256,43 @@ export function createMarketBoardService({
     return stages;
   }
 
-  // A theme's line, the lead the rules take, its day-by-day table, its
-  // candidate ignition days and the alerts of the session. In memory only.
+  // Who the rules take as the theme's lead: the owner's 总龙; else the 总龙
+  // of the line's last answer (`modelDragon`, a member of the theme); else,
+  // of the theme's limit-ups on the window's last day (today during the
+  // session, or the last close), the highest board, a tie to the larger
+  // gain since the ignition day. `followed` are the members the board does
+  // not list (a theme without identities lists its leaders alone): they are
+  // read for this only, so a follower on the day's highest board is found
+  // during the session too, when no record of the day is kept yet. On a full
+  // tie the earlier in the order stays: the listed, the followed, then the
+  // theme's limit-ups off its list.
+  function leadOf({ tracked, followed = [], modelDragon = null, counts, records, today }) {
+    const dragon = tracked.find((member) => member.short === "总龙");
+    if (dragon) return { lead: { symbol: dragon.symbol, name: dragon.name }, leadBy: "owner" };
+    if (modelDragon) return { lead: { symbol: modelDragon.symbol, name: modelDragon.name }, leadBy: "model" };
+    const members = [...tracked, ...followed];
+    const sealed = members.map((member) => ({ symbol: member.symbol, name: member.name, day: member.days.at(-1) }))
+      .filter(({ day }) => day?.date === today && day.sealed)
+      .map(({ symbol, name, day }) => ({ symbol, name, streak: day.streak, gain: finite(day.gain) ? day.gain : null }));
+    const listedSymbols = new Set(members.map((member) => member.symbol));
+    const record = records.get(today);
+    for (const symbol of counts.at(-1)?.symbols ?? []) {
+      if (listedSymbols.has(symbol)) continue;
+      const entry = record.up[symbol];
+      sealed.push({ symbol, name: realName(entry?.n, symbol) ?? symbol, streak: Number.isSafeInteger(entry?.s) && entry.s > 0 ? entry.s : 1, gain: null });
+    }
+    const best = sealed.reduce((top, row) => (!top || row.streak > top.streak ||
+      (row.streak === top.streak && row.gain !== null && (top.gain === null || row.gain > top.gain)) ? row : top), null);
+    return best ? { lead: { symbol: best.symbol, name: best.name }, leadBy: "rule" } : { lead: null, leadBy: null };
+  }
+
+  // A theme's line, the lead the rules take (leadOf's), its day-by-day table,
+  // its candidate ignition days and the alerts of the session. In memory only.
   // `counts` are the theme's own limit-ups over the table's days and `from`
   // the table's first day. Without `withHeadlines` the candidates are the
   // rule's alone, with no headlines asked for.
-  function linePartsOf({ line, tracked, tagKeys, reasonWords, lineTags, ignition, events, daysFor, todayQuote, window, todayPool, records, counts, from, withHeadlines, modelDragon = null, conclusion = null, allColumns = false }) {
-    const { tableDates, today } = window;
-    // Who the rules take as the theme's lead: the owner's 总龙; else the 总龙
-    // of the line's last answer (`modelDragon`, a member of the theme); else,
-    // of the theme's limit-ups on the window's last day (today during the
-    // session, or the last close), the highest board, a tie to the larger
-    // gain since the ignition day.
-    let lead = null;
-    let leadBy = null;
-    const dragon = tracked.find((member) => member.short === "总龙");
-    if (dragon) {
-      lead = { symbol: dragon.symbol, name: dragon.name };
-      leadBy = "owner";
-    } else if (modelDragon) {
-      lead = { symbol: modelDragon.symbol, name: modelDragon.name };
-      leadBy = "model";
-    } else {
-      const sealed = tracked.map((member) => ({ symbol: member.symbol, name: member.name, day: member.days.at(-1) }))
-        .filter(({ day }) => day?.date === today && day.sealed)
-        .map(({ symbol, name, day }) => ({ symbol, name, streak: day.streak, gain: finite(day.gain) ? day.gain : null }));
-      const listedSymbols = new Set(tracked.map((member) => member.symbol));
-      const record = records.get(today);
-      for (const symbol of counts.at(-1)?.symbols ?? []) {
-        if (listedSymbols.has(symbol)) continue;
-        const entry = record.up[symbol];
-        sealed.push({ symbol, name: realName(entry?.n, symbol) ?? symbol, streak: Number.isSafeInteger(entry?.s) && entry.s > 0 ? entry.s : 1, gain: null });
-      }
-      const best = sealed.reduce((top, row) => (!top || row.streak > top.streak ||
-        (row.streak === top.streak && row.gain !== null && (top.gain === null || row.gain > top.gain)) ? row : top), null);
-      if (best) {
-        lead = { symbol: best.symbol, name: best.name };
-        leadBy = "rule";
-      }
-    }
+  function linePartsOf({ line, tracked, lead, leadBy, tagKeys, reasonWords, lineTags, ignition, events, daysFor, todayQuote, window, todayPool, records, counts, from, withHeadlines, conclusion = null, allColumns = false }) {
+    const { tableDates } = window;
     // The table: from the ignition day; without one, from the round's first day; else the window's first day.
     // With `allColumns` (a line without a theme: its members are already the eight to show) every member is a column.
     const picked = allColumns ? tracked.slice(0, MAX_COLUMNS) : columnsOf(tracked, events, lead?.symbol ?? null);
@@ -336,8 +334,9 @@ export function createMarketBoardService({
   // One theme's facts, shared by the board and the closed day's facts: its
   // members with their days, its line, its limit-ups off the list, the
   // events, and the parts of its line (linePartsOf; null without a window).
-  // On the board a theme without identities lists its leaders only and has
-  // no events, and the days and events are the tracks' eleven. With `whole`
+  // On the board a theme without identities lists its leaders only (and the
+  // follower the rules take as the lead, after them) and has no events, and
+  // the days and events are the tracks' eleven. With `whole`
   // (the closed day's facts) every member is listed, the days are the
   // table's, and the events are counted over the table's days from its first
   // day on. With `stripRoles` every member is read as having no identity, so
@@ -353,8 +352,8 @@ export function createMarketBoardService({
     const leaders = new Set(theme.cores.map((core) => core.symbol));
     const members = new Set([...theme.cores, ...theme.followers].map((member) => member.symbol));
     // Every member in the list's order when the theme has identities; its
-    // leaders only when it has none. Each with its track, today's facts
-    // and, with identities, its events.
+    // leaders only when it has none (the rule's lead joins them below). Each
+    // with its track, today's facts and, with identities, its events.
     // An adopted identity counts unless it is its slot's default: a leader's
     // 龙头 (领涨 in the agent's theme), a follower's 同题材观察.
     const leaderDefault = AUTO_THEME_RE.test(theme.id) ? "领涨" : "龙头";
@@ -366,14 +365,14 @@ export function createMarketBoardService({
     const ignition = isText(theme.ignition?.date) && isText(theme.ignition.driver) ? { date: theme.ignition.date, driver: theme.ignition.driver } : null;
     const since = ignition?.date ?? null;
     const once = new Set();
-    const listedMembers = (whole || identities ? [...theme.cores, ...theme.followers] : theme.cores)
-      .filter(({ symbol }) => !once.has(symbol) && once.add(symbol));
+    const everyone = [...theme.cores, ...theme.followers].filter(({ symbol }) => !once.has(symbol) && once.add(symbol));
+    const listsAll = whole || identities;
     const barsOf = new Map([...(group?.cores ?? []), ...(group?.followers ?? [])].map((item) => [item.symbol, Array.isArray(item.bars) ? item.bars : []]));
     const daysFor = (symbol, dates) => daysOf(symbol, {
       dates, bars: barsOf.get(symbol) ?? [], records, quote: todayQuote(symbol), since,
       poolEntry: todayPool ? todayPool.get(symbol) : null,
     });
-    const tracked = listedMembers.map(({ symbol, name, role }) => {
+    const track = ({ symbol, name, role }) => {
       // Without identities a leader is 龙头, whatever note its role carries;
       // in a theme the daily review added it is 领涨: 龙头 is the owner's to give.
       // A follower nobody gave an identity (同题材观察, the default) has no label.
@@ -383,7 +382,10 @@ export function createMarketBoardService({
           : label === "同题材观察" ? "" : label || (leaders.has(symbol) ? "龙头" : "");
       const days = window ? daysFor(symbol, whole ? window.tableDates : window.dates) : [];
       return { symbol, name: nameOf(symbol, name), role: typeof role === "string" ? role : "", short, days };
-    });
+    };
+    const tracked = (listsAll ? everyone : everyone.filter(({ symbol }) => leaders.has(symbol))).map(track);
+    // The members a theme without identities does not list: read for the rule's lead alone.
+    const followed = listsAll || !window ? [] : everyone.filter(({ symbol }) => !leaders.has(symbol)).map(track);
     // The line the theme is linked to, with its tags; none when it cannot be read.
     let line = ofLine;
     if (!line) try {
@@ -397,8 +399,8 @@ export function createMarketBoardService({
     // with (its own words and its line's tags): the days that have them are
     // compared among all of them.
     const words = [...new Set([...reasonWords, ...lineTags])];
-    const facts = { leaders, members, identities, ignition, tracked, line, lineTags, words };
-    if (!window) return { ...facts, outside: new Map(), events: new Map(), parts: null };
+    const facts = { leaders, members, identities, ignition, line, lineTags, words };
+    if (!window) return { ...facts, tracked, outside: new Map(), events: new Map(), parts: null };
     const counts = countsOf({ dates: window.tableDates, records, belongs: belongsTo({ tagKeys, words: reasonWords }) });
     const from = ignition?.date ?? roundStart(counts) ?? (whole ? window.tableDates[0] : window.dates[0]);
     // The days the events are counted over: the tracks', or the table's from its first day.
@@ -411,9 +413,13 @@ export function createMarketBoardService({
     // The model's 总龙, when it is one of the theme's members (listed on the board or not).
     const listedAs = isText(proposedDragon) ? [...theme.cores, ...theme.followers].find((member) => member.symbol === proposedDragon) : null;
     const modelDragon = listedAs ? { symbol: listedAs.symbol, name: tracked.find((member) => member.symbol === listedAs.symbol)?.name ?? nameOf(listedAs.symbol, listedAs.name) } : null;
-    const parts = linePartsOf({ line, tracked, tagKeys, reasonWords, lineTags, ignition, events, daysFor, todayQuote, window, todayPool,
-      records, counts, from, withHeadlines: !whole, modelDragon, conclusion, allColumns: Boolean(ofLine) });
-    return { ...facts, outside, events, parts };
+    const { lead, leadBy } = leadOf({ tracked, followed, modelDragon, counts, records, today: window.today });
+    // A follower the rules take as the lead gets a row after the leaders: who leads today is never off the board.
+    const led = leadBy === "rule" ? followed.find((member) => member.symbol === lead.symbol) : null;
+    const listed = led ? [...tracked, led] : tracked;
+    const parts = linePartsOf({ line, tracked: listed, lead, leadBy, tagKeys, reasonWords, lineTags, ignition, events, daysFor, todayQuote, window, todayPool,
+      records, counts, from, withHeadlines: !whole, conclusion, allColumns: Boolean(ofLine) });
+    return { ...facts, tracked: listed, outside, events, parts };
   }
 
   // The dragon of the closed day's events, day by day, in the spec's order:

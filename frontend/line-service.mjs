@@ -1,5 +1,6 @@
 // The lines service: the ledger in lines.jsonl (line-ledger.mjs) put to work.
-// bootstrap() makes a line of every theme on an empty ledger; look() groups a
+// bootstrap() makes a line of every theme the ledger does not know (all of
+// them on an empty ledger; a look and a close do the same); look() groups a
 // limit-up pool by lines (line-groups.mjs), moves the theme list by the rules
 // (line-themes.mjs) and records each change; closeDay() hands the day's
 // unnamed candidates to the namer and, once that call has ended, the closed
@@ -474,6 +475,7 @@ export function createLineService({
     let listed = [];
     try {
       listed = themes.list();
+      if (linkNewThemes(listed, when)) s = state();
       if (handDeleted(listed, s, when, date)) s = state();
       const actions = planThemeSync({
         state: s, groups, themes: listed, quiet: quietOf(date, s),
@@ -503,6 +505,12 @@ export function createLineService({
   }
 
   async function closeNow({ date, pool, tags, at }) {
+    // The namer is handed the lines as they stand: a theme added since the last look has its line first.
+    try {
+      linkNewThemes(themes.list(), isoOf(at));
+    } catch (error) {
+      log(`收盘时没给新加的题材补线：${error?.message ?? error}`);
+    }
     const s = state();
     const { basis, groups } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
     // The answers stand on the day book, not on this pool: they come even when it has no reasons.
@@ -528,16 +536,30 @@ export function createLineService({
     return { date, at, pool, tags };
   }
 
-  function bootstrapNow() {
-    if (load().length > 0) return;
-    const at = isoOf(now());
-    for (const theme of themes.list()) {
+  // Every theme on the list has a line. One the ledger does not know (every
+  // theme at the start; later, one put on the list by the owner on the page or
+  // by an agent session through the theme list) gets a line of its own: its
+  // name, its description as the catalyst, and who keeps it read off its id
+  // and note. Without one the namer does not see it among the lines and makes
+  // a second line, and a second theme, for the same stocks; nothing is appended
+  // to it and it gets no answer. True when something was recorded.
+  function linkNewThemes(listed, at) {
+    const known = state().themes;
+    let wrote = false;
+    for (const theme of listed) {
+      if (known.has(theme.id)) continue;
       const agent = theme.id.startsWith("auto-") && AGENT_NOTE_RE.test(theme.description ?? "");
       const lineId = shortId();
       const made = record({ kind: "line.create", line: { id: lineId, name: theme.name, catalyst: theme.description ?? "", events: [], links: [], pending: agent } }, meta(at, "rule", { why: BOOT_WHY }));
       if (!made.record) continue;
       record({ kind: "theme.link", themeId: theme.id, themeName: theme.name, lineId, owner: agent ? "agent" : "owner" }, meta(at, "rule", { why: BOOT_WHY }));
+      wrote = true;
     }
+    return wrote;
+  }
+
+  function bootstrapNow() {
+    linkNewThemes(themes.list(), isoOf(now()));
   }
 
   // Decisions from the model or the owner: lines and tags only; what the theme

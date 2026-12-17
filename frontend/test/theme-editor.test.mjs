@@ -111,7 +111,7 @@ test("加一个题材: four labelled inputs, all empty, and no delete button", (
   assert.match(body, /<label for="theme-name">名字</);
   assert.match(body, /<label for="theme-index">板块指数代码（可以留空，例如 BK1090）</);
   assert.match(body, /<label for="theme-cores">龙头（1 到 4 个代码）</);
-  assert.match(body, /<label for="theme-followers">跟着走的（最多 12 个代码）</);
+  assert.match(body, /<label for="theme-followers">跟着走的（最多 20 个代码）</);
   for (const id of IDS) assert.equal(f.value(id), "", id);
   assert.match(footer, /data-theme-editor="save"[^>]*>保存</);
   assert.doesNotMatch(footer, /删掉这个题材|data-theme-editor="delete"/);
@@ -265,7 +265,7 @@ test("ruling 2: an unreadable code, a repeat, or a limit broken is said in the f
     [{ "theme-name": "一二三四五六七八九十一二三" }, "题材名字要有 1 到 12 个字。"],
     [{ "theme-cores": " " }, "龙头要有 1 到 4 只。"],
     [{ "theme-cores": "600001 600002 600003 600004 600005" }, "龙头要有 1 到 4 只。"],
-    [{ "theme-followers": Array.from({ length: 13 }, (_, i) => `6011${String(i).padStart(2, "0")}`).join(" ") }, "跟着走的最多 12 只。"],
+    [{ "theme-followers": Array.from({ length: 21 }, (_, i) => `6011${String(i).padStart(2, "0")}`).join(" ") }, "跟着走的最多 20 只。"],
   ];
   for (const [values, said] of cases) {
     f.fill({ "theme-name": "机器人", "theme-index": "BK1090", "theme-cores": "sh603278", "theme-followers": "sz002896", ...values });

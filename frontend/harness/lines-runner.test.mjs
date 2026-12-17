@@ -130,7 +130,7 @@ test("Codex gets only the lines tools, with frozen evidence and a checked format
     const runDirectory = join(dir, String(count));
     const seen = [];
     const promise = runHarnessLines({ evidence, runDirectory, onEvent: (event) => seen.push(event) }, async (turn) => {
-      assert.equal(turn.maxSteps, 6);
+      assert.equal(turn.maxSteps, 8);
       assert.equal(turn.maxToolCalls, 10);
       assert.equal(turn.timeoutMs, 180000);
       assert.match(turn.instructions, /只使用本次工具提供的冻结证据/);
@@ -185,10 +185,22 @@ test("a bad submission gives the model a classified rejection but produces no ou
   await assert.rejects(stat(join(runDirectory, "output.json")), { code: "ENOENT" });
 });
 
+// Both naming rounds of 2026-12-17 (网络安全 waiting for a name) had this shape: five responses of
+// reading the paged evidence, the submission on the sixth, the closing reply the seventh.
+test("a naming turn that pages through its evidence fits the budget", async (t) => {
+  const dir = await temporary(t);
+  const evidence = fixtureEvidence();
+  const result = await runHarnessLines({ evidence, runDirectory: join(dir, "paged") }, async (turn) => {
+    await submit(turn, evidence);
+    return { ...completed, metrics: { ...completed.metrics, steps: 7 } };
+  });
+  assert.equal(result.harness.steps, 7);
+});
+
 test("fail closed on over-budget, unconfirmed, interrupted, or changed-evidence turns", async (t) => {
   const dir = await temporary(t);
   for (const [label, change, code] of [
-    ["steps", { metrics: { ...completed.metrics, steps: 7 } }, "HARNESS_BUDGET_EXCEEDED"],
+    ["steps", { metrics: { ...completed.metrics, steps: 9 } }, "HARNESS_BUDGET_EXCEEDED"],
     ["calls", { metrics: { ...completed.metrics, toolCalls: 11 } }, "HARNESS_BUDGET_EXCEEDED"],
     ["failed", { exitCode: 1 }, "HARNESS_INCOMPLETE"],
     ["unconfirmed", { turnEnd: null }, "HARNESS_INCOMPLETE"],

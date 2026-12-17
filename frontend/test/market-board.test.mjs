@@ -991,6 +991,51 @@ test("no limit-up on the last day and no 总龙: no lead", async () => {
   assert.deepEqual([theme.leadBy, theme.lead], [null, null]);
 });
 
+// A theme nobody gave identities whose list went stale: its stored leader 甲 broke its run, and a
+// follower (乙, its role a dated note, no identity) kept sealing. 丙 follows and leads nothing.
+const DRIFTED_THEME = { id: "auto-20261215-02", name: "人形机器人", index: null, reasonWords: ["机器人"],
+  cores: [{ symbol: "sh600001", name: "甲", role: "领涨" }],
+  followers: [{ symbol: "sh600002", name: "乙", role: "12-11 首板，09:30 封" }, { symbol: "sh600003", name: "丙", role: "同题材观察" }] };
+const sealedOn = (s, name) => ({ s, b: 0, f: 93000, l: 93000, t: "换手板", n: name, r: "机器人" });
+const DRIFTED_RECORDS = new Map([
+  ["2026-12-10", dayRecord({ sh600001: sealedOn(1, "甲") })],
+  ["2026-12-11", dayRecord({ sh600001: sealedOn(2, "甲"), sh600002: sealedOn(1, "乙") })],
+  ["2026-12-14", dayRecord({ sh600002: sealedOn(2, "乙") })],
+]);
+
+test("without identities a follower that leads on the last day is listed after the leaders, as the rule's lead", async () => {
+  const { service } = setup({ themes: [DRIFTED_THEME], records: DRIFTED_RECORDS, now: "2026-12-14T07:30:00Z" });
+  const theme = (await service.snapshot()).themes[0];
+  assert.equal(theme.identities, false);
+  assert.deepEqual([theme.leadBy, theme.lead], ["rule", { symbol: "sh600002", name: "乙" }]);
+  // 丙 leads nothing: it stays off the rows, counted among the followers as before.
+  assert.deepEqual(theme.members.map((m) => [m.name, m.leader]), [["甲", true], ["乙", false]]);
+  assert.deepEqual(theme.members[1].cells.slice(-2), [{ k: "up", n: 1 }, { k: "up", n: 2 }]);
+  assert.deepEqual(theme.followers.map((f) => f.symbol), ["sh600002", "sh600003"]);
+  // It is a column of the day-by-day table too.
+  assert.deepEqual(theme.table.columns.map((c) => c.name), ["甲", "乙"]);
+});
+
+test("during the session the lead is taken from today's pool among every member, followers too", async () => {
+  // 12-15, 11:00: 乙 is in today's pool on its third board; 甲, the stored leader, is not.
+  const pool = { date: "2026-12-15", state: "ok", groups: [{ members: [
+    { symbol: "sh600002", streak: 3, brokenCount: 0, firstSealTime: 93000, lastSealTime: 93000, turnoverPercent: 2.1, sealAmount: 9e7, floatCap: 2e10 }] }] };
+  const { service } = setup({ themes: [DRIFTED_THEME], records: DRIFTED_RECORDS, now: "2026-12-15T03:00:00Z", strongest: { snapshot: async () => pool } });
+  const theme = (await service.snapshot()).themes[0];
+  assert.equal(theme.track.live, true);
+  assert.deepEqual([theme.leadBy, theme.lead], ["rule", { symbol: "sh600002", name: "乙" }]);
+  assert.deepEqual(theme.members.map((m) => m.name), ["甲", "乙"]);
+  assert.deepEqual(theme.members[1].cells.at(-1), { k: "up", n: 3 });
+});
+
+test("without identities a follower that seals below a leader's board is not listed", async () => {
+  // 12-11: 甲 on its second board, 乙 on its first. The lead is 甲, a leader; 乙 stays among the followers.
+  const { service } = setup({ themes: [DRIFTED_THEME], records: new Map([...DRIFTED_RECORDS].filter(([date]) => date <= "2026-12-11")), now: "2026-12-11T07:30:00Z" });
+  const theme = (await service.snapshot()).themes[0];
+  assert.deepEqual([theme.leadBy, theme.lead], ["rule", { symbol: "sh600001", name: "甲" }]);
+  assert.deepEqual(theme.members.map((m) => m.name), ["甲"]);
+});
+
 test("alerts are given only when today's facts are today's", async () => {
   const fresh = await snapshotOf({ poolDate: "2026-12-15", now: "2026-12-15T03:00:00Z" });   // 盘中，总龙今天没封板
   assert.equal(fresh.themes[0].alerts[0].kind, "dragonBroke");

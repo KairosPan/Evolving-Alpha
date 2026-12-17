@@ -63,12 +63,12 @@ test("a named main line without a theme gets one, leaders first", () => {
   assert.equal(themeIdOf("l1"), "line-l1");
 });
 
-test("themeForLine caps at 4 leaders and 12 followers", () => {
-  const names = Array.from({ length: 20 }, (_, i) => `股票${String.fromCodePoint(0x4e00 + i)}:1`);
+test("themeForLine caps at 4 leaders and 20 followers", () => {
+  const names = Array.from({ length: 30 }, (_, i) => `股票${String.fromCodePoint(0x4e00 + i)}:1`);
   const state = foldLedger(base());
   const theme = themeForLine(state.lines.get("l1"), mainGroup("l1", names), { poolSource: POOL_SOURCE });
   assert.equal(theme.cores.length, 4);
-  assert.equal(theme.followers.length, 12);
+  assert.equal(theme.followers.length, 20);
 });
 
 test("when a line was merged away, its agent theme is retired and an owner's theme is moved over", () => {
@@ -136,28 +136,28 @@ test("a line whose owner's theme the owner deleted gets no theme made again", ()
   assert.deepEqual(run(r, [mainGroup("l1", NAMES5)], [mine]).map((a) => a.kind), ["append"]);
 });
 
-test("an owner's theme only gets followers appended, up to twelve", () => {
+test("an owner's theme only gets followers appended, up to twenty", () => {
   let r = base();
   r = apply(r, link("owner"));
-  const mine = agentTheme({ followers: Array.from({ length: 10 }, (_, i) => member(`跟${String.fromCodePoint(0x4e00 + i)}`, "同题材观察")) });
+  const mine = agentTheme({ followers: Array.from({ length: 18 }, (_, i) => member(`跟${String.fromCodePoint(0x4e00 + i)}`, "同题材观察")) });
   const names = [...NAMES5, "新甲:1", "新乙:1"];
   const [action] = run(r, [mainGroup("l1", names)], [mine]);
   assert.equal(action.kind, "append");
-  assert.equal(action.after.followers.length, 12);
-  assert.deepEqual(action.after.followers.slice(0, 10), mine.followers);
-  assert.equal(action.after.followers[10].name, "恒为科技");
+  assert.equal(action.after.followers.length, 20);
+  assert.deepEqual(action.after.followers.slice(0, 18), mine.followers);
+  assert.equal(action.after.followers[18].name, "恒为科技");
   assert.deepEqual(action.after.cores, mine.cores);
   assert.equal(action.after.name, mine.name);
   assert.equal(run(r, [mainGroup("l1", names)], [mine]).length, 1);
 });
 
-test("an owner's theme with twelve followers answers noRoom", () => {
+test("an owner's theme with twenty followers answers noRoom", () => {
   let r = base();
   r = apply(r, link("owner"));
-  const full = agentTheme({ followers: Array.from({ length: 12 }, (_, i) => member(`跟${String.fromCodePoint(0x4e00 + i)}`, "同题材观察")) });
+  const full = agentTheme({ followers: Array.from({ length: 20 }, (_, i) => member(`跟${String.fromCodePoint(0x4e00 + i)}`, "同题材观察")) });
   const [action] = run(r, [mainGroup("l1", NAMES5)], [full]);
   assert.equal(action.kind, "noRoom");
-  assert.equal(action.why, "跟着走的已满 12 只。");
+  assert.equal(action.why, "跟着走的已满 20 只。");
 });
 
 test("an agent theme of a line quiet for five days is retired", () => {
