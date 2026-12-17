@@ -441,6 +441,142 @@ test("the answer retries once the day lands", async (t) => {
   assert.ok(logged.some((line) => line.includes("不再试")));
 });
 
+// ---- the close's round tried again when the model did not come through ----
+
+// 20:30 in Beijing, after the close.
+const EVENING = "2026-12-14T12:30:00.000Z";
+const HALF_HOUR = 30 * 60_000;
+const failedAnswer = { lineId: "l1", status: "failed", run: "run-1", reason: "本轮已超过步骤或工具调用预算，未生成有效报告。" };
+
+test("a close whose answer failed is asked again 30 minutes later, twice at most, then left", async (t) => {
+  const timers = manualTimers();
+  const rounds = [];
+  const logged = [];
+  const answerer = { answer: async (input) => { rounds.push(input); return [{ lineId: "l0", status: "done", run: "r0" }, failedAnswer]; } };
+  const { lines } = await setup(t, { answerer, timers, now: EVENING, log: (line) => logged.push(line) });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  assert.equal(rounds.length, 1);
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [HALF_HOUR]);
+  timers.fire();
+  await lines.settled();
+  assert.equal(rounds.length, 2);
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [HALF_HOUR], "once more");
+  timers.fire();
+  await lines.settled();
+  assert.equal(rounds.length, 3);
+  assert.equal(timers.pending.size, 0, "two retries a day at most");
+  assert.deepEqual(rounds.map((round) => round.date), [DATE, DATE, DATE]);
+  assert.ok(logged.some((line) => line.includes("30 分钟后再试（第 1 次）")));
+  assert.ok(logged.some((line) => line.includes("再试了 2 次") && line.includes("不再试")));
+});
+
+test("only a failure of the model's own is tried again: not one the host refused before asking, not a capped round", async (t) => {
+  for (const results of [
+    [{ lineId: "l1", status: "failed", reason: "证据里混进了段落号或链接" }],
+    [{ lineId: "l1", status: "skipped", reason: "今天答案已经跑满 12 次。" }],
+    [{ lineId: "l1", status: "done", run: "r1" }],
+    [],
+  ]) {
+    const timers = manualTimers();
+    const { lines } = await setup(t, { answerer: { answer: async () => results }, timers, now: EVENING });
+    await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+    await lines.settled();
+    assert.equal(timers.pending.size, 0, JSON.stringify(results));
+  }
+});
+
+test("a close whose naming failed hands its candidates again 30 minutes later, then asks the answers again", async (t) => {
+  const timers = manualTimers();
+  const order = [];
+  const namer = { name: async (input) => { order.push(`name:${input.candidates.map((c) => c.tag).join(",")}`); return { status: order.length === 1 ? "failed" : "done" }; } };
+  const answerer = { answer: async () => { order.push("answer"); return []; } };
+  const reasons = new Map([["sh600797", ["量子科技"]], ["sz000409", ["量子科技"]], ["sh600126", ["量子科技"]]]);
+  const { lines } = await setup(t, { namer, answerer, reasons, timers, now: EVENING });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  assert.deepEqual(order, ["name:量子科技", "answer"]);
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [HALF_HOUR]);
+  timers.fire();
+  await lines.settled();
+  assert.deepEqual(order, ["name:量子科技", "answer", "name:量子科技", "answer"]);
+  assert.equal(timers.pending.size, 0, "named: nothing more to try");
+  // The close of the same day handed again by the review is not handed twice.
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  assert.equal(order.filter((x) => x.startsWith("name:")).length, 2);
+});
+
+test("a retry whose candidate was named meanwhile hands nothing to name, and still asks the answers", async (t) => {
+  const timers = manualTimers();
+  const named = [];
+  const namer = { name: async (input) => { named.push(input.candidates.map((c) => c.tag)); return { status: "failed" }; } };
+  const asked = [];
+  const answerer = { answer: async () => { asked.push(1); return []; } };
+  const reasons = new Map([["sh600797", ["量子科技"]], ["sz000409", ["量子科技"]], ["sh600126", ["量子科技"]]]);
+  const { lines } = await setup(t, { namer, answerer, reasons, timers, now: EVENING });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  // The owner names it by hand meanwhile.
+  await lines.decide([line("q1", "量子科技"), bind("量子科技", "q1")], OWNER);
+  timers.fire();
+  await lines.settled();
+  assert.deepEqual(named, [["量子科技"]], "nothing left to name");
+  assert.equal(asked.length, 2);
+});
+
+test("an answer that waited for the day book and then failed is tried again in 30 minutes; waiting does not use the two", async (t) => {
+  const timers = manualTimers();
+  let landed = false;
+  const rounds = [];
+  const answerer = { answer: async () => { rounds.push(1); return landed ? [failedAnswer] : [{ lineId: null, status: "waiting" }]; } };
+  const { lines } = await setup(t, { answerer, timers, now: EVENING });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  timers.fire();
+  await lines.settled();
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [10 * 60_000], "still waiting");
+  landed = true;
+  timers.fire();
+  await lines.settled();
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [HALF_HOUR]);
+  timers.fire(); await lines.settled();
+  timers.fire(); await lines.settled();
+  assert.equal(rounds.length, 5, "two waits, the round that failed, two retries");
+  assert.equal(timers.pending.size, 0);
+});
+
+test("a retry that falls in the session is not made", async (t) => {
+  const timers = manualTimers();
+  let open = false;
+  const asked = [];
+  const logged = [];
+  const answerer = { answer: async () => { asked.push(1); return [failedAnswer]; } };
+  const { lines } = await setup(t, { answerer, timers, now: EVENING, session: () => open, log: (line) => logged.push(line) });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  open = true;
+  timers.fire();
+  await lines.settled();
+  assert.equal(asked.length, 1);
+  assert.equal(timers.pending.size, 0);
+  assert.ok(logged.some((line) => line.includes("落在盘中")));
+});
+
+test("the answer rounds take turns: a second one starts when the first has ended", async (t) => {
+  const first = deferred();
+  const started = [];
+  const answerer = { answer: async (input) => { started.push(input.date); if (started.length === 1) await first.promise; return []; } };
+  const { lines } = await setup(t, { answerer, now: EVENING });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.closeDay({ date: "2026-12-15", stocks: POOL, at: "2026-12-15T12:30:00.000Z" });
+  for (let i = 0; i < 10; i += 1) await tick();
+  assert.deepEqual(started, [DATE]);
+  first.resolve();
+  await lines.settled();
+  assert.deepEqual(started, [DATE, "2026-12-15"]);
+});
+
 test("no answer is started during the session", async (t) => {
   const asked = [];
   const logged = [];

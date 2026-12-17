@@ -49,6 +49,10 @@ const ASK_TIMEOUT_MS = 5_000;
 // often, this many times at most (same date).
 const ANSWER_RETRY_MS = 10 * 60_000;
 const ANSWER_RETRIES = 6;
+// A close round the model did not come through for (its naming, or a line's
+// answer) is made again this long after, this many times a day at most.
+const CLOSE_RETRY_MS = 30 * 60_000;
+const CLOSE_RETRIES = 2;
 const DECIDE_BY = new Set(["model", "owner", "session"]);
 const AGENT_BY = new Set(["model", "session"]);
 const ROUND_WORDS = new Set(Object.values(ROUND_WHY));
@@ -186,6 +190,8 @@ export function createLineService({
   inSession = (at) => getWorkbenchPhase(at).phase === "mid",
   answerRetryMs = ANSWER_RETRY_MS,
   answerRetries = ANSWER_RETRIES,
+  closeRetryMs = CLOSE_RETRY_MS,
+  closeRetries = CLOSE_RETRIES,
   setTimer = (fn, ms) => {
     const timer = setTimeout(fn, ms);
     timer.unref?.();
@@ -255,41 +261,117 @@ export function createLineService({
   // another was going: its candidates were not handed over after all.
   const notThrough = (named) => named?.status === "failed" || named?.status === "busy";
 
-  // The close's "who leads" answers, once its naming call has ended (named
-  // or not). Never during the session; a round that waits for the day book
-  // is tried again later (`tries`: the rounds tried so far for this close).
-  const retries = new Map(); // date -> the timer of its next try
-  function startAnswering(named, { date, at }, tries = 0) {
+  const isOpen = () => {
+    try { return inSession(now()); } catch { return false; /* not known: not open */ }
+  };
+
+  // The "who leads" answers of a closed day, once `before` (its naming call)
+  // has ended, named or not. One round at a time, in the order asked (they
+  // all wait on one queue). Never during the session. A round that waits for
+  // the day book is tried again every answerRetryMs (`waits`: the rounds that
+  // waited so far for this day); one where the model did not come through for
+  // a line is tried again in closeRetryMs (closeAgain).
+  const waitTimers = new Map(); // date -> the timer of its next try while the day book is filling
+  let answering = Promise.resolve();
+  function startAnswering(before, { date, at }, waits = 0) {
     if (!answerer) return;
-    if (retries.has(date)) {
-      clearTimer(retries.get(date));
-      retries.delete(date);
+    if (waitTimers.has(date)) {
+      clearTimer(waitTimers.get(date));
+      waitTimers.delete(date);
     }
-    keep(named
+    const round = answering
+      .then(() => before)
       .then(async () => {
-        let open = false;
-        try { open = inSession(now()); } catch { /* not known: not open */ }
-        if (open) {
+        if (isOpen()) {
           log(`答案这轮没开（${date}）：盘中不为答案调模型`);
           return;
         }
         const results = await answerer.answer({ date, at });
-        if (Array.isArray(results) && results.some((result) => result?.status === "waiting")) retryAnswering(date, tries + 1);
+        const list = Array.isArray(results) ? results : [];
+        if (list.some((result) => result?.status === "waiting")) retryAnswering(date, waits + 1);
+        // A line the model was asked about and did not come through (a host refusal has no run: asking again changes nothing).
+        else if (list.some((result) => result?.status === "failed" && result.run)) closeAgain(date, "答案");
       })
-      .catch((error) => log(`答案这轮没成（${date}）：${error?.message ?? error}`)));
+      .catch((error) => log(`答案这轮没成（${date}）：${error?.message ?? error}`));
+    answering = round;
+    keep(round);
   }
-  function retryAnswering(date, tries) {
-    if (tries > answerRetries) {
+  function retryAnswering(date, waits) {
+    if (waits > answerRetries) {
       log(`答案 ${date} 等日线本，再试了 ${answerRetries} 次还没进来，这一天不再试`);
       return;
     }
-    log(`答案 ${date} 等日线本，${Math.round(answerRetryMs / 60_000)} 分钟后再试（第 ${tries} 次）`);
+    log(`答案 ${date} 等日线本，${Math.round(answerRetryMs / 60_000)} 分钟后再试（第 ${waits} 次）`);
     const timer = setTimer(() => {
-      if (retries.get(date) !== timer) return;
-      retries.delete(date);
-      startAnswering(Promise.resolve(), { date, at: isoOf(now()) }, tries);
+      if (waitTimers.get(date) !== timer) return;
+      waitTimers.delete(date);
+      startAnswering(Promise.resolve(), { date, at: isoOf(now()) }, waits);
     }, answerRetryMs);
-    retries.set(date, timer);
+    waitTimers.set(date, timer);
+  }
+
+  // The close of a day as it was handed over (its pool and tags), kept for a
+  // retry of its naming: { date, pool, tags, namingFailed }.
+  let closing = null;
+  // The close's naming of `candidates`, then the day's answers. A naming the
+  // model did not come through leaves its candidates unhanded and is tried
+  // again in closeRetryMs.
+  function closeRound({ date, at, candidates, state: s }) {
+    const named = startNaming({ kind: "close", date, at, candidates, state: s });
+    keep(named.then((result) => {
+      if (closing?.date !== date) return;
+      if (!notThrough(result)) {
+        if (result !== null) closing.namingFailed = false;
+        return;
+      }
+      closing.namingFailed = true;
+      if (handed.date === date) for (const g of candidates) handed.close.delete(g.key);
+      closeAgain(date, "起名");
+    }));
+    startAnswering(named, { date, at });
+  }
+
+  // A close round the model did not come through for (its naming, or an
+  // answer of a line) is made again closeRetryMs later, closeRetries times a
+  // day at most; one try pending a day at a time. The day's cap still holds.
+  const failTimers = new Map(); // date -> the timer of the close round's next try
+  const failTries = new Map(); // date -> the tries given so far
+  function closeAgain(date, what) {
+    if (failTimers.has(date)) return;
+    const used = failTries.get(date) ?? 0;
+    if (used >= closeRetries) {
+      log(`收盘这一轮 ${date} 的${what}再试了 ${closeRetries} 次还没成，今天不再试`);
+      return;
+    }
+    failTries.set(date, used + 1);
+    log(`收盘这一轮 ${date} 的${what}没成，${Math.round(closeRetryMs / 60_000)} 分钟后再试（第 ${used + 1} 次）`);
+    const timer = setTimer(() => {
+      if (failTimers.get(date) !== timer) return;
+      failTimers.delete(date);
+      keep(serial(() => retryClose(date)).catch((error) => log(`收盘这一轮 ${date} 再试时出错：${error?.message ?? error}`)));
+    }, closeRetryMs);
+    failTimers.set(date, timer);
+  }
+  // The retry itself: the day's candidates still without a line handed again
+  // (when the naming was what failed), then the answers asked again (lines
+  // already answered that day are skipped by the answerer).
+  function retryClose(date) {
+    if (isOpen()) {
+      log(`收盘这一轮 ${date} 的再试落在盘中，不做了`);
+      return;
+    }
+    const at = isoOf(now());
+    if (closing?.date === date && closing.namingFailed) {
+      const s = state();
+      const { basis, groups } = groupByLines(closing.pool, (symbol) => closing.tags.get(symbol) ?? [], s);
+      const ready = basis === "reason" ? groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS) : [];
+      if (handed.date === date) for (const g of ready) handed.close.add(g.key);
+      // Nothing left to name (named meanwhile): the naming is not waited for any more.
+      if (!ready.length) closing.namingFailed = false;
+      closeRound({ date, at, candidates: ready, state: s });
+      return;
+    }
+    startAnswering(Promise.resolve(null), { date, at });
   }
 
   function focusDay(date) {
@@ -574,8 +656,8 @@ export function createLineService({
     focusDay(date);
     const ready = groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS && !handed.close.has(g.key));
     for (const g of ready) handed.close.add(g.key);
-    const named = startNaming({ kind: "close", date, at: isoOf(at), candidates: ready, state: s });
-    startAnswering(named, { date, at: isoOf(at) });
+    if (closing?.date !== date) closing = { date, pool, tags, namingFailed: false };
+    closeRound({ date, at: isoOf(at), candidates: ready, state: s });
   }
 
   // The input of a look or a close with its pool and the day's tags, found
