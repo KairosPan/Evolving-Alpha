@@ -19,12 +19,31 @@ import { join } from "node:path";
 import { loadAnalysisConfiguration } from "./analysis-config.mjs";
 import { safeErrors } from "./analysis-service.mjs";
 import { runHarnessAnswer, runHarnessLines } from "./harness/runner.mjs";
-import { buildNamingEvidence, decisionsOf } from "./line-naming.mjs";
+import { buildNamingEvidence, decisionsOf, isRealDate } from "./line-naming.mjs";
 import { lineCounts } from "./line-groups.mjs";
 import { ROUND_WHY, lineOf } from "./line-ledger.mjs";
 import { previousTradingDates } from "./market-calendar.mjs";
 
 export const COUNT_FILE = "line-model.json";
+// One line a run the model made (a retry too), append-only:
+//   { v: 1, at, day, kind: "intraday"|"close"|"answer", run, ok, code }
+// `day`: the trading day the run's evidence is about (its `date`), else the
+// Beijing day it ran; `code`: why it did not come through (null when it did).
+// Read by roundsOf(day), for the page to say how the model's day went.
+export const RUNS_FILE = "line-model-runs.jsonl";
+// Why a run did not come through, in a few plain words; anything else is 运行出错.
+const RUN_WORDS = Object.freeze({
+  HARNESS_BUDGET_EXCEEDED: "步数用完了",
+  HARNESS_TIMEOUT: "超时了",
+  HARNESS_RATE_LIMITED: "被限流或额度不够",
+  HARNESS_AUTH_FAILED: "登录失效了",
+  HARNESS_INCOMPLETE: "没交出答案",
+  HARNESS_OUTPUT_LIMIT: "写得太长",
+  INVALID_ANALYSIS: "没过校验",
+  INVALID_MODEL: "模型设置不对",
+  INVALID_CONTEXT: "证据不对",
+});
+const RUN_FAILED_WORDS = "运行出错";
 const DAY_MS = 86_400_000;
 const RECENT_DAYS = 5;
 const OFF = "模型关着。";
@@ -126,6 +145,33 @@ export function createLineModel({
     return answer;
   };
 
+  // The runs file, read once; lines it cannot read are skipped.
+  let runs = null;
+  const isRun = (r) => r !== null && typeof r === "object" && r.v === 1 && typeof r.day === "string" && isRealDate(r.day) &&
+    ["intraday", "close", "answer"].includes(r.kind) && typeof r.ok === "boolean";
+  function runRecords() {
+    if (runs) return runs;
+    try {
+      runs = store.readLines(RUNS_FILE).records.filter(isRun);
+    } catch (error) {
+      log(`模型的流水读不出来：${error?.message ?? error}`);
+      runs = [];
+    }
+    return runs;
+  }
+  // A run on record; a record that cannot be written is said and the run goes on.
+  function note(kind, evidence, run, code) {
+    const day = typeof evidence?.date === "string" && isRealDate(evidence.date) ? evidence.date : today();
+    const record = { v: 1, at: now().toISOString(), day, kind, run, ok: code === null, code };
+    try {
+      const kept = runRecords(); // read before the append, so the new line is not counted twice
+      store.appendLine(RUNS_FILE, record);
+      kept.push(record);
+    } catch (error) {
+      log(`模型这一轮的流水没记上（${run}）：${error?.message ?? error}`);
+    }
+  }
+
   async function attempt(kind, evidence, config) {
     const c = count();
     const blocked = capReason(kind, c);
@@ -141,9 +187,12 @@ export function createLineModel({
         runDirectory: join(directory, run),
         model: config.runtime?.model,
       });
-      return { run, output: result.output };
+      note(kind, evidence, run, result?.output !== undefined ? null : "HARNESS_INCOMPLETE");
+      return { run, output: result?.output };
     } catch (error) {
-      log(`${isAnswer ? "答案" : "起名"}的模型这一轮没成（${run}） ${Object.hasOwn(safeErrors, error?.code) ? error.code : "HARNESS_FAILED"}`);
+      const code = Object.hasOwn(safeErrors, error?.code) ? error.code : "HARNESS_FAILED";
+      log(`${isAnswer ? "答案" : "起名"}的模型这一轮没成（${run}） ${code}`);
+      note(kind, evidence, run, code);
       return { run, error };
     }
   }
@@ -189,7 +238,12 @@ export function createLineModel({
      */
     async ready(kind) {
       checkKind(kind);
-      let reason = busy ? BUSY : !enabled ? OFF : capReason(kind, count());
+      // Busy is said apart: a round turned down only because another was going may be asked again soon.
+      if (busy) {
+        finish(kind, { status: "skipped", reason: BUSY });
+        return { ok: false, reason: BUSY, busy: true };
+      }
+      let reason = !enabled ? OFF : capReason(kind, count());
       if (!reason) reason = (await configured()).reason ?? null;
       if (!reason) return { ok: true };
       finish(kind, { status: "skipped", reason });
@@ -197,7 +251,7 @@ export function createLineModel({
     },
     async request({ kind, evidence }) {
       checkKind(kind);
-      if (busy) return finish(kind, { status: "skipped", reason: BUSY });
+      if (busy) return finish(kind, { status: "skipped", reason: BUSY, busy: true });
       busy = true;
       try {
         return finish(kind, await requestNow(kind, evidence));
@@ -208,6 +262,29 @@ export function createLineModel({
     status() {
       const c = count();
       return { enabled, date: c.date, runs: c.runs, max: maxRunsPerDay, answers: c.answers, maxAnswers: maxAnswersPerDay, last };
+    },
+    /**
+     * How the model's runs about trading day `day` went, from the runs file:
+     * { day, today, tried, ok, failed, naming: { tried, ok }, answers: { tried, ok },
+     *   reasons: plain words of the failed ones (newest first, each once), lastOk: the last run's, null without one }.
+     * @throws {TypeError} when `day` is not a real YYYY-MM-DD day
+     */
+    roundsOf(day) {
+      if (typeof day !== "string" || !isRealDate(day)) throw new TypeError("roundsOf needs a real YYYY-MM-DD day");
+      const of = runRecords().filter((r) => r.day === day);
+      const tally = (list) => ({ tried: list.length, ok: list.filter((r) => r.ok).length });
+      const reasons = [];
+      for (const r of [...of].reverse()) {
+        if (r.ok) continue;
+        const words = RUN_WORDS[r.code] ?? RUN_FAILED_WORDS;
+        if (!reasons.includes(words)) reasons.push(words);
+      }
+      const all = tally(of);
+      return {
+        day, today: day === today(), ...all, failed: all.tried - all.ok,
+        naming: tally(of.filter((r) => r.kind !== "answer")), answers: tally(of.filter((r) => r.kind === "answer")),
+        reasons, lastOk: of.length ? of.at(-1).ok : null,
+      };
     },
   };
 }

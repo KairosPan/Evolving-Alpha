@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStore } from "../workbench-store.mjs";
-import { COUNT_FILE, createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf, parseLinesModelSwitch, recentLimitUps } from "../line-model.mjs";
+import { COUNT_FILE, RUNS_FILE, createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf, parseLinesModelSwitch, recentLimitUps } from "../line-model.mjs";
 import { foldLedger, planDecision } from "../line-ledger.mjs";
 
 // 2026-12-14 11:00 Beijing.
@@ -83,6 +83,65 @@ test("no second try when the day's runs are used up", async (t) => {
   assert.equal(model.status().runs, 8);
 });
 
+// ---- each run on record, for the page to say how the day went ----
+
+test("every run the model makes is a line in the runs file, a retry too, under the day its evidence is about", async (t) => {
+  const { model, store } = await setup(t, { runLines: (input, n) => { if (n === 1) throw failure("HARNESS_BUDGET_EXCEEDED"); return { output: OUTPUT }; } });
+  await model.request({ kind: "close", evidence: { ...evidence, date: "2026-12-11" } });
+  assert.deepEqual(store.readLines(RUNS_FILE).records, [
+    { v: 1, at: NOW, day: "2026-12-11", kind: "close", run: "run-1", ok: false, code: "HARNESS_BUDGET_EXCEEDED" },
+    { v: 1, at: NOW, day: "2026-12-11", kind: "close", run: "run-2", ok: true, code: null },
+  ]);
+  // Evidence without a day of its own: the Beijing day the run was made.
+  await model.request({ kind: "answer", evidence: { v: 1 } });
+  assert.equal(store.readLines(RUNS_FILE).records.at(-1).day, "2026-12-14");
+  // An error without a code of ours is the harness failing.
+  const odd = await setup(t, { runAnswer: () => { throw new Error("odd"); } });
+  await odd.model.request({ kind: "answer", evidence });
+  assert.deepEqual(odd.store.readLines(RUNS_FILE).records.map((r) => r.code), ["HARNESS_FAILED", "HARNESS_FAILED"]);
+});
+
+test("a request that starts nothing leaves no line", async (t) => {
+  const off = await setup(t, { enabled: false });
+  await off.model.request({ kind: "close", evidence });
+  assert.deepEqual(off.store.readLines(RUNS_FILE).records, []);
+  const { model, store } = await setup(t);
+  store.writeJson(COUNT_FILE, { v: 1, date: "2026-12-14", runs: 8, intraday: 0, answers: 0 });
+  await model.request({ kind: "close", evidence });
+  assert.deepEqual(store.readLines(RUNS_FILE).records, []);
+});
+
+test("roundsOf says how many runs a day had and how many came through, with the reasons of the others in plain words", async (t) => {
+  const reasons = ["HARNESS_BUDGET_EXCEEDED", "HARNESS_TIMEOUT", "HARNESS_BUDGET_EXCEEDED"];
+  let n = 0;
+  const { model, store } = await setup(t, {
+    runLines: () => { n += 1; if (n <= 3) throw failure(reasons[n - 1]); return { output: OUTPUT }; },
+  });
+  await model.request({ kind: "intraday", evidence });  // two failed tries
+  await model.request({ kind: "close", evidence });     // one failed, then one through
+  await model.request({ kind: "answer", evidence });    // through
+  assert.deepEqual(model.roundsOf("2026-12-14"), {
+    day: "2026-12-14", today: true, tried: 5, ok: 2, failed: 3,
+    naming: { tried: 4, ok: 1 }, answers: { tried: 1, ok: 1 },
+    reasons: ["步数用完了", "超时了"], lastOk: true,
+  });
+  assert.deepEqual(model.roundsOf("2026-12-11"), {
+    day: "2026-12-11", today: false, tried: 0, ok: 0, failed: 0, naming: { tried: 0, ok: 0 }, answers: { tried: 0, ok: 0 }, reasons: [], lastOk: null,
+  });
+  // A line the file cannot read is skipped; the rest still count. A fresh model reads the file.
+  store.appendLine(RUNS_FILE, { v: 1, day: "2026-12-14", kind: "answer", ok: "maybe" });
+  const again = createLineModel({ store, directory: join(tmpdir(), "unused"), now: () => new Date(NOW) });
+  assert.equal(again.roundsOf("2026-12-14").tried, 5);
+  assert.throws(() => model.roundsOf("2026-13-01"), TypeError);
+});
+
+test("the last run of the day decides lastOk; a code of no known kind is 运行出错", async (t) => {
+  const { model } = await setup(t, { runAnswer: () => { throw failure("SOMETHING_NEW"); } });
+  await model.request({ kind: "answer", evidence });
+  const rounds = model.roundsOf("2026-12-14");
+  assert.deepEqual([rounds.failed, rounds.lastOk, rounds.reasons], [2, false, ["运行出错"]]);
+});
+
 test("switched off or without a login nothing is started", async (t) => {
   {
     const { model, calls, store } = await setup(t, { enabled: false });
@@ -103,7 +162,7 @@ test("a second request while one runs is skipped", async (t) => {
   const { model, calls } = await setup(t, { runLines: async () => { await gate; return { output: OUTPUT }; } });
   const first = model.request({ kind: "close", evidence });
   while (calls.length === 0) await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(await model.request({ kind: "close", evidence }), { status: "skipped", reason: "上一轮还在跑。" });
+  assert.deepEqual(await model.request({ kind: "close", evidence }), { status: "skipped", reason: "上一轮还在跑。", busy: true });
   release();
   assert.equal((await first).status, "done");
   assert.equal(calls.length, 1);
@@ -284,7 +343,7 @@ test("ready says whether a run could start, with request's reasons in request's 
   const slow = await setup(t, { runLines: () => new Promise((res) => { release = () => res({ output: OUTPUT }); }) });
   const going = slow.model.request({ kind: "close", evidence });
   await new Promise((res) => setTimeout(res, 10));
-  assert.deepEqual(await slow.model.ready("close"), { ok: false, reason: "上一轮还在跑。" });
+  assert.deepEqual(await slow.model.ready("close"), { ok: false, reason: "上一轮还在跑。", busy: true });
   release();
   await going;
   await assert.rejects(() => model.ready("other"), TypeError);
