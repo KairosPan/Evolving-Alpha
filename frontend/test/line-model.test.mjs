@@ -299,6 +299,19 @@ test("the namer decides nothing when the model did not answer", async (t) => {
   assert.ok(logs.some((m) => m.includes("down")));
 });
 
+test("the namer says how its round went", async () => {
+  const output = { candidates: [], merges: [], renames: [] };
+  const lines = () => ({ decide: async () => ({ applied: 0, refused: [] }) });
+  const name = (model) => createNamer({ model, lines }).name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [group("量子", 5, 2)] });
+  assert.deepEqual(await createNamer({ model: {}, lines }).name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [] }), { status: "none" });
+  assert.deepEqual(await name({ ready: async () => ({ ok: false, reason: "模型关着。" }) }), { status: "skipped", reason: "模型关着。" });
+  assert.deepEqual(await name({ ready: async () => ({ ok: false, reason: "上一轮还在跑。", busy: true }) }), { status: "busy", reason: "上一轮还在跑。" });
+  assert.deepEqual(await name({ request: async () => ({ status: "skipped", reason: "上一轮还在跑。", busy: true }) }), { status: "busy", reason: "上一轮还在跑。" });
+  assert.deepEqual(await name({ request: async () => ({ status: "skipped", reason: "今天模型已经跑满 8 轮。" }) }), { status: "skipped", reason: "今天模型已经跑满 8 轮。" });
+  assert.deepEqual(await name({ request: async () => ({ status: "failed", run: "r2", reason: "步数" }) }), { status: "failed", run: "r2", reason: "步数" });
+  assert.deepEqual(await name({ request: async () => ({ status: "done", run: "r3", output }) }), { status: "done", run: "r3" });
+});
+
 test("the default new line id is twelve hex characters", async () => {
   let decided;
   const output = { candidates: [{ id: "c1", decision: "new", name: "量子科技", catalyst: "量子催化", events: [], tags: ["量子"], why: "新题材", evidence: ["c1"] }], merges: [], renames: [] };

@@ -239,13 +239,21 @@ export function createLineService({
     return call;
   }
 
-  // Resolves when the naming call ends, named or not (at once when there is nothing to name).
+  // Resolves when the naming call ends, named or not (at once when there is
+  // nothing to name), to how the round went (the namer's { status }; null
+  // without a namer or candidates; "error" when the call itself threw).
   function startNaming(input) {
-    if (!namer || input.candidates.length === 0) return Promise.resolve();
+    if (!namer || input.candidates.length === 0) return Promise.resolve(null);
     return keep(Promise.resolve()
       .then(() => namer.name(input))
-      .catch((error) => log(`起名没成（${input.kind}）：${error?.message ?? error}`)));
+      .catch((error) => {
+        log(`起名没成（${input.kind}）：${error?.message ?? error}`);
+        return { status: "error" };
+      }));
   }
+  // A round the model did not come through, or was turned down only because
+  // another was going: its candidates were not handed over after all.
+  const notThrough = (named) => named?.status === "failed" || named?.status === "busy";
 
   // The close's "who leads" answers, once its naming call has ended (named
   // or not). Never during the session; a round that waits for the day book
@@ -537,7 +545,13 @@ export function createLineService({
       const before = lastMain && lastMain.date === date ? lastMain.keys : new Set();
       const ready = mainCandidates.filter((g) => before.has(g.key) && !handed.intraday.has(g.key));
       for (const g of ready) handed.intraday.add(g.key);
-      startNaming({ kind: "intraday", date, at: when, candidates: ready, state: s });
+      const named = startNaming({ kind: "intraday", date, at: when, candidates: ready, state: s });
+      // Not through: the next look that finds them main again hands them again (the model's day cap still holds).
+      if (ready.length) keep(named.then((result) => {
+        if (!notThrough(result) || handed.date !== date) return;
+        for (const g of ready) handed.intraday.delete(g.key);
+        log(`盘中起名这轮没成（${date}），下次检查还够主线就再交：${ready.map((g) => g.name).join("、")}`);
+      }));
       lastMain = { date, at: when, keys: new Set(mainCandidates.map((g) => g.key)) };
     }
     return { basis, unlabelled, lines: reviewLines(groups, s, listed, results) };

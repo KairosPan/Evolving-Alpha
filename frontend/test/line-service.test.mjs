@@ -268,6 +268,22 @@ test("a candidate that is a main line at two looks goes to the namer once", asyn
   assert.deepEqual(themes.list(), []);
 });
 
+test("a candidate whose intraday naming did not come through is not counted as handed over: the next look that finds it main again hands it again", async (t) => {
+  for (const [outcome, again] of [["failed", true], ["busy", true], ["skipped", false]]) {
+    const calls = [];
+    const namer = { name: async (input) => { calls.push(input.at); return { status: calls.length === 1 ? outcome : "done" }; } };
+    const { lines } = await setup(t, { namer });
+    await lines.look({ date: DATE, stocks: POOL, at: T1 });
+    await lines.look({ date: DATE, stocks: POOL, at: T2 });
+    await lines.settled();
+    await lines.look({ date: DATE, stocks: POOL, at: T3 });
+    await lines.settled();
+    await lines.look({ date: DATE, stocks: POOL, at: T4 });
+    await lines.settled();
+    assert.deepEqual(calls, again ? [T2, T3] : [T2], outcome);
+  }
+});
+
 test("looks at or after the close never start an intraday naming; closeDay still hands the candidates over", async (t) => {
   const calls = [];
   const namer = { name: async (input) => { calls.push(input); } };

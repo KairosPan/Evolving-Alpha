@@ -390,15 +390,23 @@ export function createNamer({
       return new Map();
     }
   }
+  const when = (kind) => (kind === "intraday" ? "盘中" : "收盘后");
   return {
+    /**
+     * Name the candidates. Resolves to how the round went: { status: "none" }
+     * (nothing to name), "skipped" (the model would not run: off, no login,
+     * the day's cap), "busy" (another run was going: worth asking again),
+     * "failed" (the model ran and did not come through) or "done", with the
+     * model's reason and run id where there are.
+     */
     async name({ kind, date, at, candidates, state }) {
-      if (!Array.isArray(candidates) || candidates.length === 0) return;
+      if (!Array.isArray(candidates) || candidates.length === 0) return { status: "none" };
       // Nothing is gathered (news, rules) while the model could not run anyway.
       if (typeof model.ready === "function") {
         const ready = await model.ready(kind);
         if (!ready?.ok) {
-          log(`起名这轮没用上模型（${kind === "intraday" ? "盘中" : "收盘后"}）：${ready?.reason}`);
-          return;
+          log(`起名这轮没用上模型（${when(kind)}）：${ready?.reason}`);
+          return { status: ready?.busy === true ? "busy" : "skipped", reason: ready?.reason ?? null };
         }
       }
       const evidence = buildNamingEvidence({
@@ -411,8 +419,9 @@ export function createNamer({
       });
       const answer = await model.request({ kind, evidence });
       if (answer.status !== "done") {
-        log(`起名这轮没用上模型（${kind === "intraday" ? "盘中" : "收盘后"}）：${answer.reason}`);
-        return;
+        log(`起名这轮没用上模型（${when(kind)}）：${answer.reason}`);
+        if (answer.status === "failed") return { status: "failed", run: answer.run ?? null, reason: answer.reason ?? null };
+        return { status: answer.busy === true ? "busy" : "skipped", reason: answer.reason ?? null };
       }
       const decisions = decisionsOf(answer.output, evidence, { newId });
       // Each decision carries the model's own reason; which round it was stands in for one that has none.
@@ -420,6 +429,7 @@ export function createNamer({
       // Filed under the day named, not the day the model ran (a review the morning after).
       const { refused } = await lines().decide(decisions, { by: "model", run: answer.run, why, day: date });
       for (const r of refused) log(`模型的决定账本没收（${answer.run}）：${r.reason}`);
+      return { status: "done", run: answer.run };
     },
   };
 }
