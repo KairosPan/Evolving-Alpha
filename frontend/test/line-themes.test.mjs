@@ -204,6 +204,12 @@ test("an agent theme whose highest board today is not first is reordered, once a
   // The highest board already first, the rest in another order: left as it is.
   const sameTop = mainGroup("l1", ["浙大网新:4", "恒为科技:3", "航锦科技:2", "杭钢股份:2", "云鼎科技:1"]);
   assert.deepEqual(run(r, [sameTop], [agentTheme()]), []);
+  // The first leader is as high as any today (an earlier seal alone does not put another one first).
+  const tied = mainGroup("l1", ["恒为科技:3", "浙大网新:3", "航锦科技:2", "杭钢股份:2", "云鼎科技:1"]);
+  assert.deepEqual(run(r, [tied], [agentTheme()]), []);
+  // The first leader did not limit up today: the day's highest goes first.
+  const without = mainGroup("l1", ["恒为科技:1", "航锦科技:1", "杭钢股份:1", "云鼎科技:1", "新一:1"]);
+  assert.equal(run(r, [without], [agentTheme()])[0].after.cores[0].name, "恒为科技");
 });
 
 test("a change of who is on the theme is made whatever was reordered that day", () => {

@@ -171,9 +171,13 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
       const had = new Set(membersOf(theme).map((m) => m.symbol));
       const has = membersOf(next).map((m) => m.symbol);
       const moved = has.length !== had.size || has.some((symbol) => !had.has(symbol));
-      // The same stocks: only when today's highest board is not first, once a day.
+      // The same stocks: only when the first leader is not among today's
+      // highest boards (as high as the highest is enough: an earlier seal
+      // alone puts nobody first), once a day.
       const top = today[0];
-      const reorder = !moved && top && theme.cores?.[0]?.symbol !== top.symbol && !reordered.has(theme.id);
+      const boards = new Map(usable(group.members).map((m) => [m.symbol, Number.isFinite(m.streak) ? m.streak : 0]));
+      const highest = Math.max(0, ...boards.values());
+      const reorder = !moved && top && (boards.get(theme.cores?.[0]?.symbol) ?? 0) < highest && !reordered.has(theme.id);
       if (moved || reorder) {
         const reason = noRoomReason(others, next);
         if (reason !== null) push("noRoom", theme, line.id, null, reason);
