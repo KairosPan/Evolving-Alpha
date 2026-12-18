@@ -619,3 +619,97 @@ test("what the last settle left owed goes into the 09:15 auction at the limit do
   account.onLook(look("09:15:06", [kaisa("09:15:06", { open: 0, volume: 0, bids: [[700, 1_000], [0, 0]], asks: [[700, 1_000], [0, 5_000]] })]));
   assert.deepEqual(s.fresh(), []);
 });
+
+// ---- Fix round 1 ----
+
+test("an owed sell the owner cancelled stays cancelled that day", (t) => {
+  const settled = rec("settle", `${YESTERDAY}:settle`, YESTERDAY, "15:05:00", {
+    closesCents: { sz000796: 700 }, cashCents: 6_961_711, valueCents: 3_150_000, equityCents: 10_111_711, peakCents: 10_111_711,
+    owed: [{ symbol: "sz000796", why: "收盘没板" }], notes: [],
+  });
+  const s = setup(t, { seed: [opened(), ...holding(), settled] });
+  const auctionKaisa = (at) => kaisa(at, { open: 0, volume: 0, bids: [[700, 1_000], [0, 0]], asks: [[700, 1_000], [0, 5_000]] });
+  s.make().onLook(look("09:15:03", [auctionKaisa("09:15:03")]));
+  const [owed] = s.fresh();
+  s.store.appendLine(ACCOUNT_FILE, rec("control", "owner:op-1", TODAY, "09:15:04", {
+    what: "cancelRequest", orderId: owed.id, by: "owner", why: "我自己处理", opId: "op-1",
+  }));
+  s.fresh();
+  const account = s.make();
+  account.onLook(look("09:15:06", [auctionKaisa("09:15:06")]));
+  const cancelled = s.fresh();
+  assert.deepEqual(kinds(cancelled), ["cancel"]);
+  assert.deepEqual([cancelled[0].orderId, cancelled[0].by], [owed.id, "owner"]);
+  account.onLook(look("09:15:09", [auctionKaisa("09:15:09")]));
+  account.onLook(look("09:30:00", [kaisa("09:30:00")]));
+  s.make().onLook(look("09:30:03", [kaisa("09:30:03")]));
+  assert.deepEqual(s.fresh(), []);
+});
+
+test("a crash between the open's fill and its queue line does not fill the open twice", (t) => {
+  const s = setup(t);
+  const first = s.make();
+  const l1 = look("09:15:03", [auctionYi("09:15:03")]);
+  const l2 = look("09:19:45", [auctionYi("09:19:45")]);
+  first.onLook(l1);
+  first.submitBuy(intent("sz000200", "排板"), l1);
+  first.onLook(l2);
+  const opening = (at, volume) => yi(at, { last: 550, open: 550, volume, bids: [[550, 2_000_000]], asks: [] });
+  const lo = look("09:25:03", [opening("09:25:03", 3_201_000)]);
+  first.onLook(lo);
+  const path = join(s.dir, ACCOUNT_FILE);
+  writeFileSync(path, readFileSync(path, "utf8").split("\n").filter((line) => !line.includes('"kind":"queue"')).join("\n"));
+  s.fresh();
+  const again = s.make();
+  again.rebuildDay([l1, l2, lo]);
+  again.onLook(look("09:25:13", [opening("09:25:03", 3_201_000)]));
+  assert.deepEqual(s.fresh(), []);
+  assert.equal(s.lines().filter((r) => r.kind === "fill").length, 1);
+});
+
+test("a crash between the close's fill and its 过期 does not fill the close twice", (t) => {
+  const s = setup(t);
+  const first = s.make();
+  const l0 = look("10:00:00", [sealedYi("10:00:00", 5_000_000)]);
+  first.onLook(l0);
+  const board = first.submitBuy(intent("sz000200", "打板", { fraction: 1, params: { windowEnd: "15:00:00" } }), l0).order;
+  const looks = [
+    look("10:00:03", [sealedYi("10:00:03", 5_000_000)]),
+    look("14:56:57", [sealedYi("14:56:57", 5_000_000)]),
+    look("14:57:00", [yi("14:57:00", { last: 550, volume: 5_000_000, bids: [], asks: [] })]),
+  ];
+  for (const l of looks) first.onLook(l);
+  const l1500 = look("15:00:05", [yi("15:00:05", { last: 550, volume: 6_001_000, bids: [], asks: [] })]);
+  first.onLook(l1500);
+  const close = s.fresh().filter((r) => r.kind === "fill" || r.kind === "cancel");
+  assert.deepEqual(close.map((r) => [r.kind, r.qty ?? r.why]), [["fill", 1_000], ["cancel", "过期"]]);
+  const path = join(s.dir, ACCOUNT_FILE);
+  writeFileSync(path, readFileSync(path, "utf8").split("\n").filter((line) => !line.includes('"kind":"cancel"')).join("\n"));
+  s.fresh();
+  const again = s.make();
+  again.rebuildDay([l0, ...looks, l1500]);
+  again.onLook(look("15:00:10", [yi("15:00:10", { last: 550, volume: 6_001_000, bids: [], asks: [] })]));
+  const records = s.fresh();
+  assert.deepEqual(records.map((r) => [r.kind, r.orderId, r.why]), [["cancel", board.id, "过期"]]);
+});
+
+test("after a restart at lunch a held order past its release is not taken back while cancelling is shut", (t) => {
+  const origin = "buy.p-20261221.e-sz000200";
+  const id = orderId(TODAY, origin, 1);
+  const s = setup(t, {
+    seed: [
+      opened(),
+      rec("order", id, TODAY, "09:26:00", {
+        side: "buy", symbol: "sz000200", name: "乙股份", priceCents: 510, qty: 1_000, venue: "held", releaseAt: "09:30:00", until: null,
+        checkAt: null, reprice: false, how: "开盘买", by: "plan", origin, plan: null, params: {}, quotedMs: 0, look: null,
+      }),
+      rec("control", "owner:op-2", TODAY, "11:45:00", { what: "cancelRequest", orderId: id, by: "owner", why: "不要了", opId: "op-2" }),
+    ],
+  });
+  const account = s.make();
+  account.onLook(look("12:00:00", [yi("11:30:00", { asks: [[512, 10_000]], last: 511 })]));
+  assert.deepEqual(s.fresh(), []);
+  account.onLook(look("13:00:00", [yi("13:00:00", { asks: [[512, 10_000]], last: 511 })]));
+  const records = s.fresh();
+  assert.deepEqual(records.map((r) => [r.kind, r.orderId, r.by]), [["cancel", id, "owner"]]);
+});

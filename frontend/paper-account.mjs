@@ -78,6 +78,7 @@ export function createPaperAccount({
   const mems = new Map(); // order id → its matching state today
   const poolCache = { askedMs: -Infinity, facts: new Map() };
   const contexts = new WeakMap(); // look → what was worked out about it, once
+  const ownerCancels = new Set(); // ids of the orders the owner cancelled
 
   const requireStarted = () => {
     if (!started) throw new Error("paper account not started");
@@ -98,6 +99,7 @@ export function createPaperAccount({
     }
     store.appendLine(ACCOUNT_FILE, record);
     applyRecord(account, record);
+    if (record.kind === "cancel" && record.by === "owner") ownerCancels.add(record.orderId);
     return true;
   }
 
@@ -156,7 +158,8 @@ export function createPaperAccount({
         priceCents: record.priceCents, filled: order.filled, remaining: order.remaining, queue: order.queue,
         lastQuotedMs: Number.isFinite(last) ? last : null,
         auction: null,
-        openSettled: record.venue !== "auction" || order.queue !== null,
+        // A fill or a queue means the open was settled (a crash may have lost the queue line).
+        openSettled: record.venue !== "auction" || order.queue !== null || order.filled > 0,
         released: order.state !== "held",
         expire: null, decided: false, closeAuction: false,
       };
@@ -370,7 +373,7 @@ export function createPaperAccount({
   // low went under it while nobody looked (断档后补记).
   function catchUpGap(order, mem, book, ctx) {
     const { record } = order;
-    if (!day.gapped || record.side !== "buy" || mem.queue || !(mem.remaining > 0)) return;
+    if (!day.gapped || record.side !== "buy" || mem.queue || !(mem.remaining > 0) || isEmptyBook(book)) return;
     if (!(book.quotedMs > (mem.lastQuotedMs ?? -Infinity))) return;
     const { up } = limitsOf(book);
     if (up === null || mem.priceCents >= up) return;
@@ -393,14 +396,24 @@ export function createPaperAccount({
     if (q && q.date === ctx.date && q.clock >= "15:00:00") {
       const sd = symDay(order.record.symbol);
       const volumeBefore = sd.volumeBefore ?? sd.preCloseBook?.volume ?? b.volume;
-      const { fills } = settleCloseAuction(order.record, mem, volumeBefore, b, rulesOn(day.date));
-      writeFills(order, fills, b, ctx.at);
-      sync(order, mem, {});
+      // A fill quoted from 15:00 is the close's, written before a crash cut off its 过期.
+      const last = order.lastQuotedMs;
+      const settled = Number.isFinite(last) && beijing(last).date === ctx.date && beijing(last).clock >= "15:00:00";
+      if (!settled) {
+        const { fills } = settleCloseAuction(order.record, mem, volumeBefore, b, rulesOn(day.date));
+        writeFills(order, fills, b, ctx.at);
+        sync(order, mem, {});
+      }
     } else if (ctx.clock < "15:30:00") {
       return; // the close is not in yet
     }
     if (liveOn(order, day.date)) cancel(order, "过期", ctx.at);
   }
+
+  // Still held back at `clock`: a held order whose release time has not come.
+  // One past it has gone out, even when a restart lost the release (lunch, 14:57).
+  const heldBackAt = (order, mem, clock) =>
+    order.record.venue === "held" && !mem.released && !(CLOCK.test(order.record.releaseAt ?? "") && clock >= order.record.releaseAt);
 
   function match(ctx) {
     const { phase, clock } = ctx;
@@ -418,9 +431,9 @@ export function createPaperAccount({
       if (!AFTER_0925.has(phase)) continue;
       if (record.venue === "auction" && !mem.openSettled) settleOpen(order, mem, ctx);
       if (!liveOn(order, day.date)) continue;
-      const heldBack = record.venue === "held" && !mem.released;
+      const heldBack = heldBackAt(order, mem, clock);
       if (phase === "continuous") {
-        if (heldBack) {
+        if (record.venue === "held" && !mem.released) {
           if (clock < record.releaseAt) continue;
           release(order, mem, ctx);
           if (!mem.released || !liveOn(order, day.date)) continue;
@@ -512,6 +525,15 @@ export function createPaperAccount({
     });
   }
 
+  function ownerCancelledOwed(symbol, date) {
+    const origin = `sell.${symbol}.owed`;
+    for (const id of ownerCancels) {
+      const order = account.orders.get(id);
+      if (order?.record.origin === origin && order.record.date === date) return true;
+    }
+    return false;
+  }
+
   function sells(ctx) {
     if (!SELLING.has(ctx.phase)) return;
     const owedFrom = account.lastSettle && account.lastSettle.date < ctx.date ? account.owed : [];
@@ -523,7 +545,8 @@ export function createPaperAccount({
       // A resting 涨到就卖 line does not hold back the other ways to sell (preflight M2).
       if (resting.some((o) => o.record.how !== SELL_HOW.take)) continue;
       const take = resting[0] ?? null;
-      const owed = take ? null : owedFrom.find((item) => item.symbol === symbol);
+      // Only the owner cancels an owed sell (design §7.2), and then it stays cancelled today.
+      const owed = take || ownerCancelledOwed(symbol, ctx.date) ? null : owedFrom.find((item) => item.symbol === symbol);
       const exit = owed
         ? { kind: "owed", venue: openingVenue(ctx.clock), why: `欠着的卖出（${owed.why}）`, fallback: false }
         : exitOf(position, book, ctx);
@@ -651,7 +674,7 @@ export function createPaperAccount({
     for (const order of liveOrders()) {
       const { record } = order;
       const mem = memOf(order);
-      const heldBack = record.venue === "held" && !mem.released;
+      const heldBack = heldBackAt(order, mem, ctx.clock);
       const buying = record.side === "buy";
       let why = null;
       let by = "system";
@@ -685,7 +708,6 @@ export function createPaperAccount({
     // Worked out anew: the same look handed in twice finds nothing fresh the second time.
     Object.assign(ctx, { fresh: null, total: null, locks: null });
     freshOf(ctx);
-    takeNotes(ctx);
     observe(ctx);
     match(ctx);
     askPool(ctx);
@@ -693,6 +715,7 @@ export function createPaperAccount({
     buys(ctx);
     cancels(ctx);
     remember(ctx);
+    takeNotes(ctx);
   }
 
   // Today's looks again after a restart: day states, the last quote processed,
@@ -739,6 +762,7 @@ export function createPaperAccount({
       }
       try {
         account = foldAccount(records);
+        for (const r of records) if (r?.kind === "cancel" && r.by === "owner") ownerCancels.add(r.orderId);
       } catch (e) {
         if (!(e instanceof PaperLedgerError)) throw e;
         account = null;
@@ -778,7 +802,8 @@ export function createPaperAccount({
       if (!account) throw new RangeError(error);
       const order = account.orders.get(id);
       const date = beijing(now()).date;
-      if (!order || !liveOn(order, date) || order.state !== "held" || (mems.get(id)?.released ?? false))
+      rollDay(date);
+      if (!order || !liveOn(order, date) || order.state !== "held" || !heldBackAt(order, memOf(order), beijing(now()).clock))
         throw new RangeError(`这张单不是压着没报出的：${id}`);
       const record = { ...base("cancel", `${id}:x`, now()), orderId: id, why, by: "system" };
       append(record);
