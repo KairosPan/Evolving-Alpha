@@ -45,8 +45,10 @@ const isHttps = (url) => {
 };
 
 const DEFAULT_ROLES = new Set([LEADER_ROLE, FOLLOWER_ROLE]);
-// A dated fact the rules write for a new word's follower ("12-16 首板，开盘啦口径带
-// JEPA，没核实", new-word-theme.mjs): the rules' own, like the two above.
+// A dated fact the rules wrote for a new word's follower on the word's evening
+// ("12-16 首板，开盘啦口径带 JEPA，没核实", before 2026-12-18): the rules' own,
+// like the two above, so such a follower on a theme made then is not taken
+// for a stock the owner placed. Themes made since get the two above only.
 export const NEW_WORD_ROLE_RE = /^\d{2}-\d{2} .*没核实$/;
 const isRuleRole = (role) => DEFAULT_ROLES.has(role) || NEW_WORD_ROLE_RE.test(role);
 const MAX_MEMBERS = MAX_CORES + MAX_FOLLOWERS;
@@ -146,19 +148,18 @@ function withWords(group, found, line) {
  * limit-ups on a day the line is over the naming bar (line-groups.mjs),
  * whatever its stage; a line gets a theme made only on a day it is on the
  * main tier (`stageOf(lineId)`: the line's stage of the day, line-stages.mjs,
- * the main line or a branch line), and the why says which. `young`: the
- * themes a new word after the close was made into whose line has not been
- * over the naming bar yet (stage 3 of the new words): below the bar they only
- * gather the line's limit-ups of the day at the end of their followers, like
- * an owner's theme. `held`: lines whose new word's theme is still to be made
- * by the lines service (with its note and origin): the rules make no regular
- * theme for them meanwhile.
+ * the main line or a branch line), and the why says which. The theme made
+ * is `themeOf(line, group)`'s (themeForLine by default; the lines service
+ * builds a new word's line's with the word's keywords and note), its room
+ * checked as built. A new word's theme is made like this too, at the main
+ * tier, since 2026-12-18 (the owner: not on the word's evening any more).
  * @param {{ state: object, groups: object[], themes: object[], quiet: (lineId: string, words?: string[]) => number, poolSource: object,
  *   lastUp?: (symbol: string) => string|null, reordered?: Set<string>, byWords?: (words: string[]) => object[],
- *   stageOf?: (lineId: string) => object|null, young?: Set<string>, held?: Set<string> }} input
+ *   stageOf?: (lineId: string) => object|null, themeOf?: (line: object, group: object) => object }} input
  * @returns {object[]} actions, in theme order, creates last
  */
-export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp = () => null, reordered = new Set(), byWords = () => [], stageOf = () => null, young = new Set(), held = new Set() }) {
+export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp = () => null, reordered = new Set(), byWords = () => [], stageOf = () => null,
+  themeOf = (line, group) => themeForLine(line, group, { poolSource }) }) {
   const actions = [];
   const byLine = new Map(groups.filter((g) => g.lineId).map((g) => [g.lineId, g]));
   const haveTheme = new Set();
@@ -200,11 +201,7 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
       push("retire", theme, line.id, null, `这条线连续 ${QUIET_DAYS} 个交易日没有涨停。`);
       continue;
     }
-    if (!group) continue;
-    if (!meetsNamingBar(group)) {
-      if (agent && young.has(theme.id)) appendTo(theme, line, group, others);
-      continue;
-    }
+    if (!group || !meetsNamingBar(group)) continue;
     if (agent) {
       const today = usable(group.members).map((m) => ({ symbol: m.symbol, name: m.name }));
       const seen = new Set(today.map((m) => m.symbol));
@@ -254,8 +251,8 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
     if (!line || line.mergedInto !== null) continue;
     const why = createWhy(stageOf(line.id));
     if (why === null) continue;
-    if (held.has(line.id) || haveTheme.has(line.id) || ownerDeleted.has(line.id) || themes.some((t) => t.id === themeIdOf(line.id))) continue;
-    const after = themeForLine(line, group, { poolSource });
+    if (haveTheme.has(line.id) || ownerDeleted.has(line.id) || themes.some((t) => t.id === themeIdOf(line.id))) continue;
+    const after = themeOf(line, group);
     if (after.cores.length === 0) continue;
     const reason = noRoomReason([...themes, ...created], after);
     if (reason !== null) {

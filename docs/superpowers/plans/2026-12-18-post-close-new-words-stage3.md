@@ -1,5 +1,7 @@
 # 盘后新词·第三段（落成题材）实施计划
 
+> **2026-12-18 所有者改了：新词认出的线也等到主线档再建题材，不再报词当晚就建。** 下面"当晚建""两个交易日内补建""每个报词日最多 1 个""够主线前只追加（`young`）""报词那晚不另建普通题材（`held`）""删题材后立刻补建（`fillNewWords`）"都撤了：建题材改由规则在线到了主线档那天照常做（`planThemeSync` 的 `themeOf` 给新词的线套上新词的关键词和说明），放不下照旧记一条、列两个可删的，下一次检查线还在主线档就补建。分支 `claude/new-word-theme-waits-for-tier`。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. 每个任务先写会失败的测试、`cd frontend && npm test` 看它失败，再改代码让它过，一个任务一次提交。
 
 **Goal:** 收盘那一轮模型把盘后新词认成新线后，当晚由规则建题材（每个报词的交易日最多 1 个，编号 `line-<线编号>`，核心叫"领涨"，说明以"<日期> 收盘后自动加的："开头、写出处和"没核实"）；名单放不下就记"没放进名单"、页面点名并列出最久没涨停的两个 agent 题材供所有者删；之后两个交易日里一有地方就补建；没够主线前只追加。
