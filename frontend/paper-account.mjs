@@ -9,6 +9,17 @@
 // triggers call it; so do the tests). `recall` takes back a held order before
 // it goes out (stage 2 swaps versions with it).
 //
+// The close is settled by the account itself (design §7.2, plan rule 29): from
+// the first look at or after 15:05 once every holding has its close and no
+// order is left, else at the first look from 15:30 with what it has. A
+// trading day the service missed is settled at the first look of a later day
+// (only the latest; the ones before it are noted). The watch never calls
+// `settle` (preflight M5); the tests do.
+//
+// The owner's operations (design §7.9) carry an opId: the same opId again is
+// the same operation (answered from the ledger or the settings file, nothing
+// written), another payload under it is a 409. A refusal is a 422.
+//
 // What is kept only in memory, and rebuilt on a restart: each stock's day state
 // and the last quote time processed (from today's looks, `rebuildDay`), the
 // opening auction's queue tracking, which 排板 were decided at 09:19:45, and the
@@ -16,13 +27,14 @@
 // What the ledger holds is never guessed: a ledger that cannot be read places
 // nothing.
 import { ACCOUNT_FILE, PaperLedgerError, applyRecord, checkAppend, foldAccount, liveOn, orderId, sellableOf } from "./paper-ledger.mjs";
-import { SETTINGS_FILE, checkBuy, checkSell, lockState, readSettings, totalAssets } from "./paper-risk.mjs";
+import { SETTINGS_FILE, checkBuy, checkSell, checkSettings, lockState, readSettings, totalAssets } from "./paper-risk.mjs";
 import { beijing, canCancel, feesFor, limitPrices, phaseAt, rulesOn } from "./exchange-rules.mjs";
 import { isEmptyBook, limitsOf, nextDayState, readAuction, readOpen, seedDayState } from "./paper-book.mjs";
 import {
   buyOrder, freezeForClose, matchContinuous, releaseHeld, sellOrder, settleCloseAuction, settleOpenAuction, trackOpenAuction,
 } from "./paper-match.mjs";
-import { checkRules, exitFor, openingVenue } from "./paper-exits.mjs";
+import { checkRules, closeDecisions, exitFor, openingVenue } from "./paper-exits.mjs";
+import { paperView } from "./paper-view.mjs";
 import { isKnownTradingDate, previousTradingDates, tradingDaysBetween } from "./market-calendar.mjs";
 import { marketOn } from "./look-log.mjs";
 import { STAGE_TO_MODE } from "./mode-words.js";
@@ -43,6 +55,16 @@ const SELL_HOW = Object.freeze({
 });
 const ID_PART = /^[a-z0-9-]+$/;
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/;
+const OP_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
+const SYMBOL = /^(sh60|sz00)\d{4}$/;
+const SETTLE_FROM = "15:05:00";
+const SETTLE_BY = "15:30:00"; // past it the day is settled with the prices it has
+const OWNER_STALE_MS = { "open-auction": 20_000, "open-auction-locked": 20_000, continuous: 10_000 };
+const SETTINGS_KEYS = ["maxNames", "nameShare", "dailyLossPct", "drawdownPct"];
+
+const refused = (why) => Object.assign(new Error(why), { httpStatus: 422, code: "PAPER_REFUSED" });
+const conflict = (opId) =>
+  Object.assign(new Error(`操作编号 ${opId} 已经用在另一个操作上了，换一个编号`), { httpStatus: 409, code: "OPERATION_CONFLICT" });
 
 const positive = (n) => Number.isInteger(n) && n > 0;
 const yuan = (cents) => (cents / 100).toFixed(2);
@@ -75,10 +97,15 @@ export function createPaperAccount({
   let settings = readSettings([]).values;
   let day = null; // what today has shown
   let gapOn = null; // the date a gap was noted for before its first look
+  let lastLookAt = null;
+  const damaged = { ledger: 0, settings: 0 };
   const mems = new Map(); // order id → its matching state today
-  const poolCache = { askedMs: -Infinity, facts: new Map() };
-  const contexts = new WeakMap(); // look → what was worked out about it, once
-  const ownerCancels = new Set(); // ids of the orders the owner cancelled
+  let poolCache = { askedMs: -Infinity, facts: new Map() };
+  let contexts = new WeakMap(); // look → what was worked out about it, once
+  // From the ledger, kept beside the fold: each order's cancel and its fills.
+  const cancelsById = new Map();
+  const fillsById = new Map();
+  const settingsOps = new Map(); // opId → its line in paper-settings.jsonl
 
   const requireStarted = () => {
     if (!started) throw new Error("paper account not started");
@@ -99,8 +126,16 @@ export function createPaperAccount({
     }
     store.appendLine(ACCOUNT_FILE, record);
     applyRecord(account, record);
-    if (record.kind === "cancel" && record.by === "owner") ownerCancels.add(record.orderId);
+    keep(record);
     return true;
+  }
+
+  function keep(record) {
+    if (record.kind === "cancel") cancelsById.set(record.orderId, record);
+    else if (record.kind === "fill") {
+      if (!fillsById.has(record.orderId)) fillsById.set(record.orderId, []);
+      fillsById.get(record.orderId).push(record);
+    }
   }
 
   const nextOrderId = (date, origin) => {
@@ -142,6 +177,7 @@ export function createPaperAccount({
     if (!sd) {
       sd = {
         state: null, lastMs: -Infinity, seenEarly: false, lastBook: null, before: {}, openBook: null, preCloseBook: null, volumeBefore: null,
+        lastSeen: null, lastPrice: null, close: null,
       };
       day.syms.set(symbol, sd);
     }
@@ -226,9 +262,12 @@ export function createPaperAccount({
           ? seedDayState(b, poolCache.facts.get(symbol) ?? null)
           : nextDayState(sd.state, b, { at: b.quotedMs });
       }
-      if (!sd.openBook && !isEmptyBook(b)) {
-        const q = quoteOf(b);
-        if (q.date === ctx.date && q.clock >= "09:25:00" && q.clock < "09:30:00") sd.openBook = b;
+      const q = quoteOf(b);
+      if (!sd.openBook && !isEmptyBook(b) && q.date === ctx.date && q.clock >= "09:25:00" && q.clock < "09:30:00") sd.openBook = b;
+      sd.lastSeen = b;
+      if (positive(b.last) && q.date === ctx.date) {
+        sd.lastPrice = { cents: b.last, clock: q.clock };
+        if (q.clock >= "15:00:00") sd.close = { cents: b.last, limitUp: b.limitUp };
       }
     }
   }
@@ -527,7 +566,8 @@ export function createPaperAccount({
 
   function ownerCancelledOwed(symbol, date) {
     const origin = `sell.${symbol}.owed`;
-    for (const id of ownerCancels) {
+    for (const [id, record] of cancelsById) {
+      if (record.by !== "owner") continue;
       const order = account.orders.get(id);
       if (order?.record.origin === origin && order.record.date === date) return true;
     }
@@ -692,6 +732,135 @@ export function createPaperAccount({
     }
   }
 
+  // ---- 6. The close's settle ----
+
+  // Settles `date` at `at`: what is still in the market from that day expires,
+  // the holdings are valued at `prices` (symbol → { cents, real, limitUp, note }),
+  // and the close decides what is owed at the next open. The peak is the one
+  // the ledger folds to (a settle for an earlier day than the latest keeps it).
+  function settleDay(date, at, prices, notes) {
+    for (const order of [...account.orders.values()]) {
+      if (order.record.date !== date || account.ids.has(`${order.record.id}:x`)) continue;
+      if (account.live.has(order.record.id) || order.lapsed) cancel(order, "过期", at);
+    }
+    const closesCents = {};
+    const realCloses = {};
+    const limitsUp = {};
+    let valueCents = 0;
+    for (const [symbol, position] of account.positions) {
+      const price = prices.get(symbol);
+      closesCents[symbol] = price.cents;
+      valueCents += price.cents * position.qty;
+      if (price.real) realCloses[symbol] = price.cents;
+      if (positive(price.limitUp)) limitsUp[symbol] = price.limitUp;
+      if (price.note) notes.push(price.note);
+    }
+    const expired = [];
+    for (const order of account.orders.values()) {
+      const { record } = order;
+      if (record.side === "sell" && record.date === date && cancelsById.get(record.id)?.why === "过期") expired.push(record.symbol);
+    }
+    const { owed, unknown } = closeDecisions(account, realCloses, limitsUp, expired);
+    for (const symbol of unknown) {
+      notes.push(`${account.positions.get(symbol).name || symbol} 的收盘价或涨停价不知道，“收盘没板明天卖”定不了，明天不按它卖`);
+    }
+    const equityCents = account.cashCents + valueCents;
+    const latest = !account.lastSettle || date >= account.lastSettle.date;
+    const record = {
+      v: 1, kind: "settle", id: `${date}:settle`, at: at.toISOString(), date,
+      closesCents, cashCents: account.cashCents, valueCents, equityCents,
+      peakCents: latest ? Math.max(account.peakCents, equityCents) : account.peakCents,
+      owed, notes,
+    };
+    append(record);
+    return record;
+  }
+
+  // What a holding is valued at when its close is not known.
+  function fallbackPrice(symbol, position) {
+    const settled = account.lastSettle?.closesCents?.[symbol];
+    if (positive(settled)) return { cents: settled, how: `上一次结算（${account.lastSettle.date}）的 ${yuan(settled)}` };
+    const cost = Math.round(position.costCents / position.qty);
+    return { cents: cost, how: `成本 ${yuan(cost)}` };
+  }
+
+  const settledOn = (date) => account.ids.has(`${date}:settle`);
+
+  // Whether today still waits for its settle: a holding without its close, or an order still in the market.
+  function closesMissing(date) {
+    if (day?.date !== date) return account.positions.size > 0 || liveOrdersOn(date).length > 0;
+    for (const symbol of account.positions.keys()) if (!day.syms.get(symbol)?.close) return true;
+    return liveOrdersOn(date).length > 0;
+  }
+
+  const liveOrdersOn = (date) => [...account.live].map((id) => account.orders.get(id)).filter((order) => liveOn(order, date));
+
+  // Today's settle, from 15:05 when everything is in, at 15:30 with what there is.
+  function settleToday(ctx) {
+    if (ctx.phase !== "after" || ctx.clock < SETTLE_FROM || settledOn(ctx.date)) return null;
+    const force = ctx.clock >= SETTLE_BY;
+    if (!force && closesMissing(ctx.date)) return null;
+    const prices = new Map();
+    for (const [symbol, position] of account.positions) {
+      const sd = day.syms.get(symbol);
+      if (sd?.close) prices.set(symbol, { cents: sd.close.cents, real: true, limitUp: sd.close.limitUp });
+      else if (sd?.lastPrice) {
+        const { cents, clock } = sd.lastPrice;
+        prices.set(symbol, { cents, note: `${position.name || symbol} 到 15:30 还没拿到 15:00 以后的收盘价，按 ${clock} 的 ${yuan(cents)} 结` });
+      } else {
+        const fallback = fallbackPrice(symbol, position);
+        prices.set(symbol, { cents: fallback.cents, note: `${position.name || symbol} 今天没拿到报价，按${fallback.how}结` });
+      }
+    }
+    return settleDay(ctx.date, ctx.at, prices, []);
+  }
+
+  // The latest trading day before `date` that the account was open on and has not settled.
+  function missedDay(date) {
+    const [latest] = cal.previousTradingDates(date, 1);
+    if (!latest || latest < account.opened.date || (account.lastSettle && account.lastSettle.date >= latest)) return null;
+    return latest;
+  }
+
+  // A trading day the service missed is settled at a later day's first look
+  // that prices every holding (its close quoted after 15:00 that day, or a
+  // later day's previous close), or at the first good look from 09:15 with
+  // what it has. The days before it are only noted (plan rule 29).
+  function catchUp(ctx, { force }) {
+    const missed = missedDay(ctx.date);
+    if (!missed) return null;
+    const prices = new Map();
+    let all = true;
+    for (const [symbol, position] of account.positions) {
+      const b = ctx.books.get(symbol);
+      const q = b && Number.isFinite(b.quotedMs) ? quoteOf(b) : null;
+      let price = null;
+      if (q && q.date === missed && q.clock >= "15:00:00" && positive(b.last)) price = { cents: b.last, real: true, limitUp: b.limitUp };
+      else if (q && q.date > missed && positive(b.prevClose)) {
+        // That day's limit up is known only from the close of the day before it.
+        const before = account.lastSettle;
+        const close = before?.closesCents?.[symbol];
+        const limitUp = positive(close) && cal.previousTradingDates(missed, 1)[0] === before.date ? limitPrices(close, rulesOn(missed)).up : null;
+        price = { cents: b.prevClose, real: true, limitUp };
+      }
+      if (!price) {
+        all = false;
+        const fallback = fallbackPrice(symbol, position);
+        price = { cents: fallback.cents, note: `${position.name || symbol} 没有 ${missed} 的收盘价，按${fallback.how}结` };
+      }
+      prices.set(symbol, price);
+    }
+    if (!all && !force) return null;
+    const earlier = cal.previousTradingDates(missed, 400)
+      .filter((d) => d >= account.opened.date && (!account.lastSettle || d > account.lastSettle.date))
+      .sort();
+    if (earlier.length > 0) {
+      const [from, to] = [earlier[0], earlier[earlier.length - 1]];
+      note("noSettle", from, `${from} 到 ${to} 这 ${earlier.length} 个交易日没结算（服务没在跑），只补结了最近的 ${missed}`, ctx.at, { from, to });
+    }
+    return settleDay(missed, ctx.at, prices, [`${missed} 收盘后服务没在跑，${ctx.date} 补结`]);
+  }
+
   // ---- The looks ----
 
   function onLook(look) {
@@ -700,9 +869,12 @@ export function createPaperAccount({
     const ctx = contextOf(look);
     if (ctx.phase === "unknown" || ctx.phase === "closed") return;
     rollDay(ctx.date);
+    lastLookAt = ctx.at;
+    catchUp(ctx, { force: ctx.good && ctx.phase !== "pre" });
     if (!ctx.good) {
       if (look.fetched !== false && ctx.phase === "continuous") day.gapped = true;
       decideBoards(ctx); // a 排板 not seen at its decision is cancelled (design §7.11)
+      settleToday(ctx);
       return;
     }
     // Worked out anew: the same look handed in twice finds nothing fresh the second time.
@@ -716,6 +888,7 @@ export function createPaperAccount({
     cancels(ctx);
     remember(ctx);
     takeNotes(ctx);
+    settleToday(ctx);
   }
 
   // Today's looks again after a restart: day states, the last quote processed,
@@ -750,19 +923,246 @@ export function createPaperAccount({
     if (day) day.gapped = false;
   }
 
+  // ---- The owner's operations ----
+
+  // What an owner's operation asked for, to tell a retry from another use of its opId.
+  function payloadOf(record) {
+    if (record.kind === "open") return ["reset"];
+    if (record.kind === "control") {
+      switch (record.what) {
+        case "stop": return ["stop", record.why ?? null];
+        case "resume": return ["resume"];
+        case "cancelRequest": return ["cancel", record.orderId];
+        case "sellNow": return ["sellNow", record.symbol];
+        case "drawdownResume": return ["resumeDrawdown"];
+        default: return [record.kind, record.what];
+      }
+    }
+    if (record.values) return ["settings", settingsPayload(record.values), record.why];
+    return [record.kind];
+  }
+
+  const settingsPayload = (values) => SETTINGS_KEYS.map((key) => values?.[key]);
+
+  function checkOpId(opId) {
+    if (typeof opId !== "string" || !OP_ID.test(opId)) throw refused("要带操作编号 opId（字母、数字和 . _ : -，最多 80 个字）");
+  }
+
+  // The earlier record of this opId when the payload is the same; a 409 when it is not.
+  function priorOp(opId, payload) {
+    checkOpId(opId);
+    const found = account?.ops.get(opId) ?? settingsOps.get(opId) ?? null;
+    if (found && JSON.stringify(payloadOf(found)) !== JSON.stringify(payload)) throw conflict(opId);
+    return found;
+  }
+
+  function readable() {
+    requireStarted();
+    if (!account) throw refused(error);
+  }
+
+  const ownerRecord = (what, opId, at, fields = {}) => ({ ...base("control", `owner:${opId}`, at), what, by: "owner", opId, ...fields });
+
+  // Cancels now when the exchange takes a cancel now (a held order any time);
+  // otherwise the look that first can does it. False when it has to wait.
+  function cancelIfAllowed(order, why, at, by) {
+    const { date, clock } = beijing(at);
+    rollDay(date);
+    const phase = phaseAt(at, cal.isKnownTradingDate);
+    const allowed = heldBackAt(order, memOf(order), clock) || (canCancel(phase) && (phase !== "open-auction" || by === "owner"));
+    if (allowed) cancel(order, why, at, by);
+    return allowed;
+  }
+
+  function checkWhy(why) {
+    if (why === undefined || why === null) return null;
+    if (typeof why !== "string" || why.length > 200) throw refused("why 要是 200 字以内的一句话");
+    return why;
+  }
+
+  const owner = {
+    stop({ opId, why } = {}) {
+      readable();
+      const reason = checkWhy(why);
+      const prior = priorOp(opId, ["stop", reason]);
+      if (prior) return { record: prior, duplicate: true };
+      if (account.controls.stopped) throw refused("已经停手了");
+      const at = now();
+      const record = ownerRecord("stop", opId, at, { why: reason });
+      append(record);
+      // 停手 takes the resting buys back where the exchange lets it now; the looks do the rest.
+      for (const order of liveOrdersOn(beijing(at).date)) if (order.record.side === "buy") cancelIfAllowed(order, "停手", at, "system");
+      return { record, duplicate: false };
+    },
+
+    resume({ opId } = {}) {
+      readable();
+      const prior = priorOp(opId, ["resume"]);
+      if (prior) return { record: prior, duplicate: true };
+      if (!account.controls.stopped) throw refused("没在停手");
+      const record = ownerRecord("resume", opId, now(), { why: null });
+      append(record);
+      return { record, duplicate: false };
+    },
+
+    cancelOrder(id, { opId } = {}) {
+      readable();
+      const prior = priorOp(opId, ["cancel", id]);
+      if (prior) return { record: prior, cancelled: !account.live.has(id), duplicate: true };
+      const at = now();
+      const { date } = beijing(at);
+      const order = typeof id === "string" ? account.orders.get(id) : undefined;
+      if (!order) throw refused(`没有这张单：${id}`);
+      if (!liveOn(order, date)) throw refused("这张单已经不在场内了（成交完、撤了或过期了）");
+      if (phaseAt(at, cal.isKnownTradingDate) === "after") throw refused("15:00 以后没成交的单自己过期，不用撤");
+      const record = ownerRecord("cancelRequest", opId, at, { why: "所有者撤单", orderId: id });
+      append(record);
+      // 09:20–09:30, 14:57–15:00 and lunch: the first look that can cancels it, after its matching.
+      const cancelled = cancelIfAllowed(order, "所有者撤单", at, "owner");
+      return { record, cancelled, duplicate: false };
+    },
+
+    sellNow(symbol, { opId } = {}) {
+      readable();
+      const prior = priorOp(opId, ["sellNow", symbol]);
+      if (prior) return { record: prior, order: account.orders.get(prior.orderId)?.record ?? null, duplicate: true };
+      if (typeof symbol !== "string" || !SYMBOL.test(symbol)) throw refused(`代码不对：${symbol}`);
+      const at = now();
+      const { date, clock } = beijing(at);
+      rollDay(date);
+      const position = account.positions.get(symbol);
+      if (!position) throw refused("没有这只的持仓");
+      if (sellableOf(position, date) <= 0) throw refused("今天买的不卖，明天才能卖");
+      const phase = phaseAt(at, cal.isKnownTradingDate);
+      const venues = {
+        "open-auction": { venue: "auction" }, "open-auction-locked": { venue: "auction" },
+        "no-orders": { venue: "held", releaseAt: "09:30:00" }, continuous: { venue: "immediate" }, lunch: { venue: "held", releaseAt: "13:00:00" },
+      };
+      const exit = venues[phase];
+      if (!exit) {
+        if (phase === "pre") throw refused("09:15 以前不能卖，09:15 开盘集合竞价以后再点");
+        if (phase === "close-auction" || phase === "after") throw refused("14:57 以后不下新单，明天再卖");
+        throw refused(phase === "unknown" ? "交易日历缺失，不下单" : "今天不是交易日");
+      }
+      const book = day.syms.get(symbol)?.lastSeen ?? null;
+      if (!book || quoteOf(book).date !== date) throw refused("盯盘今天还没看到这只的报价，等看到再卖");
+      const staleMs = OWNER_STALE_MS[phase];
+      if (staleMs && at.getTime() - book.quotedMs > staleMs)
+        throw refused(`这只的报价不新（最新的是 ${quoteOf(book).clock} 的），等报价恢复再卖`);
+      const rules = rulesOn(date);
+      let spec;
+      try {
+        spec = sellOrder(exit, { book, rules });
+      } catch (e) {
+        if (!(e instanceof RangeError)) throw e;
+        throw refused("这只的昨收和涨跌停价读不出来");
+      }
+      const check = checkSell({ symbol, priceCents: spec.priceCents, venue: spec.venue }, { account, date, phase, book, fresh: true, rules });
+      if (!check.ok) throw refused(check.why);
+      const id = nextOrderId(date, `sell.${symbol}.owner`);
+      const record = ownerRecord("sellNow", opId, at, { why: "所有者卖掉", symbol, orderId: id });
+      append(record);
+      const order = {
+        ...base("order", id, at),
+        side: "sell", symbol, name: position.name, priceCents: spec.priceCents, qty: check.qty, venue: spec.venue,
+        releaseAt: spec.releaseAt, until: spec.until, checkAt: null, reprice: spec.reprice, how: "所有者卖掉", why: "所有者卖掉",
+        fallback: false, by: "owner", origin: `sell.${symbol}.owner`, plan: null, params: null, quotedMs: book.quotedMs, look: book,
+      };
+      append(order);
+      return { record, order, duplicate: false };
+    },
+
+    resumeDrawdown({ opId } = {}) {
+      readable();
+      const prior = priorOp(opId, ["resumeDrawdown"]);
+      if (prior) return { record: prior, duplicate: true };
+      if (!account.controls.drawdownLocked) throw refused("回撤闸没锁着，不用恢复");
+      const record = ownerRecord("drawdownResume", opId, now(), { why: "所有者恢复" });
+      append(record);
+      return { record, duplicate: false };
+    },
+
+    // The ledger is renamed and kept, never deleted (design §7.8); a new
+    // account opens. It also gets the owner out of a ledger that cannot be read.
+    reset({ opId, confirm } = {}) {
+      requireStarted();
+      checkOpId(opId);
+      if (confirm !== "重开") throw refused("重开要带 confirm: \"重开\"：旧账本改名留着，新开一个 100,000 的账户");
+      const prior = priorOp(opId, ["reset"]);
+      if (prior) return { record: prior, duplicate: true };
+      const at = now();
+      const { date, clock } = beijing(at);
+      const renamedTo = `paper-account-${date.replaceAll("-", "")}-${clock.replaceAll(":", "")}.jsonl`;
+      try {
+        store.rename(ACCOUNT_FILE, renamedTo);
+      } catch (e) {
+        if (e.code === "EEXIST") throw refused("同一秒里已经重开过一次，过一秒再试");
+        if (e.code !== "ENOENT") throw e;
+      }
+      account = foldAccount([]);
+      error = null;
+      damaged.ledger = 0;
+      cancelsById.clear();
+      fillsById.clear();
+      mems.clear();
+      day = null;
+      gapOn = null;
+      contexts = new WeakMap();
+      poolCache = { askedMs: -Infinity, facts: new Map() };
+      const record = { ...base("open", "open", at), capitalCents: CAPITAL_CENTS, by: "owner", opId };
+      append(record);
+      return { record, renamedTo, duplicate: false };
+    },
+
+    // One whole set of values a line, with who and why (plan rule 26).
+    saveSettings({ opId, values, why } = {}) {
+      requireStarted();
+      if (typeof why !== "string" || !why.trim() || why.length > 200) throw refused("改设置要写为什么（200 字以内）");
+      let checked;
+      try {
+        checked = checkSettings(values);
+      } catch (e) {
+        if (!(e instanceof RangeError)) throw e;
+        throw refused(
+          `设置的数不对：${e.message}。要一整份四个数：最多几只 maxNames 是 1–10 的整数；单只上限 nameShare 是 [分子, 分母]，`
+          + "1 ≤ 分子 ≤ 分母 ≤ 10；日亏损闸 dailyLossPct 0.5–20、回撤闸 drawdownPct 1–50，这两个百分数最多一位小数（3 或 2.5 可以，2.55 不行）",
+        );
+      }
+      const prior = priorOp(opId, ["settings", settingsPayload(checked), why]);
+      if (prior) return { record: prior, duplicate: true };
+      const record = {
+        values: { maxNames: checked.maxNames, nameShare: [...checked.nameShare], dailyLossPct: checked.dailyLossPct, drawdownPct: checked.drawdownPct },
+        at: now().toISOString(), by: "owner", why, opId,
+      };
+      store.appendLine(SETTINGS_FILE, record);
+      settingsOps.set(opId, record);
+      settings = checked;
+      return { record, duplicate: false };
+    },
+  };
+
   return {
     start() {
       if (started) return this.status();
       started = true;
-      settings = readSettings(store.readLines(SETTINGS_FILE).records).values;
-      const { records, damaged } = store.readLines(ACCOUNT_FILE);
-      if (damaged > 0) {
-        error = `账本有 ${damaged} 行读不出来（写到一半断电或崩溃会留下这样的行）。不下新单，也不自己修；要重开账户才能接着用`;
+      const saved = store.readLines(SETTINGS_FILE);
+      settings = readSettings(saved.records).values;
+      damaged.settings = saved.damaged;
+      for (const line of saved.records) if (typeof line?.opId === "string" && !settingsOps.has(line.opId)) settingsOps.set(line.opId, line);
+      const { records, damaged: bad } = store.readLines(ACCOUNT_FILE);
+      damaged.ledger = bad;
+      if (bad > 0) {
+        error = `账本有 ${bad} 行读不出来（写到一半断电或崩溃会留下这样的行）。不下新单，也不自己修；要重开账户才能接着用`;
         return this.status();
       }
       try {
         account = foldAccount(records);
-        for (const r of records) if (r?.kind === "cancel" && r.by === "owner") ownerCancels.add(r.orderId);
+        const kept = new Set();
+        for (const r of records) {
+          if (!r || kept.has(r.id)) continue;
+          kept.add(r.id);
+          keep(r);
+        }
       } catch (e) {
         if (!(e instanceof PaperLedgerError)) throw e;
         account = null;
@@ -833,8 +1233,49 @@ export function createPaperAccount({
       return { record };
     },
 
+    ...owner,
+
+    /** Settles what is due at `at` (the looks do this themselves; for the tests). */
+    settle(at = now()) {
+      requireStarted();
+      if (!account) return null;
+      const when = at instanceof Date ? at : new Date(at);
+      const { date, clock } = beijing(when);
+      const phase = phaseAt(when, cal.isKnownTradingDate);
+      if (phase === "unknown") return null;
+      rollDay(date);
+      const ctx = { at: when, date, clock, phase, books: new Map() };
+      const caught = phase === "closed" ? null : catchUp(ctx, { force: true });
+      return settleToday(ctx) ?? caught;
+    },
+
+    // waitingClose: past 15:00 of a trading day, not settled, and a holding
+    // still lacks its close or an order is still in the market (until 15:30).
     status() {
-      return { readable: account !== null, error, opened: account?.opened ?? null };
+      let waitingClose = false;
+      if (account?.opened) {
+        const at = now();
+        const { date, clock } = beijing(at);
+        waitingClose = phaseAt(at, cal.isKnownTradingDate) === "after" && clock < SETTLE_BY && !settledOn(date) && closesMissing(date);
+      }
+      return { readable: account !== null, error, opened: account?.opened ?? null, waitingClose };
+    },
+
+    view() {
+      requireStarted();
+      const at = now();
+      const { date, clock } = beijing(at);
+      const today = day?.date === date ? day : null;
+      const books = new Map();
+      const states = new Map();
+      for (const [symbol, sd] of today?.syms ?? []) {
+        if (sd.lastSeen) books.set(symbol, sd.lastSeen);
+        if (sd.state) states.set(symbol, sd.state);
+      }
+      return paperView({
+        today: date, clock, phase: phaseAt(at, cal.isKnownTradingDate), account, error, settings, books, states,
+        cancels: cancelsById, fills: fillsById, lastLookAt, damaged,
+      });
     },
   };
 }

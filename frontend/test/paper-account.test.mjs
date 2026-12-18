@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import * as nodeFs from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStore } from "../workbench-store.mjs";
-import { ACCOUNT_FILE, orderId } from "../paper-ledger.mjs";
+import { ACCOUNT_FILE, foldAccount, orderId } from "../paper-ledger.mjs";
+import { SETTINGS_FILE } from "../paper-risk.mjs";
 import { createPaperAccount } from "../paper-account.mjs";
 import { book, instant, look } from "./fixtures/paper-books.mjs";
 
@@ -18,18 +20,45 @@ const opened = (date = YESTERDAY) => rec("open", "open", date, "09:00:00", { cap
 const STOP_DAYS = [{ kind: "stop", pct: 5 }, { kind: "days", n: 3 }];
 
 // 4,500 凯撒旅业 bought at 6.75 on the Friday: cost 3,038,289 with the fees, stop line 6.41.
-function holding({ symbol = "sz000796", name = "凯撒旅业", qty = 4_500, priceCents = 675, rules = STOP_DAYS } = {}) {
-  const origin = `buy.p-20261218.e-${symbol}`;
-  const id = orderId(YESTERDAY, origin, 1);
+// rules: null registers none (the fallback applies).
+function holding({ symbol = "sz000796", name = "凯撒旅业", qty = 4_500, priceCents = 675, rules = STOP_DAYS, date = YESTERDAY } = {}) {
+  const origin = `buy.p-${date.replaceAll("-", "")}.e-${symbol}`;
+  const id = orderId(date, origin, 1);
   return [
-    rec("order", id, YESTERDAY, "10:00:00", {
+    rec("order", id, date, "10:00:00", {
       side: "buy", symbol, name, priceCents, qty, venue: "continuous", releaseAt: null, until: null, checkAt: null,
       reprice: false, how: "打板", by: "plan", origin, plan: null, params: null, quotedMs: 0, look: null,
     }),
-    rec("fill", `${id}:f1`, YESTERDAY, "10:01:00", {
+    rec("fill", `${id}:f1`, date, "10:01:00", {
       orderId: id, priceCents, qty, feesCents: { commission: 759, transfer: 30, stamp: 0 }, how: "吃卖盘", quotedMs: 0, look: null,
     }),
-    rec("sellRules", `${YESTERDAY}:rules:${symbol}:1`, YESTERDAY, "10:02:00", { symbol, rules, from: null }),
+    ...(rules ? [rec("sellRules", `${date}:rules:${symbol}:1`, date, "10:02:00", { symbol, rules, from: null })] : []),
+  ];
+}
+
+// The closes the books below open from (their previous closes).
+const PREV = { sz000796: 700, sh600100: 1000, sz000200: 500 };
+
+// A ledger opened before today was settled on the Friday, as a running service
+// would have done: without it, the first look of today catches that settle up.
+function withFridaySettle(seed) {
+  if (seed.some((r) => r.kind === "settle") || !seed.some((r) => r.kind === "open" && r.date < TODAY)) return seed;
+  const before = seed.filter((r) => r.date <= YESTERDAY);
+  const after = seed.filter((r) => r.date > YESTERDAY);
+  const fold = foldAccount(before);
+  const closesCents = {};
+  let valueCents = 0;
+  for (const [symbol, position] of fold.positions) {
+    closesCents[symbol] = PREV[symbol];
+    valueCents += PREV[symbol] * position.qty;
+  }
+  const equityCents = fold.cashCents + valueCents;
+  return [
+    ...before,
+    rec("settle", `${YESTERDAY}:settle`, YESTERDAY, "15:05:00", {
+      closesCents, cashCents: fold.cashCents, valueCents, equityCents, peakCents: Math.max(fold.peakCents, equityCents), owed: [], notes: [],
+    }),
+    ...after,
   ];
 }
 
@@ -52,10 +81,17 @@ const intent = (symbol, method, fields = {}) => ({
 const failedLook = (at) => ({ at: instant(at), fetched: instant(at), ok: false, stale: false, books: new Map() });
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup(t, { seed = [opened()], ...options } = {}) {
+// A daily lock of 5%: the tests that drop 凯撒 to its limit down for other
+// reasons (a 3% loss of the Friday's equity) are not about the lock.
+const LOOSE_LOCK = { values: { maxNames: 3, nameShare: [1, 3], dailyLossPct: 5, drawdownPct: 15 }, at: iso(YESTERDAY, "20:00:00"), by: "owner", why: "测试", opId: "loose" };
+
+function setup(t, { seed: given = [opened()], settled = true, fs = nodeFs, beforeSeed = () => {}, settings = null, ...options } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "paper-account-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const store = createStore({ dir });
+  beforeSeed(dir);
+  const store = createStore({ dir, fs });
+  if (settings) store.appendLine(SETTINGS_FILE, settings);
+  const seed = settled ? withFridaySettle(given) : given;
   for (const record of seed) store.appendLine(ACCOUNT_FILE, record);
   let clock = instant("09:00:00");
   const make = (more = {}) => {
@@ -79,7 +115,7 @@ const kinds = (records) => records.map((r) => r.kind);
 test("the account opens itself once with 100,000", (t) => {
   const s = setup(t, { seed: [] });
   const account = s.make();
-  assert.deepEqual(account.status(), { readable: true, error: null, opened: { date: TODAY, capitalCents: 10_000_000 } });
+  assert.deepEqual(account.status(), { readable: true, error: null, opened: { date: TODAY, capitalCents: 10_000_000 }, waitingClose: false });
   const records = s.lines();
   assert.equal(records.length, 1);
   assert.equal(records[0].kind, "open");
@@ -150,7 +186,7 @@ test("a stale look neither triggers nor matches; a cancel due in it waits for th
 });
 
 test("the quotes come back: a queued buy fills on the volume traded in the gap, a 低吸 fills at its price if the day's low went below it (断档后补记), a sell that was due goes at the new look's prices", (t) => {
-  const s = setup(t, { seed: [opened(), ...holding()] });
+  const s = setup(t, { seed: [opened(), ...holding()], settings: LOOSE_LOCK });
   const account = s.make();
   const l0 = look("10:00:00", [kaisa("10:00:00"), sealedYi("10:00:00", 5_000_000), jia("10:00:00", { low: 1002 })]);
   account.onLook(l0);
@@ -439,7 +475,7 @@ test("two fills of one order pay one 5-yuan minimum", (t) => {
 });
 
 test("restart: the same look again records nothing, and the queue goes on from the recorded ahead and the cumulative volume", (t) => {
-  const s = setup(t, { seed: [opened(), ...holding()] });
+  const s = setup(t, { seed: [opened(), ...holding()], settings: LOOSE_LOCK });
   const first = s.make();
   const l0 = look("10:00:00", [kaisa("10:00:00"), sealedYi("10:00:00", 5_000_000)]);
   first.onLook(l0);
@@ -461,7 +497,7 @@ test("restart: the same look again records nothing, and the queue goes on from t
 });
 
 test("an older quote of a stock is not processed again", (t) => {
-  const s = setup(t, { seed: [opened(), ...holding()] });
+  const s = setup(t, { seed: [opened(), ...holding()], settings: LOOSE_LOCK });
   const account = s.make();
   account.onLook(look("10:00:03", [kaisa("10:00:03")]));
   account.onLook(look("10:00:06", [kaisa("10:00:00", { last: 630, bids: [[629, 100_000]] })]));
@@ -470,7 +506,7 @@ test("an older quote of a stock is not processed again", (t) => {
 });
 
 test("a stock lagging a fresh batch by more than 60 s neither triggers nor matches", (t) => {
-  const s = setup(t, { seed: [opened(), ...holding()] });
+  const s = setup(t, { seed: [opened(), ...holding()], settings: LOOSE_LOCK });
   const account = s.make();
   const l0 = look("10:00:00", [kaisa("10:00:00"), jia("10:00:00")]);
   account.onLook(l0);
@@ -712,4 +748,507 @@ test("after a restart at lunch a held order past its release is not taken back w
   account.onLook(look("13:00:00", [yi("13:00:00", { asks: [[512, 10_000]], last: 511 })]));
   const records = s.fresh();
   assert.deepEqual(records.map((r) => [r.kind, r.orderId, r.by]), [["cancel", id, "owner"]]);
+});
+
+// ---- Task 11: the close's settle, the owner's controls, what the page shows ----
+
+const NEXT = "2026-12-22"; // the Tuesday after
+const on = (date, clock) => `${date} ${clock}`;
+const emptyLook = (at) => ({ at: instant(at), fetched: false, ok: false, stale: false, books: new Map() });
+// A book of the close: after 15:00 every level is zero.
+const closing = (make, at, last, fields = {}) => make(at, { last, bids: [], asks: [], volume: 20_000_000, ...fields });
+const refusedWith = (pattern) => (e) => e.httpStatus === 422 && e.code === "PAPER_REFUSED" && pattern.test(e.message);
+const conflicted = (e) => e.httpStatus === 409 && e.code === "OPERATION_CONFLICT";
+const NOSEAL = [{ kind: "noSeal" }, { kind: "stop", pct: 20 }, { kind: "days", n: 5 }];
+const settles = (records) => records.filter((r) => r.kind === "settle");
+const trading = (records) => records.filter((r) => ["order", "fill", "cancel", "queue", "settle"].includes(r.kind));
+
+// 凯撒 4,500 and 甲 1,000, both bought on the Friday with a 收盘没板明天卖; settled Friday at 7.00 and 10.00.
+// Cash 5,970,922; the Friday's equity 10,120,922.
+function twoHoldings(t, options = {}) {
+  return setup(t, {
+    seed: [opened(), ...holding({ rules: NOSEAL }), ...holding({ symbol: "sh600100", name: "甲股份", qty: 1_000, priceCents: 990, rules: NOSEAL })],
+    ...options,
+  });
+}
+
+// The two holdings through the close of the Monday: 凯撒 closes at 6.90 (not the limit), 甲 at its limit 11.00.
+function settledMonday(t) {
+  const s = twoHoldings(t);
+  const account = s.make();
+  s.setNow("15:00:01");
+  assert.equal(account.status().waitingClose, true);
+  account.onLook(look("15:00:05", [closing(kaisa, "15:00:02", 690), closing(jia, "15:00:03", 1100)]));
+  s.setNow("15:00:06");
+  assert.equal(account.status().waitingClose, false); // the closes are in; the 15:05 look settles
+  assert.deepEqual(settles(s.fresh()), []);
+  account.onLook(emptyLook("15:05:00"));
+  return { s, account, records: s.fresh() };
+}
+
+test("at 15:05 the day is settled from the first look after 15:00: closes, equity, peak and the owed sells", (t) => {
+  const { s, account, records } = settledMonday(t);
+  assert.deepEqual(kinds(records), ["settle"]);
+  const [settle] = records;
+  assert.equal(settle.id, `${TODAY}:settle`);
+  assert.equal(settle.date, TODAY);
+  assert.deepEqual(settle.closesCents, { sz000796: 690, sh600100: 1100 });
+  assert.equal(settle.cashCents, 5_970_922);
+  assert.equal(settle.valueCents, 4_500 * 690 + 1_000 * 1100);
+  assert.equal(settle.equityCents, 10_175_922);
+  assert.equal(settle.peakCents, 10_175_922);
+  assert.deepEqual(settle.owed, [{ symbol: "sz000796", why: "收盘没板" }]);
+  assert.deepEqual(settle.notes, []);
+  account.onLook(emptyLook("15:05:15"));
+  assert.deepEqual(s.fresh(), []);
+  assert.equal(account.status().waitingClose, false);
+  assert.equal(s.make().status().readable, true); // the peak written is the one the ledger folds to
+});
+
+test("the owed sells go into the next day's 09:15 auction at the limit down", (t) => {
+  const { s, account } = settledMonday(t);
+  s.setNow(on(NEXT, "09:15:00"));
+  account.onLook(look(on(NEXT, "09:15:03"), [
+    kaisa(on(NEXT, "09:15:03"), { prev: 690, last: 690, open: 0, volume: 0, bids: [[690, 1_000], [0, 0]], asks: [[690, 1_000], [0, 5_000]] }),
+  ]));
+  const records = s.fresh();
+  assert.deepEqual(kinds(records), ["order"]);
+  assert.deepEqual(
+    [records[0].id, records[0].side, records[0].venue, records[0].priceCents, records[0].qty, records[0].how],
+    [`${NEXT}:sell.sz000796.owed:1`, "sell", "auction", 621, 4_500, "欠着的卖出"],
+  );
+});
+
+test("a 一字 limit-down open: the opening sell queues on, expires at 15:00 and is owed again", (t) => {
+  const settled = rec("settle", `${YESTERDAY}:settle`, YESTERDAY, "15:05:00", {
+    closesCents: { sz000796: 700 }, cashCents: 6_961_711, valueCents: 3_150_000, equityCents: 10_111_711, peakCents: 10_111_711,
+    owed: [{ symbol: "sz000796", why: "收盘没板" }], notes: [],
+  });
+  const s = setup(t, { seed: [opened(), ...holding(), settled] });
+  const account = s.make();
+  account.onLook(look("09:15:03", [kaisa("09:15:03", { open: 0, volume: 0, bids: [[630, 1_000], [0, 0]], asks: [[630, 900_000], [0, 4_000_000]] })]));
+  const [sell] = trading(s.fresh());
+  assert.deepEqual([sell.venue, sell.priceCents, sell.how], ["auction", 630, "欠着的卖出"]);
+  const downOpen = (at, volume, ahead) => kaisa(at, { last: 630, open: 630, high: 630, low: 630, volume, bids: [], asks: [[630, ahead]] });
+  account.onLook(look("09:25:03", [downOpen("09:25:03", 100_000, 5_000_000)]));
+  const opened925 = trading(s.fresh());
+  assert.deepEqual(kinds(opened925), ["queue"]);
+  assert.equal(opened925[0].aheadShares, 5_000_000);
+  account.onLook(look("09:30:00", [downOpen("09:30:00", 100_000, 5_000_000)]));
+  account.onLook(look("10:00:00", [downOpen("10:00:00", 300_000, 4_900_000)]));
+  account.onLook(look("14:56:57", [downOpen("14:56:57", 400_000, 4_800_000)]));
+  account.onLook(look("14:57:00", [kaisa("14:57:00", { last: 630, volume: 400_000, bids: [], asks: [] })]));
+  account.onLook(look("15:00:05", [closing(kaisa, "15:00:02", 630, { volume: 500_000 })]));
+  const closed = trading(s.fresh());
+  assert.deepEqual(closed.map((r) => [r.kind, r.orderId, r.why ?? r.aheadShares]), [
+    ["queue", sell.id, 4_800_000], ["queue", sell.id, 4_700_000], ["cancel", sell.id, "过期"],
+  ]);
+  account.onLook(emptyLook("15:05:00"));
+  const [settle] = settles(s.fresh());
+  assert.deepEqual(settle.owed, [{ symbol: "sz000796", why: "没卖掉" }]);
+  assert.deepEqual(settle.closesCents, { sz000796: 630 });
+
+  account.onLook(look(on(NEXT, "09:15:03"), [
+    kaisa(on(NEXT, "09:15:03"), { prev: 630, last: 630, open: 0, volume: 0, bids: [[567, 1_000], [0, 0]], asks: [[567, 900_000], [0, 0]] }),
+  ]));
+  const again = trading(s.fresh());
+  assert.deepEqual(again.map((r) => [r.kind, r.id, r.venue, r.priceCents]), [["order", `${NEXT}:sell.sz000796.owed:1`, "auction", 567]]);
+});
+
+test("without the closes the settle tries again until 15:30, then settles with what it has and says so", (t) => {
+  const s = twoHoldings(t);
+  const account = s.make();
+  account.onLook(look("14:56:57", [kaisa("14:56:57"), jia("14:56:57", { last: 1005 })]));
+  account.onLook(look("15:00:05", [closing(kaisa, "15:00:02", 690)]));
+  for (const clock of ["15:05:00", "15:15:00", "15:29:45"]) {
+    account.onLook(emptyLook(clock));
+    s.setNow(clock);
+    assert.equal(account.status().waitingClose, true, clock);
+  }
+  assert.deepEqual(settles(s.fresh()), []);
+  s.setNow("15:30:00");
+  account.onLook(emptyLook("15:30:00"));
+  const [settle] = settles(s.fresh());
+  assert.deepEqual(settle.closesCents, { sz000796: 690, sh600100: 1005 });
+  assert.equal(settle.notes.length, 2);
+  assert.match(settle.notes[0], /甲股份.*15:30.*14:56:57.*10\.05/);
+  assert.match(settle.notes[1], /甲股份.*收盘没板明天卖.*定不了/); // its 收盘没板明天卖 cannot be decided without the close
+  assert.deepEqual(settle.owed, [{ symbol: "sz000796", why: "收盘没板" }]);
+  assert.equal(account.status().waitingClose, false);
+});
+
+test("a missed settle is caught up at the next start for the latest trading day only", (t) => {
+  const s = setup(t, { settled: false, seed: [opened("2026-12-16"), ...holding({ date: "2026-12-16" })] });
+  const account = s.make();
+  account.onLook(emptyLook("09:10:00")); // nothing to price it with yet
+  assert.deepEqual(s.fresh(), []);
+  account.onLook(look("09:15:03", [kaisa("09:15:03", { open: 0, volume: 0, bids: [[700, 1_000], [0, 0]], asks: [[700, 1_000], [0, 0]] })]));
+  const records = s.fresh();
+  assert.deepEqual(kinds(records), ["note", "settle"]);
+  assert.deepEqual([records[0].what, records[0].from, records[0].to], ["noSettle", "2026-12-16", "2026-12-17"]);
+  assert.match(records[0].text, /2026-12-16.*2026-12-17.*没结算/);
+  const settle = records[1];
+  assert.equal(settle.date, YESTERDAY);
+  assert.deepEqual(settle.closesCents, { sz000796: 700 });
+  assert.equal(settle.equityCents, 6_961_711 + 3_150_000);
+  assert.match(settle.notes[0], /补结/);
+  account.onLook(look("09:15:06", [kaisa("09:15:06", { open: 0, volume: 0, bids: [[700, 1_000], [0, 0]], asks: [[700, 1_000], [0, 0]] })]));
+  assert.deepEqual(s.fresh(), []);
+});
+
+test("the daily lock: at 97% of the last settle the day's new buys stop; the next day it is gone", (t) => {
+  const s = setup(t, { seed: [opened(), ...holding({ rules: [{ kind: "stop", pct: 20 }, { kind: "days", n: 5 }] })] });
+  const account = s.make();
+  // The Friday's equity is 10,111,711: 6.32 puts the total at 9,805,711, under 97% of it (9,808,359.67).
+  const l0 = look("10:00:00", [kaisa("10:00:00", { last: 632, bids: [[631, 10_000]], asks: [[633, 10_000]] }), jia("10:00:00")]);
+  account.onLook(l0);
+  assert.deepEqual(s.fresh().map((r) => [r.kind, r.what]), [["control", "dailyLock"]]);
+  const refused = account.submitBuy(intent("sh600100", "低吸", { fraction: 1, params: { priceCents: 1000 } }), l0);
+  assert.equal(refused.notPlaced.gate, 1);
+  assert.match(refused.notPlaced.why, /日亏损闸/);
+  s.setNow("10:00:01");
+  assert.equal(account.view().locks.daily, true);
+  assert.ok(account.view().notices.some((n) => /日亏损闸锁了/.test(n)));
+  account.onLook(look("15:00:05", [closing(kaisa, "15:00:02", 632)]));
+  account.onLook(emptyLook("15:05:00"));
+  assert.equal(settles(s.fresh())[0].equityCents, 9_805_711);
+
+  s.setNow(on(NEXT, "10:00:00"));
+  const l1 = look(on(NEXT, "10:00:00"), [
+    kaisa(on(NEXT, "10:00:00"), { prev: 632, last: 632, bids: [[631, 10_000]], asks: [[633, 10_000]] }), jia(on(NEXT, "10:00:00")),
+  ]);
+  account.onLook(l1);
+  assert.deepEqual(s.fresh(), []);
+  assert.ok(account.submitBuy(intent("sh600100", "低吸", { fraction: 1, params: { priceCents: 1000 } }), l1).order);
+  assert.equal(account.view().locks.daily, false);
+});
+
+test("the drawdown lock holds until the owner resumes, and the peak starts again from there", (t) => {
+  const peak = rec("settle", "2026-12-17:settle", "2026-12-17", "15:05:00", {
+    closesCents: {}, cashCents: 12_000_000, valueCents: 0, equityCents: 12_000_000, peakCents: 12_000_000, owed: [], notes: [],
+  });
+  const friday = rec("settle", `${YESTERDAY}:settle`, YESTERDAY, "15:05:00", {
+    closesCents: { sz000796: 700 }, cashCents: 6_961_711, valueCents: 3_150_000, equityCents: 10_111_711, peakCents: 12_000_000, owed: [], notes: [],
+  });
+  const s = setup(t, { seed: [opened("2026-12-17"), peak, ...holding(), friday] });
+  const account = s.make();
+  s.setNow("09:00:00");
+  assert.throws(() => account.resumeDrawdown({ opId: "r-0" }), refusedWith(/回撤闸没锁/));
+
+  // 10,111,711 is under 85% of the 12,000,000 peak (10,200,000).
+  const l0 = look("10:00:00", [kaisa("10:00:00"), jia("10:00:00")]);
+  account.onLook(l0);
+  assert.deepEqual(s.fresh().map((r) => [r.kind, r.what]), [["control", "drawdownLock"]]);
+  assert.equal(account.submitBuy(intent("sh600100", "低吸", { fraction: 1, params: { priceCents: 1000 } }), l0).notPlaced.gate, 1);
+  account.onLook(look("15:00:05", [closing(kaisa, "15:00:02", 700)]));
+  account.onLook(emptyLook("15:05:00"));
+  const monday = settles(s.fresh())[0];
+  assert.deepEqual([monday.equityCents, monday.peakCents], [10_111_711, 12_000_000]);
+
+  s.setNow(on(NEXT, "10:00:00"));
+  const l1 = look(on(NEXT, "10:00:00"), [kaisa(on(NEXT, "10:00:00")), jia(on(NEXT, "10:00:00"))]);
+  account.onLook(l1);
+  assert.equal(account.submitBuy(intent("sh600100", "低吸", { fraction: 1, params: { priceCents: 1000 } }), l1).notPlaced.gate, 1);
+  assert.equal(account.view().locks.drawdown, true);
+  assert.ok(account.view().notices.some((n) => /回撤闸锁了/.test(n)));
+  s.fresh();
+
+  s.setNow(on(NEXT, "10:00:01"));
+  const resumed = account.resumeDrawdown({ opId: "r-1" });
+  assert.deepEqual([resumed.record.kind, resumed.record.what, resumed.record.by, resumed.duplicate], ["control", "drawdownResume", "owner", false]);
+  const l2 = look(on(NEXT, "10:00:03"), [kaisa(on(NEXT, "10:00:03")), jia(on(NEXT, "10:00:03"))]);
+  account.onLook(l2);
+  const buy = account.submitBuy(intent("sh600100", "低吸", { fraction: 1, params: { priceCents: 1000 } }), l2);
+  assert.ok(buy.order, JSON.stringify(buy.notPlaced));
+  account.onLook(look(on(NEXT, "15:00:05"), [closing(kaisa, on(NEXT, "15:00:02"), 720), closing(jia, on(NEXT, "15:00:03"), 1010)]));
+  account.onLook(emptyLook(on(NEXT, "15:05:00")));
+  const tuesday = settles(s.fresh())[0];
+  assert.deepEqual([tuesday.equityCents, tuesday.peakCents], [6_961_711 + 4_500 * 720, 6_961_711 + 4_500 * 720]);
+  assert.equal(s.make().status().readable, true);
+});
+
+test("the same opId twice records once; another payload under it is a conflict", (t) => {
+  const s = setup(t);
+  const account = s.make();
+  s.setNow("10:00:00");
+  const first = account.stop({ opId: "op-a", why: "看不懂" });
+  assert.deepEqual([first.record.id, first.record.what, first.record.by, first.record.why, first.duplicate], ["owner:op-a", "stop", "owner", "看不懂", false]);
+  const again = account.stop({ opId: "op-a", why: "看不懂" });
+  assert.deepEqual([again.record.id, again.duplicate], ["owner:op-a", true]);
+  assert.equal(s.lines().filter((r) => r.kind === "control").length, 1);
+  assert.throws(() => account.stop({ opId: "op-a", why: "别的" }), conflicted);
+  assert.throws(() => account.resume({ opId: "op-a" }), conflicted);
+  assert.throws(() => account.stop({}), refusedWith(/opId/));
+
+  const values = { maxNames: 2, nameShare: [1, 3], dailyLossPct: 3, drawdownPct: 15 };
+  assert.equal(account.saveSettings({ opId: "op-s", values, why: "先少做" }).duplicate, false);
+  assert.equal(account.saveSettings({ opId: "op-s", values, why: "先少做" }).duplicate, true);
+  assert.throws(() => account.saveSettings({ opId: "op-s", values: { ...values, maxNames: 1 }, why: "先少做" }), conflicted);
+  assert.throws(() => account.saveSettings({ opId: "op-a", values, why: "先少做" }), conflicted);
+  assert.throws(() => account.resume({ opId: "op-s" }), conflicted);
+  assert.equal(s.store.readLines(SETTINGS_FILE).records.length, 1);
+
+  const restarted = s.make();
+  assert.equal(restarted.stop({ opId: "op-a", why: "看不懂" }).duplicate, true);
+  assert.equal(restarted.saveSettings({ opId: "op-s", values: { ...values }, why: "先少做" }).duplicate, true);
+  assert.equal(restarted.resume({ opId: "op-b" }).duplicate, false);
+});
+
+test("sellNow: not today's shares; into the auction at the limit down before 09:25; held to 09:30:00 or 13:00:00; refused before 09:15, from 14:57 and on a stale quote", (t) => {
+  const today = holding({ symbol: "sz000200", name: "乙股份", qty: 1_000, priceCents: 500, date: TODAY });
+  const make = (lookAt, nowAt, books) => {
+    const s = setup(t, { seed: [opened(), ...holding(), ...today] });
+    const account = s.make();
+    if (lookAt) account.onLook(look(lookAt, books(lookAt)));
+    s.fresh();
+    s.setNow(nowAt);
+    return { s, account };
+  };
+  const both = (at) => [kaisa(at), yi(at)];
+
+  const a = make("10:00:00", "10:00:01", both);
+  assert.throws(() => a.account.sellNow("sz000200", { opId: "s-1" }), refusedWith(/今天买的/));
+  assert.throws(() => a.account.sellNow("sh600100", { opId: "s-2" }), refusedWith(/没有这只/));
+  const sold = a.account.sellNow("sz000796", { opId: "s-3" });
+  assert.deepEqual(a.s.fresh().map((r) => [r.kind, r.what ?? r.venue]), [["control", "sellNow"], ["order", "continuous"]]);
+  assert.deepEqual([sold.record.symbol, sold.record.orderId, sold.order.by, sold.order.how, sold.order.qty, sold.order.reprice],
+    ["sz000796", sold.order.id, "owner", "所有者卖掉", 4_500, true]);
+  assert.equal(a.account.sellNow("sz000796", { opId: "s-3" }).order.id, sold.order.id);
+
+  const auction = (at) => [kaisa(at, { open: 0, volume: 0, bids: [[700, 1_000], [0, 0]], asks: [[700, 1_000], [0, 0]] })];
+  const b = make("09:16:00", "09:16:02", auction);
+  const inAuction = b.account.sellNow("sz000796", { opId: "s-4" }).order;
+  assert.deepEqual([inAuction.venue, inAuction.priceCents], ["auction", 630]);
+
+  const c = make("09:26:00", "09:26:05", (at) => [kaisa(at, { open: 700, volume: 50_000 })]);
+  const atOpen = c.account.sellNow("sz000796", { opId: "s-5" }).order;
+  assert.deepEqual([atOpen.venue, atOpen.releaseAt], ["held", "09:30:00"]);
+
+  const d = make("11:29:57", "12:00:00", (at) => [kaisa(at)]);
+  const atLunch = d.account.sellNow("sz000796", { opId: "s-6" }).order;
+  assert.deepEqual([atLunch.venue, atLunch.releaseAt], ["held", "13:00:00"]);
+
+  const e = make(null, "09:10:00", null);
+  assert.throws(() => e.account.sellNow("sz000796", { opId: "s-7" }), refusedWith(/09:15/));
+  const f = make("14:56:57", "14:57:30", (at) => [kaisa(at)]);
+  assert.throws(() => f.account.sellNow("sz000796", { opId: "s-8" }), refusedWith(/14:57/));
+  const g = make("10:00:00", "10:00:30", (at) => [kaisa(at)]);
+  assert.throws(() => g.account.sellNow("sz000796", { opId: "s-9" }), refusedWith(/报价不新/));
+  assert.deepEqual(g.s.fresh(), []);
+});
+
+test("cancelOrder: at once in continuous trading; from 09:20 to 09:30 and at lunch it waits; a held order is recalled at once", (t) => {
+  // In continuous trading.
+  const a = setup(t);
+  const one = a.make();
+  const l0 = look("10:00:00", [jia("10:00:00")]);
+  one.onLook(l0);
+  const resting = one.submitBuy(intent("sh600100", "低吸", { fraction: 1, params: { priceCents: 1000 } }), l0).order;
+  a.fresh();
+  a.setNow("10:00:01");
+  const done = one.cancelOrder(resting.id, { opId: "c-1" });
+  assert.equal(done.cancelled, true);
+  assert.deepEqual(a.fresh().map((r) => [r.kind, r.what ?? r.why, r.by]), [["control", "cancelRequest", "owner"], ["cancel", "所有者撤单", "owner"]]);
+  assert.throws(() => one.cancelOrder(resting.id, { opId: "c-2" }), refusedWith(/不在场内/));
+  assert.throws(() => one.cancelOrder("2026-12-21:buy.x.y:1", { opId: "c-3" }), refusedWith(/没有这张单/));
+
+  // 09:20 to 09:30: a 排板 kept at 09:19:45, asked to go at 09:21, goes at 09:30:00.
+  const b = setup(t);
+  const two = b.make();
+  const l1 = look("09:15:03", [auctionYi("09:15:03")]);
+  two.onLook(l1);
+  const board = two.submitBuy(intent("sz000200", "排板"), l1).order;
+  two.onLook(look("09:19:45", [auctionYi("09:19:45")]));
+  b.fresh();
+  b.setNow("09:21:00");
+  assert.equal(two.cancelOrder(board.id, { opId: "c-4" }).cancelled, false);
+  const sealedOpen = (at) => yi(at, { last: 550, open: 550, volume: 200_000, bids: [[550, 3_000_000]], asks: [] });
+  two.onLook(look("09:25:03", [sealedOpen("09:25:03")]));
+  assert.deepEqual(kinds(b.fresh()), ["control", "queue"]);
+  two.onLook(look("09:30:00", [sealedOpen("09:30:00")]));
+  assert.deepEqual(b.fresh().map((r) => [r.kind, r.orderId, r.by]), [["cancel", board.id, "owner"]]);
+
+  // At lunch.
+  const c = setup(t);
+  const three = c.make();
+  const l2 = look("11:29:57", [jia("11:29:57")]);
+  three.onLook(l2);
+  const morning = three.submitBuy(intent("sh600100", "低吸", { fraction: 1, params: { priceCents: 1000 } }), l2).order;
+  c.fresh();
+  c.setNow("12:00:00");
+  assert.equal(three.cancelOrder(morning.id, { opId: "c-5" }).cancelled, false);
+  c.fresh();
+  three.onLook(look("13:00:00", [jia("13:00:00", { last: 1000, asks: [[1000, 1_000]] })]));
+  assert.deepEqual(c.fresh().map((r) => [r.kind, r.why ?? r.qty]), [["fill", 200], ["cancel", "所有者撤单"]]); // matched first, then cancelled
+
+  // A held order.
+  const origin = "buy.p-20261221.e-sz000200";
+  const id = orderId(TODAY, origin, 1);
+  const d = setup(t, {
+    seed: [opened(), rec("order", id, TODAY, "09:26:00", {
+      side: "buy", symbol: "sz000200", name: "乙股份", priceCents: 510, qty: 1_000, venue: "held", releaseAt: "09:30:00", until: null,
+      checkAt: null, reprice: false, how: "开盘买", by: "plan", origin, plan: null, params: {}, quotedMs: 0, look: null,
+    })],
+  });
+  const four = d.make();
+  d.setNow("09:27:00");
+  assert.equal(four.cancelOrder(id, { opId: "c-6" }).cancelled, true);
+  assert.deepEqual(d.fresh().map((r) => [r.kind, r.by]), [["control", "owner"], ["cancel", "owner"]]);
+});
+
+test("reset needs confirm \"重开\", keeps the old ledger as paper-account-20261221-153000.jsonl and opens a new account", (t) => {
+  const s = setup(t, { seed: [opened(), ...holding()] });
+  const account = s.make();
+  s.setNow("15:30:00");
+  const old = readFileSync(join(s.dir, ACCOUNT_FILE), "utf8");
+  assert.throws(() => account.reset({ opId: "z-1" }), refusedWith(/重开/));
+  const done = account.reset({ opId: "z-1", confirm: "重开" });
+  assert.equal(done.duplicate, false);
+  assert.equal(done.renamedTo, "paper-account-20261221-153000.jsonl");
+  assert.equal(readFileSync(join(s.dir, "paper-account-20261221-153000.jsonl"), "utf8"), old);
+  const now = s.lines();
+  assert.deepEqual(now.map((r) => [r.kind, r.by, r.opId, r.capitalCents]), [["open", "owner", "z-1", 10_000_000]]);
+  assert.deepEqual(account.status().opened, { date: TODAY, capitalCents: 10_000_000 });
+  assert.equal(account.view().positions.length, 0);
+  assert.equal(account.reset({ opId: "z-1", confirm: "重开" }).duplicate, true);
+  assert.throws(() => account.reset({ opId: "z-2", confirm: "重开" }), refusedWith(/同一秒/));
+  assert.equal(s.lines().length, 1);
+
+  // A ledger that cannot be read is left behind the same way.
+  const b = setup(t);
+  writeFileSync(join(b.dir, ACCOUNT_FILE), `${readFileSync(join(b.dir, ACCOUNT_FILE), "utf8")}{"v":1,"kind":"ord\n`);
+  const broken = b.make();
+  assert.equal(broken.status().readable, false);
+  assert.throws(() => broken.stop({ opId: "z-3" }), refusedWith(/读不出来/));
+  b.setNow("15:31:00");
+  broken.reset({ opId: "z-4", confirm: "重开" });
+  assert.equal(broken.status().readable, true);
+  assert.ok(existsSync(join(b.dir, "paper-account-20261221-153100.jsonl")));
+});
+
+test("saveSettings appends a line with who and why, and the next order uses it", (t) => {
+  const s = setup(t, { seed: [opened(), ...holding()] });
+  const account = s.make();
+  s.setNow("09:00:00");
+  const values = { maxNames: 1, nameShare: [1, 3], dailyLossPct: 2.5, drawdownPct: 15 };
+  assert.throws(() => account.saveSettings({ opId: "set-1", values }), refusedWith(/为什么/));
+  assert.throws(() => account.saveSettings({ opId: "set-1", values: { ...values, dailyLossPct: 2.55 }, why: "试" }), refusedWith(/一位小数/));
+  assert.throws(() => account.saveSettings({ opId: "set-1", values: { maxNames: 1 }, why: "试" }), refusedWith(/设置的数不对/));
+  const saved = account.saveSettings({ opId: "set-1", values, why: "先只拿一只" });
+  const lines = s.store.readLines(SETTINGS_FILE).records;
+  assert.equal(lines.length, 1);
+  assert.deepEqual([lines[0].by, lines[0].why, lines[0].opId, lines[0].values], ["owner", "先只拿一只", "set-1", values]);
+  assert.deepEqual(saved.record, lines[0]);
+  assert.deepEqual(account.view().settings, values);
+  const l0 = look("10:00:00", [kaisa("10:00:00"), jia("10:00:00")]);
+  account.onLook(l0);
+  const refused = account.submitBuy(intent("sh600100", "低吸", { fraction: 1, params: { priceCents: 1000 } }), l0);
+  assert.equal(refused.notPlaced.gate, 7);
+  assert.match(refused.notPlaced.why, /已经 1 只/);
+});
+
+test("the view: simulated, capital, total, cash and available, T+1, the rules or the fallback, today's orders with their status, the closed count, the notices", (t) => {
+  const s = setup(t, {
+    seed: [opened(), ...holding(), ...holding({ symbol: "sh600100", name: "甲股份", qty: 1_000, priceCents: 990, rules: null })],
+  });
+  const account = s.make();
+  // 凯撒's previous close is 6.50, not the Friday's 7.00: a 除权 note.
+  const exKaisa = (at) => kaisa(at, { prev: 650, last: 660, bids: [[659, 100_000]], asks: [[661, 100_000]] });
+  const l0 = look("10:00:00", [exKaisa("10:00:00"), jia("10:00:00"), yi("10:00:00", { last: 548, asks: [[550, 10_000]] })]);
+  account.onLook(l0);
+  const bought = account.submitBuy(intent("sz000200", "打板", { fraction: 1 }), l0).order; // eats 1,800 at 5.50 at the next look
+  const resting = account.submitBuy(intent("sh600100", "低吸", { fraction: 1, params: { priceCents: 1000 } }), l0);
+  assert.equal(resting.notPlaced.gate, 7); // 甲 is held: one 没下单 row
+  account.onLook(look("10:00:03", [exKaisa("10:00:03"), jia("10:00:03"), yi("10:00:03", { last: 549, bids: [[549, 1_000]], asks: [[550, 10_000]] })]));
+  s.setNow("10:00:04");
+  account.stop({ opId: "v-1", why: "看看再说" });
+
+  const view = account.view();
+  assert.equal(view.simulated, true);
+  assert.equal(view.today, TODAY);
+  assert.equal(view.readable, true);
+  assert.equal(view.asOf, instant("10:00:03").toISOString());
+  assert.equal(view.capitalCents, 10_000_000);
+  const cash = 10_000_000 - 3_038_289 - 990_789 - 1_800 * 550 - 500 - 10;
+  assert.equal(view.cashCents, cash);
+  assert.equal(view.availableCents, cash); // nothing rests: the 打板 is filled
+  assert.equal(view.totalCents, cash + 4_500 * 660 + 1_000 * 1005 + 1_800 * 549);
+  assert.equal(view.positionPct, Math.round(((view.totalCents - cash) * 1000) / view.totalCents) / 10);
+  assert.equal(view.todayPct, Math.round(((view.totalCents - 10_120_922) * 10_000) / 10_120_922) / 100);
+  assert.equal(view.totalPct, Math.round(((view.totalCents - 10_000_000) * 10_000) / 10_000_000) / 100);
+  assert.equal(view.closedCount, 0);
+  assert.equal(view.stopped, true);
+  assert.deepEqual(view.locks, { daily: false, drawdown: false });
+
+  const [k, j, y] = ["sz000796", "sh600100", "sz000200"].map((symbol) => view.positions.find((p) => p.symbol === symbol));
+  assert.deepEqual([k.qty, k.sellableQty, k.boughtToday, k.costCents, k.lastCents, k.fallback], [4_500, 4_500, false, 675, 660, false]);
+  assert.deepEqual(k.rules, [{ kind: "stop", text: "跌到 6.41 就卖" }, { kind: "days", text: "最多拿 3 天" }]);
+  assert.equal(j.fallback, true);
+  assert.deepEqual(j.rules.map((r) => r.text), ["跌到 8.92 就卖", "最多拿 5 天"]);
+  assert.deepEqual([y.qty, y.sellableQty, y.boughtToday], [1_800, 0, true]);
+
+  assert.deepEqual(view.orders.map((o) => [o.side, o.symbol, o.status]), [["buy", "sz000200", "已成交"], ["buy", "sh600100", "没下单"]]);
+  assert.equal(view.orders[0].id, bought.id);
+  assert.deepEqual(view.orders[0].fills.map((f) => [f.qty, f.priceCents, f.how]), [[1_800, 550, "吃卖盘"]]);
+  assert.match(view.orders[1].why, /已经拿着/);
+
+  for (const pattern of [/停手开着/, /甲股份 没登记卖法/, /除权/]) assert.ok(view.notices.some((n) => pattern.test(n)), String(pattern));
+
+  // A resting buy holds cash back; the account that cannot be read says so.
+  const b = setup(t);
+  const two = b.make();
+  const l1 = look("10:00:00", [jia("10:00:00")]);
+  two.onLook(l1);
+  const order = two.submitBuy(intent("sh600100", "低吸", { fraction: 1, params: { priceCents: 1000 } }), l1).order;
+  b.setNow("10:00:01");
+  const v2 = two.view();
+  assert.equal(v2.availableCents, v2.cashCents - order.qty * 1000 - 500 - 10);
+  assert.deepEqual(v2.orders.map((o) => o.status), ["挂着"]);
+  writeFileSync(join(b.dir, ACCOUNT_FILE), `${readFileSync(join(b.dir, ACCOUNT_FILE), "utf8")}{"v":1,"kind":"ord\n`);
+  const v3 = b.make().view();
+  assert.deepEqual([v3.readable, v3.simulated, v3.totalCents, v3.damagedLines.ledger], [false, true, null, 1]);
+  assert.ok(v3.notices.some((n) => /1 行读不出来/.test(n)));
+});
+
+test("the owner's trades.jsonl is never read or changed", (t) => {
+  const touched = [];
+  const guard = new Proxy(nodeFs, {
+    get(target, prop) {
+      const value = target[prop];
+      if (typeof value !== "function") return value;
+      return (...args) => {
+        if (args.some((arg) => typeof arg === "string" && arg.includes("trades.jsonl"))) {
+          touched.push(String(prop));
+          throw new Error(`trades.jsonl touched by fs.${String(prop)}`);
+        }
+        return value.apply(target, args);
+      };
+    },
+  });
+  const trades = '{"id":"t-1","symbol":"sz000796","side":"buy","qty":100}\n';
+  const old = new Date("2026-12-01T00:00:00Z");
+  const s = setup(t, {
+    seed: [], fs: guard,
+    beforeSeed: (dir) => {
+      writeFileSync(join(dir, "trades.jsonl"), trades);
+      utimesSync(join(dir, "trades.jsonl"), old, old);
+    },
+  });
+  const path = join(s.dir, "trades.jsonl");
+  const before = statSync(path).mtimeMs;
+  const account = s.make();
+  const l0 = look("10:00:00", [jia("10:00:00", { asks: [[1000, 10_000]] })]);
+  account.onLook(l0);
+  account.submitBuy(intent("sh600100", "低吸", { fraction: 1, params: { priceCents: 1000 } }), l0);
+  account.onLook(look("10:00:03", [jia("10:00:03", { asks: [[1000, 10_000]] })]));
+  account.onLook(look("15:00:05", [closing(jia, "15:00:02", 1010)]));
+  account.onLook(emptyLook("15:05:00"));
+  s.setNow("15:30:00");
+  account.saveSettings({ opId: "g-1", values: { maxNames: 3, nameShare: [1, 3], dailyLossPct: 3, drawdownPct: 15 }, why: "照旧" });
+  account.reset({ opId: "g-2", confirm: "重开" });
+  s.make().view();
+  assert.ok(s.lines().length >= 1);
+  assert.deepEqual(touched, []);
+  assert.equal(readFileSync(path, "utf8"), trades);
+  assert.equal(statSync(path).mtimeMs, before);
 });
