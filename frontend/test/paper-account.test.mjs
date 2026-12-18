@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createStore } from "../workbench-store.mjs";
 import { ACCOUNT_FILE, foldAccount, orderId } from "../paper-ledger.mjs";
 import { SETTINGS_FILE } from "../paper-risk.mjs";
-import { createPaperAccount } from "../paper-account.mjs";
+import { createPaperAccount, settleForTests } from "../paper-account.mjs";
 import { book, instant, look } from "./fixtures/paper-books.mjs";
 
 const TODAY = "2026-12-21"; // a Monday
@@ -1212,11 +1212,13 @@ test("the view: simulated, capital, total, cash and available, T+1, the rules or
 
 test("the owner's trades.jsonl is never read or changed", (t) => {
   const touched = [];
+  let calls = 0;
   const guard = new Proxy(nodeFs, {
     get(target, prop) {
       const value = target[prop];
       if (typeof value !== "function") return value;
       return (...args) => {
+        calls += 1;
         if (args.some((arg) => typeof arg === "string" && arg.includes("trades.jsonl"))) {
           touched.push(String(prop));
           throw new Error(`trades.jsonl touched by fs.${String(prop)}`);
@@ -1248,7 +1250,115 @@ test("the owner's trades.jsonl is never read or changed", (t) => {
   account.reset({ opId: "g-2", confirm: "重开" });
   s.make().view();
   assert.ok(s.lines().length >= 1);
+  assert.ok(calls > 20, `the guarded fs saw ${calls} calls`); // the account did go through it
   assert.deepEqual(touched, []);
   assert.equal(readFileSync(path, "utf8"), trades);
   assert.equal(statSync(path).mtimeMs, before);
+});
+
+// ---- Task 11, fix round 1 ----
+
+test("停手 in the opening auction before 09:20 takes the auction buys back at once, as the owner's cancel", (t) => {
+  const s = setup(t);
+  const account = s.make();
+  const l1 = look("09:15:03", [auctionYi("09:15:03")]);
+  account.onLook(l1);
+  const board = account.submitBuy(intent("sz000200", "排板"), l1).order;
+  account.onLook(look("09:16:00", [auctionYi("09:16:00")]));
+  s.fresh();
+  s.setNow("09:17:00");
+  account.stop({ opId: "st-1", why: "先停" });
+  assert.deepEqual(s.fresh().map((r) => [r.kind, r.what ?? r.orderId, r.why, r.by]), [
+    ["control", "stop", "先停", "owner"], ["cancel", board.id, "停手", "owner"],
+  ]);
+  account.onLook(look("09:25:03", [yi("09:25:03", { last: 550, open: 550, volume: 3_000_000, bids: [[550, 100_000]], asks: [] })]));
+  assert.deepEqual(s.fresh().filter((r) => r.kind === "fill"), []);
+});
+
+test("an expired 涨到就卖 line is not owed; a buy whose window closed shows as 过期", (t) => {
+  const rules = [{ kind: "take", pct: 5 }, { kind: "stop", pct: 20 }, { kind: "days", n: 5 }];
+  const s = setup(t, { seed: [opened(), ...holding({ rules })] });
+  const account = s.make();
+  // At 7.10 the price is over the 7.09 line: the line goes in; 买一 7.05 does not reach it, so it rests.
+  const l0 = look("10:00:00", [kaisa("10:00:00", { last: 710, bids: [[705, 100_000]], asks: [[711, 100_000]] }), jia("10:00:00")]);
+  account.onLook(l0);
+  const [line] = s.fresh().filter((r) => r.kind === "order");
+  assert.deepEqual([line.how, line.priceCents], ["涨到就卖", 709]);
+  const dip = account.submitBuy(intent("sh600100", "低吸", { fraction: 1, params: { priceCents: 990, windowEnd: "10:30:00" } }), l0).order;
+  account.onLook(look("10:30:00", [kaisa("10:30:00"), jia("10:30:00")]));
+  account.onLook(look("15:00:05", [closing(kaisa, "15:00:02", 700)]));
+  account.onLook(emptyLook("15:05:00"));
+  const records = s.fresh();
+  assert.deepEqual(records.filter((r) => r.kind === "cancel").map((r) => [r.orderId, r.why]), [[dip.id, "时间窗到了"], [line.id, "过期"]]);
+  assert.deepEqual(settles(records)[0].owed, []);
+  s.setNow("15:05:01");
+  const statuses = Object.fromEntries(account.view().orders.map((o) => [o.id, o.status]));
+  assert.deepEqual([statuses[line.id], statuses[dip.id]], ["过期", "过期"]);
+});
+
+test("a day of failed looks still settles the day before it first, at 15:30", (t) => {
+  const s = setup(t, { settled: false, seed: [opened(), ...holding()] });
+  const account = s.make();
+  account.onLook(failedLook("10:00:00"));
+  account.onLook(emptyLook("15:05:00"));
+  assert.deepEqual(s.fresh(), []);
+  account.onLook(emptyLook("15:30:00"));
+  const records = s.fresh();
+  assert.deepEqual(records.map((r) => [r.kind, r.date]), [["settle", YESTERDAY], ["settle", TODAY]]);
+  assert.deepEqual([records[0].closesCents, records[1].closesCents], [{ sz000796: 675 }, { sz000796: 675 }]);
+  assert.match(records[0].notes.join(" "), /成本 6\.75/);
+  assert.match(records[1].notes.join(" "), /上一次结算（2026-12-18）的 6\.75/);
+});
+
+test("at 15:30 an order still in the market expires, and a sell decided that day is owed", (t) => {
+  const s = setup(t, { seed: [opened(), ...holding()] });
+  const account = s.make();
+  const down = (at) => kaisa(at, { last: 630, bids: [], asks: [[630, 5_000_000]], volume: 1_000_000 });
+  account.onLook(look("10:00:00", [down("10:00:00")])); // under the 6.41 stop line: the sell is decided
+  const [sell] = s.fresh().filter((r) => r.kind === "order");
+  assert.deepEqual([sell.how, sell.priceCents], ["跌到就卖", 630]);
+  account.onLook(look("10:00:03", [down("10:00:03")]));
+  account.onLook(failedLook("14:00:00"));
+  s.fresh();
+  account.onLook(emptyLook("15:30:00"));
+  const records = trading(s.fresh());
+  assert.deepEqual(records.map((r) => [r.kind, r.orderId ?? r.date, r.why]), [["cancel", sell.id, "过期"], ["settle", TODAY, undefined]]);
+  assert.deepEqual(records[1].owed, [{ symbol: "sz000796", why: "没卖掉" }]);
+  assert.match(records[1].notes.join(" "), /凯撒旅业.*10:00:03.*6\.30/);
+});
+
+test("a retried sellNow after a crash between its control and its order places the order once; a reset cut off is finished by its retry", (t) => {
+  const id = `${TODAY}:sell.sz000796.owner:1`;
+  const s = setup(t, {
+    seed: [opened(), ...holding(), rec("control", "owner:k-1", TODAY, "10:00:01", {
+      what: "sellNow", by: "owner", why: "所有者卖掉", opId: "k-1", symbol: "sz000796", orderId: id,
+    })],
+  });
+  const account = s.make();
+  account.onLook(look("10:00:00", [kaisa("10:00:00")]));
+  s.fresh();
+  s.setNow("10:00:02");
+  const retried = account.sellNow("sz000796", { opId: "k-1" });
+  assert.equal(retried.order.id, id);
+  assert.equal(account.sellNow("sz000796", { opId: "k-1" }).order.id, id);
+  assert.deepEqual(s.fresh().map((r) => [r.kind, r.id]), [["order", id]]);
+
+  // The reset renamed the ledger, then the service died before the opening.
+  s.store.rename(ACCOUNT_FILE, "paper-account-20261221-100003.jsonl");
+  const after = s.make();
+  assert.equal(after.status().readable, false);
+  assert.match(after.status().error, /重开只做了一半/);
+  s.setNow("10:00:05");
+  const done = after.reset({ opId: "k-2", confirm: "重开" });
+  assert.equal(done.renamedTo, null);
+  assert.deepEqual(s.lines().map((r) => [r.kind, r.by, r.opId]), [["open", "owner", "k-2"]]);
+  assert.deepEqual(s.store.names("paper-account-"), ["paper-account-20261221-100003.jsonl"]);
+});
+
+test("settle is the account's own: not on its interface, only a test hook", (t) => {
+  const s = setup(t);
+  const account = s.make();
+  assert.equal(account.settle, undefined);
+  assert.equal(settleForTests(account, instant("15:04:00")), null);
+  assert.equal(settleForTests(account, instant("15:05:00")).date, TODAY);
 });

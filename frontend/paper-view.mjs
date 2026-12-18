@@ -71,7 +71,7 @@ function statusOf(order, clock, cancel) {
     case "done":
       return "已成交";
     case "cancelled":
-      return cancel?.why === "过期" ? "过期" : "已撤";
+      return cancel?.why === "过期" || cancel?.why === "时间窗到了" ? "过期" : "已撤";
     case "held":
       if (!record.releaseAt || clock < record.releaseAt) return "压着";
       break;
