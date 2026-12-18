@@ -1269,13 +1269,20 @@ export function createWorkbenchServer({
             throw badRequest("删除题材不用带内容。");
           }
           const service = themesService();
-          if (!service.list().some((theme) => theme.id === id)) {
+          const gone = service.list().find((theme) => theme.id === id);
+          if (!gone) {
             json(res, 404, {
               error: { code: "NOT_FOUND", message: "没有这个题材，刷新页面后再试。" },
             });
             return;
           }
           service.remove(id);
+          // Its link to a line ends on record (the lines ledger keeps it among the themes the owner deleted).
+          try {
+            await lineService().themeDeleted?.(id, gone.name);
+          } catch (error) {
+            console.error(`删题材后账本没记上挂靠结束：${error?.message ?? error}`);
+          }
           // Room made: a new word's theme waiting for it is made now, not at the next look (not waited for).
           try {
             const lines = lineService();

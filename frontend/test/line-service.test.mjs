@@ -1835,3 +1835,81 @@ test("a theme the list refuses for another reason than room is not 'no room'", a
   assert.equal(made.records().filter((r) => r.kind === "theme.noRoom").length, 0);
   assert.ok(logged.some((l) => l.includes("分组依据的每一条要有标题")));
 });
+
+// ---- 2026-12-18: themes on one line become one; a deleted theme's link is ended on record ----
+
+const agentSeed = (id, name, symbols) => theme(id, name, symbols, `2026-12-14 盘中自动加的：${name}`);
+
+test("a merge folds the agent's two themes on the line into one at once: the stocks go to the one kept, the other is retired, both on record", async (t) => {
+  const seed = [agentSeed("auto-a", "国产算力", ["sh600797", "sz000409"]), agentSeed("auto-b", "算力租赁", ["sz000409", "sh600126"])];
+  const { lines, themes } = await setup(t, { seed });
+  await lines.bootstrap();
+  const a = lines.state().themes.get("auto-a").lineId;
+  const b = lines.state().themes.get("auto-b").lineId;
+  await lines.decide([{ kind: "line.merge", from: b, into: a }], { by: "model", run: "r1", why: "同一回事" });
+  assert.deepEqual(themes.list().map((x) => x.id), ["auto-a"]);
+  const kept = themes.list()[0];
+  assert.deepEqual(kept.cores.map((m) => m.symbol), ["sh600797", "sz000409"]);
+  assert.deepEqual(kept.followers.map((m) => [m.symbol, m.role]), [["sh600126", "龙头"]], "a note not of the rules' own is kept as it was");
+  const texts = lines.changes(DATE).map((c) => c.text);
+  assert.ok(texts.includes("题材“国产算力”换了成员：加 股sh600126"), texts.join("\n"));
+  assert.ok(texts.includes("撤掉题材“算力租赁”：和题材“国产算力”挂在同一条线“国产算力”上，并成一份，留“国产算力”。"), texts.join("\n"));
+  // Undoing the retire brings it back whole, as the owner's.
+  const retire = lines.changes(DATE).find((c) => c.text.startsWith("撤掉题材“算力租赁”"));
+  assert.equal(retire.canUndo, true);
+});
+
+test("each look folds an agent theme sharing a line with the owner's into the owner's followers", async (t) => {
+  const seed = [theme("mine", "我的算力", ["sh600797"]), agentSeed("auto-b", "算力租赁", ["sz000409", "sh600126"])];
+  const { lines, themes, store } = await setup(t, { seed });
+  await lines.bootstrap();
+  const s = lines.state();
+  // A merge written before this code (no fold then): the next look folds.
+  store.appendLine(LEDGER_FILE, { v: 1, id: "old-merge", at: T1, by: "owner", run: null, why: "", evidence: [], kind: "line.merge",
+    from: s.themes.get("auto-b").lineId, into: s.themes.get("mine").lineId, fromName: "算力租赁", intoName: "我的算力" });
+  // Read by a service started after it (the one above keeps what it read).
+  let n = 0;
+  const later = createLineService({ store, themes, reasons: { reasonsFor: async () => DEEPSEEK }, now: () => new Date(NOW), newId: () => `later${++n}`, inSession: () => false });
+  await later.look({ date: DATE, stocks: POOL, at: T2 });
+  assert.deepEqual(themes.list().map((x) => x.id), ["mine"]);
+  const mine = themes.list()[0];
+  assert.deepEqual(mine.cores.map((m) => [m.symbol, m.role]), [["sh600797", "龙头"]]);
+  assert.ok(["sz000409", "sh600126"].every((symbol) => mine.followers.some((m) => m.symbol === symbol)));
+  assert.ok(later.changes(DATE).some((c) => c.text.startsWith("给你的题材“我的算力”追加：股sz000409、股sh600126")));
+});
+
+test("two owner's themes on one line stay; the look says they can be folded into one", async (t) => {
+  const seed = [theme("mine", "国产算力", ["sh600797"]), theme("lease", "算力租赁·华为算力", ["sz000409"])];
+  const { lines, themes } = await setup(t, { seed });
+  await lines.bootstrap();
+  const s = lines.state();
+  await lines.decide([bind("DeepSeek概念", s.themes.get("mine").lineId), { kind: "line.merge", from: s.themes.get("lease").lineId, into: s.themes.get("mine").lineId }], OWNER);
+  const look = await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  assert.deepEqual(themes.list().map((x) => x.id), ["mine", "lease"]);
+  const found = look.lines.find((l) => l.lineId === s.themes.get("mine").lineId);
+  assert.equal(found.outcome, "listed");
+  assert.deepEqual(found.together, ["国产算力", "算力租赁·华为算力"]);
+  assert.ok(!lines.changes(DATE).some((c) => c.text.startsWith("撤掉题材")));
+});
+
+test("a theme deleted from the list ends its link on record; its line gets no theme made again", async (t) => {
+  const { lines, themes } = await setup(t);
+  await namedLine(lines);
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  themes.remove("line-l1");
+  await lines.themeDeleted("line-l1", "国产算力");
+  assert.equal(lines.state().themes.has("line-l1"), false);
+  assert.equal(lines.state().removed.get("line-l1").by, "owner");
+  const look = await lines.look({ date: DATE, stocks: POOL, at: T2 });
+  assert.equal(themes.list().some((x) => x.id === "line-l1"), false);
+  assert.equal(look.lines.find((l) => l.lineId === "l1").outcome, "none");
+  const changes = lines.changes(DATE);
+  const unlinked = changes.find((c) => c.text === "题材“国产算力”从名单删了，不再挂在“国产算力”这条线上");
+  assert.ok(unlinked, changes.map((c) => c.text).join("\n"));
+  assert.equal(unlinked.canUndo, false);
+  // Not taken for a hand delete as well.
+  assert.ok(!changes.some((c) => c.text === "题材“国产算力”你改过，以后归你管"));
+  // A theme the ledger never linked: nothing to write.
+  await lines.themeDeleted("never", "没有");
+  assert.equal(lines.changes(DATE).length, changes.length);
+});

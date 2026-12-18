@@ -41,6 +41,7 @@ import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./mar
 import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
 import { newWordCandidates } from "./new-word-candidates.mjs";
 import { dayOfPool, lineBelongsOf, lineStages, stageLabel, stageSaid, stageSentence } from "./line-stages.mjs";
+import { planThemeFold, themesSharingLines } from "./line-themes.mjs";
 
 const NO_ROOM = "theme.noRoom";
 const BOOT_WHY = "起步";
@@ -163,6 +164,7 @@ function textOf(r, byId) {
       if (r.before && r.before.lineId !== r.lineId) return `题材“${name}”改挂到“${r.lineName}”这条线上`;
       return r.owner === "owner" ? `题材“${name}”你改过，以后归你管` : `题材“${name}”交给 agent 管`;
     }
+    case "theme.unlink": return `题材“${r.themeName ?? r.themeId}”从名单删了，不再挂在“${r.lineName}”这条线上`;
     case "theme.change": return themeChangeText(r);
     case NO_ROOM: return `“${r.name}”没放进名单：${r.why}`;
     case "undo": {
@@ -676,6 +678,54 @@ export function createLineService({
     return results;
   }
 
+  // The themes on the list that share a line, folded into one (line-themes.mjs
+  // planThemeFold): the one kept saved first, then the others taken off the
+  // list, each on record; when the one kept is not saved, that line is left
+  // for the next time. Never throws. True when something was recorded.
+  // The trading day a fold or a delete is filed under: the session's, else the latest closed one (undefined off the calendar).
+  function dayOfNow() {
+    try {
+      return getMarketSession(now()).expectedQuoteDate ?? lastClosedDay(now()) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  async function foldNow(at, day) {
+    let plans = [];
+    try {
+      plans = planThemeFold({ state: state(), themes: themes.list() });
+    } catch (error) {
+      log(`同一条线上的题材没并：${error?.message ?? error}`);
+      return false;
+    }
+    let wrote = false;
+    for (const plan of plans) {
+      const { keeper } = plan;
+      const m = (why) => meta(at, "rule", { why, day });
+      if (keeper.after) {
+        let saved;
+        try {
+          saved = await themes.upsert(keeper.after);
+        } catch (error) {
+          log(`题材 ${keeper.themeId} 没并成（下次再试）：${error?.message ?? error}`);
+          continue;
+        }
+        if (record({ kind: "theme.change", themeId: keeper.themeId, themeName: saved.name, lineId: plan.lineId, action: keeper.action, before: keeper.before, after: saved }, m(keeper.why)).record) wrote = true;
+      }
+      if (plan.noRoom) noteNoRoom({ themeId: keeper.themeId, lineId: plan.lineId, name: keeper.before.name }, plan.noRoom, at, day);
+      for (const gone of plan.retire) {
+        try {
+          themes.remove(gone.themeId);
+        } catch (error) {
+          log(`并过的题材 ${gone.themeId} 没撤下：${error?.message ?? error}`);
+          continue;
+        }
+        if (record({ kind: "theme.change", themeId: gone.themeId, themeName: gone.before.name, lineId: plan.lineId, action: "retire", before: gone.before, after: null }, m(gone.why)).record) wrote = true;
+      }
+    }
+    return wrote;
+  }
+
   // An agent theme gone from the list though the agent's last write kept it
   // there was deleted by hand: it is the owner's from now on (so it is not
   // made again). True when something was recorded.
@@ -750,6 +800,7 @@ export function createLineService({
   }
 
   function reviewLines(lines, s, listed, results) {
+    const shared = new Map([...themesSharingLines({ state: s, themes: listed })].map(([lineId, list]) => [lineId, list.map((e) => e.theme.name)]));
     return lines.map((group) => {
       const base = { ...group, outcome: "none", themeId: null, themeName: null, reason: null };
       if (group.candidate) return { ...base, outcome: "candidate" };
@@ -757,7 +808,9 @@ export function createLineService({
       const result = results.get(group.lineId) ?? {};
       if (result.added) return { ...base, outcome: "added", themeId: result.added.id, themeName: result.added.name };
       const theme = themeOfLine(group.lineId, s, listed);
-      if (theme) return { ...base, outcome: "listed", themeId: theme.id, themeName: theme.name, reason: result.noRoom ?? null };
+      // The owner's themes sharing the line (the agent's are folded): he may fold them into one.
+      const together = shared.get(group.lineId);
+      if (theme) return { ...base, outcome: "listed", themeId: theme.id, themeName: theme.name, reason: result.noRoom ?? null, ...(together ? { together } : {}) };
       if (result.noRoom) return { ...base, outcome: "noRoom", reason: result.noRoom };
       return base;
     });
@@ -784,6 +837,7 @@ export function createLineService({
       listed = themes.list();
       if (linkNewThemes(listed, when)) s = state();
       if (handDeleted(listed, s, when, date)) s = state();
+      if (await foldNow(when, date)) { s = state(); listed = themes.list(); }
       stages = stagesOn(date, pool, tags, s, listed);
       const actions = planThemeSync({
         state: s, groups, themes: listed, quiet: quietOf(date, s),
@@ -1246,7 +1300,17 @@ export function createLineService({
       const ready = await withTags(input);
       return serial(() => closeNow(ready));
     },
-    decide: (decisions, m) => serial(() => decideNow(decisions, m)),
+    // A merge recorded folds the themes that come to share a line at once (not at the next look).
+    decide: (decisions, m) => serial(async () => {
+      const result = decideNow(decisions, m);
+      if (result.records.some((r) => r.kind === "line.merge")) await foldNow(isoOf(now()), dayOfNow());
+      return result;
+    }),
+    /** A theme deleted from the list (DELETE /api/themes/:id): its link ends on record, by the owner. */
+    themeDeleted: (themeId, themeName) => serial(() => {
+      const at = isoOf(now());
+      record({ kind: "theme.unlink", themeId, ...(typeof themeName === "string" ? { themeName } : {}) }, meta(at, "owner", { why: "你从名单删了这个题材。", day: dayOfNow() }));
+    }),
     /** @returns {Promise<{ applied: string[], proposals: string[] }>} record ids written; theme ids only proposed to */
     applyAnswer: (input) => serial(() => applyAnswerNow(input)),
     /** The owner adopts one stock's proposed identity on one theme. @throws {RangeError} */

@@ -749,3 +749,18 @@ test("a word whose theme found no room shows 删 for the two agent themes longes
   assert.ok(!gone.includes('data-theme-id="auto-c"'));
   assert.ok(text(gone).includes("已不在名单"));
 });
+
+// 2026-12-18: the owner's themes sharing a line, said in the line's note (no new block).
+test("a listed line with the owner's themes sharing it says they can be folded into one, in its note", () => {
+  const line = { industry: "国产算力", name: "国产算力", limitUpCount: 6, leader: stock("sz000066", "中国长城", 2), members: [stock("sz000066", "中国长城", 2)],
+    outcome: "listed", themeId: "domestic-compute", themeName: "国产算力", together: ["国产算力", "算力租赁·华为算力"] };
+  const html = page({ review: { ...REVIEW_FULL, review: { ...FULL, lines: [line] } } });
+  const [article] = [...html.matchAll(/<article class="rv-line">([\s\S]*?)<\/article>/g)].map((m) => m[1]);
+  assert.match(article, /<p class="wb-cap">“国产算力”和“算力租赁·华为算力”挂在同一条线上，可以并成一份。<\/p>/);
+});
+
+test("a theme of the list sharing its line with others says so after its count", () => {
+  const themes = [{ id: "compute-lease", name: "算力租赁·华为算力", size: 10, limitUps: [], sameLine: ["国产算力"] }];
+  const html = page({ review: { ...REVIEW_FULL, review: { ...FULL, themes } } });
+  assert.match(html, /<div class="rv-theme is-quiet"><b>算力租赁·华为算力<\/b><span>10 只里没有涨停；和“国产算力”挂在同一条线上，可以并成一份<\/span>/);
+});

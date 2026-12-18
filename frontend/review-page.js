@@ -145,8 +145,14 @@ function tagOf(line, closed) {
   if (line.outcome === "waiting") return ["is-wait", closed ? "等收盘复盘时加" : "等下一次检查"];
   return null;
 }
+// The owner's themes sharing one line (the agent's are folded into one by the rules): “甲”和“乙”.
+const togetherOf = (line) => {
+  const names = list(line.together).filter(isText).map((name) => `“${name}”`);
+  return names.length < 2 ? "" : `${names.slice(0, -1).join("、")}和${names.at(-1)}挂在同一条线上，可以并成一份。`;
+};
 function noteOf(line) {
-  if (line.outcome === "listed" && list(line.shared).length) return `题材里已有 ${line.shared.join("、")}。`;
+  if (line.outcome === "listed" && (list(line.shared).length || togetherOf(line)))
+    return [list(line.shared).length ? `题材里已有 ${line.shared.join("、")}。` : "", togetherOf(line)].join("");
   if (line.outcome === "named") return "名单里没有它的题材。";
   if (line.outcome === "fixed") return "这个标签的归属你撤回过，agent 不能再改。";
   if ((line.outcome === "refused" || line.outcome === "noRoom") && isText(line.reason)) return line.reason;
@@ -292,9 +298,12 @@ function themesHtml(themes, themeList) {
   const rows = list(themes).map((theme) => {
     const ups = list(theme.limitUps);
     const control = themeControl(theme.id, theme.name, themeList);
+    // The owner's themes sharing its line (2026-12-18): said after the count, the same words as the review's text.
+    const others = list(theme.sameLine).filter(isText).map((name) => `“${name}”`);
+    const shared = others.length ? `；和${others.join("、")}挂在同一条线上，可以并成一份` : "";
     return ups.length
-      ? `<div class="rv-theme"><b>${esc(theme.name)}</b><span>${esc(`${theme.size} 只里涨停 ${ups.length} 只`)}</span>${control}<div class="rv-chips">${ups.map(chip).join("")}</div></div>`
-      : `<div class="rv-theme is-quiet"><b>${esc(theme.name)}</b><span>${esc(`${theme.size} 只里没有涨停`)}</span>${control}</div>`;
+      ? `<div class="rv-theme"><b>${esc(theme.name)}</b><span>${esc(`${theme.size} 只里涨停 ${ups.length} 只${shared}`)}</span>${control}<div class="rv-chips">${ups.map(chip).join("")}</div></div>`
+      : `<div class="rv-theme is-quiet"><b>${esc(theme.name)}</b><span>${esc(`${theme.size} 只里没有涨停${shared}`)}</span>${control}</div>`;
   });
   return `<section class="rv-themes"><h2>名单里的题材</h2>${rows.join("") || '<p class="wb-empty">名单里没有题材。</p>'}</section>`;
 }
