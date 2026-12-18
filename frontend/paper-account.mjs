@@ -82,7 +82,8 @@ export function createPaperAccount({
 } = {}) {
   const cal = { isKnownTradingDate, tradingDaysBetween, previousTradingDates, ...calendar };
   const plan = { symbols: () => [], intents: () => [], ...triggers };
-  let started = false;
+  let tried = false; // start() was called
+  let started = false; // the ledger was read and the account is open (or found unreadable): start() is done
   let account = null; // the fold; null when the ledger cannot be read
   let error = null;
   let settings = readSettings([]).values;
@@ -97,10 +98,19 @@ export function createPaperAccount({
   const cancelsById = new Map();
   const fillsById = new Map();
   const settingsOps = new Map(); // opId → its line in paper-settings.jsonl
+  const reservedIds = new Set(); // order ids an owner's control took before its order was written
 
   const requireStarted = () => {
-    if (!started) throw new Error("paper account not started");
+    if (!tried) throw new Error("paper account not started");
   };
+
+  // The ledger or the settings could not be read or written: nothing is placed,
+  // the looks pass, and the view and the status say so.
+  function cannotOpen(e) {
+    account = null;
+    error = `账本打不开：${e?.message ?? e}。不下新单；修好以后重启服务再试`;
+    log(`paper account: ${error}`);
+  }
 
   // ---- Records ----
 
@@ -122,6 +132,7 @@ export function createPaperAccount({
   }
 
   function keep(record) {
+    if (record.kind === "control" && typeof record.orderId === "string") reservedIds.add(record.orderId);
     if (record.kind === "cancel") cancelsById.set(record.orderId, record);
     else if (record.kind === "fill") {
       if (!fillsById.has(record.orderId)) fillsById.set(record.orderId, []);
@@ -129,14 +140,19 @@ export function createPaperAccount({
     }
   }
 
+  // The next free order id: not written, and not taken by an owner's control (a sellNow cut off before its order).
   const nextOrderId = (date, origin) => {
     let n = 1;
-    while (account.ids.has(orderId(date, origin, n))) n += 1;
+    while (account.ids.has(orderId(date, origin, n)) || reservedIds.has(orderId(date, origin, n))) n += 1;
     return orderId(date, origin, n);
   };
 
   const cancel = (order, why, at, by = "system") =>
     append({ ...base("cancel", `${order.record.id}:x`, at), orderId: order.record.id, why, by });
+
+  // What the close leaves in the market expires (过期), except what the owner
+  // asked to cancel when cancelling was shut (14:57–15:00): that ends as the owner's cancel.
+  const expire = (order, at) => (order.cancelRequested ? cancel(order, "所有者撤单", at, "owner") : cancel(order, "过期", at));
 
   // One "没下单" a day for each source and gate.
   function notPlaced(side, symbol, origin, refusal, book, at) {
@@ -168,7 +184,7 @@ export function createPaperAccount({
     if (!sd) {
       sd = {
         state: null, lastMs: -Infinity, seenEarly: false, lastBook: null, before: {}, openBook: null, preCloseBook: null, volumeBefore: null,
-        lastSeen: null, lastPrice: null, close: null,
+        lastSeen: null, lastPrice: null, close: null, closeBook: null,
       };
       day.syms.set(symbol, sd);
     }
@@ -196,6 +212,7 @@ export function createPaperAccount({
   }
 
   // What a look comes to: its time, phase, and which stocks in it are fresh —
+  // quoted today (a book still showing the day before carries its limits),
   // newer than the last quote processed and, in continuous trading, not 60 s
   // behind the batch's newest. Worked out once a look.
   function contextOf(look, { keep = true } = {}) {
@@ -219,7 +236,7 @@ export function createPaperAccount({
     ctx.fresh = new Set();
     if (!ctx.good) return ctx.fresh;
     for (const [symbol, b] of ctx.books) {
-      if (!b || !Number.isFinite(b.quotedMs)) continue;
+      if (!b || !Number.isFinite(b.quotedMs) || quoteOf(b).date !== ctx.date) continue;
       if (b.quotedMs <= symDay(symbol).lastMs) continue;
       if (ctx.phase === "continuous" && ctx.newest - b.quotedMs > LAG_MS) continue;
       ctx.fresh.add(symbol);
@@ -258,7 +275,10 @@ export function createPaperAccount({
       sd.lastSeen = b;
       if (positive(b.last) && q.date === ctx.date) {
         sd.lastPrice = { cents: b.last, clock: q.clock };
-        if (q.clock >= "15:00:00") sd.close = { cents: b.last, limitUp: b.limitUp };
+        if (q.clock >= "15:00:00") {
+          sd.close = { cents: b.last, limitUp: b.limitUp };
+          sd.closeBook = b;
+        }
       }
     }
   }
@@ -300,14 +320,18 @@ export function createPaperAccount({
         note("exRights", symbol, `报价的昨收 ${yuan(b.prevClose)} 和上次结算的收盘价 ${yuan(close)} 不一样（多半除权除息），不调整`, ctx.at, { symbol });
       }
     }
-    // A 排板 still waiting for the open that nobody decided at 09:19:45.
-    if (ctx.clock >= "09:20:00") {
-      for (const order of liveOrders()) {
-        const mem = memOf(order);
-        if (!isBoard(order) || mem.decided || mem.openSettled || beijing(new Date(order.record.at)).clock >= "09:20:00") continue;
-        mem.decided = true;
-        note("undecided", order.record.symbol, "没能在 09:20 前决定排板撤不撤，单子留在竞价里", ctx.at, { symbol: order.record.symbol });
-      }
+  }
+
+  // A 排板 still waiting for the open that nobody decided at 09:19:45. Taken
+  // before matching: the first look from 09:25 settles the open and the order
+  // would no longer show it waited.
+  function noteUndecided(ctx) {
+    if (ctx.clock < "09:20:00") return;
+    for (const order of liveOrders()) {
+      const mem = memOf(order);
+      if (!isBoard(order) || mem.decided || mem.openSettled || beijing(new Date(order.record.at)).clock >= "09:20:00") continue;
+      mem.decided = true;
+      note("undecided", order.record.symbol, "没能在 09:20 前决定排板撤不撤，单子留在竞价里", ctx.at, { symbol: order.record.symbol });
     }
   }
 
@@ -400,11 +424,14 @@ export function createPaperAccount({
   }
 
   // After a gap: a buy resting below the book fills at its price when the day's
-  // low went under it while nobody looked (断档后补记).
+  // low went under it while nobody looked (断档后补记). Only a buy last seen
+  // resting in continuous trading: one whose last quote is the auction's or the
+  // lunch break's never rested in the book the low was made in.
   function catchUpGap(order, mem, book, ctx) {
     const { record } = order;
     if (!day.gapped || record.side !== "buy" || mem.queue || !(mem.remaining > 0) || isEmptyBook(book)) return;
-    if (!(book.quotedMs > (mem.lastQuotedMs ?? -Infinity))) return;
+    if (!Number.isFinite(mem.lastQuotedMs) || phaseAt(new Date(mem.lastQuotedMs), cal.isKnownTradingDate) !== "continuous") return;
+    if (!(book.quotedMs > mem.lastQuotedMs)) return;
     const { up } = limitsOf(book);
     if (up === null || mem.priceCents >= up) return;
     const before = symDay(record.symbol).lastBook?.low ?? record.look?.low;
@@ -437,7 +464,7 @@ export function createPaperAccount({
     } else if (ctx.clock < "15:30:00") {
       return; // the close is not in yet
     }
-    if (liveOn(order, day.date)) cancel(order, "过期", ctx.at);
+    if (liveOn(order, day.date)) expire(order, ctx.at);
   }
 
   // Still held back at `clock`: a held order whose release time has not come.
@@ -473,7 +500,7 @@ export function createPaperAccount({
         if (mem.remaining > 0) matchOne(order, mem, book, ctx);
       } else if (phase === "close-auction" || phase === "after") {
         if (heldBack || mem.expire) {
-          if (phase === "after") cancel(order, "过期", ctx.at);
+          if (phase === "after") expire(order, ctx.at);
           continue;
         }
         if (!mem.closeAuction) {
@@ -732,7 +759,7 @@ export function createPaperAccount({
   function settleDay(date, at, prices, notes) {
     for (const order of [...account.orders.values()]) {
       if (order.record.date !== date || account.ids.has(`${order.record.id}:x`)) continue;
-      if (account.live.has(order.record.id) || order.lapsed) cancel(order, "过期", at);
+      if (account.live.has(order.record.id) || order.lapsed) expire(order, at);
     }
     const closesCents = {};
     const realCloses = {};
@@ -754,6 +781,12 @@ export function createPaperAccount({
         expired.push(record.symbol);
     }
     const { owed, unknown } = closeDecisions(account, realCloses, limitsUp, expired);
+    // What the settle before left owed stays owed until it is sold (design §7.2): an
+    // owed sell refused, not placed, or cancelled for any reason but the owner's.
+    for (const item of owedBefore(date)) {
+      if (!account.positions.has(item.symbol) || owed.some((o) => o.symbol === item.symbol) || ownerCancelledOwed(item.symbol, date)) continue;
+      owed.push({ symbol: item.symbol, why: item.why });
+    }
     for (const symbol of unknown) {
       notes.push(`${account.positions.get(symbol).name || symbol} 的收盘价或涨停价不知道，“收盘没板明天卖”定不了，明天不按它卖`);
     }
@@ -767,6 +800,31 @@ export function createPaperAccount({
     };
     append(record);
     return record;
+  }
+
+  // The owed list of the latest settle before `date`.
+  function owedBefore(date) {
+    let prior = null;
+    for (const settle of account.settles) if (settle.date < date && (!prior || settle.date > prior.date)) prior = settle;
+    return prior?.owed ?? [];
+  }
+
+  // Orders still in the market when today is settled. When the day's close was
+  // seen (a restart after 15:30 rebuilt it from the tape) the close auction is
+  // settled from it first; else they expire untried, and the settle says so.
+  function closeLeftovers(ctx, notes) {
+    for (const order of liveOrdersOn(ctx.date)) {
+      const { record } = order;
+      const mem = memOf(order);
+      if (heldBackAt(order, mem, ctx.clock) || mem.expire || (record.venue === "auction" && !mem.openSettled)) continue;
+      const sd = day.syms.get(record.symbol);
+      if (!sd?.closeBook) {
+        notes.push(`${record.name || record.symbol} 没看到收盘，${record.how}的单没按收盘集合竞价撮合，按过期算`);
+        continue;
+      }
+      if (!mem.closeAuction) sync(order, mem, freezeForClose(record, mem, sd.preCloseBook, rulesOn(ctx.date)));
+      settleClose(order, mem, { ...ctx, books: new Map([[record.symbol, sd.closeBook]]) });
+    }
   }
 
   // What a holding is valued at when its close is not known.
@@ -795,6 +853,8 @@ export function createPaperAccount({
     if (!force && closesMissing(ctx.date)) return null;
     // A day still unsettled before today (a day of failed looks) is settled first, never skipped.
     catchUp(ctx, { force: true });
+    const notes = [];
+    closeLeftovers(ctx, notes);
     const prices = new Map();
     for (const [symbol, position] of account.positions) {
       const sd = day.syms.get(symbol);
@@ -807,7 +867,7 @@ export function createPaperAccount({
         prices.set(symbol, { cents: fallback.cents, note: `${position.name || symbol} 今天没拿到报价，按${fallback.how}结` });
       }
     }
-    return settleDay(ctx.date, ctx.at, prices, []);
+    return settleDay(ctx.date, ctx.at, prices, notes);
   }
 
   // The latest trading day before `date` that the account was open on and has not settled.
@@ -876,6 +936,7 @@ export function createPaperAccount({
     Object.assign(ctx, { fresh: null, total: null, locks: null });
     freshOf(ctx);
     observe(ctx);
+    noteUndecided(ctx);
     match(ctx);
     askPool(ctx);
     sells(ctx);
@@ -946,12 +1007,14 @@ export function createPaperAccount({
     setSettings(values) {
       settings = values;
     },
+    cannotOpen,
     freshLedger() {
       account = foldAccount([]);
       error = null;
       damaged.ledger = 0;
       cancelsById.clear();
       fillsById.clear();
+      reservedIds.clear();
       mems.clear();
       day = null;
       gapOn = null;
@@ -974,43 +1037,62 @@ export function createPaperAccount({
     return settleToday(ctx) ?? caught;
   }
 
+  // Reads the settings and the ledger, and opens a new account on an empty one.
+  function load() {
+    error = null;
+    const saved = store.readLines(SETTINGS_FILE);
+    settings = readSettings(saved.records).values;
+    damaged.settings = saved.damaged;
+    for (const line of saved.records) if (typeof line?.opId === "string" && !settingsOps.has(line.opId)) settingsOps.set(line.opId, line);
+    const { records, damaged: bad } = store.readLines(ACCOUNT_FILE);
+    damaged.ledger = bad;
+    if (bad > 0) {
+      account = null;
+      error = `账本有 ${bad} 行读不出来（写到一半断电或崩溃会留下这样的行）。不下新单，也不自己修；要重开账户才能接着用`;
+      return;
+    }
+    let folded;
+    try {
+      folded = foldAccount(records);
+    } catch (e) {
+      if (!(e instanceof PaperLedgerError)) throw e;
+      account = null;
+      error = `账本读不出来：${e.message}。不下新单，也不自己修；要重开账户才能接着用`;
+      return;
+    }
+    account = folded;
+    cancelsById.clear();
+    fillsById.clear();
+    reservedIds.clear();
+    const kept = new Set();
+    for (const r of records) {
+      if (!r || kept.has(r.id)) continue;
+      kept.add(r.id);
+      keep(r);
+    }
+    if (!account.opened) {
+      // No ledger but a kept one: a reset was cut off between the rename and
+      // the opening. The owner's retry opens it, as the owner's.
+      if (records.length === 0 && store.names("paper-account-").length > 0) {
+        account = null;
+        error = "上次重开只做了一半：旧账本已经改名留着，新账户还没开。再点一次重开就好";
+        return;
+      }
+      append({ ...base("open", "open", now()), capitalCents: CAPITAL_CENTS, by: "system", opId: null });
+    }
+  }
+
   const api = {
+    // Started only once the ledger is read and the account open; a start that
+    // could not read or write the ledger leaves "账本打不开" and may be tried again.
     start() {
       if (started) return this.status();
-      started = true;
-      const saved = store.readLines(SETTINGS_FILE);
-      settings = readSettings(saved.records).values;
-      damaged.settings = saved.damaged;
-      for (const line of saved.records) if (typeof line?.opId === "string" && !settingsOps.has(line.opId)) settingsOps.set(line.opId, line);
-      const { records, damaged: bad } = store.readLines(ACCOUNT_FILE);
-      damaged.ledger = bad;
-      if (bad > 0) {
-        error = `账本有 ${bad} 行读不出来（写到一半断电或崩溃会留下这样的行）。不下新单，也不自己修；要重开账户才能接着用`;
-        return this.status();
-      }
+      tried = true;
       try {
-        account = foldAccount(records);
-        const kept = new Set();
-        for (const r of records) {
-          if (!r || kept.has(r.id)) continue;
-          kept.add(r.id);
-          keep(r);
-        }
+        load();
+        started = true;
       } catch (e) {
-        if (!(e instanceof PaperLedgerError)) throw e;
-        account = null;
-        error = `账本读不出来：${e.message}。不下新单，也不自己修；要重开账户才能接着用`;
-        return this.status();
-      }
-      if (!account.opened) {
-        // No ledger but a kept one: a reset was cut off between the rename and
-        // the opening. The owner's retry opens it, as the owner's.
-        if (records.length === 0 && store.names("paper-account-").length > 0) {
-          account = null;
-          error = "上次重开只做了一半：旧账本已经改名留着，新账户还没开。再点一次重开就好";
-          return this.status();
-        }
-        append({ ...base("open", "open", now()), capitalCents: CAPITAL_CENTS, by: "system", opId: null });
+        cannotOpen(e);
       }
       return this.status();
     },

@@ -66,6 +66,7 @@ function checkWhy(why) {
  *   lastSeen(symbol, date) → today's last book of the symbol, or null,
  *   settingsOps: Map<opId, settings line>, setSettings(values),
  *   freshLedger(): the in-memory account starts over, empty,
+ *   cannotOpen(error): the ledger could not be written; the account says "账本打不开",
  * }
  */
 export function createOwnerOps(core) {
@@ -170,7 +171,8 @@ export function createOwnerOps(core) {
 
     // The sellNow control (with the order's id) goes first, then the order. A
     // retry that finds the control without its order (a crash between the
-    // two) places the order under that id.
+    // two) places the order under that id, the same day only: on a later day
+    // the opId is spent (a 409), and the owner sells anew under another.
     sellNow(symbol, { opId } = {}) {
       const account = readable();
       const prior = priorOp(opId, ["sellNow", symbol]);
@@ -178,6 +180,7 @@ export function createOwnerOps(core) {
       if (placed) return { record: prior, order: placed, duplicate: true };
       if (typeof symbol !== "string" || !SYMBOL.test(symbol)) throw refused(`代码不对：${symbol}`);
       const at = now();
+      if (prior && prior.date !== beijing(at).date) throw conflict(opId);
       const id = prior ? prior.orderId : core.nextOrderId(beijing(at).date, `sell.${symbol}.owner`);
       const order = placeOwnerSell(account, symbol, id, at);
       const record = prior ?? ownerRecord("sellNow", opId, at, { why: "所有者卖掉", symbol, orderId: id });
@@ -219,7 +222,13 @@ export function createOwnerOps(core) {
       }
       core.freshLedger();
       const record = { ...core.base("open", "open", at), capitalCents: core.capitalCents, by: "owner", opId };
-      core.append(record);
+      try {
+        core.append(record);
+      } catch (e) {
+        // Not opened: no empty account to trade on. The renamed ledger stays; the retry opens it.
+        core.cannotOpen(e);
+        throw e;
+      }
       return { record, renamedTo, duplicate: false };
     },
 
