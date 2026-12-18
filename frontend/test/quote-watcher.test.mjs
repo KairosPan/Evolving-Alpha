@@ -456,26 +456,37 @@ test("the tape list: yesterday's limit-ups by streak then the cores, 30 before t
   assert.equal(made.watcher.status().recordOnly, true);
 });
 
-test("a list source that failed is asked again until it answers, and the list is only added to", async () => {
+test("a list source that failed is asked again at most once a minute until it answers, logged once, and the list is only added to", async () => {
   let upFails = true;
+  let asked = 0;
+  const logged = [];
   const made = make({
-    clock: "09:10:00", account: stubAccount({ symbols: [] }), recordOnly: true,
-    previousUp: () => { if (upFails) throw new Error("no file"); return [{ symbol: "sz000001", streak: 2 }]; },
+    clock: "09:10:00", account: stubAccount({ symbols: [] }), recordOnly: true, log: (line) => logged.push(line),
+    previousUp: () => { asked += 1; if (upFails) throw new Error("no file"); return [{ symbol: "sz000001", streak: 2 }]; },
     cores: () => ["sz300750"],
   });
   await made.watcher.tick();
   assert.deepEqual(made.watcher.status().tapeSymbols, ["sz300750"]);
-  made.ctx.set("09:15:00");
-  await made.watcher.tick();
+  for (const clock of ["09:10:30", "09:10:59", "09:11:00", "09:11:30", "09:12:00", "09:15:00"]) {
+    made.ctx.set(clock);
+    await made.watcher.tick();
+  }
+  assert.equal(asked, 4, "09:10:00, 09:11:00, 09:12:00, 09:15:00");
+  assert.equal(logged.length, 1, "one line for the source today, not one a tick");
+  assert.match(logged[0], /上一个交易日的涨停股/);
   assert.deepEqual(made.watcher.status().tapeSymbols, ["sz300750"]);
   upFails = false;
   made.ctx.set("09:15:03");
   await made.watcher.tick();
+  assert.equal(asked, 4, "not again within the minute");
+  made.ctx.set("09:16:00");
+  await made.watcher.tick();
   assert.deepEqual(made.watcher.status().tapeSymbols, ["sz300750", "sz000001"]);
   upFails = true;
-  made.ctx.set("09:15:06");
+  made.ctx.set("09:17:06");
   await made.watcher.tick();
-  assert.deepEqual(made.watcher.status().tapeSymbols, ["sz300750", "sz000001"], "asked no more once it answered");
+  assert.equal(asked, 5, "asked no more once it answered");
+  assert.deepEqual(made.watcher.status().tapeSymbols, ["sz300750", "sz000001"]);
 });
 
 test("recordOnly off: no tape list", async () => {
@@ -572,4 +583,73 @@ test("the paper account takes the watcher's looks", async () => {
   await watcher.tick();
   assert.deepEqual(watcher.status().symbols, ["sz000796"]);
   assert.equal(account.view().asOf, at("10:00:00").toISOString());
+});
+
+// ---- Final review ----
+
+test("09:30:00–09:30:10 and 13:00:00–13:00:10 with the newest quote from the auction or the morning close: not stale, not down", async () => {
+  const cases = [
+    ["09:30:00", "09:25:03", false],
+    ["09:30:01", "09:25:03", false],
+    ["09:30:10", "09:25:03", false],
+    ["09:30:11", "09:25:03", true],
+    ["09:30:00", "09:24:30", true], // the auction's feed stopped before 09:25: stale
+    ["13:00:00", "11:30:02", false],
+    ["13:00:09", "11:29:58", false],
+    ["13:00:00", "11:20:00", true],
+    ["13:00:11", "11:30:02", true],
+  ];
+  for (const [clock, quoted, stale] of cases) {
+    const made = make({ clock, fetch: answering({ quotedAt: quoted }) });
+    await made.watcher.tick();
+    assert.equal(made.account.calls.looks.at(-1).stale, stale, `${clock} quoted ${quoted}`);
+  }
+  // The opening second by second: the first looks show 09:25, then the market prints.
+  const made = make({ clock: "09:30:00", fetch: answering({ quotedAt: (when) => (bjClock(when) < "09:30:03" ? "09:25:03" : bjClock(when)) }) });
+  for (const clock of ["09:30:00", "09:30:01", "09:30:02", "09:30:03"]) {
+    made.ctx.set(clock);
+    await made.watcher.tick();
+  }
+  assert.deepEqual(made.account.calls.looks.map((l) => l.stale), [false, false, false, false]);
+  assert.equal(made.watcher.status().state, "watching");
+});
+
+test("four failed requests in a row stop the asking for 10 minutes, said once; then the normal cadence; a one-shot inside the pause is skipped", async () => {
+  const logged = [];
+  let failing = true;
+  const made = make({ clock: "10:00:00", log: (line) => logged.push(line), fetch: (ctx) => async (symbols, options) => {
+    ctx.asks.push({ symbols, options, at: ctx.now() });
+    if (failing) throw Object.assign(new Error("HTTP 501"), { code: "HTTP_501" });
+    return symbols.map((symbol) => quoteLine(book({ symbol, at: `${TODAY} ${bjClock(ctx.now())}`, last: 700, prev: 700 }))).join("\n");
+  } });
+  made.watcher.start();
+  await settle();
+  while (made.ctx.asks.length < 4) await made.fire();
+  assert.deepEqual(made.ctx.asks.map((a) => bjClock(a.at)), ["10:00:00", "10:00:06", "10:00:15", "10:00:30"]);
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /连着 4 次.*HTTP_501.*停 10 分钟.*10:10:30 再问/);
+  const status = made.watcher.status();
+  assert.equal(status.state, "down");
+  assert.equal(status.pausedUntil, at("10:10:30").toISOString());
+  assert.match(status.text, /盯盘断了，从 10:00:00 起；腾讯连着不回，10:10:30 再问/);
+  // Asleep through the pause (in one-minute naps): nothing asked, nothing more logged; then the 3 s grid again.
+  failing = false;
+  while (made.ctx.asks.length === 4) await made.fire();
+  assert.equal(bjClock(made.ctx.asks[4].at), "10:10:30");
+  assert.equal(made.watcher.status().state, "watching");
+  assert.deepEqual(made.armed(), [3000], "back on the normal step");
+  assert.equal(logged.length, 1);
+  made.watcher.stop();
+
+  // 15:05:00 inside a pause is skipped: no request and no look for the account until the pause ends.
+  const late = make({ clock: "14:59:48", fetch: answering({ fail: "timeout" }) });
+  late.watcher.start();
+  await settle();
+  while (late.ctx.asks.length < 4) await late.fire();
+  assert.deepEqual(late.ctx.asks.map((a) => bjClock(a.at)), ["14:59:48", "14:59:54", "15:00:10", "15:00:25"]);
+  const lookCount = late.account.calls.looks.length;
+  while (late.ctx.asks.length === 4) await late.fire();
+  assert.equal(bjClock(late.ctx.asks[4].at), "15:10:25", "15:05:00 skipped; the 15 s retries go on from the pause's end");
+  assert.equal(late.account.calls.looks.length, lookCount + 1);
+  late.watcher.stop();
 });

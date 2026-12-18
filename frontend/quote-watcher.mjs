@@ -17,7 +17,13 @@
 // 15:30:00, which is always ticked. A failed answer, or one slower than 2 s,
 // steps the cadence down (3 → 6 → 15 s; 1 → 3 → 6 → 15 in the opening minute);
 // one quick success brings it back. Three failed or stale looks in a row mean
-// the watch is down, from the first of them.
+// the watch is down, from the first of them. Four failed requests in a row
+// (refused, cut off, or an answer that cannot be read) stop the asking for ten
+// minutes, said once in the log; then the cadence starts again from its own
+// step. Instants inside the pause are skipped, the one-shots too: the account
+// settles a missed close at 15:30 or at the next day's first look. The looks of 09:30:00–09:30:10 and
+// 13:00:00–13:00:10 whose newest quote is the auction's or the morning close's
+// are not stale: the market has not printed yet.
 //
 // The tape list (record-only, plan rule 8): from the first tick of a trading
 // day at or after 09:10 (M13), the previous trading day's limit-ups by streak
@@ -52,6 +58,9 @@ const SESSIONS = Object.freeze([["09:15:00", "11:30:00"], ["13:00:00", "15:00:00
 const LADDER = Object.freeze([3000, 6000, 15000]);
 const SLOW_MS = 2000;
 const BAD_IN_A_ROW = 3;
+const FAILS_TO_PAUSE = 4; // failed requests in a row before the watch stops asking for a while
+const PAUSE_MS = 10 * 60_000;
+const SOURCE_RETRY_MS = 60_000; // a list source that failed is asked again at most once a minute
 const GAP_MS = 60_000;
 const MAX_SLEEP_MS = 60_000;
 const TAPE_LIST = 30; // WATCH_MAX less the 10 places kept for the key looks
@@ -135,6 +144,22 @@ export function tapeListOf({ previousUp = [], cores = [], max = WATCH_MAX, reser
 // How old the newest quote of a look may be at `at`; null when not judged.
 const staleMsAt = (at) => segmentAt(beijing(at).clock)?.staleMs ?? null;
 
+// The first seconds of 09:30 and 13:00: the market has not printed since the
+// opening auction (09:25) or the morning close (11:30), so a look whose newest
+// quote is from then is only early, not stale — no gap, not down.
+const QUIET = Object.freeze([
+  { from: "09:30:00", to: "09:30:10", printedFrom: "09:25:00" },
+  { from: "13:00:00", to: "13:00:10", printedFrom: "11:29:00" },
+]);
+
+function waitingForPrint(at, newestMs) {
+  if (!Number.isFinite(newestMs)) return false;
+  const look = beijing(at);
+  const quote = beijing(newestMs);
+  return quote.date === look.date
+    && QUIET.some((q) => look.clock >= q.from && look.clock <= q.to && quote.clock >= q.printedFrom && quote.clock < q.from);
+}
+
 // The milliseconds of the sessions (09:15–11:30, 13:00–15:00 of `date`) between `fromMs` and `toMs`.
 function watchedBetween(date, fromMs, toMs) {
   let total = 0;
@@ -160,7 +185,7 @@ export function lookOf(line) {
   let newest = -Infinity;
   for (const book of books) if (Number.isFinite(book.quotedMs)) newest = Math.max(newest, book.quotedMs);
   const staleMs = staleMsAt(at);
-  const stale = staleMs !== null && !(at.getTime() + (line.ms ?? 0) - newest <= staleMs);
+  const stale = staleMs !== null && !(at.getTime() + (line.ms ?? 0) - newest <= staleMs) && !waitingForPrint(at, newest);
   return { at, fetched: at, ok: true, stale, books: new Map(books.map((book) => [book.symbol, book])) };
 }
 
@@ -188,6 +213,8 @@ export function createQuoteWatcher({
   let today = null; // what this trading day has shown
   let level = 0; // how far the cadence is stepped down
   let bad = { count: 0, since: null };
+  let fails = 0; // failed requests in a row
+  let pausedUntil = null; // no request before this
   let lastFailed = false;
   let lastSymbols = [];
   let noCalendar = false;
@@ -210,6 +237,8 @@ export function createQuoteWatcher({
     today = {
       date, list: null, lastMs: null, lastAsked: null, gaps: [], retrying: false, closed: false,
       sources: { up: false, cores: false }, // which of the list's sources have answered once
+      triedMs: { up: -Infinity, cores: -Infinity }, // when each source last failed
+      logged: { up: false, cores: false }, // a failing source is logged once a day
     };
     level = 0;
     bad = { count: 0, since: null };
@@ -229,29 +258,29 @@ export function createQuoteWatcher({
     }
   }
 
+  // One list source, asked until it answers once; after a failure, again at
+  // most once a minute, and the failure is logged once a day.
+  function fromSource(key, what, read, atMs) {
+    if (today.sources[key] || atMs - today.triedMs[key] < SOURCE_RETRY_MS) return [];
+    try {
+      const got = read();
+      today.sources[key] = true;
+      return got;
+    } catch (error) {
+      today.triedMs[key] = atMs;
+      if (!today.logged[key]) log(`盯盘：取${what}出错（一分钟后再试，今天不再记）：${error?.message ?? error}`);
+      today.logged[key] = true;
+      return [];
+    }
+  }
+
   // Builds the list, and fills it from a source that failed before (until each has answered once).
-  function ensureList(clock) {
-    if (!recordOnly || clock < LIST_FROM) return;
+  function ensureList(at) {
+    if (!recordOnly || beijing(at).clock < LIST_FROM) return;
     const { sources } = today;
     if (today.list !== null && sources.up && sources.cores) return;
-    let up = [];
-    let core = [];
-    if (!sources.up) {
-      try {
-        up = previousUp(today.date);
-        sources.up = true;
-      } catch (error) {
-        log(`盯盘：取上一个交易日的涨停股出错：${error?.message ?? error}`);
-      }
-    }
-    if (!sources.cores) {
-      try {
-        core = cores();
-        sources.cores = true;
-      } catch (error) {
-        log(`盯盘：取题材核心出错：${error?.message ?? error}`);
-      }
-    }
+    const up = fromSource("up", "上一个交易日的涨停股", () => previousUp(today.date), at.getTime());
+    const core = fromSource("cores", "题材核心", () => cores(), at.getTime());
     const built = tapeListOf({ previousUp: up, cores: core });
     if (today.list === null) {
       today.list = built;
@@ -339,6 +368,13 @@ export function createQuoteWatcher({
       }
       const seen = lookOf(line);
       lastFailed = !seen.ok;
+      fails = seen.ok ? 0 : fails + 1;
+      if (fails >= FAILS_TO_PAUSE) {
+        fails = 0;
+        level = 0;
+        pausedUntil = new Date(now().getTime() + PAUSE_MS);
+        log(`盯盘：腾讯连着 ${FAILS_TO_PAUSE} 次没回好（${line.error ?? "回的读不出来"}），停 10 分钟，${beijing(pausedUntil).clock} 再问`);
+      }
       level = !seen.ok || line.ms > SLOW_MS ? Math.min(level + 1, LADDER.length) : 0;
       if (!seen.ok || seen.stale) bad = { count: bad.count + 1, since: bad.since ?? at };
       else bad = { count: 0, since: null };
@@ -362,7 +398,14 @@ export function createQuoteWatcher({
       return { looked: false };
     }
     ensureDay(date);
-    ensureList(clock);
+    ensureList(at);
+    if (pausedUntil !== null) {
+      if (at.getTime() < pausedUntil.getTime()) {
+        track(at);
+        return { looked: false, paused: true };
+      }
+      pausedUntil = null;
+    }
     let looked = false;
     if (!today.closed) {
       const cadence = cadenceAt(at);
@@ -385,9 +428,11 @@ export function createQuoteWatcher({
     return { looked };
   }
 
+  const pausedAt = (at) => pausedUntil !== null && at.getTime() < pausedUntil.getTime();
+
   function stateAt(at) {
     if (noCalendar) return { state: "no-calendar", since: null };
-    if (bad.count >= BAD_IN_A_ROW) return { state: "down", since: bad.since };
+    if (bad.count >= BAD_IN_A_ROW || pausedAt(at)) return { state: "down", since: bad.since };
     if (level > 0) return { state: "slow", since: null };
     if (cadenceAt(at) && lastSymbols.length) return { state: "watching", since: null };
     return { state: "idle", since: null };
@@ -400,7 +445,9 @@ export function createQuoteWatcher({
     else if (next.since && next.since !== current.since) current = { state: next.state, since: next.since };
   }
 
-  function nextDue(after) {
+  // A pause moves the next tick to the first one from its end.
+  function nextDue(at) {
+    const after = pausedAt(at) ? new Date(pausedUntil.getTime() - 1) : at;
     const { date, clock } = beijing(after);
     if (today?.date === date && today.retrying && clock >= RETRY_FROM && clock < RETRY_UNTIL) {
       const from = instantOf(date, RETRY_FROM).getTime();
@@ -468,7 +515,7 @@ export function createQuoteWatcher({
       const { state, since } = current;
       const texts = {
         "no-calendar": "交易日历缺失，盯盘停了",
-        down: `盯盘断了，从 ${since ? beijing(since).clock : ""} 起`,
+        down: `盯盘断了，从 ${since ? beijing(since).clock : ""} 起${pausedAt(at) ? `；腾讯连着不回，${beijing(pausedUntil).clock} 再问` : ""}`,
         slow: "盯盘变慢了",
         watching: "盯盘中",
         idle: cadenceAt(at) ? "没有要盯的股票" : "现在不是盯盘的时候",
@@ -477,6 +524,7 @@ export function createQuoteWatcher({
         state,
         since: since ? since.toISOString() : null,
         stepMs: stepAt(at),
+        pausedUntil: pausedAt(at) ? pausedUntil.toISOString() : null,
         symbols: [...lastSymbols],
         recordOnly: Boolean(recordOnly),
         tapeSymbols: recordOnly && today?.date === beijing(at).date ? [...(today.list ?? [])] : [],
@@ -492,7 +540,7 @@ export function createQuoteWatcher({
       const { date, clock } = beijing(at);
       if (isKnownTradingDate(date) !== true || clock < LIST_FROM) return [];
       ensureDay(date);
-      ensureList(clock);
+      ensureList(at);
       const added = [];
       for (const symbol of (Array.isArray(symbols) ? symbols : []).map(symbolOf)) {
         if (today.list.length >= WATCH_MAX) break;
