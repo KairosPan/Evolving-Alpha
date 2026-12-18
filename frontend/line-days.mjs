@@ -1,14 +1,19 @@
 // 哪只涨停算这条线的、逐日数家数、这一轮从哪天起、这条线还活着没有。都是纯函数，不碰网络和文件。
 import { reasonTags } from "./ths-pool-provider.mjs";
-import { lineOf, tagKey } from "./line-ledger.mjs";
+import { lineOf, tagKey, wordIn } from "./line-ledger.mjs";
 
-export function belongsTo({ tagKeys = new Set(), words = [] } = {}) {
+// `words` (a theme's own, a line's name) count when found anywhere in the
+// whole reason; `lineWords` (the line's words bound by the word, line-ledger
+// match "word") as whole words (wordIn).
+export function belongsTo({ tagKeys = new Set(), words = [], lineWords = [] } = {}) {
   const keys = tagKeys instanceof Set ? tagKeys : new Set(tagKeys);
   const list = (words || []).filter((w) => typeof w === "string" && w);
+  const bound = (lineWords || []).filter((w) => typeof w === "string" && w);
   return (entry) => {
     const reason = entry && typeof entry.r === "string" ? entry.r : "";
-    if (!reason || (keys.size === 0 && list.length === 0)) return false;
+    if (!reason || (keys.size === 0 && list.length === 0 && bound.length === 0)) return false;
     if (reasonTags(reason).some((tag) => keys.has(tagKey(tag)))) return true;
+    if (bound.some((word) => wordIn(word, reason))) return true;
     return list.some((word) => reason.includes(word));
   };
 }
@@ -59,14 +64,15 @@ export function isLive(counts, options = {}) {
   return read.slice(-5).some((c) => c.lineUp >= 5 || (c.lineUp >= 3 && leaderStreakOf(c.date) >= 3));
 }
 
-// Each line's bound tags by the line they stand for now (merges followed): Map lineId → [{ key, tag }].
+// Each line's bound tags by the line they stand for now (merges followed): Map lineId → [{ key, tag, match? }]
+// (match "word": bound by the word).
 export function lineTagsOf(state) {
   const tagsOf = new Map();
   for (const [key, bound] of state.tags) {
     const id = lineOf(state, bound.lineId)?.id;
     if (!id) continue;
     if (!tagsOf.has(id)) tagsOf.set(id, []);
-    tagsOf.get(id).push({ key, tag: bound.tag });
+    tagsOf.get(id).push({ key, tag: bound.tag, ...(bound.match === "word" ? { match: "word" } : {}) });
   }
   return tagsOf;
 }
@@ -98,7 +104,8 @@ export function liveLinesOf({ state, records, dates, themeLinks = state.themes }
   for (const line of state.lines.values()) {
     if (line.mergedInto !== null) continue;
     const tags = tagsOf.get(line.id) ?? [];
-    const belongs = belongsTo({ tagKeys: new Set(tags.map((item) => item.key)), words: [line.name] });
+    const lineWords = tags.filter((item) => item.match === "word").map((item) => item.tag);
+    const belongs = belongsTo({ tagKeys: new Set(tags.map((item) => item.key)), words: [line.name], lineWords });
     const counts = countsOf({ dates, records, belongs });
     const streakOf = (date) => {
       const entry = counts.find((item) => item.date === date);
@@ -115,7 +122,7 @@ export function liveLinesOf({ state, records, dates, themeLinks = state.themes }
       }
     const words = [line.name, ...tags.map((item) => item.tag), ...[...stocks.values()].filter(Boolean)];
     found.push({ lineId: line.id, lineName: line.name, themeIds: themesOf.get(line.id) ?? [], lineUp: read.at(-1)?.lineUp ?? 0, words, stocks,
-      tagKeys: tags.map((item) => item.key), tags: tags.map((item) => item.tag) });
+      tagKeys: tags.map((item) => item.key), tags: tags.map((item) => item.tag), lineWords });
   }
   return found.sort((a, b) => b.lineUp - a.lineUp).slice(0, MAX_LIVE_LINES);
 }

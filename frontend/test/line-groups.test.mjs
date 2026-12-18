@@ -116,3 +116,22 @@ test("lineCounts reads the whole reason the day book keeps, tag by tag", () => {
   }, state);
   assert.deepEqual([...counts], [["l1", 2]]);
 });
+
+test("a word bound by the word gathers every limit-up whose whole reason holds it, once a line", () => {
+  let r = apply([], line("lj", "JEPA·世界模型"), meta(1));
+  r = apply(r, { kind: "tag.bind", tag: "JEPA", lineId: "lj", match: "word" }, meta(2));
+  r = apply(r, { kind: "tag.bind", tag: "算力调度", lineId: "lj" }, meta(3));
+  const s = foldLedger(r);
+  const pool = [stock("sz600410", "思特奇", 2), stock("sh601777", "千里科技", 1), stock("sz000001", "某某", 1), stock("sz000002", "另一只", 1)];
+  const tags = new Map([["sz600410", ["参股考拉悠然（JEPA概念）", "算力调度"]], ["sh601777", ["JEPA世界模型", "智能驾驶"]], ["sz000001", ["MATCHING"]], ["sz000002", ["WA-JEPA"]]]);
+  const { groups } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
+  const jepa = groups.find((g) => g.lineId === "lj");
+  assert.deepEqual(jepa.members.map((m) => m.name).sort(), ["千里科技", "另一只", "思特奇"].sort());
+  assert.equal(jepa.limitUpCount, 3);
+  // A plain bind (no match) takes the tag as it is written only.
+  const plain = foldLedger(apply(apply([], line("lj", "JEPA"), meta(1)), { kind: "tag.bind", tag: "JEPA", lineId: "lj" }, meta(2)));
+  assert.equal(groupByLines(pool, (symbol) => tags.get(symbol) ?? [], plain).groups.find((g) => g.lineId === "lj"), undefined);
+  // Counted the same on a closed day.
+  const counts = lineCounts({ a: { r: "参股考拉悠然（JEPA概念）+算力调度" }, b: { r: "MATCHING" }, c: { r: "JEPA" } }, s);
+  assert.equal(counts.get("lj"), 2);
+});

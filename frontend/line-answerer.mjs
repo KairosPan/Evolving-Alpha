@@ -67,7 +67,7 @@ export function withoutParas(text) {
  *   judgment: who-leads file (raw or stripped) | (() => that),
  *   rules: () => string[] | Promise<string[]>,
  *   stageOf: (date) => string | null,
- *   liveLines: (date) => [{ lineId, lineName, themeIds, lineUp, words?, stocks?: Map, tagKeys?, tags? }],
+ *   liveLines: (date) => [{ lineId, lineName, themeIds, lineUp, words?, stocks?: Map, tagKeys?, tags?, lineWords? }],
  *   wordsOf?: (themeId) => string[],          // the theme's reasonWords, for the news search
  *   nameOf?: (symbol, date) => string | null, // a limit-up's name off the day book
  *   log?: (line: string) => void,
@@ -195,7 +195,7 @@ export function createAnswerer({
     try {
       const facts = board.lineFactsOf({
         date,
-        line: { id: line.lineId, name: isText(line.lineName) ? line.lineName : "", tagKeys: list(line.tagKeys), tags: list(line.tags) },
+        line: { id: line.lineId, name: isText(line.lineName) ? line.lineName : "", tagKeys: list(line.tagKeys), tags: list(line.tags), lineWords: list(line.lineWords) },
         proposedDragon: lastDragonOf(line.lineId, date),
       });
       return list(facts?.members).length ? facts : null;

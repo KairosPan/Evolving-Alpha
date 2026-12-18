@@ -627,7 +627,8 @@ export function createWorkbenchServer({
       if (!line) return null;
       const tags = lineTagsOf(state).get(line.id) ?? [];
       // Who looks after the theme in the ledger: "owner" or "agent".
-      return { id: line.id, name: line.name, tagKeys: new Set(tags.map((item) => item.key)), tags: tags.map((item) => item.tag), owner: link.owner };
+      return { id: line.id, name: line.name, tagKeys: new Set(tags.map((item) => item.key)), tags: tags.map((item) => item.tag),
+        lineWords: tags.filter((item) => item.match === "word").map((item) => item.tag), owner: link.owner };
     } catch {
       return null;
     }
