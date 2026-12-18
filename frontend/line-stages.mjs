@@ -103,7 +103,8 @@ export function dayOfPool(pool, tagsOf) {
     up[stock.symbol] = {
       s: Number.isSafeInteger(stock.streak) && stock.streak > 0 ? stock.streak : 1,
       f: Number.isSafeInteger(stock.firstSealTime) && stock.firstSealTime >= 0 ? stock.firstSealTime : null,
-      n: isText(stock.name) ? stock.name : null,
+      // Without the spaces the source pads short names with.
+      n: isText(stock.name) && stock.name.replace(/\s+/g, "") ? stock.name.replace(/\s+/g, "") : null,
       r: tags.length ? tags.join("+") : null,
     };
   }
@@ -189,6 +190,8 @@ export function lineStages({ records, lines, rules = STAGE_RULES }) {
 
 const boardsWords = (boards) => (boards > 1 ? `${boards} 板` : "首板");
 const dragonWords = (leader) => `龙头 ${leader.name ?? leader.symbol} ${boardsWords(leader.boards)}`;
+/** A stage's dragon in words: "龙头 电科网安 4 板" ("首板" for one). */
+export const stageDragonWords = dragonWords;
 
 // What the stage is, without its numbers.
 function phraseOf(stage, rules) {

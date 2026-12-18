@@ -38,6 +38,7 @@ import { QUIET_DAYS, planThemeSync } from "./line-themes.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
 import { newWordCandidates } from "./new-word-candidates.mjs";
+import { dayOfPool, lineBelongsOf, lineStages, stageLabel, stageSentence } from "./line-stages.mjs";
 
 const NO_ROOM = "theme.noRoom";
 const BOOT_WHY = "起步";
@@ -594,10 +595,55 @@ export function createLineService({
     return null;
   }
 
-  function reviewLines(groups, s, listed, results) {
-    return groups.map((group) => {
-      const main = meetsNamingBar(group);
-      const base = { ...group, main, outcome: "none", themeId: null, themeName: null, reason: null };
+  // Today's stage of each line (line-stages.mjs): the kept day records
+  // before `date`, and the pool as the day itself (during the session and at
+  // the close alike, so the stage counts the stocks the look shows). Never
+  // throws: a failure is logged once a day and no line has a stage.
+  function stagesOn(date, pool, tags, s, listed) {
+    try {
+      const records = new Map();
+      for (const [day, record] of dayBook ? dayBook.days() : new Map()) if (day < date) records.set(day, record);
+      records.set(date, dayOfPool(pool, (symbol) => tags.get(symbol) ?? []));
+      return lineStages({ records, lines: lineBelongsOf(s, listed) }).get(date) ?? new Map();
+    } catch (error) {
+      tellOnce(`stages:${date}`, `线的档没算出来（${date}）：${error?.message ?? error}`);
+      return new Map();
+    }
+  }
+
+  // The look's lines: each group with its stage (null for a candidate, and
+  // for a line with none) and whether it is over the naming bar. A line with
+  // a stage shows the stocks the stage counted (its agent themes' words too),
+  // on the stage's own count of boards. A line staged without a group of its
+  // own (found by its agent theme's words alone) comes after the groups.
+  function withStages(groups, stages, pool) {
+    const bySymbol = new Map(pool.map((stock) => [stock.symbol, stock]));
+    const membersOf = (stage) => stage.members.map((m) => ({ ...(bySymbol.get(m.symbol) ?? { symbol: m.symbol, name: m.name }), streak: m.boards }));
+    const shown = (stage) => {
+      const { members, lineId, name, date, ...rest } = stage;
+      return { ...rest, label: stageLabel(stage), sentence: stageSentence(stage) };
+    };
+    const seen = new Set();
+    const out = groups.map((group) => {
+      const stage = group.lineId ? stages.get(group.lineId) : undefined;
+      const nameable = meetsNamingBar(group);
+      if (!stage) return { ...group, nameable, stage: null };
+      seen.add(group.lineId);
+      const members = membersOf(stage);
+      return { ...group, members, limitUpCount: members.length, leader: members[0] ?? group.leader, nameable, stage: shown(stage) };
+    });
+    for (const stage of stages.values()) {
+      if (seen.has(stage.lineId) || (stage.tier === null && stage.note === null)) continue;
+      const members = membersOf(stage);
+      const group = { key: `line:${stage.lineId}`, lineId: stage.lineId, name: stage.name, tag: null, candidate: false, limitUpCount: members.length, leader: members[0] ?? null, members };
+      out.push({ ...group, nameable: members.length > 0 && meetsNamingBar(group), stage: shown(stage) });
+    }
+    return out;
+  }
+
+  function reviewLines(lines, s, listed, results) {
+    return lines.map((group) => {
+      const base = { ...group, outcome: "none", themeId: null, themeName: null, reason: null };
       if (group.candidate) return { ...base, outcome: "candidate" };
       if (!group.lineId) return base;
       const result = results.get(group.lineId) ?? {};
@@ -615,20 +661,23 @@ export function createLineService({
     const { basis, groups, unlabelled } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
     if (basis !== "reason") {
       lastNameable = null;
-      return { basis, unlabelled, lines: groups.map((g) => ({ ...g, main: meetsNamingBar(g), outcome: "none", themeId: null, themeName: null, reason: null })) };
+      return { basis, unlabelled, lines: groups.map((g) => ({ ...g, nameable: meetsNamingBar(g), stage: null, outcome: "none", themeId: null, themeName: null, reason: null })) };
     }
     let results = new Map();
     let listed = [];
+    let stages = new Map();
     try {
       listed = themes.list();
       if (linkNewThemes(listed, when)) s = state();
       if (handDeleted(listed, s, when, date)) s = state();
+      stages = stagesOn(date, pool, tags, s, listed);
       const actions = planThemeSync({
         state: s, groups, themes: listed, quiet: quietOf(date, s),
         poolSource: { label: `同花顺涨停池（${date}）`, url: POOL_URL },
         lastUp: lastUpOf(date),
         reordered: reorderedOn(date),
         byWords: (words) => pool.filter((stock) => hasWord(reasonText(tags.get(stock.symbol)), words)),
+        stageOf: (lineId) => stages.get(lineId) ?? null,
       });
       results = await applyActions(actions, when, s, date);
       s = state();
@@ -666,7 +715,7 @@ export function createLineService({
         tellOnce(`hint:${date}`, `盘中的新词提示没算出来（${date}）：${error?.message ?? error}`);
       }
     }
-    return { basis, unlabelled, lines: reviewLines(groups, s, listed, results), ...(newWords ? { newWords } : {}) };
+    return { basis, unlabelled, lines: reviewLines(withStages(groups, stages, pool), s, listed, results), ...(newWords ? { newWords } : {}) };
   }
 
   // The new words of a run still waiting for the model, as candidates: as

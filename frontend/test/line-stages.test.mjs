@@ -62,18 +62,18 @@ test("a line's limit-ups: its tags and words bound by the word, and its agent th
   assert.equal(j.belongs(up(null)), false);
 });
 
-test("today's cell from the pool: the reasons joined, the streak, the first seal and the name", () => {
+test("today's cell from the pool: the reasons joined, the streak, the first seal and the name without the padding", () => {
   const pool = [
     { symbol: "sz000001", name: "甲", streak: 3, firstSealTime: 92500 },
     { symbol: "sz000002", name: null, streak: 1, firstSealTime: null },
-    { symbol: "sz000003", name: "丙", streak: 0 },
+    { symbol: "sz000003", name: "竞 业 达", streak: 0 },
   ];
   const tags = new Map([["sz000001", ["量子科技", "央企"]], ["sz000003", []]]);
   assert.deepEqual(dayOfPool(pool, (symbol) => tags.get(symbol)), {
     up: {
       sz000001: { s: 3, f: 92500, n: "甲", r: "量子科技+央企" },
       sz000002: { s: 1, f: null, n: null, r: null },
-      sz000003: { s: 1, f: null, n: "丙", r: null },
+      sz000003: { s: 1, f: null, n: "竞业达", r: null },
     },
     reasons: true,
   });
