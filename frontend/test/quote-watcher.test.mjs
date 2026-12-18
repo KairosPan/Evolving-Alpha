@@ -79,7 +79,14 @@ function make({ clock = "09:41:00", date = TODAY, account = stubAccount({ symbol
     return timer.ms;
   };
   const armed = () => pending.filter((t) => !t.cleared && !t.done).map((t) => t.ms);
-  return { watcher, account, ctx, tape, dir, pending, fire, armed };
+  // Fires the timers while `going()` holds; a test that would run on for ever fails instead.
+  const fireWhile = async (going, max = 2000) => {
+    for (let i = 0; going(); i += 1) {
+      assert.ok(i < max, "the watch never got there");
+      await fire();
+    }
+  };
+  return { watcher, account, ctx, tape, dir, pending, fire, armed, fireWhile };
 }
 
 // ---- the cadence and the grid ----
@@ -654,4 +661,126 @@ test("four failed requests in a row (refused, or answered with nothing readable)
   assert.equal(bjClock(late.ctx.asks[4].at), "15:10:25", "15:05:00 skipped; the 15 s retries go on from the pause's end");
   assert.equal(late.account.calls.looks.length, lookCount + 1);
   late.watcher.stop();
+});
+
+// ---- A pause over the close ----
+
+// The paper account holding 1,000 凯撒旅业 bought on Friday 12-18, in a fresh data directory.
+function heldAccount(clock) {
+  const store = createStore({ dir: join(tempDir("wb-watch-acct-"), "data") });
+  const date = "2026-12-18";
+  const origin = "buy.p-20261218.e-sz000796";
+  const id = orderId(date, origin, 1);
+  const iso = (c) => `${date}T${c}+08:00`;
+  for (const record of [
+    { v: 1, kind: "open", id: "open", at: iso("09:00:00"), date, capitalCents: 10_000_000, by: "system", opId: null },
+    {
+      v: 1, kind: "order", id, at: iso("10:00:00"), date, side: "buy", symbol: "sz000796", name: "凯撒旅业", priceCents: 700, qty: 1000,
+      venue: "continuous", releaseAt: null, until: null, checkAt: null, reprice: false, how: "打板", by: "plan", origin, plan: null, params: null, quotedMs: 0, look: null,
+    },
+    { v: 1, kind: "fill", id: `${id}:f1`, at: iso("10:01:00"), date, orderId: id, priceCents: 700, qty: 1000, feesCents: { commission: 500, transfer: 7, stamp: 0 }, how: "吃卖盘", quotedMs: 0, look: null },
+    {
+      v: 1, kind: "settle", id: `${date}:settle`, at: iso("15:05:00"), date, closesCents: { sz000796: 700 }, cashCents: 9_299_493,
+      valueCents: 700_000, equityCents: 9_999_493, peakCents: 10_000_000, owed: [], notes: [],
+    },
+  ]) store.appendLine(ACCOUNT_FILE, record);
+  const account = createPaperAccount({ store, now: clock });
+  assert.equal(account.start().readable, true);
+  return { account, store };
+}
+
+test("a pause from 14:58 to 15:08:30 ends with a look at its end, and the account settles the day then", async () => {
+  // Four failed requests from 14:58:00; Tencent answers again after the pause, the closes stamped 15:00:00.
+  let clockRef = null;
+  const fetch = (ctx) => {
+    clockRef = ctx.now;
+    return answering({ fail: (n) => (n <= 4 ? "timeout" : null), quotedAt: (when) => (bjClock(when) >= "15:00:00" ? "15:00:00" : bjClock(when)) })(ctx);
+  };
+  // The account reads the watcher's clock once the watcher exists; 14:58 before that.
+  const { account, store } = heldAccount(() => (clockRef ? clockRef() : at("14:58:00")));
+  const made = make({ clock: "14:58:00", account, fetch });
+  made.watcher.start();
+  await settle();
+  await made.fireWhile(() => made.ctx.asks.length < 4);
+  assert.deepEqual(made.ctx.asks.map((a) => bjClock(a.at)), ["14:58:00", "14:58:06", "14:58:15", "14:58:30"]);
+  await made.fireWhile(() => made.ctx.asks.length === 4);
+  assert.equal(made.ctx.asks[4].at.toISOString(), at("15:08:30").toISOString(), "the pause's end, not tomorrow");
+  const { records } = store.readLines(ACCOUNT_FILE);
+  const settled = records.find((r) => r.id === `${TODAY}:settle`);
+  assert.ok(settled, "today is settled");
+  assert.equal(settled.at, at("15:08:30").toISOString());
+  assert.deepEqual(settled.closesCents, { sz000796: 700 });
+  assert.ok(!records.some((r) => /没在跑/.test(r.text ?? "")), "no false 收盘后服务没在跑");
+  assert.equal(account.status().waitingClose, false);
+  assert.equal(made.tape.isClosed(TODAY), true, "the tape is closed today");
+  assert.deepEqual(made.armed(), [60_000], "then nothing more today");
+  made.watcher.stop();
+});
+
+test("a pause from 14:58 to 15:08:30 with the closes still missing: a look at its end, then the 15 s retries", async () => {
+  const account = stubAccount({ symbols: ["sz000796"], waitingClose: true });
+  const made = make({ clock: "14:58:00", account, fetch: answering({ fail: (n) => (n <= 4 ? "timeout" : null) }) });
+  made.watcher.start();
+  await settle();
+  await made.fireWhile(() => made.ctx.asks.length < 4);
+  const before = account.calls.looks.length;
+  await made.fireWhile(() => made.ctx.asks.length === 4);
+  account.state.waitingClose = false; // the account has its closes from that look and settles at the next
+  await made.fire();
+  assert.deepEqual(account.calls.looks.slice(before).map((l) => [bjClock(l.at), l.ok]), [["15:08:30", true], ["15:08:40", true]]);
+  assert.equal(made.tape.isClosed(TODAY), true);
+  made.watcher.stop();
+});
+
+test("a pause that ends at 15:39:40, past 15:30: one empty look at its end and the tape closed", async () => {
+  // Started at 15:29:00 with the closes missing: 15:29:00, 15:29:10, 15:29:25, 15:29:40 all fail.
+  const account = stubAccount({ symbols: ["sz000796"], waitingClose: true });
+  const made = make({ clock: "15:29:00", account, fetch: answering({ fail: "timeout" }) });
+  made.watcher.start();
+  await settle();
+  await made.fireWhile(() => made.ctx.asks.length < 4);
+  assert.deepEqual(made.ctx.asks.map((a) => bjClock(a.at)), ["15:29:00", "15:29:10", "15:29:25", "15:29:40"]);
+  assert.deepEqual(made.armed(), [60_000]);
+  const before = account.calls.looks.length;
+  await made.fireWhile(() => bjClock(made.ctx.now()) < "15:39:40");
+  const after = account.calls.looks.slice(before);
+  assert.equal(after.length, 1);
+  assert.equal(after[0].at.toISOString(), at("15:39:40").toISOString());
+  assert.equal(after[0].fetched, false, "no request past 15:30");
+  assert.equal(made.ctx.asks.length, 4);
+  assert.equal(made.tape.isClosed(TODAY), true);
+  await made.fire();
+  assert.equal(account.calls.looks.length, before + 1, "nothing more today");
+  made.watcher.stop();
+});
+
+test("codes Tencent does not know (v_pv_none_match) are an answer: four of them do not pause the watch", async () => {
+  const logged = [];
+  const made = make({
+    clock: "10:00:00", log: (line) => logged.push(line),
+    fetch: (ctx) => async (symbols) => {
+      ctx.asks.push({ symbols, at: ctx.now() });
+      return symbols.map(() => 'v_pv_none_match="1";').join("\n");
+    },
+  });
+  for (const clock of ["10:00:00", "10:00:03", "10:00:06", "10:00:09", "10:00:12"]) {
+    made.ctx.set(clock);
+    await made.watcher.tick();
+  }
+  assert.equal(made.ctx.asks.length, 5, "asked every time");
+  assert.equal(made.watcher.status().pausedUntil, null);
+  assert.equal(made.watcher.status().stepMs, 3000, "not backed off");
+  assert.deepEqual(logged, []);
+});
+
+test("failed requests are counted afresh each day", async () => {
+  const made = make({ clock: "14:59:51", fetch: answering({ fail: "timeout" }) });
+  for (const clock of ["14:59:51", "14:59:54", "14:59:57"]) {
+    made.ctx.set(clock);
+    await made.watcher.tick();
+  }
+  assert.equal(made.watcher.status().pausedUntil, null, "three, not four");
+  made.ctx.set("09:15:00", "2026-12-22");
+  await made.watcher.tick();
+  assert.equal(made.watcher.status().pausedUntil, null, "the next morning's first failure is the first of the day");
 });

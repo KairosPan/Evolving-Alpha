@@ -18,10 +18,14 @@
 // steps the cadence down (3 → 6 → 15 s; 1 → 3 → 6 → 15 in the opening minute);
 // one quick success brings it back. Three failed or stale looks in a row mean
 // the watch is down, from the first of them. Four failed requests in a row
-// (refused, cut off, or an answer that cannot be read) stop the asking for ten
-// minutes, said once in the log; then the cadence starts again from its own
-// step. Instants inside the pause are skipped, the one-shots too: the account
-// settles a missed close at 15:30 or at the next day's first look. The looks of 09:30:00–09:30:10 and
+// (refused, cut off, or an answer with no quote line in it at all; codes
+// Tencent does not know, `v_pv_none_match`, are an answer) stop the asking for
+// ten minutes, said once in the log; then the cadence starts again from its
+// own step. Instants inside the pause are skipped. A pause that ends at or
+// after 15:00:10 ends with a tick of its own, as a start there does: before
+// 15:30 it asks the close (and the retries follow); past 15:30 the account is
+// handed one empty look and settles with what it has, and the tape is closed.
+// The looks of 09:30:00–09:30:10 and
 // 13:00:00–13:00:10 whose newest quote is the auction's or the morning close's
 // are not stale: the market has not printed yet.
 //
@@ -191,6 +195,12 @@ export function lookOf(line) {
 
 const describe = (error) => String(error?.code ?? error?.message ?? error ?? "error");
 
+// Any `v_...="..."` assignment, a stock's quote or Tencent's `v_pv_none_match`: the answer is Tencent's.
+const ANSWER_LINE = /(?:^|[;\r\n])\s*(?:var\s+)?v_[A-Za-z0-9_]+\s*=\s*"[^"\r\n]*"/;
+
+// A request that failed: refused, cut off, unreadable, or answered with no quote line at all.
+const failedRequest = (line, look) => !look.ok || !ANSWER_LINE.test(line.text);
+
 /**
  * @param {object} options
  *   account: the paper account (symbols, onLook, rebuildDay, noteGap, status);
@@ -242,6 +252,7 @@ export function createQuoteWatcher({
     };
     level = 0;
     bad = { count: 0, since: null };
+    fails = 0;
     lastFailed = false;
     if (!tape) return;
     // A day gzipped before a restart is done: no more looks, no more requests.
@@ -368,8 +379,8 @@ export function createQuoteWatcher({
       }
       const seen = lookOf(line);
       lastFailed = !seen.ok;
-      // An answer with no quote in it at all (a refusal page) is a failed request too.
-      const unreadable = !seen.ok || ![...seen.books.values()].some((book) => Number.isFinite(book.quotedMs));
+      // An answer with no quote line in it at all (a refusal page) is a failed request too.
+      const unreadable = failedRequest(line, seen);
       level = unreadable || line.ms > SLOW_MS ? Math.min(level + 1, LADDER.length) : 0;
       if (!seen.ok || seen.stale) bad = { count: bad.count + 1, since: bad.since ?? at };
       else bad = { count: 0, since: null };
@@ -401,28 +412,33 @@ export function createQuoteWatcher({
     }
     ensureDay(date);
     ensureList(at);
+    let pauseEnded = false;
     if (pausedUntil !== null) {
       if (at.getTime() < pausedUntil.getTime()) {
         track(at);
         return { looked: false, paused: true };
       }
       pausedUntil = null;
+      pauseEnded = true;
     }
+    // A start, or a pause's end: instants after the close may have gone by unseen.
+    const catchUp = first || pauseEnded;
     let looked = false;
     if (!today.closed) {
       const cadence = cadenceAt(at);
       const retryWindow = clock >= RETRY_FROM && clock <= RETRY_UNTIL;
-      if (cadence || (retryWindow && (today.retrying || first))) {
+      if (cadence || (retryWindow && (today.retrying || catchUp))) {
         await look(at, cadence);
         looked = true;
         if (clock >= RETRY_FROM) {
           const waiting = safely("问账户等不等收盘价", () => Boolean(account.status()?.waitingClose), false);
           today.retrying = clock < RETRY_UNTIL && (waiting || lastFailed);
         }
-      } else if (first && clock > RETRY_UNTIL) {
-        // Started after the close: the account settles what it can with what it has.
+      } else if (catchUp && clock > RETRY_UNTIL) {
+        // Started, or the pause ended, after 15:30: the account settles with what it has.
         hand({ at, fetched: false, ok: false, stale: false, books: new Map() });
         looked = true;
+        today.retrying = false;
       }
       if (!today.closed && clock >= SETTLE_FROM && !today.retrying) closeDay(today);
     }
@@ -447,8 +463,13 @@ export function createQuoteWatcher({
     else if (next.since && next.since !== current.since) current = { state: next.state, since: next.since };
   }
 
-  // A pause moves the next tick to the first one from its end.
+  // A pause moves the next tick to the first one from its end; one ending at or
+  // after 15:00:10 of a day not yet closed ticks at its very end.
   function nextDue(at) {
+    if (pausedAt(at)) {
+      const end = beijing(pausedUntil);
+      if (today?.date === end.date && !today.closed && end.clock >= RETRY_FROM) return new Date(pausedUntil.getTime());
+    }
     const after = pausedAt(at) ? new Date(pausedUntil.getTime() - 1) : at;
     const { date, clock } = beijing(after);
     if (today?.date === date && today.retrying && clock >= RETRY_FROM && clock < RETRY_UNTIL) {
