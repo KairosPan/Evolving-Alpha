@@ -749,3 +749,12 @@ test("a word whose theme found no room shows 删 for the two agent themes longes
   assert.ok(!gone.includes('data-theme-id="auto-c"'));
   assert.ok(text(gone).includes("已不在名单"));
 });
+
+test("a family of tags shows the tags gathered into it in small type after its name", () => {
+  const family = { key: "fam:海南自贸", name: "海南自贸港", industry: "海南自贸港", tag: "海南自贸港", tags: ["海南自贸港", "海南自贸区"], candidate: true, limitUpCount: 7,
+    leader: stock("sz000955", "欣龙控股"), members: [stock("sz000955", "欣龙控股"), stock("sz002693", "双成药业")], outcome: "candidate" };
+  const html = page({ review: { ...REVIEW_FULL, review: { ...FULL, lines: [family, FULL.lines[0]] } } });
+  const lines = [...html.matchAll(/<article class="rv-line">([\s\S]*?)<\/article>/g)].map((m) => m[1]);
+  assert.match(lines[0], /<b>海南自贸港<\/b><small class="rv-also">· 海南自贸区<\/small>/);
+  assert.equal(lines[1].includes("rv-also"), false);
+});
