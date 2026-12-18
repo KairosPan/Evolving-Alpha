@@ -46,3 +46,16 @@ test("Tonghuashun only: the kpl source is left out, and says so", () => {
   assert.ok(out.words.some((entry) => entry.word === "JEPA"));
   assert.equal(previousTradingDates("2026-12-17", 20).length, 20);
 });
+
+import { handoverEvidence } from "../scripts/replay-new-words.mjs";
+
+test("--handover: what the closing round of 12-16 would hand the model, with an empty ledger and list", () => {
+  const results = replayNewWords({ dates: ["2026-12-16"], kplOf, thsOf });
+  const evidence = handoverEvidence({ date: "2026-12-16", results, thsOf });
+  const jepa = evidence.candidates.find((c) => c.tag === "JEPA");
+  assert.ok(jepa, JSON.stringify(evidence.candidates.map((c) => c.tag)));
+  assert.match(jepa.newWord.note, /^新词候选：前 20 个交易日两个口径都没出现过、今天 3 家带着/);
+  assert.equal(jepa.newWord.reasons.length, 3);
+  for (const id of jepa.newWord.reasons) assert.equal(evidence.news.find((n) => n.id === id).source, "开盘啦口径涨停原因（经 zzshare，别人写的，没核实）");
+  assert.ok(evidence.candidates.length <= 3);
+});
