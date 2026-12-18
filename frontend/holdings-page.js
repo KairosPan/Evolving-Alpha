@@ -1,13 +1,20 @@
-// The holdings page: what the owner holds, and a hand record of each buy and
-// sell they report. The workbench never places orders: 记下 appends the fill
-// the owner typed to the server's ledger, and 撤销 appends a void. Every write
-// carries an opId, kept until an HTTP answer comes, so a retry never records
-// twice. Holdings data stays on this page: it is rendered here and handed to
-// nothing else.
+// The 持仓 tab, two sub-pages. #holdings is the system's paper account
+// (design §7.10): its numbers, what it holds and how each is sold, today's
+// orders and fills, and the owner's controls on it (停手, 撤单, 卖掉, 重开);
+// every fill there is simulated, and the page says so. #holdings/mine is the
+// owner's own page: what the owner holds, and a hand record of each buy and
+// sell they report. The workbench never places a real order: 记下 appends the
+// fill the owner typed to the server's ledger, and 撤销 appends a void. Every
+// write carries an opId, kept until an HTTP answer comes, so a retry never
+// records twice. Holdings data stays on this page: it is rendered here and
+// handed to nothing else.
 import { esc, readJson, writeJson } from "./page-io.js";
 
+const MINE = "mine";
 const HOLDINGS = "/api/holdings";
+const PAPER = "/api/paper";
 const POLL_MS = 30000;
+const PAPER_POLL_MS = 5000;
 // How long the line about the write just taken stays, unless typing retires it first.
 const DONE_MS = 60000;
 const CHINA_OFFSET_MS = 8 * 3600000;
@@ -89,11 +96,9 @@ function heldFor(position) {
   return finite(position.holdDays) ? `持有 ${position.holdDays} 天` : "";
 }
 
-/**
- * `timers` ({ setTimeout, clearTimeout }) runs the 30 s poll and the 60 s the
- * line about a write stays; tests pass a hand clock.
- */
-export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => crypto.randomUUID(), timers = globalThis }) {
+// #holdings/mine: the owner's own trades. `timers` runs its 30 s poll and the
+// 60 s the line about a write stays.
+function createMinePage({ onChange, toast, getToken, newOpId, timers }) {
   const state = {
     active: false, view: null, failed: false, loading: false,
     side: "buy", trade: { ...BLANK_TRADE }, opening: { ...BLANK_OPENING },
@@ -434,6 +439,366 @@ export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => 
       reading?.abort();
       reading = null;
       state.loading = false;
+    },
+  };
+}
+
+// ---- the paper account (#holdings) ----
+
+const SIMULATED = "这是系统的模拟账户，成交是模拟的。可用 = 现金减去场内还没成交的买单占着的钱。";
+const SELL_CAP = "“卖掉”要点两次。卖单马上报出去，吃当时的买盘；没卖完的，下一眼按新的盘口接着卖。没登记卖法的票走兜底：跌到成本 −10% 就卖，最多拿 5 天。";
+const ORDERS_CAP = "状态是这些里的一个：压着（到 09:30 或 13:00 才报出去）、在竞价里、排队中（前面还有多少）、挂着、部分成交、已成交（怎么成交的）、已撤、过期、没下单（为什么）。还在场内的单子每张一个“撤单”。";
+const PAPER_NOT_READ = "模拟账户暂时读不出来，稍后再试。";
+const PAPER_STALE = "模拟账户这次没读出来，下面是上一次的。";
+const PAPER_NO_ANSWER = "没办成，网络不通。再点一次会接着办这一次，不会重复。";
+const PAPER_NOT_DONE = "没办成，稍后再试。";
+const CONFIRM_SELL = "确定卖掉？再点一次";
+const CONFIRM_RESET = "确定重开？再点一次";
+// Under 30 closed trades the cumulative result is said to mean little (design §7.10).
+const FEW_CLOSED = 30;
+// The statuses of an order still in the market: each has a 撤单.
+const LIVE = new Set(["压着", "在竞价里", "排队中", "挂着", "部分成交"]);
+const BOARDS = { 封着: "is-up", 跌停: "is-down", 炸板: "is-broken" };
+const SIDE_NAMES = { buy: "买", sell: "卖" };
+const isPaperView = (data) => data?.simulated === true && Array.isArray(data.positions) && Array.isArray(data.orders) && Array.isArray(data.notices);
+const yuan = (cents) => money(finite(cents) ? cents / 100 : null);
+const priceOf = (cents) => price(finite(cents) ? cents / 100 : null);
+const shares = (qty) => (finite(qty) ? qty.toLocaleString("en-US") : "—");
+// Shares ahead in a queue, said in lots (手), in 万手 from ten thousand lots up.
+function lots(qty) {
+  const n = Math.round(qty / 100);
+  return n >= 10000 ? `${round(n / 10000, 1)} 万手` : `${n.toLocaleString("en-US")} 手`;
+}
+// Where a holding's ways of selling came from: a plan's id ends in its day (p-20261221).
+function fromText(from) {
+  if (isText(from)) return from;
+  const day = /(\d{4})(\d{2})(\d{2})$/.exec(String(from?.planId ?? ""));
+  if (!day) return "";
+  return `${day[2]}-${day[3]} 预案${Number.isInteger(from.version) ? `第 ${from.version} 版` : ""}`;
+}
+// An order's fills: the shares, and when and how, e.g. "09:51:03，排队排到"
+// ("@7.40" when the price is not the order's; the average over several fills).
+function fillsOf(order) {
+  const fills = list(order.fills).filter((fill) => finite(fill?.qty) && fill.qty > 0);
+  if (!fills.length) return null;
+  const qty = fills.reduce((sum, fill) => sum + fill.qty, 0);
+  const average = Math.round(fills.reduce((sum, fill) => sum + fill.priceCents * fill.qty, 0) / qty);
+  const hows = [...new Set(fills.map((fill) => fill.how).filter(isText))].join("、");
+  const when = fills.length === 1
+    ? `${clock(fills[0].at)}${average !== order.priceCents ? ` @${priceOf(average)}` : ""}`
+    : `${clock(fills[0].at)} 起 ${fills.length} 笔，均价 ${priceOf(average)}`;
+  return { qty, text: [when, hows].filter(Boolean).join("，") };
+}
+// What follows an order's status: why it was placed, or why it is gone; how it filled; who is ahead of it.
+function orderDetail(order) {
+  const why = isText(order.why) && order.why !== order.how && order.why !== order.status ? order.why : null;
+  const filled = fillsOf(order);
+  if (order.status === "已成交") return filled?.text ?? why ?? "";
+  const parts = [why];
+  if (filled && LIVE.has(order.status)) parts.push(`成交了 ${shares(filled.qty)} 股：${filled.text}`);
+  else if (filled) parts.push(`${order.status === "已撤" ? "撤之前" : "之前"}成交了 ${shares(filled.qty)} 股`);
+  if (order.status === "排队中" && finite(order.aheadShares)) parts.push(`前面还有 ${lots(order.aheadShares)}`);
+  return parts.filter(Boolean).join("，");
+}
+
+/**
+ * The row above both sub-pages: 模拟账户 and 我自己的成交, the one shown
+ * current; `side` is markup for its right end (the paper account's 停手).
+ */
+export function holdingsTabs(sub, side = "") {
+  const tab = (href, label, current) => `<a href="${href}"${current ? ' aria-current="page"' : ""}>${label}</a>`;
+  return `<div class="hd-bar"><nav class="hd-subs" aria-label="持仓里的两页">${tab("#holdings", "模拟账户", sub !== MINE)}` +
+    `${tab("#holdings/mine", "我自己的成交", sub === MINE)}</nav>${side}</div>`;
+}
+
+// #holdings: the paper account, read every 5 s while it is shown. The owner's
+// controls post to /api/paper/*, one write at a time, each with its opId kept
+// until an answer comes; 卖掉 and 重开 take a second click.
+function createPaperPage({ onChange, toast, getToken, newOpId, timers }) {
+  const state = {
+    active: false, view: null, failed: false, loading: false,
+    busy: false, // a write is out: one at a time across the page
+    armed: null, // the control waiting for its confirming click: "sell:<symbol>" or "reset"
+    notes: { top: null, holdings: null, orders: null, foot: null }, // what the last write said, where it was made
+    cancelAsked: new Set(), // orders whose cancel waits for a moment the exchange takes one
+  };
+  // The opId of each operation ("stop", "cancel:<id>", "sell:<symbol>", …), kept until an HTTP answer comes for it.
+  const ops = new Map();
+  let timer, readId = 0, reading = null;
+  const changed = () => { if (state.active) onChange(); };
+
+  // ---- reading ----
+
+  function schedule() {
+    timers.clearTimeout(timer);
+    if (state.active && !document.hidden) timer = timers.setTimeout(poll, PAPER_POLL_MS);
+  }
+  // A new read aborts the one it replaces; leaving the page aborts it too.
+  async function readView() {
+    timers.clearTimeout(timer);
+    const id = ++readId;
+    reading?.abort();
+    const controller = (reading = new AbortController());
+    state.loading = true;
+    let data = null;
+    try {
+      data = await readJson(PAPER, { signal: controller.signal });
+      if (!isPaperView(data)) data = null;
+    } catch { /* counted as a failed read below */ }
+    if (id !== readId) return;
+    reading = null;
+    if (data) {
+      state.view = data;
+      // A waiting cancel is forgotten once its order is out of the market.
+      const live = new Set(data.orders.filter((order) => LIVE.has(order?.status)).map((order) => order.id));
+      for (const orderId of state.cancelAsked) if (!live.has(orderId)) state.cancelAsked.delete(orderId);
+    }
+    state.failed = !data;
+    state.loading = false;
+    changed();
+    schedule();
+  }
+  // The timer's read and the one on showing the page again: skipped while one is already out.
+  const poll = () => (state.active && !state.loading ? readView() : Promise.resolve());
+  // After a write the read already out may predate it: it is replaced.
+  const reload = () => (state.active ? readView() : Promise.resolve());
+
+  // ---- writing ----
+
+  // The operation `key` posted to `path` under its opId. No answer (offline,
+  // timed out, no token to send) keeps the opId for the next click; any answer
+  // ends it: a refusal is said where it was made, a success is toasted, and the
+  // account is read again.
+  async function write(key, where, path, extra, confirmation) {
+    const opId = ops.get(key) ?? newOpId();
+    ops.set(key, opId);
+    let result = null;
+    try {
+      state.notes[where] = null;
+      state.busy = true;
+      changed();
+      result = await writeJson("POST", `${PAPER}${path}`, { opId, ...extra }, { getToken });
+    } catch {
+      result = null;
+    } finally {
+      state.busy = false;
+    }
+    if (!result) {
+      state.notes[where] = PAPER_NO_ANSWER;
+      changed();
+      return;
+    }
+    ops.delete(key);
+    if (result.ok) toast(confirmation(result.data));
+    else state.notes[where] = result.message ?? PAPER_NOT_DONE;
+    changed();
+    reload();
+  }
+
+  // The first click asks; the next single click sends. A double-click's second
+  // click is not a confirmation.
+  function confirmed(key, detail) {
+    if (state.armed !== key) {
+      state.armed = key;
+      changed();
+      return false;
+    }
+    if (detail > 1) return false;
+    state.armed = null;
+    return true;
+  }
+
+  const stop = () => write("stop", "top", "/stop", {}, () => "停手了：不开新仓，手里的照卖法走。");
+  const resume = () => write("resume", "top", "/resume", {}, () => "恢复了。");
+  const resumeDrawdown = () => write("drawdown", "top", "/gates/drawdown/resume", {}, () => "回撤闸恢复了。");
+  const cancel = (id) => write(`cancel:${id}`, "orders", `/orders/${encodeURIComponent(id)}/cancel`, {}, (data) => {
+    if (data?.cancelled === true) return "撤单了。";
+    state.cancelAsked.add(id);
+    return "撤单记下了，到能撤的时候就撤。";
+  });
+  const sell = (symbol) => write(`sell:${symbol}`, "holdings", `/positions/${encodeURIComponent(symbol)}/sell`, {}, () => "下了卖单，看下面的委托。");
+  const reset = () => write("reset", "foot", "/reset", { confirm: "重开" }, (data) =>
+    (finite(data?.record?.capitalCents) ? `重开了：新账户本金 ${yuan(data.record.capitalCents)}，旧账本改名留着。` : "重开了：旧账本改名留着。"));
+
+  // ---- markup ----
+
+  const note = (where) => (state.notes[where] ? `<p class="wb-warn" role="alert"><span>${esc(state.notes[where])}</span></p>` : "");
+  const disabled = () => (state.busy ? " disabled" : "");
+  const button = (className, action, label, data = "") => `<button type="button"${cls(className)} data-holdings="${action}"${data}${disabled()}>${label}</button>`;
+
+  // 停手, or 恢复 while stopped; none while the account cannot be read.
+  function control() {
+    const stopped = state.view?.stopped;
+    if (stopped === true) return button("pa-act", "paper-resume", "恢复");
+    return stopped === false ? button("pa-act", "paper-stop", "停手") : "";
+  }
+
+  function account() {
+    const view = state.view;
+    const fig = (label, value, toneName = "", after = "") => `<div><span>${label}</span><b class="n${toneName ? ` ${toneName}` : ""}">${value}</b>${after}</div>`;
+    const cash = finite(view?.cashCents) ? `${yuan(view.cashCents)}${finite(view.availableCents) ? `<small>（${yuan(view.availableCents)}）</small>` : ""}` : "—";
+    const closed = view?.closedCount;
+    const few = Number.isInteger(closed) && closed < FEW_CLOSED ? `<small>才 ${closed} 笔了结，说明不了什么</small>` : "";
+    return '<section class="pa-account" aria-label="模拟账户"><div class="pa-head"><span class="pa-tag">模拟账户</span>' +
+      `<span>本金 <span class="n">${yuan(view?.capitalCents)}</span></span></div><div class="pa-figs">` +
+      `${fig("总资产", yuan(view?.totalCents))}${fig("现金（可用）", cash)}` +
+      `${fig("仓位", finite(view?.positionPct) ? `${round(view.positionPct, 0)}%` : "—")}` +
+      `${fig("今天", pct(view?.todayPct), tone(view?.todayPct))}${fig("累计", pct(view?.totalPct), tone(view?.totalPct), few)}` +
+      `</div><p>${esc(SIMULATED)}</p></section>`;
+  }
+
+  // One line for each thing the owner must know: a failed read, the watch slowed or down, then the view's own.
+  function notices() {
+    const view = state.view;
+    const line = (text, after = "") => `<p class="wb-warn"><span>${esc(sentence(text))}</span>${after}</p>`;
+    const lines = [];
+    if (state.failed) lines.push(line(view ? PAPER_STALE : PAPER_NOT_READ));
+    const watch = view?.watch;
+    if (watch?.state === "slow" && finite(watch.stepMs)) lines.push(line(`盯盘变慢了：行情回得慢，现在 ${round(watch.stepMs / 1000, 0)} 秒看一眼`));
+    if (watch?.state === "down" && isText(watch.text)) lines.push(line(watch.text));
+    for (const text of list(view?.notices).filter(isText)) {
+      const gate = view.locks?.drawdown === true && text.startsWith("回撤闸锁了");
+      lines.push(line(text, gate ? button("", "paper-drawdown", "恢复") : ""));
+    }
+    return lines.join("");
+  }
+
+  function holdingRow(position) {
+    const from = fromText(position.from);
+    const name = `<b>${esc(isText(position.name) ? position.name : position.symbol)}</b>${from ? `<small>来自 ${esc(from)}</small>` : ""}`;
+    const change = finite(position.lastCents) ? position.pct : null;
+    const board = Object.hasOwn(BOARDS, position.board) ? `<span class="pa-board ${BOARDS[position.board]}">${esc(position.board)}</span>` : "";
+    const waiting = finite(position.qty) && finite(position.sellableQty) ? position.qty - position.sellableQty : 0;
+    const today = position.boughtToday === true && waiting > 0
+      ? `<small>${position.sellableQty > 0 ? `今天买的 ${shares(waiting)} 股明天才能卖` : "今天买的，明天才能卖"}</small>` : "";
+    const rules = list(position.rules).map((rule) => rule?.text).filter(isText).join("；");
+    const how = position.fallback === true ? `没登记，走兜底（${rules}）` : rules || "—";
+    const symbol = esc(position.symbol);
+    const action = position.sellableQty > 0
+      ? button(`pa-act${state.armed === `sell:${position.symbol}` ? " is-armed" : ""}`, "paper-sell",
+        state.armed === `sell:${position.symbol}` ? CONFIRM_SELL : "卖掉", ` data-symbol="${symbol}"`)
+      : '<span class="pa-later">明天才能卖</span>';
+    return `<tr><th scope="row">${name}</th><td class="n">${shares(position.qty)} 股<small>成本 ${priceOf(position.costCents)}</small></td>` +
+      `<td class="n pa-num">${priceOf(position.lastCents)}<small${cls(tone(change))}>${pct(change)}</small></td>` +
+      `<td>${board}${today}</td><td>${esc(how)}</td><td>${action}</td></tr>`;
+  }
+
+  function holdings() {
+    const positions = list(state.view?.positions);
+    const body = positions.length
+      ? '<div class="pa-scroll" data-scroll-key="paper-holdings"><table class="pa-table pa-holdings"><thead><tr><th scope="col">股票</th><th scope="col">数量</th>' +
+        '<th scope="col" class="pa-num">现价</th><th scope="col">现在</th><th scope="col">怎么卖</th><th scope="col"></th></tr></thead>' +
+        `<tbody>${positions.map(holdingRow).join("")}</tbody></table></div>`
+      : '<p class="wb-empty">现在手里没有票。</p>';
+    return `<section class="pa-sec"><h2>手里的</h2>${note("holdings")}${body}<p class="wb-cap">${esc(SELL_CAP)}</p></section>`;
+  }
+
+  function orderRow(order) {
+    const name = esc(isText(order.name) ? order.name : order.symbol);
+    const size = finite(order.qty)
+      ? `　<span class="n">${shares(order.qty)}</span> 股${finite(order.priceCents) ? ` @<span class="n">${priceOf(order.priceCents)}</span>` : ""}` : "";
+    const how = isText(order.how) ? `<small>（${esc(order.how)}）</small>` : "";
+    const detail = orderDetail(order);
+    const action = !LIVE.has(order.status) ? ""
+      : state.cancelAsked.has(order.id) ? '<span class="pa-later">等能撤时撤</span>'
+        : button("pa-act", "paper-cancel", "撤单", ` data-id="${esc(order.id)}"`);
+    const side = Object.hasOwn(SIDE_NAMES, order.side) ? `${SIDE_NAMES[order.side]} ` : "";
+    return `<tr><td class="n">${clock(order.at)}</td><td><b>${side}${name}</b>${size}${how}</td>` +
+      `<td><b>${esc(order.status)}</b>${detail ? `　${esc(detail)}` : ""}</td><td>${action}</td></tr>`;
+  }
+
+  function orders() {
+    const items = list(state.view?.orders);
+    const body = items.length
+      ? '<div class="pa-scroll" data-scroll-key="paper-orders"><table class="pa-table pa-orders"><thead><tr><th scope="col">时刻</th><th scope="col">委托</th>' +
+        `<th scope="col">状态</th><th scope="col"></th></tr></thead><tbody>${items.map(orderRow).join("")}</tbody></table></div>`
+      : '<p class="wb-empty">今天还没有委托。</p>';
+    return `<section class="pa-sec"><h2>今天的委托和成交</h2>${note("orders")}${body}<p class="wb-cap">${esc(ORDERS_CAP)}</p></section>`;
+  }
+
+  // 重开账户, out of the way at the bottom: it asks once more before it goes.
+  function footer() {
+    const armed = state.armed === "reset";
+    return `${note("foot")}<footer class="pa-foot">${button(`pa-reset${armed ? " is-armed" : ""}`, "paper-reset", armed ? CONFIRM_RESET : "重开账户")}` +
+      "<span>点了要再确认一次，旧账本改名留着</span></footer>";
+  }
+
+  function render() {
+    const top = holdingsTabs(null, control()) + account() + note("top") + notices();
+    if (!state.view) return top + (state.failed ? "" : '<p class="wb-empty">正在读取模拟账户。</p>');
+    return top + holdings() + orders() + footer();
+  }
+
+  // ---- events ----
+
+  document.addEventListener("click", (event) => {
+    const el = event.target?.closest?.("[data-holdings]");
+    const action = el && !el.disabled && state.active ? el.dataset.holdings : null;
+    const key = action === "paper-sell" ? `sell:${el.dataset.symbol}` : action === "paper-reset" ? "reset" : null;
+    // Any click but the confirming one puts a waiting 卖掉 or 重开 back.
+    if (state.armed !== null && key !== state.armed) {
+      state.armed = null;
+      changed();
+    }
+    if (!action?.startsWith("paper-") || state.busy) return;
+    const detail = event.detail ?? 1;
+    // A double-click's second click is not a second operation: the answer to the first can land in between.
+    if (action === "paper-sell" && isText(el.dataset.symbol)) {
+      if (confirmed(key, detail)) sell(el.dataset.symbol);
+      return;
+    }
+    if (action === "paper-reset") {
+      if (confirmed(key, detail)) reset();
+      return;
+    }
+    if (detail > 1) return;
+    if (action === "paper-stop") stop();
+    if (action === "paper-resume") resume();
+    if (action === "paper-drawdown") resumeDrawdown();
+    if (action === "paper-cancel" && isText(el.dataset.id)) cancel(el.dataset.id);
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) timers.clearTimeout(timer);
+    else poll();
+  });
+
+  return {
+    render,
+    setActive(active) {
+      if (state.active === active) return;
+      state.active = active;
+      state.armed = null;
+      timers.clearTimeout(timer);
+      if (active) {
+        poll();
+        return;
+      }
+      readId++;
+      reading?.abort();
+      reading = null;
+      state.loading = false;
+    },
+  };
+}
+
+/**
+ * The 持仓 tab. render(sub) and setActive(active, sub): `sub` "mine" is the
+ * owner's own page (#holdings/mine), anything else the paper account
+ * (#holdings). Only the page shown reads, and only while the browser tab is
+ * visible. `timers` ({ setTimeout, clearTimeout }) runs the polls and the
+ * line about a write; tests pass a hand clock.
+ */
+export function createHoldingsPage({ onChange, toast, getToken, newOpId = () => crypto.randomUUID(), timers = globalThis }) {
+  const deps = { onChange, toast, getToken, newOpId, timers };
+  const mine = createMinePage(deps);
+  const paper = createPaperPage(deps);
+  return {
+    render: (sub = null) => (sub === MINE ? mine.render() : paper.render()),
+    // Moving between the two sub-pages turns the one left off before the one shown on.
+    setActive(active, sub = null) {
+      const [shown, other] = sub === MINE ? [mine, paper] : [paper, mine];
+      other.setActive(false);
+      shown.setActive(active);
     },
   };
 }
