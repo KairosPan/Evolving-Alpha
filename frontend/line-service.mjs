@@ -697,7 +697,7 @@ export function createLineService({
       const ready = nameable.filter((g) => before.has(g.key) && !handed.intraday.has(g.key));
       for (const g of ready) handed.intraday.add(g.key);
       const named = startNaming({ kind: "intraday", date, at: when, candidates: ready, state: s });
-      // Not through: the next look that finds them main again hands them again (the model's day cap still holds).
+      // Not through: the next look that finds them over the naming bar again hands them again (the model's day cap still holds).
       if (ready.length) keep(named.then((result) => {
         if (!notThrough(result) || handed.date !== date) return;
         for (const g of ready) handed.intraday.delete(g.key);
