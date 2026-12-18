@@ -50,7 +50,8 @@ export function todayOfReasons(book, records) {
  * The stages of the last `last` trading days up to the latest day in
  * `records`: { rows, unstaged } with a row a day { date, read, total, main,
  * branches, confirming, launched, said, nameable }; `unstaged` names the
- * lines no limit-up can be found for (no tag, no theme with words of its own).
+ * lines no limit-up can be found for (no tag, no agent theme's words, no
+ * stock listed on a theme linked to it).
  */
 export function replayStages({ records, state, themes = [], last = 40 }) {
   const dates = [...records.keys()].sort();
@@ -60,13 +61,14 @@ export function replayStages({ records, state, themes = [], last = 40 }) {
   const stages = lineStages({ records, lines });
   const run = runsOf(records);
   const tagged = new Set([...lineTagsOf(state).keys()]);
-  const worded = new Set();
+  // A line with something to count by: a tag, an agent theme's words, or a stock listed on a theme linked to it.
+  const countable = new Set(lines.filter((line) => line.listed.size > 0).map((line) => line.id));
   for (const theme of themes) {
     const link = state.themes.get(theme?.id);
-    const id = link && Array.isArray(theme.reasonWords) && theme.reasonWords.some(isText) ? lineOf(state, link.lineId)?.id : null;
-    if (id) worded.add(id);
+    const id = link?.owner === "agent" && Array.isArray(theme.reasonWords) && theme.reasonWords.some(isText) ? lineOf(state, link.lineId)?.id : null;
+    if (id) countable.add(id);
   }
-  const unstaged = [...state.lines.values()].filter((line) => line.mergedInto === null && !tagged.has(line.id) && !worded.has(line.id)).map((line) => line.name);
+  const unstaged = [...state.lines.values()].filter((line) => line.mergedInto === null && !tagged.has(line.id) && !countable.has(line.id)).map((line) => line.name);
   const rows = window.map((date) => {
     const record = records.get(date);
     if (!read(record)) return { date, read: false };
@@ -103,9 +105,9 @@ export function formatReplay({ rows, unstaged }, { sources = [], today = null } 
     "题材线分四档：最近的交易日重放（只读，不联网，不调模型）",
     `读的文件：${sources.join("，")}`,
     "",
-    "按现在的归法回看：哪只涨停算哪条线，用的是线的账本和题材名单现在的样子（标签多数是 12-15 以后才归的；两个机器人题材 12-17 晚上才并成一个），套到过去的每一天上；当时工作台看到的不是这样。",
-    "哪只涨停算一条线的（只用于算档）：涨停原因里有这条线的标签（泛标签不算）或按词归的词；或者有挂在这条线上的任一题材的关键词（这次所有者的题材也算），出现在整串原因里就算；或者顺延：前一个交易日算这条线的、今天继续涨停的，今天仍算，哪怕今天的原因没写或换了说法（逐日往后推，前一个交易日没进逐日记录就接不上；一只股票可以算几条线）。线的名字不当词用。",
-    `没有标签、也没有挂着带关键词的题材的线算不出档：${unstaged.length ? unstaged.join("、") : "没有"}。`,
+    "按现在的名单和账本回看：哪只涨停算哪条线，用的是线的账本和题材名单现在的样子（标签多数是 12-15 以后才归的；名单里的股票是现在的名单；两个机器人题材 12-17 晚上才并成一个），套到过去的每一天上；当时工作台看到的不是这样。",
+    "哪只涨停算一条线的（只用于算档）：涨停原因里有这条线的标签（泛标签不算）或按词归的词，agent 管的题材再加它自己的关键词（出现在整串原因里就算），和分组一样；所有者题材的关键词不算。名单里的股票：挂在这条线上的任一题材（所有者的、agent 的都算），名单里的龙头和跟着走的当天涨停了就算，不看原因怎么写。顺延：前一个交易日算这条线的、今天继续涨停的，今天仍算，哪怕今天的原因没写或换了说法（逐日往后推，前一个交易日没进逐日记录就接不上；一只股票可以算几条线）。线的名字不当词用。",
+    `没有标签、没有 agent 题材的关键词、名单里也没有股票的线算不出档：${unstaged.length ? unstaged.join("、") : "没有"}。`,
     "板数自己数：逐日记录里前一个交易日也涨停的接上，同花顺写的板数只当下限（它把\"7 天 6 板\"写成 1 板）。",
     `新的一波（启动）：当天涨停满 ${STAGE_RULES.launchLimitUps} 家，并且之前 ${STAGE_RULES.waveGapDays} 个交易日没有哪天满 ${STAGE_RULES.launchLimitUps} 家；那几天有哪天没进逐日记录，就不知道，不算启动。启动那天是"启动第 1 天"。`,
     `主线：龙头 ${STAGE_RULES.mainBoards} 板以上、当天涨停 ${STAGE_RULES.mainLimitUps} 家以上的线里最强的一条（先比龙头板数，再比涨停家数，再看昨天是不是主线，再比最近一次启动早晚）；其余够这一档的是支线；主线龙头 ${STAGE_RULES.risingBoards} 板以上、下面还有 ${STAGE_RULES.risingLadder} 只 ${STAGE_RULES.ladderBoards} 板以上的加"主升"。`,

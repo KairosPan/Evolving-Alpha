@@ -310,6 +310,19 @@ test("two lines on the main tier: the higher dragon is the main line, the other 
   ]);
 });
 
+test("a stock listed on the owner's theme of a line counts for the line's stage the day it seals, whatever its reason", async (t) => {
+  const seed = [theme("robotics", "物理AI·机器人", ["sh600376"])];
+  const robots = new Map([...POOL.map((s) => [s.symbol, ["人形机器人"]]), ["sh600376", ["房地产开发", "北京国资"]]]);
+  const { lines } = await setup(t, { seed, reasons: robots });
+  await lines.bootstrap();
+  const lineId = await tagLineOf(lines, "robotics", "人形机器人");
+  const look = await lines.look({ date: DATE, stocks: [...POOL, stock("sh600376", "首开股份", 2, 92000)], at: T1 });
+  const found = look.lines.find((l) => l.lineId === lineId);
+  assert.equal(found.limitUpCount, 6, "the five by the tag and the one listed");
+  assert.ok(found.members.some((m) => m.name === "首开股份"));
+  assert.equal(found.stage.limitUps, 6);
+});
+
 test("a line found by its agent theme's own words alone is among the look's lines, with its stage", async (t) => {
   const seed = [{ ...theme("auto-20261217-01", "JEPA", ["sh600797"], "2026-12-17 盘中自动加的：JEPA"), reasonWords: ["JEPA"] }];
   const reasons = new Map(POOL.map((s) => [s.symbol, ["JEPA世界模型", "算力"]]));

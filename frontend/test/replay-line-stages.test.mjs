@@ -20,10 +20,15 @@ const create = (id, name) => ({ kind: "line.create", line: { id, name, catalyst:
 const STATE = ledger([
   create("q", "量子科技"), { kind: "tag.bind", tag: "量子科技", lineId: "q" },
   create("h", "海南自贸港"), { kind: "tag.bind", tag: "海南自贸港", lineId: "h" },
-  create("e", "地产"), create("o", "光模块"),
+  create("e", "地产"), create("o", "光模块"), create("p", "存储"),
   { kind: "theme.link", themeId: "optical", lineId: "o", owner: "owner" },
+  { kind: "theme.link", themeId: "storage", lineId: "p", owner: "owner" },
 ]);
-const THEMES = [{ id: "optical", reasonWords: ["光模块"] }];
+// An owner's theme with words only, and one with a stock listed.
+const THEMES = [
+  { id: "optical", reasonWords: ["光模块"], cores: [], followers: [] },
+  { id: "storage", reasonWords: [], cores: [{ symbol: "s1", name: "存一", role: "领涨" }], followers: [] },
+];
 const five = (prefix, reason) => Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`${prefix}${i}`, up(reason, 1, `${prefix}${i}`)]));
 // The five trading days before 12-07, kept with nothing of these lines.
 const QUIET = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"].map((d) => [d, day({ [`w${d}`]: up("白酒") })]);
@@ -44,15 +49,16 @@ test("each trading day of the window: the main line with its dragon, branch line
   assert.deepEqual([second.confirming.map((x) => [x.name, x.day, x.promoted]), second.launched.map((x) => x.name)], [[["量子科技", 2, 3]], ["海南自贸港"]]);
   assert.deepEqual([third.main?.name, third.main?.leader, third.main?.boards, third.main?.limitUps], ["量子科技", "q1", 3, 3]);
   assert.deepEqual(third.said.map((x) => [x.name, x.words]), [["海南自贸港", "启动第 2 天，只留活口：涨停 1 家，最高 2 板，晋级 1 只"]]);
-  assert.deepEqual(result.unstaged, ["地产"], "a line with no tag and no theme with words of its own cannot be counted; an owner's theme's words count");
+  assert.deepEqual(result.unstaged, ["地产", "光模块"], "no tag, no agent theme's words, no stock listed: nothing can be counted for it (an owner's theme's words do not count)");
 });
 
-test("the table says it reads the past by today's ledger, the owner's themes' words and the stocks carried over included", () => {
+test("the table says it reads the past by today's list and ledger: listed stocks count, an owner's theme's words do not, stocks are carried over", () => {
   const text = formatReplay(replayStages({ records: RECORDS, state: STATE, themes: THEMES, last: 4 }), { sources: ["role-days.json", "lines.jsonl", "themes.json"] });
-  assert.match(text, /按现在的归法回看/);
-  assert.match(text, /所有者的题材也算/);
+  assert.match(text, /按现在的名单和账本回看/);
+  assert.match(text, /名单里的股票/);
+  assert.match(text, /所有者题材的关键词不算/);
   assert.match(text, /顺延/);
-  assert.match(text, /没有标签、也没有挂着带关键词的题材的线算不出档：地产/);
+  assert.match(text, /没有标签、没有 agent 题材的关键词、名单里也没有股票的线算不出档：地产、光模块/);
   assert.match(text, /^12-09 周三 涨停 4 家$/m);
   assert.match(text, /^ {2}主线：量子科技（龙头 q1 3 板，涨停 3 家）$/m);
   assert.match(text, /^ {2}没有档、写出来的：海南自贸港（启动第 2 天，只留活口：涨停 1 家，最高 2 板，晋级 1 只）$/m);

@@ -41,7 +41,7 @@ const ledger = (decisions) => {
 };
 const create = (id, name) => [{ kind: "line.create", line: { id, name, catalyst: "", events: [], links: [], pending: false } }];
 
-test("a line's limit-ups: its tags and words bound by the word, and the own words of every theme linked to it, the owner's too; not a generic tag", () => {
+test("a line's limit-ups: its tags and words bound by the word, its agent themes' own words, and the stocks listed on any theme linked to it; not an owner's theme's words, not a generic tag", () => {
   const state = ledger([
     create("q", "量子科技"), create("j", "JEPA"), create("old", "抗量子"),
     [{ kind: "tag.bind", tag: "量子科技", lineId: "q" }],
@@ -52,15 +52,22 @@ test("a line's limit-ups: its tags and words bound by the word, and the own word
     [{ kind: "theme.link", themeId: "mine", lineId: "q", owner: "owner" }],
     [{ kind: "theme.link", themeId: "agent-j", lineId: "j", owner: "agent" }],
   ]);
-  const themes = [{ id: "mine", reasonWords: ["密码"] }, { id: "agent-j", reasonWords: ["世界模型"] }, { id: "elsewhere", reasonWords: ["量子"] }];
+  const listed = (...symbols) => symbols.map((symbol) => ({ symbol, name: symbol, role: "领涨" }));
+  const themes = [
+    { id: "mine", reasonWords: ["密码"], cores: listed("sz000001"), followers: listed("sz000002") },
+    { id: "agent-j", reasonWords: ["世界模型"], cores: listed("sz000003"), followers: [] },
+    { id: "elsewhere", reasonWords: ["量子"], cores: listed("sz000009"), followers: [] },
+  ];
   const lines = lineBelongsOf(state, themes);
   assert.deepEqual(lines.map((line) => [line.id, line.name]), [["q", "量子科技"], ["j", "JEPA"]], "a line merged away is not one");
   const [q, j] = lines;
   assert.equal(q.belongs(up("量子 科技+央企")), true, "a bound tag as the ledger keys it");
   assert.equal(q.belongs(up("抗量子密码+军工")), true, "the tags of a line merged into it");
   assert.equal(q.belongs(up("央企")), false, "a generic tag is nobody's");
-  assert.equal(q.belongs(up("商用密码")), true, "an owner's theme's words count for the stage");
-  assert.equal(q.belongs(up("量子通信")), false, "a theme not linked to the line does not");
+  assert.equal(q.belongs(up("商用密码")), false, "an owner's theme's words do not count");
+  assert.equal(q.belongs(up("量子通信")), false, "nor a theme not linked to the line");
+  assert.deepEqual([...q.listed].sort(), ["sz000001", "sz000002"], "the owner's theme's leaders and followers are the line's when they seal");
+  assert.deepEqual([...j.listed], ["sz000003"]);
   assert.equal(j.belongs(up("WA-JEPA+算力")), true, "a word bound by the word");
   assert.equal(j.belongs(up("JEPAX")), false);
   assert.equal(j.belongs(up("世界模型概念")), true, "an agent theme's own word, anywhere in the reason");
@@ -120,6 +127,18 @@ test("a stock the line had the trading day before counts for it again today, wha
   assert.deepEqual(on("2026-12-03").get("r").members.map((m) => m.symbol), ["a1"], "and it is also the line its reason names");
   assert.equal(on("2026-12-03").get("q").promoted, 1);
   assert.equal(on("2026-12-07").has("q"), false, "the trading day before was not kept");
+});
+
+test("a stock listed on a theme of the line counts for it the day it seals, whatever its reason; then it is carried over", () => {
+  const q = { ...lineOfTags("q", "量子科技"), listed: new Set(["L1"]) };
+  const records = [
+    ["2026-12-01", day({ L1: up("房地产开发+北京国资"), b1: up("白酒") })],
+    ["2026-12-02", day({ L1: up(null, { s: 2 }) })],
+  ];
+  const on = (date) => lineStages({ records: new Map(records), lines: [q] }).get(date).get("q");
+  assert.deepEqual(on("2026-12-01").members.map((m) => m.symbol), ["L1"], "listed, its reason not the line's");
+  assert.deepEqual([on("2026-12-02").members.map((m) => m.symbol), on("2026-12-02").promoted], [["L1"], 1]);
+  assert.equal(lineStages({ records: new Map(records), lines: [lineOfTags("q", "量子科技")] }).get("2026-12-01").has("q"), false, "not listed: not the line's");
 });
 
 test("a wave starts on a day of five when none of the five trading days before had five; those days must be known", () => {

@@ -4,9 +4,11 @@
 // never by the model, and never kept in the ledger: it is shown, and only
 // what it makes happen (a theme made) is recorded. Pure: no file, no network.
 //
-// Which limit-ups are a line's, for its stage (revised after the first
-// replay): its tags (and words bound by the word), the own words of every
-// theme linked to it (the owner's too), and the line's limit-ups of the
+// Which limit-ups are a line's, for its stage (revised after the replays):
+// its tags (and words bound by the word) and its agent themes' own words, as
+// the grouping reads them (an owner's theme's words do not count: "found in
+// the reason" proved too wide); the stocks listed on any theme linked to it,
+// the day they seal, whatever their reason; and the line's limit-ups of the
 // trading day before that sealed again today, whatever today's reason says
 // (carried over, day after day; a stock may be several lines'). Each day: its
 // limit-ups, its dragon and that one's boards (counted day by day over the
@@ -58,21 +60,28 @@ const byBoards = (a, b) => b.boards - a.boards ||
   (a.seal === null ? (b.seal === null ? 0 : 1) : b.seal === null ? -1 : a.seal - b.seal) || compareText(a.symbol, b.symbol);
 
 /**
- * Every line not merged away, with how a limit-up is found to be its by its
- * reason: its bound tags (merges followed; a generic tag is nobody's), its
- * words bound by the word, and the own words (`reasonWords`) of every theme
- * linked to it, the owner's and the agent's, found anywhere in the whole
- * reason. For the stage only: what an owner's theme gets appended goes by the
- * tags alone (line-themes.mjs). `themes`: the theme list ({ id, reasonWords }).
- * @returns {{ id: string, name: string, belongs: (entry) => boolean }[]}
+ * Every line not merged away, with how a limit-up is found to be its: by its
+ * reason (`belongs`: its bound tags, merges followed, a generic tag being
+ * nobody's; its words bound by the word; the own words, `reasonWords`, of the
+ * agent's themes linked to it, found anywhere in the whole reason), or by its
+ * code (`listed`: the leaders and followers of every theme linked to it, the
+ * owner's and the agent's). For the stage only: what an owner's theme gets
+ * appended goes by the tags alone (line-themes.mjs). `themes`: the theme list
+ * ({ id, reasonWords, cores, followers }).
+ * @returns {{ id: string, name: string, belongs: (entry) => boolean, listed: Set<string> }[]}
  */
 export function lineBelongsOf(state, themes = []) {
   const tagsOf = lineTagsOf(state);
   const themeWords = new Map();
+  const themeCodes = new Map();
   for (const theme of Array.isArray(themes) ? themes : []) {
     const link = state.themes.get(theme?.id);
     const id = link ? lineOf(state, link.lineId)?.id : null;
     if (!id) continue;
+    if (!themeCodes.has(id)) themeCodes.set(id, new Set());
+    for (const member of [...(Array.isArray(theme.cores) ? theme.cores : []), ...(Array.isArray(theme.followers) ? theme.followers : [])])
+      if (isText(member?.symbol)) themeCodes.get(id).add(member.symbol);
+    if (link.owner !== "agent") continue;
     const words = (Array.isArray(theme.reasonWords) ? theme.reasonWords : []).filter((word) => typeof word === "string").map((word) => word.trim()).filter(Boolean);
     themeWords.set(id, [...new Set([...(themeWords.get(id) ?? []), ...words])]);
   }
@@ -88,6 +97,7 @@ export function lineBelongsOf(state, themes = []) {
         words: themeWords.get(line.id) ?? [],
         lineWords: tags.filter((item) => item.match === "word").map((item) => item.tag),
       }),
+      listed: themeCodes.get(line.id) ?? new Set(),
     });
   }
   return out;
@@ -152,7 +162,7 @@ export function lineStages({ records, lines, rules = STAGE_RULES }) {
     for (const line of lines) {
       const mine = past.get(line.id);
       const carried = new Set(beforeRead ? mine.symbols.get(before) ?? [] : []);
-      const members = entries.filter(([symbol, entry]) => carried.has(symbol) || line.belongs(entry))
+      const members = entries.filter(([symbol, entry]) => carried.has(symbol) || line.listed?.has(symbol) || line.belongs(entry))
         .map(([symbol, entry]) => ({ symbol, name: isText(entry?.n) ? entry.n : null, boards: run(date, symbol) ?? boardOf(entry), seal: sealOf(entry) }))
         .sort(byBoards);
       mine.counts.set(date, members.length);
