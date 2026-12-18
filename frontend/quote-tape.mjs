@@ -1,7 +1,8 @@
 // The quote tape: every raw quote response the paper watcher got, one jsonl
 // file per Beijing trading date in the cache directory (`tape/YYYY-MM-DD.jsonl`).
 // It is a cache, so lines are not fsynced. After the close a day is gzipped to
-// `.jsonl.gz`; days older than TAPE_DAYS calendar days are deleted.
+// `.jsonl.gz`; days older than TAPE_DAYS calendar days are deleted, and so is a
+// `.jsonl.gz.tmp` a crash left behind once it is that old or its day is closed.
 // Lines keep the raw text; whoever reads them parses it (parseTencentBooks).
 import * as nodeFs from "node:fs";
 import { join } from "node:path";
@@ -13,6 +14,8 @@ const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TAPE_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl(\.gz)?$/;
+// A packed copy a crash left under its temporary name (close writes it, then renames it in).
+const TEMP_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl\.gz\.tmp$/;
 
 function checkDate(date) {
   const m = typeof date === "string" ? DATE.exec(date) : null;
@@ -138,6 +141,12 @@ export function createTape({ dir, fs = nodeFs }) {
       }
       const removed = [];
       for (const name of names) {
+        const temp = TEMP_FILE.exec(name);
+        if (temp && (temp[1] < keepFrom || names.includes(`${temp[1]}.jsonl.gz`))) {
+          fs.unlinkSync(join(dir, name));
+          removed.push(name);
+          continue;
+        }
         const m = TAPE_FILE.exec(name);
         if (!m || m[1] >= keepFrom) continue;
         fs.unlinkSync(join(dir, name));

@@ -92,3 +92,20 @@ test("a date that is not a real YYYY-MM-DD is refused", () => {
   }
   assert.equal(existsSync(tape.dir), false);
 });
+
+// ---- Final review ----
+
+test("prune removes a packed copy a crash left under its temporary name, once past 30 days or once its day is closed", () => {
+  const tape = fresh();
+  for (const date of ["2026-11-20", "2026-12-18", "2026-12-21"]) tape.append(date, ok(1));
+  tape.close("2026-12-21");
+  for (const date of ["2026-11-19", "2026-11-21", "2026-12-18", "2026-12-21"]) writeFileSync(join(tape.dir, `${date}.jsonl.gz.tmp`), "half");
+  const removed = tape.prune("2026-12-21");
+  assert.deepEqual(removed.sort(), ["2026-11-19.jsonl.gz.tmp", "2026-11-20.jsonl", "2026-12-21.jsonl.gz.tmp"]);
+  // 2026-11-21 is within the 30 days; 2026-12-18 is not closed yet: its close writes the temporary copy again.
+  assert.deepEqual(readdirSync(tape.dir).sort(), [
+    "2026-11-21.jsonl.gz.tmp", "2026-12-18.jsonl", "2026-12-18.jsonl.gz.tmp", "2026-12-21.jsonl.gz",
+  ]);
+  tape.close("2026-12-18");
+  assert.deepEqual(tape.read("2026-12-18").lines, [ok(1)]);
+});
