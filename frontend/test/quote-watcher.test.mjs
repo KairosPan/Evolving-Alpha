@@ -614,11 +614,13 @@ test("09:30:00–09:30:10 and 13:00:00–13:00:10 with the newest quote from the
   assert.equal(made.watcher.status().state, "watching");
 });
 
-test("four failed requests in a row stop the asking for 10 minutes, said once; then the normal cadence; a one-shot inside the pause is skipped", async () => {
+test("four failed requests in a row (refused, or answered with nothing readable) stop the asking for 10 minutes, said once; then the normal cadence; a one-shot inside the pause is skipped", async () => {
   const logged = [];
   let failing = true;
   const made = make({ clock: "10:00:00", log: (line) => logged.push(line), fetch: (ctx) => async (symbols, options) => {
     ctx.asks.push({ symbols, options, at: ctx.now() });
+    if (failing && ctx.asks.length === 2) return "<html>请求被拦截</html>"; // a refusal page: nothing in it can be read
+    if (ctx.asks.length === 4) ctx.advance(1000); // the fourth answer takes a second: the pause ends off the 15 s grid
     if (failing) throw Object.assign(new Error("HTTP 501"), { code: "HTTP_501" });
     return symbols.map((symbol) => quoteLine(book({ symbol, at: `${TODAY} ${bjClock(ctx.now())}`, last: 700, prev: 700 }))).join("\n");
   } });
@@ -627,15 +629,15 @@ test("four failed requests in a row stop the asking for 10 minutes, said once; t
   while (made.ctx.asks.length < 4) await made.fire();
   assert.deepEqual(made.ctx.asks.map((a) => bjClock(a.at)), ["10:00:00", "10:00:06", "10:00:15", "10:00:30"]);
   assert.equal(logged.length, 1);
-  assert.match(logged[0], /连着 4 次.*HTTP_501.*停 10 分钟.*10:10:30 再问/);
+  assert.match(logged[0], /连着 4 次.*HTTP_501.*停 10 分钟.*10:10:31 再问/);
   const status = made.watcher.status();
   assert.equal(status.state, "down");
-  assert.equal(status.pausedUntil, at("10:10:30").toISOString());
-  assert.match(status.text, /盯盘断了，从 10:00:00 起；腾讯连着不回，10:10:30 再问/);
+  assert.equal(status.pausedUntil, at("10:10:31").toISOString());
+  assert.match(status.text, /盯盘断了，从 10:00:00 起；腾讯连着不回，10:10:31 再问/);
   // Asleep through the pause (in one-minute naps): nothing asked, nothing more logged; then the 3 s grid again.
   failing = false;
   while (made.ctx.asks.length === 4) await made.fire();
-  assert.equal(bjClock(made.ctx.asks[4].at), "10:10:30");
+  assert.equal(bjClock(made.ctx.asks[4].at), "10:10:33", "the 3 s grid from 09:31:00, not the backed-off 15 s");
   assert.equal(made.watcher.status().state, "watching");
   assert.deepEqual(made.armed(), [3000], "back on the normal step");
   assert.equal(logged.length, 1);

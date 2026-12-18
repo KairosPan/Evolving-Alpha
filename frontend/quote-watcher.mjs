@@ -368,16 +368,18 @@ export function createQuoteWatcher({
       }
       const seen = lookOf(line);
       lastFailed = !seen.ok;
-      fails = seen.ok ? 0 : fails + 1;
+      // An answer with no quote in it at all (a refusal page) is a failed request too.
+      const unreadable = !seen.ok || ![...seen.books.values()].some((book) => Number.isFinite(book.quotedMs));
+      level = unreadable || line.ms > SLOW_MS ? Math.min(level + 1, LADDER.length) : 0;
+      if (!seen.ok || seen.stale) bad = { count: bad.count + 1, since: bad.since ?? at };
+      else bad = { count: 0, since: null };
+      fails = unreadable ? fails + 1 : 0;
       if (fails >= FAILS_TO_PAUSE) {
         fails = 0;
-        level = 0;
+        level = 0; // the asking starts again on the stretch's own step
         pausedUntil = new Date(now().getTime() + PAUSE_MS);
         log(`盯盘：腾讯连着 ${FAILS_TO_PAUSE} 次没回好（${line.error ?? "回的读不出来"}），停 10 分钟，${beijing(pausedUntil).clock} 再问`);
       }
-      level = !seen.ok || line.ms > SLOW_MS ? Math.min(level + 1, LADDER.length) : 0;
-      if (!seen.ok || seen.stale) bad = { count: bad.count + 1, since: bad.since ?? at };
-      else bad = { count: 0, since: null };
       hand(seen);
     } finally {
       inFlight = false;
