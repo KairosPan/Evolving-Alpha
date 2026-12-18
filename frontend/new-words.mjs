@@ -283,8 +283,9 @@ export function destinationOf(entry, { themes = [], state = null } = {}) {
     for (const word of words) {
       const bound = state.tags?.get(tagKey(word));
       const line = bound ? lineOf(state, bound.lineId) : null;
-      if (line) return { kind: "line", name: line.name };
+      if (line) return { kind: "line", name: line.name, ...(bound.match === "word" ? { byWord: true } : {}) };
     }
+    if (words.some((word) => state.generic?.has(tagKey(word)))) return { kind: "generic" };
     if (words.some((word) => state.fixed?.has(tagKey(word)))) return { kind: "fixed" };
   }
   if (entry.regular === true) return { kind: "regular" };
@@ -305,6 +306,7 @@ export function destinationOf(entry, { themes = [], state = null } = {}) {
 const destinationWords = (where) => ({
   listed: `已在名单（题材 ${where.name}）`,
   line: `已有线 ${where.name}`,
+  generic: "模型判成泛标签，不成线",
   fixed: "这个词的归属你撤回过",
   regular: "已在常规候选里（同花顺标签够 3 家，收盘那一轮照常交模型）",
   likely: `多半是已有线 ${where.name} 的新说法`,

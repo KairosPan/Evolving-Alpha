@@ -145,3 +145,16 @@ test("a slot whose answer could not be kept is still not asked again", async () 
   r.archive.record = record;
   assert.equal(r.asked.length, 1);
 });
+
+test("each run has an id; closeInputOf gives the day's last run before the morning, with the two days before", async () => {
+  const { service, at } = rig();
+  await at("2026-12-16", "15:40");
+  await at("2026-12-16", "20:10");
+  await at("2026-12-17", "08:40");
+  const input = service.closeInputOf("2026-12-16");
+  assert.equal(input.record.slot, "preclose");
+  assert.equal(typeof input.record.id, "string");
+  assert.ok(input.record.id.length > 0);
+  assert.deepEqual(input.earlier.map((item) => item.date), []);
+  assert.equal(service.closeInputOf("2026-12-18"), null);
+});

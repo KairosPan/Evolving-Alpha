@@ -15,6 +15,7 @@
 // chased, and a service started late fetches the last time only. From 17:35,
 // while the 开盘啦 history of the 20 trading days before is short, one missing
 // day is fetched a minute, oldest first, ten a Beijing day at most.
+import { randomUUID } from "node:crypto";
 import { fetchKplReasons } from "./kpl-reasons.mjs";
 import { getMarketSession, previousTradingDates } from "./market-calendar.mjs";
 import { HISTORY_DAYS, newWordsFor, newWordsView } from "./new-words.mjs";
@@ -63,6 +64,7 @@ export function createNewWordsService({
   setIntervalImpl = setInterval,
   clearIntervalImpl = clearInterval,
   tickMs = 60_000,
+  newId = randomUUID,
 } = {}) {
   if (typeof gate?.run !== "function" || typeof thsOf !== "function" || !archive) throw new RangeError("Invalid new words options");
   let timer = null;
@@ -140,7 +142,7 @@ export function createNewWordsService({
     const result = newWordsFor({ date, kplOf, thsOf: thsDay, earlier, generic: tags });
     const kept = kplOf(date);
     const record = {
-      v: 1, kind: "run", at: now().toISOString(), date, slot,
+      v: 1, kind: "run", id: String(newId()), at: now().toISOString(), date, slot,
       kplAt: kept?.lastOkAt ?? null, kplOk: fetched.ok, kplError: fetched.ok ? null : fetched.error,
       total: result.total, version: result.version, result,
     };
@@ -205,6 +207,18 @@ export function createNewWordsService({
   return {
     tick,
     latestOf: (date) => latestOf(date),
+    /**
+     * What the closing round of `date` hands the model from (new-word-candidates.mjs):
+     * { record: the day's last run before the morning's, earlier: [{ date, record }] of
+     * the two trading days before that have one }, null when the day has none.
+     */
+    closeInputOf(date) {
+      const list = runs();
+      const record = list.filter((r) => r.date === date && r.slot !== "morning").at(-1) ?? null;
+      if (!record) return null;
+      const earlier = previousTradingDates(date, EARLIER_DAYS).map((day) => ({ date: day, record: latestOf(day, list) })).filter((item) => item.record);
+      return { record, earlier };
+    },
     /** The 复盘 tab's lines for `date` (newWordsView), null when the day has no run. */
     viewOf(date, context = {}) {
       const record = latestOf(date);
