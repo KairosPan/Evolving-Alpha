@@ -1062,6 +1062,10 @@ test("cancelOrder: at once in continuous trading; from 09:20 to 09:30 and at lun
   b.fresh();
   b.setNow("09:21:00");
   assert.equal(two.cancelOrder(board.id, { opId: "c-4" }).cancelled, false);
+  // The view says the cancel waits, and so does an account started again on the same ledger.
+  const asked = (account) => account.view().orders.find((o) => o.id === board.id);
+  assert.deepEqual([asked(two).status, asked(two).cancelRequested], ["在竞价里", true]);
+  assert.equal(asked(b.make()).cancelRequested, true);
   const sealedOpen = (at) => yi(at, { last: 550, open: 550, volume: 200_000, bids: [[550, 3_000_000]], asks: [] });
   two.onLook(look("09:25:03", [sealedOpen("09:25:03")]));
   assert.deepEqual(kinds(b.fresh()), ["control", "queue"]);
@@ -1189,6 +1193,7 @@ test("the view: simulated, capital, total, cash and available, T+1, the rules or
 
   assert.deepEqual(view.orders.map((o) => [o.side, o.symbol, o.status]), [["buy", "sz000200", "已成交"], ["buy", "sh600100", "没下单"]]);
   assert.equal(view.orders[0].id, bought.id);
+  assert.deepEqual(view.orders.map((o) => o.cancelRequested), [false, false]);
   assert.deepEqual(view.orders[0].fills.map((f) => [f.qty, f.priceCents, f.how]), [[1_800, 550, "吃卖盘"]]);
   assert.match(view.orders[1].why, /已经拿着/);
 

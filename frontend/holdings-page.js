@@ -446,12 +446,16 @@ function createMinePage({ onChange, toast, getToken, newOpId, timers }) {
 // ---- the paper account (#holdings) ----
 
 const SIMULATED = "这是系统的模拟账户，成交是模拟的。可用 = 现金减去场内还没成交的买单占着的钱。";
-const SELL_CAP = "“卖掉”要点两次。卖单马上报出去，吃当时的买盘；没卖完的，下一眼按新的盘口接着卖。没登记卖法的票走兜底：跌到成本 −10% 就卖，最多拿 5 天。";
+const SELL_CAP = "“卖掉”要点两次。连续竞价时马上报出去，吃当时的买盘，没卖完的下一眼接着卖；开盘集合竞价时进竞价；09:25–09:30 和午休先压着，到点报出去；09:15 以前和 14:57 以后不能卖。没登记卖法的票走兜底：跌到成本 −10% 就卖，最多拿 5 天。";
 const ORDERS_CAP = "状态是这些里的一个：压着（到 09:30 或 13:00 才报出去）、在竞价里、排队中（前面还有多少）、挂着、部分成交、已成交（怎么成交的）、已撤、过期、没下单（为什么）。还在场内的单子每张一个“撤单”。";
 const PAPER_NOT_READ = "模拟账户暂时读不出来，稍后再试。";
 const PAPER_STALE = "模拟账户这次没读出来，下面是上一次的。";
-const PAPER_NO_ANSWER = "没办成，网络不通。再点一次会接着办这一次，不会重复。";
+const PAPER_NO_ANSWER = "没收到回音，网络不通。看下面的账户办没办成，没办成就再点一次。";
 const PAPER_NOT_DONE = "没办成，稍后再试。";
+const DONE_BEFORE = "这一下之前已经办过了。";
+const DRAWDOWN_LOCKED = "回撤闸锁了：不开新仓，等你点“恢复”";
+// How long the line about a refused or unanswered write stays when the account does not change.
+const PAPER_NOTE_MS = 60000;
 const CONFIRM_SELL = "确定卖掉？再点一次";
 const CONFIRM_RESET = "确定重开？再点一次";
 // Under 30 closed trades the cumulative result is said to mean little (design §7.10).
@@ -461,6 +465,13 @@ const LIVE = new Set(["压着", "在竞价里", "排队中", "挂着", "部分�
 const BOARDS = { 封着: "is-up", 跌停: "is-down", 炸板: "is-broken" };
 const SIDE_NAMES = { buy: "买", sell: "卖" };
 const isPaperView = (data) => data?.simulated === true && Array.isArray(data.positions) && Array.isArray(data.orders) && Array.isArray(data.notices);
+// What the account holds and has in the market, without the prices that move on every look:
+// a read that changes it answers what a refusal was about.
+const accountOf = (view) => JSON.stringify(view && [
+  view.readable, view.cashCents, view.stopped, view.locks,
+  list(view.positions).map((p) => [p?.symbol, p?.qty, p?.sellableQty]),
+  list(view.orders).map((o) => [o?.id, o?.status, list(o?.fills).length, o?.cancelRequested]),
+]);
 const yuan = (cents) => money(finite(cents) ? cents / 100 : null);
 const priceOf = (cents) => price(finite(cents) ? cents / 100 : null);
 const shares = (qty) => (finite(qty) ? qty.toLocaleString("en-US") : "—");
@@ -519,13 +530,31 @@ function createPaperPage({ onChange, toast, getToken, newOpId, timers }) {
     active: false, view: null, failed: false, loading: false,
     busy: false, // a write is out: one at a time across the page
     armed: null, // the control waiting for its confirming click: "sell:<symbol>" or "reset"
-    notes: { top: null, holdings: null, orders: null, foot: null }, // what the last write said, where it was made
-    cancelAsked: new Set(), // orders whose cancel waits for a moment the exchange takes one
+    // What the last write said, where it was made: { text, account } (the account as it stood then).
+    notes: { top: null, holdings: null, orders: null, foot: null },
   };
-  // The opId of each operation ("stop", "cancel:<id>", "sell:<symbol>", …), kept until an HTTP answer comes for it.
+  // The opId of each operation ("stop", "cancel:<id>", "sell:<symbol>", …) with
+  // the first read that forgets it (`from`): kept for a retry after no answer,
+  // until a read made after that lands. A click after the owner has seen the
+  // account again is a new decision.
   const ops = new Map();
+  const noteTimers = {};
   let timer, readId = 0, reading = null;
   const changed = () => { if (state.active) onChange(); };
+  // A note goes with the next read that changes the account, or after 60 s.
+  function unsay(where) {
+    timers.clearTimeout(noteTimers[where]);
+    state.notes[where] = null;
+  }
+  function say(where, text) {
+    unsay(where);
+    state.notes[where] = { text, account: accountOf(state.view) };
+    noteTimers[where] = timers.setTimeout(() => {
+      state.notes[where] = null;
+      changed();
+    }, PAPER_NOTE_MS);
+    changed();
+  }
 
   // ---- reading ----
 
@@ -549,9 +578,9 @@ function createPaperPage({ onChange, toast, getToken, newOpId, timers }) {
     reading = null;
     if (data) {
       state.view = data;
-      // A waiting cancel is forgotten once its order is out of the market.
-      const live = new Set(data.orders.filter((order) => LIVE.has(order?.status)).map((order) => order.id));
-      for (const orderId of state.cancelAsked) if (!live.has(orderId)) state.cancelAsked.delete(orderId);
+      for (const [key, op] of ops) if (id >= op.from) ops.delete(key);
+      const account = accountOf(data);
+      for (const where of Object.keys(state.notes)) if (state.notes[where] && state.notes[where].account !== account) unsay(where);
     }
     state.failed = !data;
     state.loading = false;
@@ -566,15 +595,15 @@ function createPaperPage({ onChange, toast, getToken, newOpId, timers }) {
   // ---- writing ----
 
   // The operation `key` posted to `path` under its opId. No answer (offline,
-  // timed out, no token to send) keeps the opId for the next click; any answer
-  // ends it: a refusal is said where it was made, a success is toasted, and the
-  // account is read again.
+  // timed out, no token to send) keeps the opId for a retry; any answer ends
+  // it: a refusal is said where it was made, a success is toasted (one the
+  // server already had says so instead), and the account is read again.
   async function write(key, where, path, extra, confirmation) {
-    const opId = ops.get(key) ?? newOpId();
-    ops.set(key, opId);
+    const opId = ops.get(key)?.opId ?? newOpId();
+    ops.set(key, { opId, from: Infinity }); // no read forgets it while it is out
     let result = null;
     try {
-      state.notes[where] = null;
+      unsay(where);
       state.busy = true;
       changed();
       result = await writeJson("POST", `${PAPER}${path}`, { opId, ...extra }, { getToken });
@@ -584,14 +613,16 @@ function createPaperPage({ onChange, toast, getToken, newOpId, timers }) {
       state.busy = false;
     }
     if (!result) {
-      state.notes[where] = PAPER_NO_ANSWER;
-      changed();
+      ops.set(key, { opId, from: readId + 1 });
+      say(where, PAPER_NO_ANSWER);
       return;
     }
     ops.delete(key);
-    if (result.ok) toast(confirmation(result.data));
-    else state.notes[where] = result.message ?? PAPER_NOT_DONE;
-    changed();
+    if (!result.ok) say(where, result.message ?? PAPER_NOT_DONE);
+    else {
+      toast(result.data?.duplicate === true ? DONE_BEFORE : confirmation(result.data));
+      changed();
+    }
     reload();
   }
 
@@ -611,18 +642,15 @@ function createPaperPage({ onChange, toast, getToken, newOpId, timers }) {
   const stop = () => write("stop", "top", "/stop", {}, () => "停手了：不开新仓，手里的照卖法走。");
   const resume = () => write("resume", "top", "/resume", {}, () => "恢复了。");
   const resumeDrawdown = () => write("drawdown", "top", "/gates/drawdown/resume", {}, () => "回撤闸恢复了。");
-  const cancel = (id) => write(`cancel:${id}`, "orders", `/orders/${encodeURIComponent(id)}/cancel`, {}, (data) => {
-    if (data?.cancelled === true) return "撤单了。";
-    state.cancelAsked.add(id);
-    return "撤单记下了，到能撤的时候就撤。";
-  });
+  const cancel = (id) => write(`cancel:${id}`, "orders", `/orders/${encodeURIComponent(id)}/cancel`, {},
+    (data) => (data?.cancelled === true ? "撤单了。" : "撤单记下了，到能撤的时候就撤。"));
   const sell = (symbol) => write(`sell:${symbol}`, "holdings", `/positions/${encodeURIComponent(symbol)}/sell`, {}, () => "下了卖单，看下面的委托。");
   const reset = () => write("reset", "foot", "/reset", { confirm: "重开" }, (data) =>
     (finite(data?.record?.capitalCents) ? `重开了：新账户本金 ${yuan(data.record.capitalCents)}，旧账本改名留着。` : "重开了：旧账本改名留着。"));
 
   // ---- markup ----
 
-  const note = (where) => (state.notes[where] ? `<p class="wb-warn" role="alert"><span>${esc(state.notes[where])}</span></p>` : "");
+  const note = (where) => (state.notes[where] ? `<p class="wb-warn" role="alert"><span>${esc(state.notes[where].text)}</span></p>` : "");
   const disabled = () => (state.busy ? " disabled" : "");
   const button = (className, action, label, data = "") => `<button type="button"${cls(className)} data-holdings="${action}"${data}${disabled()}>${label}</button>`;
 
@@ -648,6 +676,7 @@ function createPaperPage({ onChange, toast, getToken, newOpId, timers }) {
   }
 
   // One line for each thing the owner must know: a failed read, the watch slowed or down, then the view's own.
+  // While the drawdown gate is locked, its 恢复 sits on the view's line about it, or on a line of its own.
   function notices() {
     const view = state.view;
     const line = (text, after = "") => `<p class="wb-warn"><span>${esc(sentence(text))}</span>${after}</p>`;
@@ -656,10 +685,14 @@ function createPaperPage({ onChange, toast, getToken, newOpId, timers }) {
     const watch = view?.watch;
     if (watch?.state === "slow" && finite(watch.stepMs)) lines.push(line(`盯盘变慢了：行情回得慢，现在 ${round(watch.stepMs / 1000, 0)} 秒看一眼`));
     if (watch?.state === "down" && isText(watch.text)) lines.push(line(watch.text));
+    const locked = view?.locks?.drawdown === true;
+    let resumed = false;
     for (const text of list(view?.notices).filter(isText)) {
-      const gate = view.locks?.drawdown === true && text.startsWith("回撤闸锁了");
-      lines.push(line(text, gate ? button("", "paper-drawdown", "恢复") : ""));
+      const here = locked && !resumed && text.startsWith("回撤闸");
+      resumed ||= here;
+      lines.push(line(text, here ? button("", "paper-drawdown", "恢复") : ""));
     }
+    if (locked && !resumed) lines.push(line(DRAWDOWN_LOCKED, button("", "paper-drawdown", "恢复")));
     return lines.join("");
   }
 
@@ -700,7 +733,7 @@ function createPaperPage({ onChange, toast, getToken, newOpId, timers }) {
     const how = isText(order.how) ? `<small>（${esc(order.how)}）</small>` : "";
     const detail = orderDetail(order);
     const action = !LIVE.has(order.status) ? ""
-      : state.cancelAsked.has(order.id) ? '<span class="pa-later">等能撤时撤</span>'
+      : order.cancelRequested === true ? '<span class="pa-later">等能撤时撤</span>'
         : button("pa-act", "paper-cancel", "撤单", ` data-id="${esc(order.id)}"`);
     const side = Object.hasOwn(SIDE_NAMES, order.side) ? `${SIDE_NAMES[order.side]} ` : "";
     return `<tr><td class="n">${clock(order.at)}</td><td><b>${side}${name}</b>${size}${how}</td>` +

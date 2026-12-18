@@ -940,9 +940,10 @@ const PAPER = {
   ],
   orders: [
     { id: "2026-12-21:buy.sz000200.plan:1", at: at("09:15:00"), side: "buy", symbol: "sz000200", name: "乙股份", qty: 2600, priceCents: 743, how: "竞价排板", by: "plan",
-      status: "排队中", why: "开盘一字，竞价没排到，还在板上排", aheadShares: 28_000_000, fills: [] },
+      status: "排队中", why: "开盘一字，竞价没排到，还在板上排", aheadShares: 28_000_000, cancelRequested: false, fills: [] },
     { id: "2026-12-21:buy.sh600100.plan:1", at: at("09:47:12"), side: "buy", symbol: "sh600100", name: "甲股份", qty: 4500, priceCents: 675, how: "打板", by: "plan",
-      status: "已成交", why: "10:30 前首封才买", aheadShares: null, fills: [{ at: at("09:51:03"), priceCents: 675, qty: 4500, how: "排队排到", feesCents: 76 }] },
+      status: "已成交", why: "10:30 前首封才买", aheadShares: null, cancelRequested: false,
+      fills: [{ at: at("09:51:03"), priceCents: 675, qty: 4500, how: "排队排到", feesCents: 76 }] },
   ],
   notices: [],
   watch: { state: "watching", since: null, stepMs: 3000, pausedUntil: null, symbols: ["sz000796", "sh600100", "sz000200"], recordOnly: false, tapeSymbols: [], gaps: [], text: "盯盘中" },
@@ -1073,7 +1074,7 @@ test("each notice from the view is a line at the top", async (t) => {
 test("today's orders show their status and why", async (t) => {
   const order = (n, status, change = {}) => ({
     id: `2026-12-21:sell.sz000796.rule:${n}`, at: at(`10:0${n}:00`), side: "sell", symbol: "sz000796", name: "丙股份", qty: 4500, priceCents: 620,
-    how: "跌到就卖", by: "rule", status, why: "跌到 6.20 就卖", aheadShares: null, fills: [], ...change,
+    how: "跌到就卖", by: "rule", status, why: "跌到 6.20 就卖", aheadShares: null, cancelRequested: false, fills: [], ...change,
   });
   const view = paperView({
     orders: [
@@ -1082,6 +1083,7 @@ test("today's orders show their status and why", async (t) => {
       order(2, "过期", { why: "过期" }),
       order(3, "部分成交", { fills: [{ at: at("10:03:03"), priceCents: 620, qty: 1000, how: "吃买盘", feesCents: 5 }, { at: at("10:03:06"), priceCents: 618, qty: 500, how: "吃买盘", feesCents: 2 }] }),
       order(4, "压着", { how: "所有者卖掉", why: "所有者卖掉" }),
+      order(5, "在竞价里", { how: "所有者卖掉", why: "所有者卖掉", cancelRequested: true }),
       { id: "2026-12-21:buy.sh600200.plan:1", at: at("10:05:00"), side: "buy", symbol: "sh600200", name: null, qty: null, priceCents: null, how: null, by: "plan",
         status: "没下单", why: "已经拿着 3 只了", aheadShares: null, fills: [] },
     ],
@@ -1099,7 +1101,9 @@ test("today's orders show their status and why", async (t) => {
   assert.match(html, /<td><b>卖 丙股份<\/b>　<span class="n">4,500<\/span> 股 @<span class="n">6\.20<\/span><small>（所有者卖掉）<\/small><\/td><td><b>压着<\/b><\/td><td><button type="button" class="pa-act" data-holdings="paper-cancel" data-id="2026-12-21:sell\.sz000796\.rule:4">撤单<\/button><\/td>/);
   // Not placed: no quantity or price, the code for a name, and why.
   assert.match(html, /<tr><td class="n">10:05:00<\/td><td><b>买 sh600200<\/b><\/td><td><b>没下单<\/b>　已经拿着 3 只了<\/td><td><\/td><\/tr>/);
-  assert.equal(html.match(/data-holdings="paper-cancel"/g).length, 3, "撤单 only on the orders still in the market");
+  // The owner asked to cancel at a time the exchange takes none: it waits, as the view says (so a reload keeps it).
+  assert.match(html, /<td><b>在竞价里<\/b><\/td><td><span class="pa-later">等能撤时撤<\/span><\/td><\/tr>/);
+  assert.equal(html.match(/data-holdings="paper-cancel"/g).length, 3, "撤单 only on the orders still in the market and not already asked");
   assert.match(html, /<p class="wb-cap">状态是这些里的一个：压着（到 09:30 或 13:00 才报出去）、在竞价里、排队中（前面还有多少）、挂着、部分成交、已成交（怎么成交的）、已撤、过期、没下单（为什么）。还在场内的单子每张一个“撤单”。<\/p>/);
 });
 
@@ -1125,8 +1129,9 @@ test("stop, cancel and sell go out with the token and one opId, sell and reset a
   const id = PAPER.orders[0].id;
   answer = () => { throw new TypeError("fetch failed"); };
   f.click("paper-cancel", { id }); await settle();
-  assert.match(f.page.render(), /<h2>今天的委托和成交<\/h2><p class="wb-warn" role="alert"><span>没办成，网络不通。再点一次会接着办这一次，不会重复。<\/span><\/p>/);
+  assert.match(f.page.render(), /<h2>今天的委托和成交<\/h2><p class="wb-warn" role="alert"><span>没收到回音，网络不通。看下面的账户办没办成，没办成就再点一次。<\/span><\/p>/);
   answer = () => ({ record: {}, cancelled: false, duplicate: false });
+  view = paperView({ stopped: true, orders: [{ ...PAPER.orders[0], cancelRequested: true }, PAPER.orders[1]] });
   f.click("paper-cancel", { id }); await settle();
   assert.deepEqual(f.posts().slice(2).map((c) => [c.url, JSON.parse(c.o.body)]), [
     [`/api/paper/orders/${encodeURIComponent(id)}/cancel`, { opId: "op-3" }],
@@ -1186,7 +1191,7 @@ test("a holding with no way of selling registered goes by the fallback, and says
   assert.match(html, /<th scope="row"><b>丙股份<\/b><\/th><td class="n">4,500 股<small>成本 6\.60<\/small><\/td><td class="n pa-num">—<small>—<\/small><\/td><td><span class="pa-board is-broken">炸板<\/span><\/td><td>没登记，走兜底（跌到 5\.94 就卖；最多拿 5 天）<\/td>/);
   assert.match(html, /<td class="n pa-num">6\.08<small class="down">−10\.0%<\/small><\/td><td><span class="pa-board is-down">跌停<\/span><\/td>/);
   assert.equal(html.match(/data-holdings="paper-sell"/g).length, 2);
-  assert.match(html, /<p class="wb-cap">“卖掉”要点两次。卖单马上报出去，吃当时的买盘；没卖完的，下一眼按新的盘口接着卖。没登记卖法的票走兜底：跌到成本 −10% 就卖，最多拿 5 天。<\/p>/);
+  assert.match(html, /<p class="wb-cap">“卖掉”要点两次。连续竞价时马上报出去，吃当时的买盘，没卖完的下一眼接着卖；开盘集合竞价时进竞价；09:25–09:30 和午休先压着，到点报出去；09:15 以前和 14:57 以后不能卖。没登记卖法的票走兜底：跌到成本 −10% 就卖，最多拿 5 天。<\/p>/);
 });
 
 test("the old page is at #holdings/mine and every old test still passes there", async (t) => {
@@ -1211,4 +1216,91 @@ test("the old page is at #holdings/mine and every old test still passes there", 
   f.page.setActive(true, "elsewhere"); await settle();
   assert.equal(f.reads().at(-1).url, "/api/paper");
   assert.match(f.page.render("elsewhere"), /aria-current="page">模拟账户</);
+});
+
+// ---- Task 17 fix round 1 ----
+
+test("fix 1a: a write the server already had says so, not the success, and the account is read again", async (t) => {
+  const f = fixture(t, (url, o) => (o?.method === "POST" ? { record: {}, duplicate: true } : PAPER));
+  f.page.setActive(true); await settle();
+  f.click("paper-stop"); await settle();
+  assert.deepEqual(f.toasts, ["这一下之前已经办过了。"]);
+  assert.equal(f.reads().length, 2);
+  f.click("paper-sell", { symbol: "sz000796" }); f.click("paper-sell", { symbol: "sz000796" }); await settle();
+  f.click("paper-reset"); f.click("paper-reset"); await settle();
+  assert.deepEqual(f.toasts, ["这一下之前已经办过了。", "这一下之前已经办过了。", "这一下之前已经办过了。"]);
+  assert.equal(f.reads().length, 4);
+});
+
+test("fix 1b: an opId kept after no answer serves the retry, 卖掉 too, until a read made after it lands", async (t) => {
+  let down = true;
+  const pending = [];
+  let hold = false;
+  const f = fixture(t, (url, o) => {
+    if (o?.method === "POST") { if (down) throw new TypeError("fetch failed"); return STOPPED; }
+    return hold ? new Promise((resolve) => pending.push(resolve)) : copy(PAPER);
+  });
+  const opIds = () => f.posts().map((c) => JSON.parse(c.o.body).opId);
+  f.page.setActive(true); await settle();
+  f.click("paper-stop"); await settle();
+  f.click("paper-stop"); await settle();
+  f.click("paper-sell", { symbol: "sz000796" }); f.click("paper-sell", { symbol: "sz000796" }); await settle();
+  f.click("paper-sell", { symbol: "sz000796" }); f.click("paper-sell", { symbol: "sz000796" }); await settle();
+  assert.deepEqual(opIds(), ["op-1", "op-1", "op-2", "op-2"], "a retry before any read carries the same opId");
+  // A read made after those lands: the owner has seen the account; the next click is a new decision.
+  f.visibility(false); await settle();
+  down = false;
+  f.click("paper-stop"); await settle();
+  f.click("paper-sell", { symbol: "sz000796" }); f.click("paper-sell", { symbol: "sz000796" }); await settle();
+  assert.deepEqual(opIds().slice(4), ["op-3", "op-4"]);
+  // A read already out when the write got no answer does not count.
+  hold = true;
+  f.visibility(false); await settle();
+  down = true;
+  f.click("paper-stop"); await settle();
+  pending.shift()(copy(PAPER)); await settle();
+  hold = false;
+  f.click("paper-stop"); await settle();
+  assert.deepEqual(opIds().slice(6), ["op-5", "op-5"]);
+});
+
+test("fix 3: the drawdown gate's 恢复 follows locks.drawdown alone", async (t) => {
+  const text = "回撤闸锁了：总资产到了最高结算净值的 85% 以下，不开新仓，等你点“恢复”";
+  let view = paperView({ locks: { daily: false, drawdown: false }, notices: [text] });
+  const f = fixture(t, () => view);
+  f.page.setActive(true); await settle();
+  let html = f.page.render();
+  assert.match(html, /<p class="wb-warn"><span>回撤闸锁了：总资产到了最高结算净值的 85% 以下，不开新仓，等你点“恢复”。<\/span><\/p>/);
+  assert.doesNotMatch(html, /paper-drawdown/, "not locked: no 恢复, whatever a line says");
+  view = paperView({ locks: { daily: false, drawdown: true }, notices: [] });
+  f.visibility(false); await settle();
+  html = f.page.render();
+  assert.match(html, /<p class="wb-warn"><span>回撤闸锁了：不开新仓，等你点“恢复”。<\/span><button type="button" data-holdings="paper-drawdown">恢复<\/button><\/p>/);
+  assert.equal(html.match(/paper-drawdown/g).length, 1);
+});
+
+test("fix 4: a refusal's line goes with the next read that changes the account, or after 60 s", async (t) => {
+  let view = paperView();
+  const refused = httpError(422, { error: { code: "PAPER_REFUSED", message: "这只的报价不新，等报价恢复再卖" } });
+  const f = fixture(t, (url, o) => (o?.method === "POST" ? refused : view));
+  const clock = fakeClock(t);
+  const line = /<h2>手里的<\/h2><p class="wb-warn" role="alert"><span>这只的报价不新，等报价恢复再卖<\/span><\/p>/;
+  f.page.setActive(true); await settle();
+  f.click("paper-sell", { symbol: "sz000796" }); f.click("paper-sell", { symbol: "sz000796" }); await settle();
+  assert.match(f.page.render(), line);
+  // Reads that only move the prices keep it.
+  view = paperView({ totalCents: 10_300_000, positions: PAPER.positions.map((p) => ({ ...p, lastCents: p.lastCents + 1 })) });
+  clock.tick(5000); await settle();
+  assert.equal(f.reads().length, 3);
+  assert.match(f.page.render(), line);
+  // The account changes (the queued buy filled): it goes.
+  view = paperView({ orders: [{ ...PAPER.orders[0], status: "已成交", fills: [{ at: at("10:43:00"), priceCents: 743, qty: 2600, how: "排队排到", feesCents: 5 }] }, PAPER.orders[1]] });
+  clock.tick(5000); await settle();
+  assert.doesNotMatch(f.page.render(), /role="alert"/);
+  // Nothing changes: it goes after 60 s.
+  f.click("paper-sell", { symbol: "sz000796" }); f.click("paper-sell", { symbol: "sz000796" }); await settle();
+  clock.tick(55000); await settle();
+  assert.match(f.page.render(), line);
+  clock.tick(5000); await settle();
+  assert.doesNotMatch(f.page.render(), /role="alert"/);
 });
