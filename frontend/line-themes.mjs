@@ -45,7 +45,7 @@ const TODAY = "9999-12-31";
 // The stocks on a theme with a note of their own (not one of the rules' two):
 // the owner's or a session's picks, or an identity the owner adopted.
 const placedOf = (theme) => new Set([...(theme?.cores ?? []), ...(theme?.followers ?? [])]
-  .filter((m) => typeof m.role === "string" && m.role !== "" && !DEFAULT_ROLES.has(m.role))
+  .filter((m) => typeof m.role === "string" && m.role !== "" && !isRuleRole(m.role))
   .map((m) => m.symbol));
 
 // The members kept when there are more than a theme holds. The placed ones go
@@ -71,7 +71,7 @@ function fit(members, current, lastUp, today) {
 // two (an identity the owner adopted); the rest take the role of their place.
 function split(members, current = null) {
   const kept = new Map([...(current?.cores ?? []), ...(current?.followers ?? [])]
-    .filter((m) => typeof m.role === "string" && !DEFAULT_ROLES.has(m.role))
+    .filter((m) => typeof m.role === "string" && !isRuleRole(m.role))
     .map((m) => [m.symbol, m.role]));
   const roleOf = (m, role) => kept.get(m.symbol) ?? role;
   return {
@@ -131,16 +131,32 @@ function withWords(group, found, line) {
  * and the owner handed over, its line maybe without a tag yet) also counts the
  * limit-ups whose reason holds one of them: `byWords(words)` gives those of
  * the day, `quiet(lineId, words)` counts its quiet days by them too. The
- * owner's themes go by the lines' tags only.
+ * owner's themes go by the lines' tags only. `young`: the themes a new word
+ * after the close was made into whose line has not been main yet (stage 3):
+ * below the main line they only gather the line's limit-ups of the day at
+ * the end of their followers, like an owner's theme.
  * @param {{ state: object, groups: object[], themes: object[], quiet: (lineId: string, words?: string[]) => number, poolSource: object,
- *   lastUp?: (symbol: string) => string|null, reordered?: Set<string>, byWords?: (words: string[]) => object[] }} input
+ *   lastUp?: (symbol: string) => string|null, reordered?: Set<string>, byWords?: (words: string[]) => object[], young?: Set<string> }} input
  * @returns {object[]} actions, in theme order, creates last
  */
-export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp = () => null, reordered = new Set(), byWords = () => [] }) {
+export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp = () => null, reordered = new Set(), byWords = () => [], young = new Set() }) {
   const actions = [];
   const byLine = new Map(groups.filter((g) => g.lineId).map((g) => [g.lineId, g]));
   const haveTheme = new Set();
   const push = (kind, theme, lineId, after, why) => actions.push({ kind, themeId: theme.id, lineId, before: theme, after, why });
+  // Today's limit-ups of the line not on the theme yet, at the end of its followers.
+  const appendTo = (theme, line, group, others) => {
+    const have = new Set(membersOf(theme).map((m) => m.symbol));
+    const fresh = usable(group.members).filter((m) => !have.has(m.symbol));
+    if (fresh.length === 0) return;
+    const room = MAX_FOLLOWERS - theme.followers.length;
+    if (room <= 0) { push("noRoom", theme, line.id, null, FOLLOWERS_FULL); return; }
+    const added = fresh.slice(0, room).map((m) => ({ symbol: m.symbol, name: m.name, role: FOLLOWER_ROLE }));
+    const next = { ...theme, followers: [...theme.followers, ...added] };
+    const reason = noRoomReason(others, next);
+    if (reason !== null) push("noRoom", theme, line.id, null, reason);
+    else push("append", theme, line.id, next, "今天这条线涨停的股票，追加到跟着走的后面。");
+  };
 
   for (const theme of themes) {
     const link = state.themes.get(theme.id);
@@ -165,7 +181,11 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
       push("retire", theme, line.id, null, `这条线连续 ${QUIET_DAYS} 个交易日没有涨停。`);
       continue;
     }
-    if (!group || !isMainGroup(group)) continue;
+    if (!group) continue;
+    if (!isMainGroup(group)) {
+      if (agent && young.has(theme.id)) appendTo(theme, line, group, others);
+      continue;
+    }
     if (agent) {
       const today = usable(group.members).map((m) => ({ symbol: m.symbol, name: m.name }));
       const seen = new Set(today.map((m) => m.symbol));
@@ -196,18 +216,7 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
       if (line.name !== current.name) {
         actions.push({ kind: "rename", themeId: theme.id, lineId: line.id, before: current, after: { ...current, name: line.name }, why: `线改名叫“${line.name}”。` });
       }
-    } else {
-      const have = new Set(membersOf(theme).map((m) => m.symbol));
-      const fresh = usable(group.members).filter((m) => !have.has(m.symbol));
-      if (fresh.length === 0) continue;
-      const room = MAX_FOLLOWERS - theme.followers.length;
-      if (room <= 0) { push("noRoom", theme, line.id, null, FOLLOWERS_FULL); continue; }
-      const added = fresh.slice(0, room).map((m) => ({ symbol: m.symbol, name: m.name, role: FOLLOWER_ROLE }));
-      const next = { ...theme, followers: [...theme.followers, ...added] };
-      const reason = noRoomReason(others, next);
-      if (reason !== null) push("noRoom", theme, line.id, null, reason);
-      else push("append", theme, line.id, next, "今天这条线涨停的股票，追加到跟着走的后面。");
-    }
+    } else appendTo(theme, line, group, others);
   }
 
   // Lines with an owner's theme the owner took off the list: nothing is made for them again.
