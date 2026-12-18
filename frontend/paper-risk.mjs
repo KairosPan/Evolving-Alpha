@@ -8,11 +8,16 @@
 // The last line whose values pass checkSettings is in force; the opId lets a
 // retried save be told from a new one (preflight M4) and is not read here.
 //
-// Gate 2 in an auction (venue "auction", and "held" orders decided 09:25–09:30)
-// checks only the code, the name and the limits: nothing has traded when the
-// 排板 goes in at 09:15 (preflight D8). Continuous trading needs a trade today.
+// Gate 2 for an auction order checks only the code, the name and the limits:
+// nothing has traded when the 排板 goes in at 09:15 (preflight D8). Every other
+// order (continuous, and held ones decided from 09:25 or at lunch) needs a
+// trade today.
 import { checkPrice, inScope, lotsDown, rulesOn, worstFees } from "./exchange-rules.mjs";
 import { frozenBy, liveOn, sellableOf } from "./paper-ledger.mjs";
+import { STAGE_TO_MODE } from "./mode-words.js";
+
+// The stages a look can judge (cycle-reading.mjs); an entry's modes name some of them.
+const STAGES = new Set(Object.keys(STAGE_TO_MODE));
 
 export const DEFAULT_SETTINGS = Object.freeze({ maxNames: 3, nameShare: Object.freeze([1, 3]), dailyLossPct: 3, drawdownPct: 15 });
 export const SETTINGS_FILE = "paper-settings.jsonl";
@@ -107,8 +112,8 @@ export function lockState(account, totalCents, settings, date) {
 
 const refuse = (gate, why, extra = {}) => ({ ok: false, gate, why, ...extra });
 
-// Gate 2: the quote is fresh; an auction (or held) order needs the code, the
-// name and the limits; continuous trading needs a trade today.
+// Gate 2: the quote is fresh; an auction order needs the code, the name and
+// the limits; any other order needs a trade today.
 function quoteGate(sideOf, symbol, name, venue, { book, fresh }) {
   if (!book) return refuse(2, "没有报价");
   if (!fresh) return refuse(2, "报价不新");
@@ -116,7 +121,7 @@ function quoteGate(sideOf, symbol, name, venue, { book, fresh }) {
     const scope = inScope({ symbol, name: book.name || name });
     if (!scope.ok) return refuse(2, `不在交易范围：${scope.why}`);
   }
-  if (venue === "continuous") {
+  if (venue !== "auction") {
     if (!(book.volume > 0) || !positive(book.last)) return refuse(2, "今天还没成交（可能停牌）");
   } else if (!positive(book.prevClose) || !positive(book.limitUp) || !positive(book.limitDown)) {
     return refuse(2, "昨收和涨跌停价读不出来");
@@ -177,13 +182,16 @@ export function checkBuy(intent, ctx) {
   const timing = phaseGate("buy", phase, venue);
   if (timing) return timing;
 
+  if (!Array.isArray(modes) || modes.length === 0 || !modes.every((mode) => STAGES.has(mode)))
+    return refuse(4, "这条没写清楚在哪些模式做", { pause: true });
   if (!stage) return refuse(4, "模式读不出来，不开新仓", { pause: true });
-  if (Array.isArray(modes) && !modes.includes(stage))
+  if (!modes.includes(stage))
     return refuse(4, `现在是"${stage}"，不在这条写的模式里`, { pause: true });
 
   const price = checkPrice("buy", priceCents, book, venue, rules);
   if (!price.ok) return refuse(5, price.why);
 
+  if (!Number.isInteger(fraction) || fraction < 1 || fraction > 10) return refuse(6, "仓位要写 1 到 10 成");
   let qty = Math.min(lotsDown(Math.floor((totalCents * fraction) / (10 * priceCents)), rules), rules.maxQty);
   if (qty < rules.lot) return refuse(6, `${fraction} 成仓位不够 100 股`);
 

@@ -38,7 +38,7 @@ const holding = (symbol, date = "2026-12-18", qty = 1_000, priceCents = 1_000) =
 const TODAY = "2026-12-21";
 const kaisa = (fields = {}) => book({ asks: [[307, 100_000]], bids: [[306, 100_000]], ...fields });
 const intent = (fields = {}) => ({
-  symbol: "sz000796", name: "凯撒旅业", fraction: 3, priceCents: 307, modes: ["主升"], ...fields,
+  symbol: "sz000796", name: "凯撒旅业", fraction: 3, priceCents: 307, modes: ["发酵"], ...fields,
 });
 const ctx = (fields = {}) => ({
   account: foldAccount([open()]),
@@ -50,7 +50,7 @@ const ctx = (fields = {}) => ({
   settings: DEFAULT_SETTINGS,
   totalCents: 10_000_000,
   locks: { dailyLocked: false, drawdownLocked: false },
-  stage: "主升",
+  stage: "发酵",
   soldToday: new Set(),
   rules: RULES_2026,
   ...fields,
@@ -102,9 +102,15 @@ test("gate 2: a stale quote, out of scope, or no trade yet in continuous trading
   // ...but not without the previous close and the limits.
   const blind = { ...quiet, prevClose: null, limitUp: null, limitDown: null };
   refused(checkBuy(intent({ priceCents: 338 }), ctx({ ...auctionCtx, book: blind })), 2, /涨跌停/);
-  // A held order (09:25–09:30) is checked like an auction one.
-  const held = checkBuy(intent(), ctx({ phase: "no-orders", venue: "held", book: kaisa({ volume: 0 }) }));
+  // A held order decided at 09:26 needs the stock to have traded (opened) today.
+  const at0926 = { phase: "no-orders", venue: "held" };
+  refused(checkBuy(intent(), ctx({ ...at0926, book: kaisa({ at: "09:26:00", volume: 0 }) })), 2, /没成交/);
+  const held = checkBuy(intent(), ctx({ ...at0926, book: kaisa({ at: "09:26:00" }) }));
   assert.equal(held.ok, true, JSON.stringify(held));
+  // So does the owner's sell held over lunch.
+  const lunchSell = { symbol: "sz000796", priceCents: 306, venue: "held" };
+  const holder = foldAccount([open(), ...holding("sz000796")]);
+  refused(checkSell(lunchSell, ctx({ account: holder, phase: "lunch", book: kaisa({ volume: 0 }) })), 2, /没成交/);
   // Sells: a stale quote and a suspended stock refuse; a holding turned ST still sells.
   const account = foldAccount([open(), ...holding("sz000796")]);
   const sell = { symbol: "sz000796", priceCents: 306, venue: "continuous" };
@@ -142,13 +148,16 @@ test("gate 4: the stage in force must be one of the modes; no stage refuses; 分
   const none = checkBuy(intent(), ctx({ stage: null }));
   refused(none, 4, /模式读不出来/);
   assert.equal(none.pause, true);
-  const other = checkBuy(intent({ modes: ["主升"] }), ctx({ stage: "退潮" }));
+  const other = checkBuy(intent({ modes: ["发酵"] }), ctx({ stage: "退潮" }));
   refused(other, 4, /退潮/);
   assert.equal(other.pause, true);
-  assert.equal(checkBuy(intent({ modes: ["分歧", "主升"] }), ctx({ stage: "分歧" })).ok, true);
-  // An entry that names no modes takes any stage that can be read.
-  assert.equal(checkBuy(intent({ modes: null }), ctx({ stage: "退潮" })).ok, true);
-  refused(checkBuy(intent({ modes: null }), ctx({ stage: null })), 4);
+  assert.equal(checkBuy(intent({ modes: ["分歧", "发酵"] }), ctx({ stage: "分歧" })).ok, true);
+  // Every entry names at least one known stage: anything else is refused.
+  for (const modes of [null, undefined, "发酵", [], ["乱写"], ["分歧", 3]]) {
+    const result = checkBuy(intent({ modes }), ctx({ stage: "分歧" }));
+    refused(result, 4, /哪些模式/);
+    assert.equal(result.pause, true);
+  }
 });
 
 test("gate 5: over the cage in continuous trading is refused, in the auction only the limits count", () => {
@@ -174,6 +183,9 @@ test("gate 6: three tenths of 100,000 at 6.75 is 4,400 shares; under 100 shares 
   const moutai = book({ symbol: "sh600519", name: "贵州茅台", prev: 163_504, asks: [[163_504, 1_000]] });
   refused(checkBuy(intent({ symbol: "sh600519", name: "贵州茅台", fraction: 1, priceCents: 163_504 }), ctx({ book: moutai })),
     6, /不够 100 股/);
+  // The position is a whole number of tenths, 1 to 10.
+  for (const fraction of [2.5, 0, 15, "3", undefined])
+    refused(checkBuy(intent({ priceCents: 675, fraction }), ctx({ book: at675 })), 6, /1 到 10 成/);
   // No order is over 1,000,000 shares.
   const penny = book({ prev: 100, asks: [[100, 9_000_000]] });
   const huge = checkBuy(intent({ fraction: 10, priceCents: 100 }),
