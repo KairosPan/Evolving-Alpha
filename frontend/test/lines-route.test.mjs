@@ -464,7 +464,7 @@ async function decisionsServer(t) {
 }
 
 test("POST /api/lines/decisions records the owner's decisions, each with its reason, and they can be undone", async (t) => {
-  const { post, call, lines, lineOfTheme, store } = await decisionsServer(t);
+  const { post, call, lines, lineOfTheme, store, themes } = await decisionsServer(t);
   const robot = lineOfTheme("robotics");
   const humanoid = lineOfTheme("auto-20261215-02");
   const done = await post({ by: "owner", decisions: [
@@ -480,7 +480,11 @@ test("POST /api/lines/decisions records the owner's decisions, each with its rea
     ["line.rename", "线改名：机器人 → 物理AI·机器人"],
   ]);
   assert.equal(done.data.applied, 3);
-  assert.ok(store.readLines("lines.jsonl").records.slice(-3).every((r) => r.by === "owner" && r.why !== ""));
+  assert.ok(store.readLines("lines.jsonl").records.filter((r) => r.by !== "rule").slice(-3).every((r) => r.by === "owner" && r.why !== ""));
+  // The merge folded the agent's theme on the line into the owner's at once (2026-12-18): the 12-17 case done by hand.
+  assert.deepEqual(themes.list().map((x) => [x.id, x.followers.map((m) => m.name)]), [["robotics", ["万科Ａ"]]]);
+  assert.deepEqual(store.readLines("lines.jsonl").records.filter((r) => r.by === "rule" && r.kind === "theme.change").map((r) => [r.themeId, r.action]),
+    [["robotics", "append"], ["auto-20261215-02", "retire"]]);
   const view = (await call("GET", "/api/lines")).data.lines;
   assert.deepEqual(view.map((l) => [l.name, l.tags]), [["物理AI·机器人", ["人形机器人"]]]);
 
