@@ -531,3 +531,23 @@ test("the namer puts the new-word candidates after the regular ones, whatever th
   await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [word, group("国企改革", 3, 1), group("量子", 5, 2)] });
   assert.deepEqual(asked[0].evidence.candidates.map((c) => c.tag), ["量子", "国企改革", "JEPA"]);
 });
+
+test("the namer hands the round's others on, and puts the candidates reaching more stocks first", async () => {
+  let evidence;
+  const namer = createNamer({
+    model: { request: async (input) => { evidence = input.evidence; return { status: "skipped", reason: "模型关着。" }; } },
+    lines: () => ({ decide: async () => ({ applied: 0, refused: [] }) }),
+  });
+  const near = { ...group("储能电池", 2, 1), neighbors: [], reach: 6 };
+  const alone = { ...group("量子", 3, 1), neighbors: [], reach: 3 };
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [alone, near], others: [{ tag: "智能音箱", count: 1, names: ["惠威科技"] }] });
+  assert.deepEqual(evidence.candidates.map((c) => c.tag), ["储能电池", "量子"]);
+  assert.deepEqual(evidence.others, [{ tag: "智能音箱", count: 1, names: ["惠威科技"] }]);
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [group("量子", 3, 1)] });
+  assert.equal("others" in evidence, false);
+});
+
+test("the flashes the namer reads may mention a family's other tags or a neighbour", () => {
+  const words = namerWordsOf([], STATE, [{ tag: "海南自贸港", tags: ["海南自贸港", "海南自贸区"], neighbors: [{ tag: "海南国资", members: [] }] }]);
+  for (const word of ["海南自贸港", "海南自贸区", "海南国资"]) assert.ok(words.includes(word), word);
+});

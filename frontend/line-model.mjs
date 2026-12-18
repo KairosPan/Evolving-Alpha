@@ -334,14 +334,19 @@ export function lineMembersOf(themes, state) {
 
 /**
  * The words a flash must mention to reach the namer: the themes' names, the
- * live lines' names, the bound tags and the candidates' tags (two characters
- * or more, trimmed).
+ * live lines' names, the bound tags and the candidates' tags (a family's
+ * all, and the neighbours handed with them; two characters or more, trimmed).
  */
 export function namerWordsOf(themes, state, candidates) {
   const words = new Set(isList(themes).map((theme) => theme?.name));
   for (const line of state.lines.values()) if (line.mergedInto === null) words.add(line.name);
   for (const bound of state.tags.values()) words.add(bound.tag);
-  for (const group of isList(candidates)) words.add(group?.tag);
+  for (const group of isList(candidates)) {
+    words.add(group?.tag);
+    // A family's other tags and the neighbours handed with it.
+    for (const tag of isList(group?.tags)) words.add(tag);
+    for (const near of isList(group?.neighbors)) words.add(near?.tag);
+  }
   return [...new Set([...words].map(trimmedName).filter((word) => [...word].length >= 2))];
 }
 
@@ -357,8 +362,10 @@ export function namerNewsOf(items, words) {
     .map(({ kind, time, source, title, summary, url }) => ({ kind, time, source, title, summary, url }));
 }
 
-// Strongest first: more limit-ups, then the longer leader streak.
-const strength = (a, b) => (b.limitUpCount ?? 0) - (a.limitUpCount ?? 0) || (b.leader?.streak ?? 0) - (a.leader?.streak ?? 0);
+// Strongest first: more stocks reached, more limit-ups, then the longer leader streak.
+// A candidate handed with its neighbours goes by the stocks it reaches with them (line-neighbors.mjs).
+const reachOf = (g) => (Number.isFinite(g.reach) ? g.reach : g.limitUpCount ?? 0);
+const strength = (a, b) => reachOf(b) - reachOf(a) || (b.limitUpCount ?? 0) - (a.limitUpCount ?? 0) || (b.leader?.streak ?? 0) - (a.leader?.streak ?? 0);
 const shortLineId = () => randomUUID().replaceAll("-", "").slice(0, 12);
 
 export function createNamer({
@@ -399,7 +406,7 @@ export function createNamer({
      * "failed" (the model ran and did not come through) or "done", with the
      * model's reason and run id where there are.
      */
-    async name({ kind, date, at, candidates, state }) {
+    async name({ kind, date, at, candidates, state, others = [] }) {
       if (!Array.isArray(candidates) || candidates.length === 0) return { status: "none" };
       // Nothing is gathered (news, rules) while the model could not run anyway.
       if (typeof model.ready === "function") {
@@ -417,6 +424,7 @@ export function createNamer({
         members: membersOf(state),
         news: await gather("消息", () => news(date, { candidates, state })),
         rules: await gather("规矩", () => rules()),
+        others: Array.isArray(others) ? others : [],
       });
       const answer = await model.request({ kind, evidence });
       if (answer.status !== "done") {
