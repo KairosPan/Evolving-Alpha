@@ -1,0 +1,458 @@
+// The quote watch of the paper account (design §7.5): Tencent's five-level
+// quotes on the design's cadence, one request in flight at a time and at most
+// WATCH_MAX codes in it, every answer and every failure on the day's tape,
+// each look parsed and judged stale here and then handed to the account.
+//
+// The watch never settles (preflight M5): on every look it is due it hands
+// the account a look, an empty one ({ fetched: false }) when there is nothing
+// to ask, and the account decides. After a restart today's tape is turned back
+// into looks the same way (M6) for `account.rebuildDay`.
+//
+// Cadence (Beijing time): 09:15–09:25 every 3 s; 09:25–09:30 every 10 s;
+// 09:30:00–09:31:00 every second; the rest of continuous trading and
+// 14:57–15:00 every 3 s; one look at 15:00:10 and one at 15:05:00. Ticks fall
+// on a grid from each stretch's start, and 09:19:45, 09:30:00 and 15:00:10 are
+// always ticked whatever the step (M12). While the account waits for the
+// closes, or the last look after the close failed, it looks every 15 s until
+// 15:30:00, which is always ticked. A failed answer, or one slower than 2 s,
+// steps the cadence down (3 → 6 → 15 s; 1 → 3 → 6 → 15 in the opening minute);
+// one quick success brings it back. Three failed or stale looks in a row mean
+// the watch is down, from the first of them.
+//
+// The tape list (record-only, plan rule 8): from the first tick of a trading
+// day at or after 09:10 (M13), the previous trading day's limit-ups by streak
+// and then the theme cores, 30 at most, leaving 10 places for what the key
+// looks add (`addToTape`); only added to, never dropped from.
+import { beijing } from "./exchange-rules.mjs";
+import { isKnownTradingDate } from "./market-calendar.mjs";
+import { parseTencentBooks } from "./market-provider.mjs";
+
+export const WATCH_MAX = 40;
+
+const SYMBOL = /^(sh|sz)\d{6}$/;
+const LIST_FROM = "09:10:00";
+const SEGMENTS = Object.freeze([
+  { from: "09:15:00", to: "09:25:00", stepMs: 3000, staleMs: 20000 },
+  { from: "09:25:00", to: "09:30:00", stepMs: 10000, staleMs: null },
+  { from: "09:30:00", to: "09:31:00", stepMs: 1000, staleMs: 10000 },
+  { from: "09:31:00", to: "11:30:00", stepMs: 3000, staleMs: 10000 },
+  { from: "13:00:00", to: "14:57:00", stepMs: 3000, staleMs: 10000 },
+  { from: "14:57:00", to: "15:00:00", stepMs: 3000, staleMs: 20000 },
+]);
+const ONE_SHOTS = Object.freeze(["15:00:10", "15:05:00"]);
+const RETRY_FROM = "15:00:10";
+const SETTLE_FROM = "15:05:00";
+const RETRY_UNTIL = "15:30:00";
+const RETRY_MS = 15000;
+// Ticked whatever the step (M12): the 排板 decision, the open, the close auction's result.
+const ALWAYS = Object.freeze(["09:19:45", "09:30:00", RETRY_FROM]);
+// Never skipped when a request runs past them: those, the settle and its deadline.
+const FIXED = Object.freeze([...ALWAYS, SETTLE_FROM, RETRY_UNTIL]);
+const SESSIONS = Object.freeze([["09:15:00", "11:30:00"], ["13:00:00", "15:00:00"]]);
+const LADDER = Object.freeze([3000, 6000, 15000]);
+const SLOW_MS = 2000;
+const BAD_IN_A_ROW = 3;
+const GAP_MS = 60_000;
+const MAX_SLEEP_MS = 60_000;
+const TAPE_LIST = 30; // WATCH_MAX less the 10 places kept for the key looks
+
+const valid = (symbol) => typeof symbol === "string" && SYMBOL.test(symbol);
+const symbolOf = (item) => (typeof item === "string" ? item : item?.symbol);
+const instantOf = (date, clock) => new Date(`${date}T${clock}+08:00`);
+const segmentAt = (clock) => SEGMENTS.find((s) => clock >= s.from && clock < s.to) ?? null;
+
+function dayAfter(date) {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+}
+
+/**
+ * How often to look at `at`: null when not at all, else { stepMs, staleMs, from }
+ * (`from`, the stretch's start; a one-shot look has stepMs and staleMs null).
+ */
+export function cadenceAt(at, isTrading = isKnownTradingDate) {
+  const { date, clock } = beijing(at);
+  if (isTrading(date) !== true) return null;
+  const segment = segmentAt(clock);
+  if (segment) return { stepMs: segment.stepMs, staleMs: segment.staleMs, from: segment.from };
+  if (ONE_SHOTS.includes(clock)) return { stepMs: null, staleMs: null, from: clock };
+  return null;
+}
+
+/**
+ * The next tick after `at`: on the grid of `stepMs` (the stretch's own step
+ * when null) from the start of the stretch `at` is in, or an earlier fixed
+ * instant; outside the stretches, the next stretch's start, a one-shot, or a
+ * trading day's 09:10:00 (where the tape list is built). A day the calendar
+ * does not know counts as a trading day here, so the watch wakes and says so.
+ */
+export function nextTickAt(at, stepMs = null, isTrading = isKnownTradingDate) {
+  const when = at instanceof Date ? at : new Date(at);
+  const atMs = when.getTime();
+  const { date, clock } = beijing(when);
+  if (isTrading(date) === true) {
+    const candidates = [];
+    const segment = segmentAt(clock);
+    if (segment) {
+      const step = stepMs ?? segment.stepMs;
+      const start = instantOf(date, segment.from).getTime();
+      const next = start + (Math.floor((atMs - start) / step) + 1) * step;
+      if (next < instantOf(date, segment.to).getTime()) candidates.push(next);
+    }
+    for (const c of [LIST_FROM, ...SEGMENTS.map((s) => s.from), ...ONE_SHOTS, ...ALWAYS]) {
+      const t = instantOf(date, c).getTime();
+      if (t > atMs) candidates.push(t);
+    }
+    if (candidates.length) return new Date(Math.min(...candidates));
+  }
+  let day = date;
+  for (let i = 0; i < 31; i += 1) {
+    day = dayAfter(day);
+    if (isTrading(day) !== false) return instantOf(day, LIST_FROM);
+  }
+  return instantOf(day, LIST_FROM);
+}
+
+/**
+ * The tape list before the open: the previous trading day's limit-ups by
+ * streak (highest first, ties in their order), then the cores; no repeats,
+ * at most `max − reserve`.
+ */
+export function tapeListOf({ previousUp = [], cores = [], max = WATCH_MAX, reserve = 10 } = {}) {
+  const up = (Array.isArray(previousUp) ? previousUp : [])
+    .map((member, i) => ({ symbol: symbolOf(member), streak: Number.isFinite(member?.streak) ? member.streak : 0, i }))
+    .sort((a, b) => b.streak - a.streak || a.i - b.i)
+    .map((member) => member.symbol);
+  const out = [];
+  const cap = Math.max(0, max - reserve);
+  for (const symbol of [...up, ...(Array.isArray(cores) ? cores : []).map(symbolOf)]) {
+    if (out.length >= cap) break;
+    if (valid(symbol) && !out.includes(symbol)) out.push(symbol);
+  }
+  return out;
+}
+
+// How old the newest quote of a look may be at `at`; null when not judged.
+const staleMsAt = (at) => segmentAt(beijing(at).clock)?.staleMs ?? null;
+
+// The milliseconds of the sessions (09:15–11:30, 13:00–15:00 of `date`) between `fromMs` and `toMs`.
+function watchedBetween(date, fromMs, toMs) {
+  let total = 0;
+  for (const [from, to] of SESSIONS) {
+    const start = Math.max(fromMs, instantOf(date, from).getTime());
+    const end = Math.min(toMs, instantOf(date, to).getTime());
+    if (end > start) total += end - start;
+  }
+  return total;
+}
+
+/** A tape line as the account's look: parsed, and judged stale by when its answer came back. */
+function lookOf(line) {
+  const at = new Date(line.at);
+  const failed = { at, fetched: at, ok: false, stale: false, books: new Map() };
+  if (typeof line.text !== "string") return failed;
+  let books;
+  try {
+    books = parseTencentBooks(line.text, line.symbols.filter(valid));
+  } catch {
+    return failed;
+  }
+  let newest = -Infinity;
+  for (const book of books) if (Number.isFinite(book.quotedMs)) newest = Math.max(newest, book.quotedMs);
+  const staleMs = staleMsAt(at);
+  const stale = staleMs !== null && !(at.getTime() + (line.ms ?? 0) - newest <= staleMs);
+  return { at, fetched: at, ok: true, stale, books: new Map(books.map((book) => [book.symbol, book])) };
+}
+
+const describe = (error) => String(error?.code ?? error?.message ?? error ?? "error");
+
+/**
+ * @param {object} options
+ *   account: the paper account (symbols, onLook, rebuildDay, noteGap, status);
+ *   fetchText(symbols, { timeoutMs }) → the decoded Tencent text (market-provider fetchQuoteText);
+ *   tape: quote-tape.mjs createTape; now: the clock; timers: { setTimeout, clearTimeout };
+ *   recordOnly: keep a tape list besides the account's codes;
+ *   previousUp(date) → the limit-ups of the trading day before `date` ([{ symbol, streak }]);
+ *   cores() → the theme list's core codes; log(message).
+ */
+export function createQuoteWatcher({
+  account, fetchText, tape, now = () => new Date(), timers = globalThis,
+  recordOnly = false, previousUp = () => [], cores = () => [], log = () => {},
+}) {
+  let on = false;
+  let timer = null;
+  let due = null;
+  let inFlight = false;
+  let fresh = true; // the next tick is the first since the start
+  let today = null; // what this trading day has shown
+  let level = 0; // how far the cadence is stepped down
+  let bad = { count: 0, since: null };
+  let lastFailed = false;
+  let lastSymbols = [];
+  let noCalendar = false;
+  let current = { state: "idle", since: null };
+
+  const safely = (what, work, fallback) => {
+    try {
+      return work();
+    } catch (error) {
+      log(`盯盘：${what}出错：${error?.message ?? error}`);
+      return fallback;
+    }
+  };
+
+  // A new trading day: today's tape, if there is one, rebuilds the account's day and the tape list.
+  function ensureDay(date) {
+    if (today?.date === date) return;
+    if (today && !today.closed) closeDay(today);
+    today = { date, list: null, lastMs: null, gaps: [], retrying: false, closed: false };
+    level = 0;
+    bad = { count: 0, since: null };
+    lastFailed = false;
+    const { lines } = safely("读带子", () => tape.read(date), { lines: [] });
+    if (!lines.length) return;
+    safely("重建当天", () => account.rebuildDay(lines.map(lookOf)));
+    const last = lines.at(-1);
+    today.lastMs = Date.parse(last.at);
+    if (recordOnly) today.list = last.symbols.filter(valid).slice(0, WATCH_MAX);
+  }
+
+  function ensureList(clock) {
+    if (!recordOnly || today.list !== null || clock < LIST_FROM) return;
+    const up = safely("取上一个交易日的涨停股", () => previousUp(today.date), []);
+    const core = safely("取题材核心", () => cores(), []);
+    today.list = tapeListOf({ previousUp: up, cores: core });
+  }
+
+  function closeDay(day) {
+    day.closed = true;
+    safely("收起带子", () => {
+      tape.close(day.date);
+      tape.prune(day.date);
+    });
+  }
+
+  // The base step at `at` stepped down `level` times; null outside the stretches.
+  function stepAt(at) {
+    const base = segmentAt(beijing(at).clock)?.stepMs ?? null;
+    if (base === null) return null;
+    const ladder = [base, ...LADDER.filter((s) => s > base)];
+    return ladder[Math.min(level, ladder.length - 1)];
+  }
+
+  // The codes of one request: the account's (orders, holdings, the plan's), then the tape list.
+  function toAsk() {
+    const fromAccount = safely("问账户要盯什么", () => (account.symbols() ?? []).map(symbolOf), []);
+    const out = [];
+    for (const symbol of [...fromAccount, ...(recordOnly ? today.list ?? [] : [])]) {
+      if (out.length >= WATCH_MAX) break;
+      if (valid(symbol) && !out.includes(symbol)) out.push(symbol);
+    }
+    return out;
+  }
+
+  function noteGap(at) {
+    const traced = today.lastMs !== null;
+    const fromMs = traced ? today.lastMs : instantOf(today.date, SESSIONS[0][0]).getTime();
+    const missed = watchedBetween(today.date, fromMs, at.getTime());
+    if (missed <= (traced ? GAP_MS : 0)) return;
+    const gap = { from: new Date(fromMs).toISOString(), to: at.toISOString() };
+    today.gaps.push(gap);
+    safely("记没盯盘的时段", () => account.noteGap(gap.from, gap.to));
+  }
+
+  const hand = (look) => safely("把这一眼交给账户", () => account.onLook(look));
+
+  async function look(at, cadence) {
+    const symbols = toAsk();
+    lastSymbols = symbols;
+    if (cadence?.stepMs) noteGap(at);
+    today.lastMs = at.getTime();
+    if (!symbols.length) {
+      lastFailed = false;
+      hand({ at, fetched: false, ok: false, stale: false, books: new Map() });
+      return;
+    }
+    const base = cadence?.stepMs ?? null;
+    const timeoutMs = base !== null && base <= 3000 ? 2500 : 5000;
+    let line;
+    inFlight = true;
+    try {
+      try {
+        const text = await fetchText(symbols, { timeoutMs });
+        line = { v: 1, at: at.toISOString(), ms: now().getTime() - at.getTime(), symbols, text: String(text) };
+      } catch (error) {
+        line = { v: 1, at: at.toISOString(), ms: now().getTime() - at.getTime(), symbols, error: describe(error) };
+      }
+      try {
+        tape.append(today.date, line);
+      } catch (error) {
+        // A day closed before a restart is done; anything else only costs the tape a line.
+        if (/already closed/.test(error?.message ?? "")) today.closed = true;
+        else log(`盯盘：写带子出错：${error?.message ?? error}`);
+      }
+      const seen = lookOf(line);
+      lastFailed = !seen.ok;
+      level = !seen.ok || line.ms > SLOW_MS ? Math.min(level + 1, LADDER.length) : 0;
+      if (!seen.ok || seen.stale) bad = { count: bad.count + 1, since: bad.since ?? at };
+      else bad = { count: 0, since: null };
+      hand(seen);
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  /** One tick at now: the day, the tape list, and the look that is due. Never rejects. */
+  async function tick() {
+    if (inFlight) return { skipped: true };
+    const at = now();
+    const { date, clock } = beijing(at);
+    const trading = isKnownTradingDate(date);
+    noCalendar = trading === null;
+    const first = fresh;
+    fresh = false;
+    if (trading !== true) {
+      track(at);
+      return { looked: false };
+    }
+    ensureDay(date);
+    ensureList(clock);
+    let looked = false;
+    if (!today.closed) {
+      const cadence = cadenceAt(at);
+      const retryWindow = clock >= RETRY_FROM && clock <= RETRY_UNTIL;
+      if (cadence || (retryWindow && (today.retrying || first))) {
+        await look(at, cadence);
+        looked = true;
+        if (clock >= RETRY_FROM) {
+          const waiting = safely("问账户等不等收盘价", () => Boolean(account.status()?.waitingClose), false);
+          today.retrying = clock < RETRY_UNTIL && (waiting || lastFailed);
+        }
+      } else if (first && clock > RETRY_UNTIL) {
+        // Started after the close: the account settles what it can with what it has.
+        hand({ at, fetched: false, ok: false, stale: false, books: new Map() });
+        looked = true;
+      }
+      if (!today.closed && clock >= SETTLE_FROM && !today.retrying) closeDay(today);
+    }
+    track(at);
+    return { looked };
+  }
+
+  function stateAt(at) {
+    if (noCalendar) return { state: "no-calendar", since: null };
+    if (bad.count >= BAD_IN_A_ROW) return { state: "down", since: bad.since };
+    if (level > 0) return { state: "slow", since: null };
+    if (cadenceAt(at) && lastSymbols.length) return { state: "watching", since: null };
+    return { state: "idle", since: null };
+  }
+
+  // Keeps when the state was entered.
+  function track(at) {
+    const next = stateAt(at);
+    if (next.state !== current.state) current = { state: next.state, since: next.since ?? at };
+    else if (next.since && next.since !== current.since) current = { state: next.state, since: next.since };
+  }
+
+  function nextDue(after) {
+    const { date, clock } = beijing(after);
+    if (today?.date === date && today.retrying && clock >= RETRY_FROM && clock < RETRY_UNTIL) {
+      const from = instantOf(date, RETRY_FROM).getTime();
+      const grid = from + (Math.floor((after.getTime() - from) / RETRY_MS) + 1) * RETRY_MS;
+      const marks = [grid, instantOf(date, SETTLE_FROM).getTime(), instantOf(date, RETRY_UNTIL).getTime()];
+      return new Date(Math.min(...marks.filter((t) => t > after.getTime())));
+    }
+    return nextTickAt(after, stepAt(after));
+  }
+
+  const isFixed = (when) => when.getMilliseconds() === 0 && FIXED.includes(beijing(when).clock);
+
+  function arm() {
+    const delay = Math.max(0, Math.min(due.getTime() - now().getTime(), MAX_SLEEP_MS));
+    timer = timers.setTimeout(wake, delay);
+  }
+
+  // Sleeps a minute at most, then reads the clock again: a sleeping machine or a moved clock is caught up.
+  function wake() {
+    timer = null;
+    if (!on) return;
+    if (now().getTime() >= due.getTime()) run();
+    else arm();
+  }
+
+  async function run() {
+    if (!on) return;
+    const started = now();
+    try {
+      await tick();
+    } catch (error) {
+      log(`盯盘：这一跳出错：${error?.message ?? error}`);
+    }
+    if (!on) return;
+    let next = nextDue(started);
+    // Grid ticks passed while the request was out are skipped; the fixed instants are not.
+    if (next.getTime() <= now().getTime() && !isFixed(next)) next = nextDue(now());
+    due = next;
+    arm();
+  }
+
+  return {
+    start() {
+      if (on) return undefined;
+      on = true;
+      fresh = true;
+      return run();
+    },
+
+    stop() {
+      on = false;
+      if (timer !== null) timers.clearTimeout(timer);
+      timer = null;
+    },
+
+    tick,
+
+    status() {
+      const at = now();
+      noCalendar = isKnownTradingDate(beijing(at).date) === null;
+      track(at);
+      const { state, since } = current;
+      const texts = {
+        "no-calendar": "交易日历缺失，盯盘停了",
+        down: `盯盘断了，从 ${since ? beijing(since).clock : ""} 起`,
+        slow: "盯盘变慢了",
+        watching: "盯盘中",
+        idle: cadenceAt(at) ? "没有要盯的股票" : "现在不是盯盘的时候",
+      };
+      return {
+        state,
+        since: since ? since.toISOString() : null,
+        stepMs: stepAt(at),
+        symbols: [...lastSymbols],
+        recordOnly: Boolean(recordOnly),
+        tapeSymbols: recordOnly && today?.date === beijing(at).date ? [...(today.list ?? [])] : [],
+        gaps: today?.date === beijing(at).date ? today.gaps.map((gap) => ({ ...gap })) : [],
+        text: texts[state],
+      };
+    },
+
+    /** Adds codes to today's tape list (record-only), up to WATCH_MAX; never drops one. → the codes added. */
+    addToTape(symbols) {
+      if (!recordOnly) return [];
+      const at = now();
+      const { date, clock } = beijing(at);
+      if (isKnownTradingDate(date) !== true || clock < LIST_FROM) return [];
+      ensureDay(date);
+      ensureList(clock);
+      const added = [];
+      for (const symbol of (Array.isArray(symbols) ? symbols : []).map(symbolOf)) {
+        if (today.list.length >= WATCH_MAX) break;
+        if (valid(symbol) && !today.list.includes(symbol)) {
+          today.list.push(symbol);
+          added.push(symbol);
+        }
+      }
+      return added;
+    },
+  };
+}
