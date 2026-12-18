@@ -147,7 +147,7 @@ function watchedBetween(date, fromMs, toMs) {
 }
 
 /** A tape line as the account's look: parsed, and judged stale by when its answer came back. */
-function lookOf(line) {
+export function lookOf(line) {
   const at = new Date(line.at);
   const failed = { at, fetched: at, ok: false, stale: false, books: new Map() };
   if (typeof line.text !== "string") return failed;
