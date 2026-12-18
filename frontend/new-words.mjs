@@ -15,7 +15,7 @@
 //   English word right before "概念".
 // Seen before: English by the whole word (a letter or digit next to it makes
 // another word; a hyphen is a break), Han by containing.
-import { tagKey, lineOf } from "./line-ledger.mjs";
+import { tagKey, lineOf, wordIn } from "./line-ledger.mjs";
 import { isBeijingCode, normalizeReason } from "./kpl-reasons.mjs";
 import { previousTradingDates } from "./market-calendar.mjs";
 
@@ -81,12 +81,8 @@ export function headWords(head) {
 /** The words of a 开盘啦 body: English words and "XX概念". */
 export const bodyWords = (body) => uniq([...latinWords(String(body ?? "")), ...conceptWords(String(body ?? ""))]);
 
-/** Whether `word` is in `text`: English as a whole word, Han by containing. */
-export function appears(word, text) {
-  if (!word || typeof text !== "string") return false;
-  if (isLatin(word)) return new RegExp(`(^|[^A-Za-z0-9])${esc(fold(word))}([^A-Za-z0-9]|$)`).test(fold(text));
-  return fold(text).includes(fold(word));
-}
+/** Whether `word` is in `text`: English as a whole word, Han by containing (line-ledger.mjs wordIn). */
+export const appears = wordIn;
 
 function counted(word, genericKeys) {
   if (isLatin(word) ? word.replace(/-/g, "").length < 3 : chars(word) < 2) return false;

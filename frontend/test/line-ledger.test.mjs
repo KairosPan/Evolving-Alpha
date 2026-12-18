@@ -445,3 +445,64 @@ test("who keeps a theme, once the owner said it or undid an agent's say, is not 
   assert.deepEqual(planDecision(s, { kind: "theme.link", themeId: "t2", lineId: "l2", owner: "agent" }, meta(8, { by: "session" })), { refused: FIXED_THEME });
   assert.ok(planDecision(s, { kind: "theme.link", themeId: "t2", lineId: "l2", owner: "agent" }, meta(8, { by: "owner" })).record);
 });
+
+// --- 按词归（盘后新词第二段） ---
+import { wordIn, isMatchWord } from "../line-ledger.mjs";
+
+test("wordIn: English as a whole word, a hyphen a break; Han by containing", () => {
+  assert.equal(wordIn("JEPA", "参股考拉悠然（JEPA概念）"), true);
+  assert.equal(wordIn("JEPA", "WA-JEPA世界模型"), true);
+  assert.equal(wordIn("jepa", "JEPA"), true);
+  assert.equal(wordIn("MATCH", "MATCHING法案"), false);
+  assert.equal(wordIn("JEPA", "JEPAX"), false);
+  assert.equal(wordIn("稀土", "稀土永磁"), true);
+  assert.equal(wordIn("", "x"), false);
+  assert.equal(isMatchWord("JEPA"), true);
+  assert.equal(isMatchWord("A-B"), false);
+  assert.equal(isMatchWord("AB"), false);
+  assert.equal(isMatchWord("光"), false);
+  assert.equal(isMatchWord("卫星"), true);
+});
+
+test("a word bound by the word: folded with match, not a noop over a plain bind, undone back to it", () => {
+  let r = apply([], line("l1", "JEPA·世界模型"), meta(1));
+  r = apply(r, { kind: "tag.bind", tag: "JEPA", lineId: "l1" }, meta(2));
+  assert.equal(foldLedger(r).tags.get("jepa").match, undefined);
+  const p = planDecision(foldLedger(r), { kind: "tag.bind", tag: "JEPA", lineId: "l1", match: "word" }, meta(3));
+  assert.ok(p.record);
+  assert.equal(p.record.match, "word");
+  assert.deepEqual(p.record.before, { lineId: "l1", lineName: "JEPA·世界模型", generic: false });
+  r = [...r, p.record];
+  assert.equal(foldLedger(r).tags.get("jepa").match, "word");
+  assert.deepEqual(planDecision(foldLedger(r), { kind: "tag.bind", tag: "jepa", lineId: "l1", match: "word" }, meta(4)), { noop: true });
+  // A plain bind over a word bind is a change too (back to the tag alone).
+  assert.ok(planDecision(foldLedger(r), { kind: "tag.bind", tag: "JEPA", lineId: "l1" }, meta(4)).record);
+  r = undo(r, "r3", meta(5, { by: "owner" }));
+  const s = foldLedger(r);
+  assert.equal(s.tags.get("jepa").lineId, "l1");
+  assert.equal(s.tags.get("jepa").match, undefined);
+});
+
+test("undoing a word bind that replaced a word bind puts the word bind back", () => {
+  let r = apply(apply([], line("l1", "甲"), meta(1)), line("l2", "乙"), meta(2));
+  r = apply(r, { kind: "tag.bind", tag: "JEPA", lineId: "l1", match: "word" }, meta(3));
+  const p = planDecision(foldLedger(r), { kind: "tag.bind", tag: "JEPA", lineId: "l2" }, meta(4));
+  assert.deepEqual(p.record.before, { lineId: "l1", lineName: "甲", generic: false, match: "word" });
+  r = undo([...r, p.record], "r4", meta(5, { by: "owner" }));
+  assert.deepEqual(foldLedger(r).tags.get("jepa"), { tag: "JEPA", lineId: "l1", match: "word" });
+});
+
+test("a word too short, or another match, is refused", () => {
+  const r = apply([], line("l1", "甲"), meta(1));
+  for (const tag of ["AB", "光", "A-B"])
+    assert.equal(planDecision(foldLedger(r), { kind: "tag.bind", tag, lineId: "l1", match: "word" }, meta(2)).refused, "按词归的词要英文至少 3 个字符、汉字至少 2 个字。");
+  assert.equal(planDecision(foldLedger(r), { kind: "tag.bind", tag: "JEPA", lineId: "l1", match: "tag" }, meta(2)).refused, "这个决定看不懂。");
+});
+
+test("a record keeps where it came from (origin) when the meta has a whole one", () => {
+  const origin = { kind: "newWord", word: "JEPA", record: "w1" };
+  const p = planDecision(foldLedger([]), line("l1", "甲"), meta(1, { origin }));
+  assert.deepEqual(p.record.origin, origin);
+  assert.equal(Object.hasOwn(planDecision(foldLedger([]), line("l1", "甲"), meta(1, { origin: { kind: "newWord", record: "w1" } })).record, "origin"), false);
+  assert.equal(Object.hasOwn(planDecision(foldLedger([]), line("l1", "甲"), meta(1)).record, "origin"), false);
+});
