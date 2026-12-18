@@ -1,10 +1,11 @@
 // Matching for the paper account (design §7.7): what order each way of buying
 // and selling places, and how an order meets continuous trading — eating the
 // book at most 20% a level, queueing behind a sealed board, the board opening,
-// and the pull-back / spike fills of orders resting away from the book. Pure;
-// prices are integer cents, quantities shares, fills whole lots.
-import { RULES_2026, cage, lotsDown } from "./exchange-rules.mjs";
-import { limitsOf, readContinuous } from "./paper-book.mjs";
+// and the pull-back / spike fills of orders resting away from the book — the
+// opening and closing call auctions, and held orders going out at 09:30:00.
+// Pure; prices are integer cents, quantities shares, fills whole lots.
+import { RULES_2026, beijing, cage, lotsDown } from "./exchange-rules.mjs";
+import { isEmptyBook, limitsOf, readAuction, readContinuous, readOpen } from "./paper-book.mjs";
 
 const positive = (cents) => Number.isInteger(cents) && cents > 0;
 const present = (level) => Boolean(level) && level.price > 0 && level.qty > 0;
@@ -110,6 +111,7 @@ export function sellOrder(exit, ctx) {
  */
 export function matchContinuous(order, state, book, ctx = {}) {
   const unchanged = { fills: [], state, queue: state.queue ?? null };
+  if (state.closeAuction) return unchanged; // frozen at 14:57 until the close auction settles
   if (!book || !(book.quotedMs > (state.lastQuotedMs ?? -Infinity))) return unchanged;
   if (!(state.remaining > 0)) return unchanged;
   const c = readContinuous(book);
@@ -181,4 +183,145 @@ export function matchContinuous(order, state, book, ctx = {}) {
     state: { ...state, priceCents, filled: (state.filled ?? 0) + filled, remaining, queue, lastQuotedMs: book.quotedMs },
     queue,
   };
+}
+
+// ---- The opening call auction ----
+
+// The limit an order sits at for the auction queue: a buy at the limit up, a
+// sell at the limit down; null otherwise.
+function atItsLimit(order, priceCents, book, rules = RULES_2026) {
+  const { up, down } = limitsOf(book, rules);
+  if (order.side === "buy") return up !== null && priceCents === up ? up : null;
+  return down !== null && priceCents === down ? down : null;
+}
+
+/**
+ * One look of the opening auction (09:15–09:25) for an order at its limit (a
+ * buy at the limit up, a sell at the limit down). Ahead of it is everything
+ * at that limit (matched plus unmatched on its side) the first time the
+ * auction price is seen there; before 09:20 a smaller total replaces it
+ * (someone ahead cancelled); from 09:20 nobody can cancel and it stays. A look
+ * whose auction price is not at the limit, or an all-zero look, shows nothing.
+ * clock: Beijing "HH:MM:SS". → state (state.auction.aheadShares)
+ */
+export function trackOpenAuction(order, state, book, clock) {
+  if (atItsLimit(order, state.priceCents ?? order.priceCents, book) === null) return state;
+  const a = readAuction(book);
+  const buying = order.side === "buy";
+  if (!a || !(buying ? a.atLimitUp : a.atLimitDown)) return state;
+  const total = a.matched + (buying ? a.unmatchedBuy : a.unmatchedSell);
+  if (state.auction?.aheadShares == null) return { ...state, auction: { aheadShares: total } };
+  if (clock < "09:20:00") return { ...state, auction: { aheadShares: Math.min(state.auction.aheadShares, total) } };
+  return state;
+}
+
+/**
+ * The opening auction's result at the first look after 09:25. A buy above the
+ * open (a sell below it) fills in full at the open (竞价成交). An order at its
+ * limit when the open is 一字 there queues: the auction volume past what is
+ * ahead is its turn (竞价排到); what is left carries on into continuous
+ * trading behind what is still ahead. Ahead, never seen at the limit in the
+ * auction, is the auction volume plus the first level left at the limit (last
+ * in line). Anything else (at the open, below it) fills nothing and expires.
+ * → { fills, carry: null | { aheadShares, volumeShares, quotedMs }, expire, why }
+ */
+export function settleOpenAuction(order, state, book, rules = RULES_2026) {
+  const o = readOpen(book);
+  if (!o) return { fills: [], carry: null, expire: true, why: "没开盘" };
+  const buying = order.side === "buy";
+  const priceCents = state.priceCents ?? order.priceCents;
+  const remaining = state.remaining;
+  if (!(remaining > 0)) return { fills: [], carry: null, expire: false, why: null };
+  if (buying ? priceCents > o.open : priceCents < o.open) {
+    return { fills: [{ qty: remaining, priceCents: o.open, how: "竞价成交" }], carry: null, expire: false, why: null };
+  }
+  const oneWordHere = buying ? o.oneWord : o.oneWordDown;
+  if (oneWordHere && atItsLimit(order, priceCents, book, rules) === o.open) {
+    const ahead = state.auction?.aheadShares ?? o.volume + (buying ? o.sealQty : o.downQty);
+    const mine = Math.min(remaining, lotsDown(Math.max(0, o.volume - ahead), rules));
+    const fills = mine > 0 ? [{ qty: mine, priceCents, how: "竞价排到" }] : [];
+    const carry = remaining - mine > 0
+      ? { aheadShares: Math.max(0, ahead - o.volume), volumeShares: o.volume, quotedMs: book.quotedMs }
+      : null;
+    return { fills, carry, expire: false, why: null };
+  }
+  return { fills: [], carry: null, expire: true, why: "竞价没成交" };
+}
+
+// ---- Held orders going out at 09:30:00 (or 13:00:00) ----
+
+/**
+ * A held order goes out at 09:30:00 (13:00:00). The cage is the last book
+ * before it (what the auction left), or the first look after it when that one
+ * cannot be read. A sell that reprices takes max(cage low, limit down) of that
+ * book; any other order over the cage is not placed. lastQuotedMs is the
+ * quote time of the last book before the release, so the first look at or
+ * after it matches the order (preflight M11), even the look that priced it.
+ * → { ok: true, priceCents, lastQuotedMs } | { ok: false, why }
+ */
+export function releaseHeld(order, preOpenBook, firstBook, rules = RULES_2026) {
+  const readable = (b) => Boolean(b) && !isEmptyBook(b);
+  const priceBook = readable(preOpenBook) ? preOpenBook : readable(firstBook) ? firstBook : null;
+  if (!priceBook) return { ok: false, why: "看不到盘口" };
+  const lastQuotedMs = Number.isFinite(preOpenBook?.quotedMs) ? preOpenBook.quotedMs : null;
+  if (order.side === "sell" && order.reprice) {
+    return { ok: true, priceCents: immediateSellPrice(priceBook, rules), lastQuotedMs };
+  }
+  const bound = cage(order.side, priceBook, rules);
+  const over = bound !== null && (order.side === "buy" ? order.priceCents > bound : order.priceCents < bound);
+  if (over) return { ok: false, why: "超出有效申报范围" };
+  return { ok: true, priceCents: order.priceCents, lastQuotedMs };
+}
+
+// ---- The closing call auction ----
+
+/**
+ * The moment 14:57 comes: the order stops matching until the close auction
+ * settles (matchContinuous leaves a frozen state alone, and no queue shrinks).
+ * An order at its limit not yet queued joins behind that side's quantity at
+ * the limit on the last continuous look, 0 when there is none (plan rule 16).
+ * → state with closeAuction: true
+ */
+export function freezeForClose(order, state, lastContinuousBook, rules = RULES_2026) {
+  const priceCents = state.priceCents ?? order.priceCents;
+  let queue = state.queue ?? null;
+  if (!queue && state.remaining > 0 && atItsLimit(order, priceCents, lastContinuousBook, rules) !== null) {
+    const side = order.side === "buy" ? lastContinuousBook.bids : lastContinuousBook.asks;
+    const level = (side ?? []).find((l) => l?.price === priceCents && l.qty > 0);
+    queue = {
+      aheadShares: level ? level.qty : 0,
+      volumeShares: lastContinuousBook.volume,
+      quotedMs: lastContinuousBook.quotedMs,
+      brokenCount: null,
+    };
+  }
+  return { ...state, queue, closeAuction: true };
+}
+
+/**
+ * The close auction's result at the first look after 15:00: the last is the
+ * close, and the volume past volumeBefore (the last look before 15:00) is the
+ * auction's. Queued at its limit with the close still there: the auction
+ * volume past what is ahead is its turn (竞价排到); with the close off the
+ * limit (the board knocked open), all of it at the close. Not queued: a buy
+ * strictly above the close (a sell strictly below) fills in full at the close
+ * (竞价成交); equal fills nothing. A look before 15:00 settles nothing.
+ * → { fills }
+ */
+export function settleCloseAuction(order, state, volumeBefore, afterBook, rules = RULES_2026) {
+  if (!(state.remaining > 0) || !afterBook || !positive(afterBook.last)) return { fills: [] };
+  if (!Number.isFinite(afterBook.quotedMs) || beijing(afterBook.quotedMs).clock < "15:00:00") return { fills: [] };
+  const close = afterBook.last;
+  const buying = order.side === "buy";
+  const priceCents = state.priceCents ?? order.priceCents;
+  const remaining = state.remaining;
+  const all = (how) => ({ fills: [{ qty: remaining, priceCents: close, how }] });
+  if (state.queue) {
+    if (close !== priceCents) return all("竞价成交");
+    const auctionVolume = Math.max(0, afterBook.volume - volumeBefore);
+    const mine = Math.min(remaining, lotsDown(Math.max(0, auctionVolume - state.queue.aheadShares), rules));
+    return { fills: mine > 0 ? [{ qty: mine, priceCents, how: "竞价排到" }] : [] };
+  }
+  if (buying ? priceCents > close : priceCents < close) return all("竞价成交");
+  return { fills: [] };
 }

@@ -1,8 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buyOrder, sellOrder, matchContinuous } from "../paper-match.mjs";
+import {
+  buyOrder, sellOrder, matchContinuous,
+  trackOpenAuction, settleOpenAuction, releaseHeld, freezeForClose, settleCloseAuction,
+} from "../paper-match.mjs";
 import { readAuction, readOpen } from "../paper-book.mjs";
-import { book, instant } from "./fixtures/paper-books.mjs";
+import { parseTencentBooks } from "../market-provider.mjs";
+import { book, instant, sample } from "./fixtures/paper-books.mjs";
 
 // 凯撒旅业's prices: previous close 307, limit up 338. A second stock at
 // previous close 667: limit up 734, limit down 600.
@@ -299,4 +303,195 @@ test("an auction sell carried into continuous trading never fills all at the lim
     ofSecond({ at: "10:00:03", last: 655, bids: [[650, 10_000]], asks: [[656, 10_000]] }), {});
   assert.deepEqual(result.fills, [{ qty: 2_000, priceCents: 650, how: "吃买盘" }]);
   assert.equal(result.state.remaining, 18_000);
+});
+
+// ---- The opening auction (design §7.7) ----
+
+// An auction look of 凯撒旅业: bid1 = ask1 = the auction price with what is
+// matched at it; the 0.00 second level is what is left unmatched.
+const auctionAt = (at, price, matched, { unmatchedBuy = 0, unmatchedSell = 0 } = {}) => book({
+  at, last: 307, open: 0, volume: 0,
+  bids: [[price, matched], ...(unmatchedBuy ? [[0, unmatchedBuy]] : [])],
+  asks: [[price, matched], ...(unmatchedSell ? [[0, unmatchedSell]] : [])],
+});
+// The first look after 09:25: the open, the auction's volume and what is left on the book.
+const openAt = (open, volume, { bids = [], asks = [] } = {}) =>
+  book({ at: "09:25:03", last: open, open, volume, bids, asks });
+const inAuction = (order) => ({ priceCents: order.priceCents, filled: 0, remaining: order.qty, queue: null, lastQuotedMs: ms("09:15:00") });
+const boardBuy = (qty = 4_500) => ({ side: "buy", priceCents: 338, qty, venue: "auction", reprice: false });
+
+test("排板 一字: ahead is every bid at the limit when first seen, smaller only before 09:20; nothing filled; the rest queues on", () => {
+  const order = boardBuy();
+  let state = inAuction(order);
+  state = trackOpenAuction(order, state, auctionAt("09:15:03", 338, 2_000_000, { unmatchedBuy: 30_000_000 }), "09:15:03");
+  assert.equal(state.auction.aheadShares, 32_000_000);
+  state = trackOpenAuction(order, state, auctionAt("09:16:00", 330, 5_000_000, { unmatchedBuy: 1_000_000 }), "09:16:00");
+  assert.equal(state.auction.aheadShares, 32_000_000);
+  state = trackOpenAuction(order, state, auctionAt("09:18:00", 338, 3_000_000, { unmatchedBuy: 25_000_000 }), "09:18:00");
+  assert.equal(state.auction.aheadShares, 28_000_000);
+  state = trackOpenAuction(order, state, auctionAt("09:21:00", 338, 3_000_000, { unmatchedBuy: 17_000_000 }), "09:21:00");
+  assert.equal(state.auction.aheadShares, 28_000_000);
+  const result = settleOpenAuction(order, state, openAt(338, 3_000_000, { bids: [[338, 18_000_000]] }));
+  assert.deepEqual(result.fills, []);
+  assert.equal(result.expire, false);
+  assert.deepEqual(result.carry, { aheadShares: 25_000_000, volumeShares: 3_000_000, quotedMs: ms("09:25:03") });
+});
+
+test("an all-zero auction look and an order not at the limit leave the state alone", () => {
+  const order = boardBuy();
+  const state = inAuction(order);
+  assert.equal(trackOpenAuction(order, state, book({ at: "09:15:00", open: 0, volume: 0 }), "09:15:00"), state);
+  const below = { ...order, priceCents: 330 };
+  assert.equal(trackOpenAuction(below, inAuction(below), auctionAt("09:15:03", 338, 2_000_000, { unmatchedBuy: 30_000_000 }), "09:15:03").auction, undefined);
+});
+
+test("排板 gets part when the auction volume passes what is ahead (竞价排到)", () => {
+  const order = boardBuy();
+  const state = { ...inAuction(order), auction: { aheadShares: 1_000_000 } };
+  const result = settleOpenAuction(order, state, openAt(338, 1_002_000, { bids: [[338, 9_000_000]] }));
+  assert.deepEqual(result.fills, [{ qty: 2_000, priceCents: 338, how: "竞价排到" }]);
+  assert.equal(result.expire, false);
+  assert.deepEqual(result.carry, { aheadShares: 0, volumeShares: 1_002_000, quotedMs: ms("09:25:03") });
+});
+
+test("排板 never saw the limit, then opens 一字: it is last in line", () => {
+  const order = boardBuy();
+  const result = settleOpenAuction(order, inAuction(order), openAt(338, 3_000_000, { bids: [[338, 15_000_000]] }));
+  assert.deepEqual(result.fills, []);
+  assert.equal(result.carry.aheadShares, 15_000_000); // 18,000,000 ahead less the 3,000,000 traded
+});
+
+test("排板 kept and the open is not 一字: all of it at the open (竞价成交)", () => {
+  const order = boardBuy();
+  const state = { ...inAuction(order), auction: { aheadShares: 32_000_000 } };
+  const result = settleOpenAuction(order, state, openAt(330, 3_000_000, { bids: [[329, 50_000]], asks: [[330, 50_000]] }));
+  assert.deepEqual(result.fills, [{ qty: 4_500, priceCents: 330, how: "竞价成交" }]);
+  assert.equal(result.carry, null);
+  assert.equal(result.expire, false);
+});
+
+test("竞价买 above the open fills at the open; at the open, not at a limit, nothing and it expires", () => {
+  const at = (priceCents) => ({ side: "buy", priceCents, qty: 4_500, venue: "auction", reprice: false });
+  const open = openAt(330, 3_000_000, { bids: [[329, 50_000]], asks: [[330, 50_000]] });
+  const above = settleOpenAuction(at(335), inAuction(at(335)), open);
+  assert.deepEqual(above.fills, [{ qty: 4_500, priceCents: 330, how: "竞价成交" }]);
+  const equal = settleOpenAuction(at(330), inAuction(at(330)), open);
+  assert.deepEqual(equal.fills, []);
+  assert.equal(equal.carry, null);
+  assert.equal(equal.expire, true);
+  const none = settleOpenAuction(at(335), inAuction(at(335)), book({ at: "09:25:03", open: 0, volume: 0 }));
+  assert.deepEqual(none, { fills: [], carry: null, expire: true, why: "没开盘" });
+});
+
+test("开盘卖 at the limit down fills at an open above it; a 一字 limit-down open queues behind every sell at the limit and goes on", () => {
+  const order = { side: "sell", priceCents: 276, qty: 4_500, venue: "auction", reprice: false };
+  const above = settleOpenAuction(order, inAuction(order), openAt(300, 3_000_000, { bids: [[299, 50_000]], asks: [[300, 50_000]] }));
+  assert.deepEqual(above.fills, [{ qty: 4_500, priceCents: 300, how: "竞价成交" }]);
+  const tracked = trackOpenAuction(order, inAuction(order), auctionAt("09:15:03", 276, 1_000_000, { unmatchedSell: 4_000_000 }), "09:15:03");
+  assert.equal(tracked.auction.aheadShares, 5_000_000);
+  const down = settleOpenAuction(order, tracked, openAt(276, 1_000_000, { asks: [[276, 4_000_000]] }));
+  assert.deepEqual(down.fills, []);
+  assert.equal(down.expire, false);
+  assert.equal(down.carry.aheadShares, 4_000_000);
+});
+
+// ---- Held orders going out at 09:30:00 ----
+
+test("a held 开盘买 goes out at 09:30:00 against the last book before 09:30; over the cage it is not placed", () => {
+  const order = { side: "buy", priceCents: 680, qty: 1_000, venue: "held", reprice: false };
+  const preOpen = (ask) => ofSecond({ at: "09:29:50", last: 665, open: 665, bids: [[ask - 1, 10_000]], asks: [[ask, 10_000]] });
+  const first = ofSecond({ at: "09:30:00", last: 690, open: 665, bids: [[689, 10_000]], asks: [[690, 10_000]] });
+  assert.deepEqual(releaseHeld(order, preOpen(660), first), { ok: false, why: "超出有效申报范围" });
+  assert.deepEqual(releaseHeld(order, preOpen(670), first), { ok: true, priceCents: 680, lastQuotedMs: ms("09:29:50") });
+});
+
+test("with no readable book before 09:30 the first look after it prices the release", () => {
+  const order = { side: "buy", priceCents: 680, qty: 1_000, venue: "held", reprice: false };
+  const empty = ofSecond({ at: "09:29:50", last: 665, open: 665 });
+  const first = (ask) => ofSecond({ at: "09:30:00", last: ask, open: 665, bids: [[ask - 1, 10_000]], asks: [[ask, 10_000]] });
+  assert.deepEqual(releaseHeld(order, empty, first(660)), { ok: false, why: "超出有效申报范围" });
+  const out = releaseHeld(order, empty, first(670));
+  assert.equal(out.ok, true);
+  // M11: the first look at or after 09:30:00 matches it, even the one that priced it.
+  const state = { priceCents: out.priceCents, filled: 0, remaining: 1_000, queue: null, lastQuotedMs: out.lastQuotedMs };
+  assert.equal(matchContinuous(order, state, first(670), {}).fills.length, 1);
+  assert.equal(releaseHeld(order, null, first(670)).lastQuotedMs, null);
+});
+
+test("a held sell is priced at release, not before", () => {
+  const order = { side: "sell", qty: 1_000, ...sellOrder({ venue: "held" }, { book: ofSecond({ at: "09:26:00", last: 667, bids: [[667, 10_000]], asks: [[668, 10_000]] }) }) };
+  const preOpen = ofSecond({ at: "09:29:50", last: 640, open: 640, bids: [[640, 10_000]], asks: [[641, 10_000]] });
+  assert.deepEqual(releaseHeld(order, preOpen, null), { ok: true, priceCents: 627, lastQuotedMs: ms("09:29:50") }); // max(640 x 98%, 630) = 627
+  const deep = ofSecond({ at: "09:29:50", last: 605, open: 605, bids: [[605, 10_000]], asks: [[606, 10_000]] });
+  assert.equal(releaseHeld(order, deep, null).priceCents, 600); // the cage's 593 is under the limit down
+});
+
+// ---- The close auction (design §7.7, plan rule 16) ----
+
+const recorded = (hhmmss, symbol) => parseTencentBooks(sample(hhmmss), [symbol])[0];
+const CLOSE_LOOKS = ["145708", "145719", "145836", "145953"];
+
+test("the close auction does not fill 凯撒旅业 out of thin air", () => {
+  const order = buy(338, 4_500);
+  const placedAt = recorded("145635", "sz000796");
+  let state = { priceCents: 338, filled: 0, remaining: 4_500, queue: null, lastQuotedMs: placedAt.quotedMs };
+  state = matchContinuous(order, state, recorded("145646", "sz000796"), {}).state;
+  assert.equal(state.queue.aheadShares, 28_866_600);
+  const last = recorded("145657", "sz000796");
+  state = matchContinuous(order, state, last, {}).state;
+  assert.equal(state.queue.aheadShares, 28_706_500);
+  const frozen = freezeForClose(order, state, last);
+  assert.equal(frozen.queue.aheadShares, 28_706_500);
+  for (const hhmmss of CLOSE_LOOKS) {
+    const result = matchContinuous(order, frozen, recorded(hhmmss, "sz000796"), {});
+    assert.deepEqual(result.fills, [], hhmmss);
+    assert.deepEqual(result.state, frozen, hhmmss);
+  }
+  assert.deepEqual(settleCloseAuction(order, frozen, 47_797_900, recorded("150004", "sz000796")).fills, []);
+});
+
+test("the close auction knocks the board open: everything at the close (竞价成交)", () => {
+  const order = buy(338, 4_500);
+  const last = recorded("145657", "sz000796");
+  const queuedState = matchContinuous(order,
+    { priceCents: 338, filled: 0, remaining: 4_500, queue: null, lastQuotedMs: recorded("145646", "sz000796").quotedMs }, last, {}).state;
+  const frozen = freezeForClose(order, queuedState, last);
+  const after = { ...recorded("150004", "sz000796"), last: 330 };
+  assert.deepEqual(settleCloseAuction(order, frozen, 47_797_900, after).fills, [{ qty: 4_500, priceCents: 330, how: "竞价成交" }]);
+});
+
+test("首开股份 closes at 3.72: a buy at 3.73 fills at 3.72, at 3.72 nothing, a sell at 3.71 fills at 3.72", () => {
+  const last = recorded("145657", "sh600376");
+  const after = recorded("150004", "sh600376");
+  const cases = [
+    [{ side: "buy", priceCents: 373, qty: 1_000, reprice: false }, [{ qty: 1_000, priceCents: 372, how: "竞价成交" }]],
+    [{ side: "buy", priceCents: 372, qty: 1_000, reprice: false }, []],
+    [{ side: "sell", priceCents: 371, qty: 1_000, reprice: false }, [{ qty: 1_000, priceCents: 372, how: "竞价成交" }]],
+  ];
+  for (const [order, fills] of cases) {
+    const state = { priceCents: order.priceCents, filled: 0, remaining: 1_000, queue: null, lastQuotedMs: last.quotedMs };
+    const frozen = freezeForClose(order, state, last);
+    assert.equal(frozen.queue, null);
+    for (const hhmmss of CLOSE_LOOKS) {
+      const result = matchContinuous(order, frozen, recorded(hhmmss, "sh600376"), {});
+      assert.deepEqual(result.fills, [], `${order.side} ${order.priceCents} ${hhmmss}`);
+      assert.deepEqual(result.state, frozen);
+    }
+    assert.deepEqual(settleCloseAuction(order, frozen, 496_462_300, after).fills, fills, `${order.side} ${order.priceCents}`);
+  }
+});
+
+test("an order at the limit not yet queued at 14:57 joins behind that side's quantity at the limit (rule 16)", () => {
+  const order = buy(338, 4_500);
+  const last = sealed("14:56:57", 300_000, 10_000_000);
+  const state = { priceCents: 338, filled: 0, remaining: 4_500, queue: null, lastQuotedMs: last.quotedMs };
+  const frozen = freezeForClose(order, state, last);
+  assert.deepEqual(frozen.queue, { aheadShares: 300_000, volumeShares: 10_000_000, quotedMs: last.quotedMs, brokenCount: null });
+  const close = (volume, at = "15:00:02") => book({ at, last: 338, volume });
+  assert.deepEqual(settleCloseAuction(order, frozen, 10_000_000, close(10_302_000)).fills, [{ qty: 2_000, priceCents: 338, how: "竞价排到" }]);
+  // a look not yet after 15:00 settles nothing
+  assert.deepEqual(settleCloseAuction(order, frozen, 10_000_000, close(10_302_000, "14:59:58")).fills, []);
+  // nothing at the limit on the last look: 0 ahead
+  const open = freezeForClose(order, state, book({ at: "14:56:57", last: 337, bids: [[337, 10_000]], asks: [[338, 10_000]] }));
+  assert.equal(open.queue.aheadShares, 0);
 });
