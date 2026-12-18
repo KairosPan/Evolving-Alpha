@@ -1554,3 +1554,156 @@ test("a new word that is also today's regular candidate (the same tag) is handed
   await lines.settled();
   assert.deepEqual(calls[0].candidates.map((c) => [c.tag, Boolean(c.newWord)]), [["JEPA", false], ["香精", true]]);
 });
+
+// ---- stage 3: a new word the model made a line gets its theme that evening ----
+
+const wordRunOn = (date, words, id = "w1") => ({ ...wordRun(words, id), date });
+// A namer standing in for the model: each new word handed over becomes a new line (as decisionsOf writes it).
+function wordNamer(get, { judge = "new" } = {}) {
+  const calls = [];
+  return {
+    calls,
+    name: async (input) => {
+      calls.push(input);
+      const decisions = [];
+      input.candidates.filter((c) => c.newWord).forEach((c, i) => {
+        const origin = { kind: "newWord", word: c.tag, record: c.newWord.record };
+        const lineId = judge === "new" ? `n${i}` : judge;
+        if (judge === "new") decisions.push({ kind: "line.create", line: { id: lineId, name: `${c.tag}·新线`, catalyst: "据涨停原因说，有新催化。", events: [], links: [{ label: "新浪", url: "https://finance.sina.com.cn/x" }], pending: false }, origin });
+        decisions.push({ kind: "tag.bind", tag: c.tag, lineId, origin }, { kind: "tag.bind", tag: c.tag, lineId, match: "word", origin });
+      });
+      await get().decide(decisions, { by: "model", run: "run-1", why: "收盘后起名", day: input.date });
+      return { status: "done", run: "run-1" };
+    },
+  };
+}
+async function wordSetup(t, { words = ["JEPA"], date = DATE, seed = [], judge, now = EVENING, dayBook = null, reasons } = {}) {
+  let made;
+  const namer = wordNamer(() => made.lines, { judge });
+  made = await setup(t, { seed, namer, now, dayBook, reasons: reasons ?? new Map(), deps: { newWordsOf: (day) => (day === date ? { record: wordRunOn(date, words), earlier: [] } : null) } });
+  return { ...made, namer };
+}
+const sixteen = () => Array.from({ length: 16 }, (_, i) => theme(`t${i}`, `题材${i}`, [`sh6010${String(i).padStart(2, "0")}`]));
+const newWordThemes = (themes) => themes.list().filter((x) => x.id.startsWith("line-n"));
+
+test("the closing round's new line of a new word gets its theme that evening: line-<id>, 领涨, filed under the day", async (t) => {
+  const { lines, themes, records } = await wordSetup(t);
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  const [made] = newWordThemes(themes);
+  assert.equal(made.id, "line-n0");
+  assert.equal(made.name, "JEPA·新线");
+  assert.deepEqual(made.cores.map((m) => [m.name, m.role]), [["浙大网新", "领涨"], ["云鼎科技", "领涨"]]);
+  assert.ok(made.description.startsWith(`${DATE} 收盘后自动加的：`));
+  assert.ok(made.description.endsWith("没核实。"));
+  assert.deepEqual(made.reasonWords, ["JEPA"]);
+  const last = records().at(-1);
+  assert.deepEqual([last.kind, last.action, last.by, last.day, last.origin?.word, last.why], ["theme.change", "create", "rule", DATE, "JEPA", "盘后新词 JEPA，模型认成新线"]);
+  assert.equal(lines.state().themes.get("line-n0").owner, "agent");
+  const shown = lines.changes(DATE).find((c) => c.text === "新建题材“JEPA·新线”");
+  assert.equal(shown?.origin?.word, "JEPA");
+  assert.equal(shown.canUndo, true);
+  assert.deepEqual(lines.wordOrigins().get("jepa"), { created: true, theme: { id: "line-n0", name: "JEPA·新线" } });
+  // Nothing more at the next look: no second theme, no second line.
+  const count = lines.state().lines.size;
+  await lines.look({ date: DATE, stocks: POOL, at: "2026-12-14T13:00:00.000Z" });
+  assert.equal(newWordThemes(themes).length, 1);
+  assert.equal(lines.state().lines.size, count);
+});
+
+test("one new word's theme a day: the first of the run's order", async (t) => {
+  const { lines, themes } = await wordSetup(t, { words: ["JEPA", "香精"] });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  await lines.look({ date: DATE, stocks: POOL, at: "2026-12-14T13:00:00.000Z" });
+  await lines.fillNewWords();
+  assert.deepEqual(newWordThemes(themes).map((x) => x.name), ["JEPA·新线"]);
+});
+
+test("no theme for a word joined to a line already, for a line the owner made, after an undo or a deletion by hand", async (t) => {
+  const joined = await wordSetup(t, { judge: "l1" });
+  await joined.lines.decide([line("l1", "国产算力")], OWNER);
+  await joined.lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await joined.lines.settled();
+  assert.equal(joined.themes.list().length, 0);
+
+  const owners = await wordSetup(t);
+  await owners.lines.decide([{ ...line("lo", "JEPA"), origin: { kind: "newWord", word: "JEPA", record: "w1" } }], { ...OWNER, day: DATE });
+  await owners.lines.fillNewWords();
+  assert.equal(owners.themes.list().length, 0);
+
+  const undone = await wordSetup(t);
+  await undone.lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await undone.lines.settled();
+  await undone.lines.undo(undone.records().at(-1).id);
+  assert.equal(undone.themes.list().length, 0);
+  await undone.lines.look({ date: DATE, stocks: POOL, at: "2026-12-14T13:00:00.000Z" });
+  await undone.lines.fillNewWords();
+  assert.equal(undone.themes.list().length, 0);
+
+  const deleted = await wordSetup(t);
+  await deleted.lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await deleted.lines.settled();
+  deleted.themes.remove("line-n0");
+  await deleted.lines.look({ date: DATE, stocks: POOL, at: "2026-12-14T13:00:00.000Z" });
+  await deleted.lines.fillNewWords();
+  assert.equal(deleted.themes.list().length, 0);
+});
+
+test("no room: one note a day, nothing deleted; once there is room it is made, filed under the word's day", async (t) => {
+  const { lines, themes, records } = await wordSetup(t, { seed: sixteen() });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  assert.equal(themes.list().length, 16);
+  for (const at of ["2026-12-14T13:00:00.000Z", "2026-12-14T13:03:00.000Z", "2026-12-14T13:06:00.000Z"]) await lines.look({ date: DATE, stocks: POOL, at });
+  const notes = records().filter((r) => r.kind === "theme.noRoom");
+  assert.equal(notes.length, 1);
+  assert.deepEqual([notes[0].themeId, notes[0].day, notes[0].origin?.word], ["line-n0", DATE, "JEPA"]);
+  assert.match(lines.wordOrigins().get("jepa").noRoom, /题材最多 16 个/);
+  themes.remove("t3");
+  await lines.fillNewWords();
+  assert.equal(newWordThemes(themes).length, 1);
+  assert.equal(records().at(-1).day, DATE);
+  assert.equal(lines.wordOrigins().get("jepa").noRoom, undefined);
+});
+
+test("made up for on the two trading days after the word's day, not later", async (t) => {
+  const D = "2026-12-16";
+  const { lines, themes } = await wordSetup(t, { seed: sixteen(), date: D, now: "2026-12-16T12:30:00.000Z" });
+  await lines.closeDay({ date: D, stocks: POOL, at: "2026-12-16T12:30:00.000Z" });
+  await lines.settled();
+  themes.remove("t0");
+  await lines.look({ date: "2026-12-21", stocks: POOL, at: "2026-12-21T02:00:00.000Z" });
+  assert.equal(newWordThemes(themes).length, 0);
+  await lines.look({ date: "2026-12-18", stocks: POOL, at: "2026-12-18T02:00:00.000Z" });
+  assert.equal(newWordThemes(themes).length, 1);
+});
+
+test("before its line is main the new word's theme gathers the line's limit-ups at the end", async (t) => {
+  const reasons = new Map([["sh600126", ["JEPA世界模型"]]]);
+  const { lines, themes } = await wordSetup(t, { reasons });
+  await lines.closeDay({ date: DATE, stocks: POOL.slice(0, 2), at: EVENING });
+  await lines.settled();
+  await lines.look({ date: "2026-12-15", stocks: [POOL[2]], at: "2026-12-15T02:00:00.000Z" });
+  const [made] = newWordThemes(themes);
+  assert.deepEqual(made.cores.map((m) => m.name), ["浙大网新", "云鼎科技"]);
+  assert.deepEqual(made.followers.map((m) => [m.name, m.role]), [["杭钢股份", "同题材观察"]]);
+});
+
+test("spareThemes: the two agent themes longest without a limit-up, never seen first", async (t) => {
+  const agentNote = "2026-12-14 盘中自动加的：x";
+  const seed = [
+    { ...theme("auto-a", "光", ["sh600001"], agentNote), reasonWords: ["光模块"] },
+    { ...theme("auto-b", "存", ["sh600002"], agentNote), reasonWords: ["存储芯片"] },
+    { ...theme("auto-c", "租", ["sh600003"], agentNote), reasonWords: ["算力租赁"] },
+    theme("mine", "我的", ["sh600004"]),
+  ];
+  const days = new Map([
+    ["2026-12-10", { up: { sh600009: { r: "光模块+CPO" } } }],
+    ["2026-12-11", { up: { sh600008: { r: "存储芯片" } } }],
+  ]);
+  const dayBook = { days: () => days, reasonsOf: (d) => (days.has(d) ? new Map() : null) };
+  const { lines } = await setup(t, { seed, dayBook });
+  await lines.bootstrap();
+  assert.deepEqual(lines.spareThemes(DATE), [{ themeId: "auto-c", name: "租", last: null }, { themeId: "auto-a", name: "光", last: "2026-12-10" }]);
+});
