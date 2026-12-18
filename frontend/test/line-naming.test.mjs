@@ -400,3 +400,91 @@ test("a new-word candidate's tags are the word (or its other spellings) only, no
     { id: "c1", decision: "new", name: "JEPA", catalyst: "据涨停原因说", events: [], tags: ["JEPA", "LeCun"], why: "新题材", evidence: ["n2"] },
   ], merges: [], renames: [] }, evidence));
 });
+
+// Tag families (2026-12-18): a family's tags, its neighbours and the round's others.
+import { groupByLines } from "../line-groups.mjs";
+import { unboundTagsOf, pickRound } from "../line-neighbors.mjs";
+
+const poolOf = (rows) => rows.map(([symbol, name, r, streak = 1], i) => ({ symbol, name, streak, firstSealTime: 93000 + i, industry: "其他", changePercent: 10, brokenCount: 0, reasons: r.split("+") }));
+const closeBar = (g) => g.limitUpCount >= 3 || (Array.isArray(g.nearLine) && g.nearLine.length > 0);
+function roundOf(rows, state, date) {
+  const pool = poolOf(rows);
+  const reasonsOf = (symbol) => pool.find((s) => s.symbol === symbol)?.reasons ?? [];
+  const { groups } = groupByLines(pool, reasonsOf, state);
+  const { candidates, others } = pickRound({ groups, unbound: unboundTagsOf(pool, reasonsOf, state), enough: closeBar, wide: true });
+  return buildNamingEvidence({ date, at: `${date}T07:30:00.000Z`, candidates, others, state, news: [{ time: `${date} 10:00`, source: "快讯", title: "海南封关", summary: "", url: null }] });
+}
+// 12-18 close, before any 海南 tag was bound.
+const HAINAN_ROWS = [
+  ["sz000955", "欣龙控股", "海南自贸港+非织造材料"], ["sz002693", "双成药业", "海南自贸区+药品出海+辅助生殖+受托生产"],
+  ["sz300086", "康芝药业", "儿童药+海南自贸港+控股股东质押"], ["sz000572", "海马汽车", "海南自贸港+氢能汽车+出口基地"],
+  ["sz002320", "海峡股份", "海南自贸区+客滚运输+封关红利"], ["sz000796", "凯撒旅业", "海南自贸港+控股股东增持+海洋文旅+青岛国资"],
+  ["sz002163", "海南发展", "海南自贸港+国企改革+BIPV幕墙"], ["sh603069", "海汽集团", "海南国资+免税重组+道路客运"],
+];
+// 12-17 close: 端侧AI three, and the same direction written otherwise on stocks outside it.
+const EDGE_ROWS = [
+  ["sz300638", "广和通", "端侧AI+机器人+AI基金备案"], ["sz002881", "美格智能", "端侧AI+人形机器人+高算力模组"],
+  ["sz002045", "国光电器", "AI眼镜+端侧AI+股权激励"], ["sz002888", "惠威科技", "智能音箱+华为HiPlay+星闪"],
+  ["sz002660", "茂硕电源", "机器人电源+LED驱动电源+消费电子+济南国资"],
+];
+
+test("12-18 海南: one family of seven, 海南国资 with 海汽集团 among its neighbours, all three bound by one answer", () => {
+  const evidence = roundOf(HAINAN_ROWS, foldLedger([]), "2026-12-18");
+  const c1 = evidence.candidates[0];
+  assert.equal(c1.tag, "海南自贸港");
+  assert.deepEqual(c1.tags, ["海南自贸港", "海南自贸区"]);
+  assert.equal(c1.limitUpCount, 7);
+  assert.deepEqual(c1.neighbors.map((n) => [n.tag, n.members.map((m) => m.name)]), [["海南国资", ["海汽集团"]]]);
+  assert.deepEqual(Object.keys(c1.neighbors[0].members[0]).sort(), ["name", "reasons", "streak", "symbol"]);
+  assert.ok(Array.isArray(evidence.others));
+  const answer = { candidates: [{ id: "c1", decision: "new", name: "海南自贸港", catalyst: "海南封关", events: [], tags: ["海南自贸港", "海南自贸区", "海南国资"], why: "同一件事", evidence: ["n1"] }], merges: [], renames: [] };
+  const decisions = decisionsOf(validateNaming(answer, evidence), evidence, { newId: () => "hn" });
+  const binds = decisions.filter((d) => d.kind === "tag.bind");
+  assert.deepEqual(binds.map((d) => [d.tag, d.lineId]), [["海南自贸港", "hn"], ["海南自贸区", "hn"], ["海南国资", "hn"]]);
+  // Which candidate a neighbour came by is in its evidence.
+  assert.deepEqual(binds[2].evidence, ["c1", "n1"]);
+  assert.deepEqual(binds[0].evidence, ["n1"]);
+});
+
+test("12-17 端侧AI: 智能音箱 and 消费电子 are among the others with their stocks' names, and may be bound", () => {
+  const evidence = roundOf(EDGE_ROWS, foldLedger([]), "2026-12-17");
+  assert.deepEqual(evidence.candidates.map((c) => c.tag), ["端侧AI"]);
+  const others = new Map(evidence.others.map((o) => [o.tag, o]));
+  assert.deepEqual(others.get("智能音箱"), { tag: "智能音箱", count: 1, names: ["惠威科技"] });
+  assert.deepEqual(others.get("消费电子"), { tag: "消费电子", count: 1, names: ["茂硕电源"] });
+  const answer = (tags) => ({ candidates: [{ id: "c1", decision: "new", name: "端侧AI", catalyst: "端侧", events: [], tags, why: "同一方向", evidence: ["n1"] }], merges: [], renames: [] });
+  const out = validateNaming(answer(["端侧AI", "AI眼镜", "智能音箱", "消费电子"]), evidence);
+  assert.deepEqual(out.candidates[0].tags, ["端侧AI", "AI眼镜", "智能音箱", "消费电子"]);
+  expectError(() => validateNaming(answer(["端侧AI", "不在今天的池子里"]), evidence), "REFERENCE");
+});
+
+test("without neighbours and others the answer may name its members' tags only, as before", () => {
+  const pool = poolOf(EDGE_ROWS);
+  const reasonsOf = (symbol) => pool.find((s) => s.symbol === symbol)?.reasons ?? [];
+  const { groups } = groupByLines(pool, reasonsOf, foldLedger([]));
+  const { candidates } = pickRound({ groups, unbound: unboundTagsOf(pool, reasonsOf, foldLedger([])), enough: closeBar, wide: false });
+  const evidence = buildNamingEvidence({ date: "2026-12-17", at: "2026-12-17T07:30:00.000Z", candidates, state: foldLedger([]), news: [{ time: "2026-12-17 10:00", source: "快讯", title: "t", summary: "", url: null }] });
+  assert.equal("others" in evidence, false);
+  assert.equal("neighbors" in evidence.candidates[0], false);
+  const answer = { candidates: [{ id: "c1", decision: "new", name: "端侧AI", catalyst: "端侧", events: [], tags: ["端侧AI", "智能音箱"], why: "同一方向", evidence: ["n1"] }], merges: [], renames: [] };
+  expectError(() => validateNaming(answer, evidence), "REFERENCE");
+});
+
+test("a candidate near a line shows the line when the evidence lists it", () => {
+  let r = apply([], line("l9", "海南自贸"), 1);
+  r = apply(r, { kind: "tag.bind", tag: "海南自贸港", lineId: "l9" }, 2);
+  const evidence = roundOf(HAINAN_ROWS, foldLedger(r), "2026-12-18");
+  const near = evidence.candidates.find((c) => c.tag === "海南自贸区");
+  assert.deepEqual(near.nearLine, [{ lineId: "l9", name: "海南自贸" }]);
+  const answer = { candidates: evidence.candidates.map((c) => (c.tag === "海南自贸区"
+    ? { id: c.id, decision: "continues", lineId: "l9", events: [], tags: ["海南自贸区"], why: "同一件事", evidence: [c.id, "l:l9"] }
+    : { id: c.id, decision: "generic", events: [], tags: [], why: "泛", evidence: [] })), merges: [], renames: [] };
+  assert.ok(validateNaming(answer, evidence));
+});
+
+test("the hint says what the neighbours, the others and a line near are, and to leave what only looks alike", () => {
+  assert.match(NAMING_HINT, /neighbors/);
+  assert.match(NAMING_HINT, /others/);
+  assert.match(NAMING_HINT, /nearLine/);
+  assert.match(NAMING_HINT, /只是字面相像的不写/);
+});

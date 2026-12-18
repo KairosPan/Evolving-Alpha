@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { QUIET_DAYS, themeIdOf, themeForLine, planThemeSync } from "../line-themes.mjs";
+import { QUIET_DAYS, themeIdOf, themeForLine, planThemeSync, planThemeFold } from "../line-themes.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -75,7 +75,8 @@ test("themeForLine caps at 4 leaders and 20 followers", () => {
   assert.equal(theme.followers.length, 20);
 });
 
-test("when a line was merged away, its agent theme is retired and an owner's theme is moved over", () => {
+// 2026-12-18: the agent's theme is moved over too (folding themes that share a line is planThemeFold's).
+test("when a line was merged away, its themes are moved over to the line it went into", () => {
   let r = base();
   r = apply(r, lineDecision("l2", "AI算力"));
   r = apply(r, link("agent"));
@@ -83,11 +84,9 @@ test("when a line was merged away, its agent theme is retired and an owner's the
   r = apply(r, { kind: "line.merge", from: "l1", into: "l2" });
   const mine = agentTheme({ id: "mine", name: "我的" });
   const actions = run(r, [], [agentTheme(), mine]);
-  assert.deepEqual(actions.map((a) => a.kind), ["retire", "relink"]);
-  assert.equal(actions[0].why, "这条线并进了“AI算力”。");
+  assert.deepEqual(actions.map((a) => [a.kind, a.themeId, a.lineId]), [["relink", "line-l1", "l2"], ["relink", "mine", "l2"]]);
+  assert.equal(actions[0].why, "这条线并进了“AI算力”，题材改挂到它上面。");
   assert.equal(actions[0].after, null);
-  assert.equal(actions[1].lineId, "l2");
-  assert.equal(actions[1].themeId, "mine");
 });
 
 test("a full list answers noRoom with the list's own words, and nothing is planned for the theme", () => {
@@ -400,4 +399,116 @@ test("a dated fact for a role is the rules' own: not a placed stock, let go firs
 test("a line on the main tier held for its new word's theme gets no regular theme from the rules", () => {
   assert.deepEqual(run(base(), [mainGroup("l1", NAMES5)], [], () => 0, { ...MAIN, held: new Set(["l1"]) }), []);
   assert.equal(run(base(), [mainGroup("l1", NAMES5)], [], () => 0, MAIN)[0].kind, "create", "not held, the same line gets one");
+});
+
+// ---- 2026-12-18: themes on one line are folded into one (planThemeFold) ----
+
+const fold = (records, themes) => planThemeFold({ state: foldLedger(records), themes });
+const twoLinesMerged = (first, second) => {
+  let r = base();
+  r = apply(r, lineDecision("l2", "算力租赁"));
+  r = apply(r, first);
+  r = apply(r, second);
+  return apply(r, { kind: "line.merge", from: "l2", into: "l1" });
+};
+const leaseTheme = (over = {}) => agentTheme({
+  id: "line-l2", name: "算力租赁",
+  cores: ["浙大网新", "润泽科技"].map((n) => member(n, "领涨")),
+  followers: [member("恒为科技", "同题材观察"), member("首都在线", "同题材观察")], ...over,
+});
+
+test("two agent themes on one line: the one on the line kept is kept, the other's stocks go to its followers and it is retired", () => {
+  const r = twoLinesMerged(link("agent"), link("agent", "line-l2", "l2"));
+  const [plan, ...rest] = fold(r, [leaseTheme(), agentTheme()]);
+  assert.equal(rest.length, 0);
+  assert.equal(plan.lineId, "l1");
+  assert.equal(plan.keeper.themeId, "line-l1");
+  assert.equal(plan.keeper.action, "members");
+  assert.deepEqual(plan.keeper.after.cores, agentTheme().cores, "the leaders do not move");
+  assert.deepEqual(plan.keeper.after.followers.map((m) => [m.name, m.role]), [["恒为科技", "同题材观察"], ["润泽科技", "同题材观察"], ["首都在线", "同题材观察"]]);
+  assert.equal(plan.keeper.why, "同一条线“国产算力”上的题材“算力租赁”并进来。");
+  assert.equal(plan.noRoom, null);
+  assert.deepEqual(plan.retire.map((x) => [x.themeId, x.why]), [["line-l2", "和题材“国产算力”挂在同一条线“国产算力”上，并成一份，留“国产算力”。"]]);
+  assert.deepEqual(plan.retire[0].before, leaseTheme());
+});
+
+test("an agent theme on one line with the owner's goes into the owner's, at the end of its followers; the owner's leaders and notes stay", () => {
+  const mine = agentTheme({ id: "mine", name: "我的算力", cores: [member("浙大网新", "龙头")], followers: [member("云鼎科技", "中军")] });
+  const r = twoLinesMerged(link("owner", "mine", "l2"), link("agent"));
+  // An identity the owner adopted on the agent's theme comes along; the rules' own roles do not.
+  const agent = agentTheme({ cores: [member("杭钢股份", "补涨龙"), member("浙大网新", "领涨")], followers: [member("航锦科技", "同题材观察")], reasonWords: ["算力"] });
+  const [plan] = fold(r, [mine, agent]);
+  assert.equal(plan.keeper.themeId, "mine", "the owner's theme is kept, though the agent's sits on the line kept");
+  assert.equal(plan.keeper.action, "append");
+  assert.deepEqual(plan.keeper.after.cores, mine.cores);
+  assert.deepEqual(plan.keeper.after.followers.map((m) => [m.name, m.role]), [["云鼎科技", "中军"], ["杭钢股份", "补涨龙"], ["航锦科技", "同题材观察"]]);
+  assert.equal(plan.keeper.after.reasonWords, undefined, "the owner's theme gets no words");
+  assert.deepEqual(plan.retire.map((x) => x.themeId), ["line-l1"]);
+});
+
+test("two agent themes folded: the words of the one retired go to the one kept", () => {
+  const r = twoLinesMerged(link("agent"), link("agent", "line-l2", "l2"));
+  const [plan] = fold(r, [agentTheme({ reasonWords: ["DeepSeek"] }), leaseTheme({ reasonWords: ["算力租赁", "DeepSeek"] })]);
+  assert.deepEqual(plan.keeper.after.reasonWords, ["DeepSeek", "算力租赁"]);
+});
+
+test("the words folded stay within what a theme holds: six at most, the kept one's first", () => {
+  const r = twoLinesMerged(link("agent"), link("agent", "line-l2", "l2"));
+  const [plan] = fold(r, [agentTheme({ reasonWords: ["甲一", "甲二", "甲三", "甲四", "甲五"] }), leaseTheme({ reasonWords: ["乙一", "乙二", "乙三"] })]);
+  assert.deepEqual(plan.keeper.after.reasonWords, ["甲一", "甲二", "甲三", "甲四", "甲五", "乙一"]);
+});
+
+test("no room in the followers: the stocks left out are said, nobody on the kept theme is let go, and the other is still retired", () => {
+  const names = Array.from({ length: 19 }, (_, i) => `跟${String.fromCodePoint(0x4e00 + i)}`);
+  const mine = agentTheme({ id: "mine", name: "我的算力", followers: names.map((n) => member(n, "同题材观察")) });
+  const r = twoLinesMerged(link("owner", "mine", "l1"), link("agent", "line-l2", "l2"));
+  const [plan] = fold(r, [mine, leaseTheme()]);
+  assert.equal(plan.keeper.after.followers.length, 20);
+  assert.deepEqual(plan.keeper.after.followers.slice(0, 19), mine.followers);
+  assert.equal(plan.keeper.after.followers[19].name, "润泽科技");
+  assert.equal(plan.noRoom, "跟着走的已满 20 只，并过来的恒为科技、首都在线没放进去。");
+  assert.deepEqual(plan.retire.map((x) => x.themeId), ["line-l2"]);
+});
+
+test("nothing new to add: only the retire", () => {
+  const r = twoLinesMerged(link("agent"), link("agent", "line-l2", "l2"));
+  const [plan] = fold(r, [agentTheme(), leaseTheme({ cores: [member("浙大网新", "领涨")], followers: [] })]);
+  assert.equal(plan.keeper.after, null);
+  assert.deepEqual(plan.retire.map((x) => x.themeId), ["line-l2"]);
+});
+
+test("two owner's themes on one line are left as they are: the owner folds them himself", () => {
+  const r = twoLinesMerged(link("owner"), link("owner", "line-l2", "l2"));
+  assert.deepEqual(fold(r, [agentTheme(), leaseTheme()]), []);
+});
+
+test("an agent theme edited by hand is not folded at that look (it is the owner's from then on)", () => {
+  let r = twoLinesMerged(link("agent"), link("agent", "line-l2", "l2"));
+  r = apply(r, written(agentTheme()), "rule");
+  assert.deepEqual(fold(r, [agentTheme({ name: "我改的" }), leaseTheme()]), []);
+});
+
+test("one theme a line, deleted themes, and themes off the ledger are not folded", () => {
+  let r = base();
+  r = apply(r, lineDecision("l2", "算力租赁"));
+  r = apply(r, link("agent"));
+  r = apply(r, link("agent", "line-l2", "l2"));
+  // A deleted theme's link (an older delete, before theme.unlink) is not on the list: not counted.
+  r = apply(r, link("owner", "gone", "l1"));
+  assert.deepEqual(fold(r, [agentTheme(), leaseTheme(), agentTheme({ id: "unknown" })]), []);
+});
+
+test("a line with an owner's theme the owner deleted (on record) gets no theme made again", () => {
+  let r = base([link("owner", "mine")]);
+  counter += 1;
+  const p = planDecision(foldLedger(r), { kind: "theme.unlink", themeId: "mine", themeName: "我的" }, { ...meta(counter), by: "owner" });
+  r = [...r, p.record];
+  assert.deepEqual(run(r, [mainGroup("l1", NAMES5)], [], () => 0, MAIN), []);
+});
+
+test("a line whose agent theme the owner deleted on the page gets no theme made again", () => {
+  let r = base([link("agent")]);
+  counter += 1;
+  r = [...r, planDecision(foldLedger(r), { kind: "theme.unlink", themeId: "line-l1" }, { ...meta(counter), by: "owner" }).record];
+  assert.deepEqual(run(r, [mainGroup("l1", NAMES5)], [], () => 0, MAIN), []);
 });

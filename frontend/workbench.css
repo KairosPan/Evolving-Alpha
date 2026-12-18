@@ -3059,6 +3059,12 @@ main > [data-market-page-review] {
   color: var(--ink2);
   font-size: 15px;
 }
+/* A family of tags gathered for the model: the other tags, small, after the name. */
+.rv-line-head > .rv-also {
+  margin-left: -6px;
+  color: var(--ink2);
+  font-size: 13px;
+}
 .rv-tag {
   margin-left: auto;
   padding: 2px 10px;

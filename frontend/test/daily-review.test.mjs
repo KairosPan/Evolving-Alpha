@@ -1014,3 +1014,35 @@ test("a look during the session keeps the lines service's hint of new words; the
   const plain = await build().tick();
   assert.equal(Object.hasOwn(plain.live, "newWords"), false);
 });
+
+test("a family of tags is said with the tags gathered into it", async (t) => {
+  const stocks = MONDAY_STOCKS.map((s) => (s.industry === "计算机设" ? { ...s, reasons: [s.symbol === "sz002990" || s.symbol === "sh603019" ? "海南自贸区" : "海南自贸港"] } : s));
+  const { service } = await setup(t, { pool: poolOf(MONDAY, stocks) });
+  const { review } = await service.tick();
+  const family = review.lines.find((l) => l.candidate);
+  assert.equal(family.name, "海南自贸港");
+  assert.deepEqual(family.tags, ["海南自贸港", "海南自贸区"]);
+  assert.match(review.text, /1\. 海南自贸港 · 海南自贸区：涨停 5 家/);
+  assert.match(review.text, /按涨停原因“海南自贸港”“海南自贸区”聚的/);
+  // A line of one tag carries none.
+  const { review: plain } = await (await setup(t, { pool: poolOf(MONDAY, tagged(MONDAY_STOCKS, "计算机设", ["DeepSeek概念"])) })).service.tick();
+  assert.equal("tags" in plain.lines[0], false);
+});
+
+// 2026-12-18: two owner's themes on one line are left as they are; the review says they can be one.
+test("a line with two of the owner's themes says in its sentence that they can be folded into one", async (t) => {
+  const seed = [SEED[0], theme("lease", "算力租赁·华为算力", [["sz002268", "电科网安"]])];
+  const { service, lines, themes } = await setup(t, { seed, pool: poolOf(MONDAY, tagged(MONDAY_STOCKS, "计算机设", ["量子科技"])) });
+  await lines.bootstrap();
+  const s = lines.state();
+  const into = s.themes.get("compute").lineId;
+  await lines.decide([{ kind: "tag.bind", tag: "量子科技", lineId: into }, { kind: "line.merge", from: s.themes.get("lease").lineId, into }], { by: "owner", run: null, why: "" });
+  const { review } = await service.tick();
+  assert.deepEqual(themes.list().map((x) => x.id), ["compute", "lease"]);
+  const line = review.lines.find((l) => l.lineId === into);
+  assert.deepEqual(line.together, ["国产算力", "算力租赁·华为算力"]);
+  assert.ok(review.text.includes("已在名单里（题材“国产算力”）。“国产算力”和“算力租赁·华为算力”挂在同一条线上，可以并成一份。"), review.text);
+  // Every day, whether the line limits up or not: in the list of themes, each says which it shares its line with.
+  assert.deepEqual(review.themes.map((x) => [x.id, x.sameLine ?? null]), [["compute", ["算力租赁·华为算力"]], ["lease", ["国产算力"]]]);
+  assert.match(review.text, /- 算力租赁·华为算力：1 只里涨停 1 只：电科网安（3 连板）。和“国产算力”挂在同一条线上，可以并成一份。/);
+});

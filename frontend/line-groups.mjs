@@ -42,6 +42,18 @@ function linesByWord(byWord, text) {
   return ids;
 }
 
+/** How many leading characters two unbound tags must share, all Han, to go to the namer as one group. */
+export const FAMILY_HEAD = 4;
+const HAN = /^\p{Script=Han}+$/u;
+
+/** A tag's first FAMILY_HEAD characters (as tagKey has it) when all are Han; null otherwise ("端侧AI", "5G应用", a short tag). */
+export function familyHead(tag) {
+  const chars = [...tagKey(tag)];
+  if (chars.length < FAMILY_HEAD) return null;
+  const head = chars.slice(0, FAMILY_HEAD).join("");
+  return HAN.test(head) ? head : null;
+}
+
 function byStrength(a, b) {
   return b.limitUpCount - a.limitUpCount || b.leader.streak - a.leader.streak || compareText(a.name, b.name);
 }
@@ -51,9 +63,20 @@ function byStrength(a, b) {
  * bound to (merges followed), or into a candidate group named after an unbound
  * tag. Generic tags are skipped. A pool where no stock has any tag falls back
  * to industries, for show only.
+ *
+ * Families (`families`, on unless false): the candidates whose tags share
+ * their first FAMILY_HEAD Han characters (familyHead) go as one candidate
+ * (key "fam:<head>"), its members the stocks of all of them once each, named
+ * after the tag with the most stocks (then by its text), all its tags in
+ * `tags` (that one first). Bucketing by the head never chains. A candidate
+ * whose head is that of a tag bound to a line carries `nearLine` ([{ lineId,
+ * name }]): the namer judges whether it continues the line; it is not counted
+ * for the line. A tag the owner undid (the ledger's `fixed`) is in neither.
+ * Only the candidates are touched: the lines' groups, and what counts a
+ * line's stocks anywhere else, are as without families. Nothing is written.
  * @returns {{ basis: "reason"|"industry", groups: object[], unlabelled: number }}
  */
-export function groupByLines(stocks, reasonsOf, state) {
+export function groupByLines(stocks, reasonsOf, state, { families = true } = {}) {
   const tagged = stocks.map((stock) => ({ stock, tags: (reasonsOf(stock.symbol) ?? []).filter((t) => tagKey(t)) }));
   if (tagged.every((s) => s.tags.length === 0)) {
     const groups = rankIndustries(stocks)
@@ -89,11 +112,49 @@ export function groupByLines(stocks, reasonsOf, state) {
     // A word bound by the word, anywhere in the stock's whole reason.
     for (const id of linesByWord(byWord, tags.join("+"))) join(`line:${id}`, state.lines.get(id), null, stock);
   }
-  const groups = [...found.values()].map((g) => {
+  const groups = (families ? familiesOf([...found.values()], state) : [...found.values()]).map((g) => {
     g.members.sort(leaderOrder);
     return { ...g, limitUpCount: g.members.length, leader: g.members[0] };
   }).sort(byStrength);
   return { basis: "reason", groups, unlabelled };
+}
+
+// The heads of the tags bound to live lines (not generic): Map<head, [{ lineId, name }]>.
+function lineHeadsOf(state) {
+  const out = new Map();
+  for (const [key, bound] of state.tags) {
+    if (state.generic.has(key) || state.fixed?.has(key)) continue;
+    const head = familyHead(bound.tag);
+    const target = head ? lineOf(state, bound.lineId) : null;
+    if (!target) continue;
+    const list = out.get(head) ?? [];
+    if (!list.some((l) => l.lineId === target.id)) list.push({ lineId: target.id, name: target.name });
+    out.set(head, list);
+  }
+  return out;
+}
+
+// The candidate groups bucketed by their tag's head (see groupByLines).
+function familiesOf(groups, state) {
+  const nearOf = lineHeadsOf(state);
+  const buckets = new Map();
+  const out = [];
+  for (const g of groups) {
+    const head = g.candidate && !state.fixed?.has(tagKey(g.tag)) ? familyHead(g.tag) : null;
+    if (!head) { out.push(g); continue; }
+    if (!buckets.has(head)) buckets.set(head, []);
+    buckets.get(head).push(g);
+  }
+  for (const [head, list] of buckets) {
+    const near = nearOf.get(head);
+    const extra = near ? { nearLine: near.map((l) => ({ ...l })) } : {};
+    if (list.length === 1) { out.push({ ...list[0], ...extra }); continue; }
+    list.sort((a, b) => b.members.length - a.members.length || compareText(a.tag, b.tag));
+    const members = [];
+    for (const g of list) for (const m of g.members) if (!members.includes(m)) members.push(m);
+    out.push({ key: `fam:${head}`, lineId: null, name: list[0].tag, tag: list[0].tag, tags: list.map((g) => g.tag), candidate: true, members, ...extra });
+  }
+  return out;
 }
 
 // A closed day's reason for one stock as tags: the day book keeps

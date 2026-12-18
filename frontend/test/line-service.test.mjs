@@ -1835,3 +1835,187 @@ test("a theme the list refuses for another reason than room is not 'no room'", a
   assert.equal(made.records().filter((r) => r.kind === "theme.noRoom").length, 0);
   assert.ok(logged.some((l) => l.includes("分组依据的每一条要有标题")));
 });
+
+// Tag families (2026-12-18).
+const FAMILY_POOL = [
+  stock("sz000955", "欣龙控股", 1, 93000), stock("sz002693", "双成药业", 1, 93001), stock("sz300086", "康芝药业", 1, 93002),
+  stock("sz000572", "海马汽车", 1, 93003), stock("sz002320", "海峡股份", 1, 93004), stock("sh603069", "海汽集团", 1, 93005),
+  stock("sh600001", "甲", 1, 93006), stock("sh600002", "乙", 1, 93007), stock("sh600003", "丙", 1, 93008),
+];
+const FAMILY_REASONS = new Map([
+  ["sz000955", ["海南自贸港"]], ["sz002693", ["海南自贸区"]], ["sz300086", ["海南自贸港"]], ["sz000572", ["海南自贸港"]],
+  ["sz002320", ["海南自贸区", "客滚运输"]], ["sh603069", ["海南国资"]],
+  ["sh600001", ["储能电池"]], ["sh600002", ["储能电池"]], ["sh600003", ["储能"]],
+]);
+const CLOSE_AT = "2026-12-14T07:10:00.000Z";
+
+test("the close hands a family once with all its tags, early candidates with their neighbours, and the round's others", async (t) => {
+  const calls = [];
+  const namer = { name: async (input) => { calls.push(input); } };
+  const { lines } = await setup(t, { namer, reasons: FAMILY_REASONS });
+  await lines.closeDay({ date: DATE, stocks: FAMILY_POOL, at: CLOSE_AT });
+  await lines.settled();
+  assert.equal(calls.length, 1);
+  const byTag = new Map(calls[0].candidates.map((g) => [g.tag, g]));
+  assert.deepEqual([...byTag.keys()].sort(), ["储能电池", "海南自贸港"].sort());
+  assert.deepEqual(byTag.get("海南自贸港").tags, ["海南自贸港", "海南自贸区"]);
+  assert.equal(byTag.get("海南自贸港").limitUpCount, 5);
+  assert.deepEqual(byTag.get("海南自贸港").neighbors.map((n) => n.tag), ["海南国资"]);
+  assert.deepEqual(byTag.get("储能电池").neighbors.map((n) => n.tag), ["储能"]);
+  assert.deepEqual(calls[0].others.map((o) => o.tag), ["客滚运输"]);
+  // Handed: not again the same day.
+  await lines.closeDay({ date: DATE, stocks: FAMILY_POOL, at: "2026-12-14T07:20:00.000Z" });
+  await lines.settled();
+  assert.equal(calls.length, 1);
+});
+
+test("with the neighbours off the close hands what is over the bar on its own, with no neighbours and no others", async (t) => {
+  const calls = [];
+  const namer = { name: async (input) => { calls.push(input); } };
+  const { lines } = await setup(t, { namer, reasons: FAMILY_REASONS, deps: { wide: false } });
+  await lines.closeDay({ date: DATE, stocks: FAMILY_POOL, at: CLOSE_AT });
+  await lines.settled();
+  assert.deepEqual(calls[0].candidates.map((g) => g.tag), ["海南自贸港"]);
+  assert.equal("neighbors" in calls[0].candidates[0], false);
+  assert.deepEqual(calls[0].others, []);
+});
+
+test("a tag reading like a line's goes at the close with one stock, not counted for the line", async (t) => {
+  const calls = [];
+  const namer = { name: async (input) => { calls.push(input); } };
+  const reasons = new Map([["sh600797", ["海南自贸港"]], ["sz000409", ["海南自贸港"]], ["sh600126", ["海南自贸区"]]]);
+  const { lines } = await setup(t, { namer, reasons, deps: { wide: false } });
+  await lines.decide([line("l9", "海南自贸"), bind("海南自贸港", "l9")], OWNER);
+  await lines.closeDay({ date: DATE, stocks: POOL.slice(0, 3), at: CLOSE_AT });
+  await lines.settled();
+  assert.deepEqual(calls[0].candidates.map((g) => [g.tag, g.limitUpCount, g.nearLine]), [["海南自贸区", 1, [{ lineId: "l9", name: "海南自贸" }]]]);
+  const look = await lines.look({ date: DATE, stocks: POOL.slice(0, 3), at: CLOSE_AT });
+  assert.equal(look.lines.find((l) => l.lineId === "l9").limitUpCount, 2);
+});
+
+test("a tag handed alone during the session is not handed again as part of a family", async (t) => {
+  const calls = [];
+  const namer = { name: async (input) => { calls.push(input); } };
+  const five = POOL.map((s) => s.symbol);
+  const reasons = new Map(five.map((symbol) => [symbol, ["海南自贸港"]]));
+  const { lines } = await setup(t, { namer, reasons });
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  await lines.look({ date: DATE, stocks: POOL, at: T2 });
+  await lines.settled();
+  assert.deepEqual(calls.map((c) => c.candidates.map((g) => g.key)), [[`tag:${"海南自贸港"}`]]);
+  reasons.set("sh600001", ["海南自贸区"]);
+  const more = [...POOL, stock("sh600001", "甲", 1, 94000)];
+  await lines.look({ date: DATE, stocks: more, at: T3 });
+  await lines.look({ date: DATE, stocks: more, at: T4 });
+  await lines.settled();
+  assert.equal(calls.length, 1);
+});
+
+test("during the session an early candidate also needs two looks in a row", async (t) => {
+  const calls = [];
+  const namer = { name: async (input) => { calls.push(input); } };
+  const reasons = new Map([
+    ["sh600797", ["储能电池"]], ["sz000409", ["储能电池"]], ["sh600126", ["储能"]], ["sz000818", ["储能设备"]], ["sh603496", ["储能设备"]],
+  ]);
+  const { lines } = await setup(t, { namer, reasons });
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  await lines.settled();
+  assert.equal(calls.length, 0);
+  await lines.look({ date: DATE, stocks: POOL, at: T2 });
+  await lines.settled();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].kind, "intraday");
+  assert.deepEqual(calls[0].candidates.map((g) => [g.tag, g.reach]), [["储能电池", 5]]);
+});
+
+test("a new word handed at the close is no neighbour and none of the others the same round", async (t) => {
+  const calls = [];
+  const namer = { name: async (input) => { calls.push(input); return { status: "done" }; } };
+  const reasons = new Map([["sh600797", ["量子科技"]], ["sz000409", ["量子科技"]], ["sh600126", ["量子科技"]], ["sz000818", ["JEPA"]], ["sh603496", ["量子"]]]);
+  const { lines } = await setup(t, { namer, reasons, deps: { newWordsOf: () => ({ record: wordRun(["JEPA", "量子"]), earlier: [] }) } });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  const [regular] = calls[0].candidates;
+  assert.equal(regular.tag, "量子科技");
+  assert.deepEqual(regular.neighbors, []);
+  assert.deepEqual(calls[0].others, []);
+  assert.deepEqual(calls[0].candidates.filter((c) => c.newWord).map((c) => c.tag), ["JEPA", "量子"]);
+});
+
+// ---- 2026-12-18: themes on one line become one; a deleted theme's link is ended on record ----
+
+const agentSeed = (id, name, symbols) => theme(id, name, symbols, `2026-12-14 盘中自动加的：${name}`);
+
+test("a merge folds the agent's two themes on the line into one at once: the stocks go to the one kept, the other is retired, both on record", async (t) => {
+  const seed = [agentSeed("auto-a", "国产算力", ["sh600797", "sz000409"]), agentSeed("auto-b", "算力租赁", ["sz000409", "sh600126"])];
+  const { lines, themes } = await setup(t, { seed });
+  await lines.bootstrap();
+  const a = lines.state().themes.get("auto-a").lineId;
+  const b = lines.state().themes.get("auto-b").lineId;
+  await lines.decide([{ kind: "line.merge", from: b, into: a }], { by: "model", run: "r1", why: "同一回事" });
+  assert.deepEqual(themes.list().map((x) => x.id), ["auto-a"]);
+  const kept = themes.list()[0];
+  assert.deepEqual(kept.cores.map((m) => m.symbol), ["sh600797", "sz000409"]);
+  assert.deepEqual(kept.followers.map((m) => [m.symbol, m.role]), [["sh600126", "龙头"]], "a note not of the rules' own is kept as it was");
+  const texts = lines.changes(DATE).map((c) => c.text);
+  assert.ok(texts.includes("题材“国产算力”换了成员：加 股sh600126"), texts.join("\n"));
+  assert.ok(texts.includes("撤掉题材“算力租赁”：和题材“国产算力”挂在同一条线“国产算力”上，并成一份，留“国产算力”。"), texts.join("\n"));
+  // Undoing the retire brings it back whole, as the owner's.
+  const retire = lines.changes(DATE).find((c) => c.text.startsWith("撤掉题材“算力租赁”"));
+  assert.equal(retire.canUndo, true);
+});
+
+test("each look folds an agent theme sharing a line with the owner's into the owner's followers", async (t) => {
+  const seed = [theme("mine", "我的算力", ["sh600797"]), agentSeed("auto-b", "算力租赁", ["sz000409", "sh600126"])];
+  const { lines, themes, store } = await setup(t, { seed });
+  await lines.bootstrap();
+  const s = lines.state();
+  // A merge written before this code (no fold then): the next look folds.
+  store.appendLine(LEDGER_FILE, { v: 1, id: "old-merge", at: T1, by: "owner", run: null, why: "", evidence: [], kind: "line.merge",
+    from: s.themes.get("auto-b").lineId, into: s.themes.get("mine").lineId, fromName: "算力租赁", intoName: "我的算力" });
+  // Read by a service started after it (the one above keeps what it read).
+  let n = 0;
+  const later = createLineService({ store, themes, reasons: { reasonsFor: async () => DEEPSEEK }, now: () => new Date(NOW), newId: () => `later${++n}`, inSession: () => false });
+  await later.look({ date: DATE, stocks: POOL, at: T2 });
+  assert.deepEqual(themes.list().map((x) => x.id), ["mine"]);
+  const mine = themes.list()[0];
+  assert.deepEqual(mine.cores.map((m) => [m.symbol, m.role]), [["sh600797", "龙头"]]);
+  assert.ok(["sz000409", "sh600126"].every((symbol) => mine.followers.some((m) => m.symbol === symbol)));
+  assert.ok(later.changes(DATE).some((c) => c.text.startsWith("给你的题材“我的算力”追加：股sz000409、股sh600126")));
+});
+
+test("two owner's themes on one line stay; the look says they can be folded into one", async (t) => {
+  const seed = [theme("mine", "国产算力", ["sh600797"]), theme("lease", "算力租赁·华为算力", ["sz000409"])];
+  const { lines, themes } = await setup(t, { seed });
+  await lines.bootstrap();
+  const s = lines.state();
+  await lines.decide([bind("DeepSeek概念", s.themes.get("mine").lineId), { kind: "line.merge", from: s.themes.get("lease").lineId, into: s.themes.get("mine").lineId }], OWNER);
+  const look = await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  assert.deepEqual(themes.list().map((x) => x.id), ["mine", "lease"]);
+  const found = look.lines.find((l) => l.lineId === s.themes.get("mine").lineId);
+  assert.equal(found.outcome, "listed");
+  assert.deepEqual(found.together, ["国产算力", "算力租赁·华为算力"]);
+  assert.ok(!lines.changes(DATE).some((c) => c.text.startsWith("撤掉题材")));
+});
+
+test("a theme deleted from the list ends its link on record; its line gets no theme made again", async (t) => {
+  const { lines, themes } = await setup(t);
+  await namedLine(lines);
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  themes.remove("line-l1");
+  await lines.themeDeleted("line-l1", "国产算力");
+  assert.equal(lines.state().themes.has("line-l1"), false);
+  assert.equal(lines.state().removed.get("line-l1").by, "owner");
+  const look = await lines.look({ date: DATE, stocks: POOL, at: T2 });
+  assert.equal(themes.list().some((x) => x.id === "line-l1"), false);
+  assert.equal(look.lines.find((l) => l.lineId === "l1").outcome, "none");
+  const changes = lines.changes(DATE);
+  const unlinked = changes.find((c) => c.text === "题材“国产算力”从名单删了，不再挂在“国产算力”这条线上");
+  assert.ok(unlinked, changes.map((c) => c.text).join("\n"));
+  assert.equal(unlinked.canUndo, false);
+  // Not taken for a hand delete as well.
+  assert.ok(!changes.some((c) => c.text === "题材“国产算力”你改过，以后归你管"));
+  // A theme the ledger never linked: nothing to write.
+  await lines.themeDeleted("never", "没有");
+  assert.equal(lines.changes(DATE).length, changes.length);
+});

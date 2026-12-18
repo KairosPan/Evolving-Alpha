@@ -23,6 +23,7 @@ import { createDailyReviewService, parseReviewTime } from "./daily-review-servic
 import { createLineService } from "./line-service.mjs";
 import { createReasonBook } from "./line-reasons.mjs";
 import { createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf, parseLinesModelSwitch, recentLimitUps } from "./line-model.mjs";
+import { parseNeighborsSwitch } from "./line-neighbors.mjs";
 import { lineOf } from "./line-ledger.mjs";
 import { createAnswerBook } from "./line-answers.mjs";
 import { createAnswerer } from "./line-answerer.mjs";
@@ -529,6 +530,19 @@ export function createWorkbenchServer({
     }
     return modelOn;
   };
+  // The neighbours and the day's other tags for the namer (line-neighbors.mjs):
+  // on unless LUNHUI_LINES_NEIGHBORS says off; a value that cannot be read turns them off.
+  let neighborsOn;
+  const linesNeighborsOn = () => {
+    if (neighborsOn !== undefined) return neighborsOn;
+    try {
+      neighborsOn = parseNeighborsSwitch(process.env.LUNHUI_LINES_NEIGHBORS);
+    } catch (error) {
+      console.error(`${error.message}相近标签先关着。`);
+      neighborsOn = false;
+    }
+    return neighborsOn;
+  };
   const lineModelService = () =>
     (lineModel ??= createLineModel({
       store: workbenchStore(), directory: linesRunDir, enabled: linesModelOn(), now, log: (line) => console.log(line),
@@ -630,6 +644,7 @@ export function createWorkbenchServer({
       store: workbenchStore(), themes: themesService(), reasons: lineReasons(), dayBook: roleDayBook(),
       now, log: (line) => console.log(line), namer, answers: answerBook(),
       answerer: linesModelOn() ? lineAnswerer() : null,
+      wide: linesNeighborsOn(),
       // The day's new words after the close, for the closing round (the run before the morning's).
       newWordsOf: (date) => newWordsService().closeInputOf(date),
       // During the session, Tonghuashun's new words of each look's pool: only shown.
@@ -1428,13 +1443,20 @@ export function createWorkbenchServer({
             throw badRequest("删除题材不用带内容。");
           }
           const service = themesService();
-          if (!service.list().some((theme) => theme.id === id)) {
+          const gone = service.list().find((theme) => theme.id === id);
+          if (!gone) {
             json(res, 404, {
               error: { code: "NOT_FOUND", message: "没有这个题材，刷新页面后再试。" },
             });
             return;
           }
           service.remove(id);
+          // Its link to a line ends on record (the lines ledger keeps it among the themes the owner deleted).
+          try {
+            await lineService().themeDeleted?.(id, gone.name);
+          } catch (error) {
+            console.error(`删题材后账本没记上挂靠结束：${error?.message ?? error}`);
+          }
           // Room made: a new word's theme waiting for it is made now, not at the next look (not waited for).
           try {
             const lines = lineService();

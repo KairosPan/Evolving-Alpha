@@ -14,7 +14,7 @@ import { lineOf } from "./line-ledger.mjs";
 import { meetsNamingBar } from "./line-groups.mjs";
 import { stageDragonWords } from "./line-stages.mjs";
 import { isSectorStockSymbol } from "./core-sector-service.mjs";
-import { noRoomReason } from "./themes-service.mjs";
+import { MAX_REASON_WORDS, isReasonWord, noRoomReason } from "./themes-service.mjs";
 import { leaderOrder } from "./strongest-service.mjs";
 
 export const QUIET_DAYS = 5;
@@ -188,9 +188,9 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
       push("handEdited", theme, line.id, null, "这个题材被你手工改过，agent 不再动它。");
       continue;
     }
+    // The agent's theme as the owner's (2026-12-18): themes that come to share a line are folded by planThemeFold.
     if (state.lines.get(link.lineId)?.mergedInto != null) {
-      if (agent) push("retire", theme, line.id, null, `这条线并进了“${line.name}”。`);
-      else push("relink", theme, line.id, null, `这条线并进了“${line.name}”，题材改挂到它上面。`);
+      push("relink", theme, line.id, null, `这条线并进了“${line.name}”，题材改挂到它上面。`);
       continue;
     }
     const words = agent ? wordsOf(theme) : [];
@@ -246,6 +246,12 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
     const line = lineOf(state, link.lineId);
     if (line) ownerDeleted.add(line.id);
   }
+  // And the themes the owner deleted on the page (theme.unlink), the agent's too.
+  for (const [themeId, gone] of state.removed ?? []) {
+    if (gone.by !== "owner" || listed.has(themeId)) continue;
+    const line = lineOf(state, gone.lineId);
+    if (line) ownerDeleted.add(line.id);
+  }
 
   const created = [];
   for (const group of groups) {
@@ -266,4 +272,86 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
     actions.push({ kind: "create", themeId: after.id, lineId: line.id, before: null, after, why });
   }
   return actions;
+}
+
+// ---- Themes that share a line, folded into one (2026-12-18) ----------------
+
+const quoted = (list) => list.map((name) => `“${name}”`).join("、");
+// "甲" / "甲和乙" / "甲、乙和丙": the names, quoted.
+export const namesSaid = (names) => (names.length < 2 ? quoted(names) : `${quoted(names.slice(0, -1))}和${quoted(names.slice(-1))}`);
+
+/**
+ * The themes on the list that share a line (merges followed), by line, in
+ * list order: Map lineId -> [{ theme, owner, direct }], `direct` when the
+ * theme is linked to the line itself (not to a line merged into it). Only
+ * lines with two or more. Themes off the ledger and deleted ones are not on
+ * the list, so they never count.
+ */
+export function themesSharingLines({ state, themes }) {
+  const byLine = new Map();
+  for (const theme of themes) {
+    const link = state.themes.get(theme.id);
+    const line = link ? lineOf(state, link.lineId) : null;
+    if (!line) continue;
+    if (!byLine.has(line.id)) byLine.set(line.id, []);
+    byLine.get(line.id).push({ theme, owner: link.owner, direct: link.lineId === line.id });
+  }
+  for (const [lineId, list] of byLine) if (list.length < 2) byLine.delete(lineId);
+  return byLine;
+}
+
+/**
+ * Plan folding the themes that share a line into one: the agent's themes go
+ * into the owner's (only his followers get them, at the end, his leaders and
+ * notes untouched), or into one of the agent's when the owner has none on
+ * the line. The one kept: linked to the line itself, else the line's own id
+ * (line-<id>), else the first on the list; among the owner's when he has one.
+ * The stocks it lacks are added at the end of its followers, an identity the
+ * owner adopted kept, the rules' own roles made 同题材观察, up to twenty
+ * followers; those left out are said (`noRoom`), nobody is let go. Two
+ * agent themes: the words (reasonWords) of the one retired go to the one
+ * kept; the owner's theme gets none. A line with only the owner's themes is
+ * left alone (the owner folds them), and so is a line with an agent theme
+ * edited by hand (planThemeSync hands it to the owner first).
+ * @returns {{ lineId: string, keeper: { themeId, action: "members"|"append", before, after: object|null, why }, noRoom: string|null,
+ *   retire: { themeId, before, why }[] }[]} one plan a line, keeper saved before the retires
+ */
+export function planThemeFold({ state, themes }) {
+  const plans = [];
+  for (const [lineId, list] of themesSharingLines({ state, themes })) {
+    const line = lineOf(state, lineId);
+    const edited = list.some((e) => e.owner === "agent" && state.last.get(e.theme.id) && handEdited(e.theme, state.last.get(e.theme.id)));
+    const owners = list.filter((e) => e.owner !== "agent");
+    const agents = list.filter((e) => e.owner === "agent");
+    if (edited || agents.length === 0 || (owners.length === 0 && agents.length < 2)) continue;
+    const pool = owners.length ? owners : agents;
+    const keep = pool.find((e) => e.direct) ?? pool.find((e) => e.theme.id === themeIdOf(lineId)) ?? pool[0];
+    const folded = agents.filter((e) => e !== keep).map((e) => e.theme);
+    const kept = keep.theme;
+    const have = new Set(membersOf(kept).map((m) => m.symbol));
+    const fresh = [];
+    for (const m of folded.flatMap(membersOf)) {
+      if (have.has(m.symbol) || !isSectorStockSymbol(m.symbol)) continue;
+      have.add(m.symbol);
+      fresh.push({ symbol: m.symbol, name: m.name, role: typeof m.role === "string" && m.role !== "" && !isRuleRole(m.role) ? m.role : FOLLOWER_ROLE });
+    }
+    const room = Math.max(0, MAX_FOLLOWERS - (kept.followers?.length ?? 0));
+    const added = fresh.slice(0, room);
+    const left = fresh.slice(room);
+    const agentKeeps = keep.owner === "agent";
+    // Within what a theme holds: the kept one's words first, six at most.
+    const words = agentKeeps ? [...new Set([...wordsOf(kept), ...folded.flatMap(wordsOf)])].filter(isReasonWord).slice(0, Math.max(MAX_REASON_WORDS, wordsOf(kept).length)) : [];
+    const moreWords = agentKeeps && words.length > wordsOf(kept).length;
+    const after = added.length || moreWords
+      ? { ...kept, followers: [...(kept.followers ?? []), ...added], ...(moreWords ? { reasonWords: words } : {}) }
+      : null;
+    const foldedNames = folded.map((t) => t.name);
+    plans.push({
+      lineId,
+      keeper: { themeId: kept.id, action: agentKeeps ? "members" : "append", before: kept, after, why: `同一条线“${line.name}”上的题材${namesSaid(foldedNames)}并进来。` },
+      noRoom: left.length ? `跟着走的已满 ${MAX_FOLLOWERS} 只，并过来的${left.map((m) => m.name).join("、")}没放进去。` : null,
+      retire: folded.map((theme) => ({ themeId: theme.id, before: theme, why: `和题材“${kept.name}”挂在同一条线“${line.name}”上，并成一份，留“${kept.name}”。` })),
+    });
+  }
+  return plans;
 }

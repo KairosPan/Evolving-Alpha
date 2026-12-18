@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NAMING_BAR, groupByLines, meetsNamingBar, lineCounts } from "../line-groups.mjs";
+import { NAMING_BAR, groupByLines, meetsNamingBar, lineCounts, familyHead } from "../line-groups.mjs";
 import { tagKey, foldLedger, planDecision, planUndo } from "../line-ledger.mjs";
 
 const stock = (symbol, name, streak, firstSealTime = 93000, industry = "IT服务Ⅱ") => ({ symbol, name, streak, firstSealTime, industry, changePercent: 10, brokenCount: 0 });
@@ -134,4 +134,100 @@ test("a word bound by the word gathers every limit-up whose whole reason holds i
   // Counted the same on a closed day.
   const counts = lineCounts({ a: { r: "参股考拉悠然（JEPA概念）+算力调度" }, b: { r: "MATCHING" }, c: { r: "JEPA" } }, s);
   assert.equal(counts.get("lj"), 2);
+});
+
+// 2026-12-18: one direction written three ways by Tonghuashun.
+const HAINAN = [
+  ["sz000955", "欣龙控股", "海南自贸港+非织造材料"], ["sz002693", "双成药业", "海南自贸区+药品出海+辅助生殖"],
+  ["sz300086", "康芝药业", "儿童药+海南自贸港"], ["sz000572", "海马汽车", "海南自贸港+氢能汽车"],
+  ["sz002320", "海峡股份", "海南自贸区+客滚运输+封关红利"], ["sz000796", "凯撒旅业", "海南自贸港+海洋文旅"],
+  ["sz002163", "海南发展", "海南自贸港+国企改革"], ["sh603069", "海汽集团", "海南国资+免税重组+道路客运"],
+];
+const hainanPool = HAINAN.map(([symbol, name], i) => stock(symbol, name, 1, 93000 + i));
+const hainanTags = new Map(HAINAN.map(([symbol, , r]) => [symbol, r.split("+")]));
+const hainanOf = (symbol) => hainanTags.get(symbol) ?? [];
+const EMPTY = foldLedger([]);
+
+test("the head of a tag: its first four characters when all four are Han", () => {
+  assert.equal(familyHead("海南自贸港"), "海南自贸");
+  assert.equal(familyHead(" 海南 自贸区"), "海南自贸");
+  assert.equal(familyHead("海南国资"), "海南国资");
+  assert.equal(familyHead("端侧AI"), null);
+  assert.equal(familyHead("AI眼镜"), null);
+  assert.equal(familyHead("5G应用"), null);
+  assert.equal(familyHead("储能"), null);
+  assert.equal(familyHead(null), null);
+});
+
+test("unbound tags whose first four Han characters agree go as one candidate, not chained, written nowhere", () => {
+  const { groups } = groupByLines(hainanPool, hainanOf, EMPTY);
+  const family = groups.find((g) => g.key === "fam:海南自贸");
+  assert.equal(family.name, "海南自贸港");
+  assert.equal(family.tag, "海南自贸港");
+  assert.deepEqual(family.tags, ["海南自贸港", "海南自贸区"]);
+  assert.equal(family.candidate, true);
+  assert.equal(family.lineId, null);
+  assert.equal(family.limitUpCount, 7);
+  assert.equal(groups.some((g) => g.key === `tag:${tagKey("海南自贸港")}` || g.key === `tag:${tagKey("海南自贸区")}`), false);
+  // 海南国资 shares only two characters: its own candidate.
+  const guozi = groups.find((g) => g.key === `tag:${tagKey("海南国资")}`);
+  assert.equal(guozi.limitUpCount, 1);
+  assert.equal(guozi.tags, undefined);
+  assert.equal(groups[0].key, "fam:海南自贸", "the biggest group first");
+  // Off: as before.
+  const off = groupByLines(hainanPool, hainanOf, EMPTY, { families: false }).groups;
+  assert.equal(off.find((g) => g.key === `tag:${tagKey("海南自贸港")}`).limitUpCount, 5);
+  assert.equal(off.some((g) => g.key.startsWith("fam:")), false);
+});
+
+test("a stock carrying two tags of a family counts once; the name goes to the tag with more stocks, then by its text", () => {
+  const pool = [stock("a1", "甲", 1), stock("a2", "乙", 1)];
+  const tags = new Map([["a1", ["海南自贸区", "海南自贸港"]], ["a2", ["海南自贸区"]]]);
+  const family = groupByLines(pool, (s) => tags.get(s) ?? [], EMPTY).groups.find((g) => g.key === "fam:海南自贸");
+  assert.equal(family.limitUpCount, 2);
+  assert.deepEqual(family.tags, ["海南自贸区", "海南自贸港"]);
+  const even = new Map([["a1", ["海南自贸区"]], ["a2", ["海南自贸港"]]]);
+  assert.deepEqual(groupByLines(pool, (s) => even.get(s) ?? [], EMPTY).groups.find((g) => g.key === "fam:海南自贸").tags, ["海南自贸区", "海南自贸港"].sort());
+});
+
+test("a tag the owner undid, a generic tag and a bound tag stay out of a family", () => {
+  let r = apply([], line("l9", "海南"), meta(1));
+  r = apply(r, { kind: "tag.bind", tag: "海南自贸区", lineId: "l9" }, meta(2));
+  const undo = planUndo(foldLedger(r), r, r.at(-1).id, { ...meta(3), id: "u3" });
+  r = [...r, undo.record];
+  const s = foldLedger(r);
+  assert.ok(s.fixed.has(tagKey("海南自贸区")));
+  const { groups } = groupByLines(hainanPool, hainanOf, s);
+  assert.equal(groups.find((g) => g.key === `tag:${tagKey("海南自贸港")}`).limitUpCount, 5);
+  assert.equal(groups.find((g) => g.key === `tag:${tagKey("海南自贸区")}`).limitUpCount, 2);
+  assert.equal(groups.some((g) => g.key.startsWith("fam:")), false);
+});
+
+test("an unbound tag whose head is a line's tag's is a candidate near that line; the line counts as before", () => {
+  let r = apply([], line("l9", "海南自贸"), meta(1));
+  r = apply(r, { kind: "tag.bind", tag: "海南自贸港", lineId: "l9" }, meta(2));
+  const s = foldLedger(r);
+  const { groups } = groupByLines(hainanPool, hainanOf, s);
+  assert.equal(groups.find((g) => g.key === "line:l9").limitUpCount, 5);
+  const near = groups.find((g) => g.key === `tag:${tagKey("海南自贸区")}`);
+  assert.equal(near.candidate, true);
+  assert.equal(near.limitUpCount, 2);
+  assert.deepEqual(near.nearLine, [{ lineId: "l9", name: "海南自贸" }]);
+  assert.equal(groups.find((g) => g.key === `tag:${tagKey("海南国资")}`).nearLine, undefined);
+  // The owner undid it: no nearness.
+  const undo = planUndo(s, r, r.at(-1).id, { ...meta(3), id: "u3" });
+  const fixedState = foldLedger([...r, undo.record]);
+  const again = groupByLines(hainanPool, hainanOf, fixedState).groups;
+  assert.equal(again.find((g) => g.key === "fam:海南自贸")?.nearLine, undefined);
+});
+
+test("lineCounts and the lines' groups are the same with families on and off", () => {
+  let r = apply([], line("l9", "海南自贸"), meta(1));
+  r = apply(r, { kind: "tag.bind", tag: "海南自贸港", lineId: "l9" }, meta(2));
+  const s = foldLedger(r);
+  const on = groupByLines(hainanPool, hainanOf, s).groups.filter((g) => !g.candidate);
+  const off = groupByLines(hainanPool, hainanOf, s, { families: false }).groups.filter((g) => !g.candidate);
+  assert.deepEqual(on, off);
+  const day = Object.fromEntries(HAINAN.map(([symbol, name, r2]) => [symbol, { n: name, r: r2 }]));
+  assert.deepEqual([...lineCounts(day, s)], [["l9", 5]]);
 });

@@ -34,6 +34,7 @@
 import { randomUUID } from "node:crypto";
 import { LEDGER_FILE, ROUND_WHY, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
 import { groupByLines, meetsNamingBar, lineCounts } from "./line-groups.mjs";
+import { pickRound, unboundTagsOf, handKeysOf, tagsOfGroup } from "./line-neighbors.mjs";
 import { QUIET_DAYS, planThemeSync, themeIdOf, wordsOf } from "./line-themes.mjs";
 import { newWordTheme } from "./new-word-theme.mjs";
 import { noRoomReason } from "./themes-service.mjs";
@@ -41,6 +42,7 @@ import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./mar
 import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
 import { newWordCandidates } from "./new-word-candidates.mjs";
 import { dayOfPool, lineBelongsOf, lineStages, stageLabel, stageSaid, stageSentence } from "./line-stages.mjs";
+import { planThemeFold, themesSharingLines } from "./line-themes.mjs";
 
 const NO_ROOM = "theme.noRoom";
 const BOOT_WHY = "起步";
@@ -163,6 +165,7 @@ function textOf(r, byId) {
       if (r.before && r.before.lineId !== r.lineId) return `题材“${name}”改挂到“${r.lineName}”这条线上`;
       return r.owner === "owner" ? `题材“${name}”你改过，以后归你管` : `题材“${name}”交给 agent 管`;
     }
+    case "theme.unlink": return `题材“${r.themeName ?? r.themeId}”从名单删了，不再挂在“${r.lineName}”这条线上`;
     case "theme.change": return themeChangeText(r);
     case NO_ROOM: return `“${r.name}”没放进名单：${r.why}`;
     case "undo": {
@@ -194,6 +197,11 @@ function textOf(r, byId) {
  *   hands those still waiting for the model after the regular candidates
  *   (new-word-candidates.mjs, three at most, within the round's eight), and a
  *   retry works them out again from the same run.
+ *   wide: whether a candidate is handed with its neighbours and the round
+ *   with the day's other unbound tags (line-neighbors.mjs), and a candidate
+ *   of two goes early when it and its neighbours are over the bar; off, the
+ *   candidates are the ones over the bar on their own and the namer sees
+ *   their members' tags only (LUNHUI_LINES_NEIGHBORS=off).
  */
 export function createLineService({
   store,
@@ -224,6 +232,7 @@ export function createLineService({
   // During the session: ({ date, pool, tags, themes, state }) => [{ word, count }],
   // Tonghuashun's new words of the pool, only shown (new-words-service.mjs intradayOf).
   hint = null,
+  wide = true,
 }) {
   let records = null;
   let folded = null;
@@ -231,6 +240,30 @@ export function createLineService({
   const naming = new Set();
   let lastNameable = null; // { date, at, keys: Set } of the look before: the candidates over the naming bar
   const handed = { date: null, intraday: new Set(), close: new Set() };
+  // A group is handed when its key or any of its tags is (a tag handed alone
+  // is not handed again in a family, nor a family's tag alone).
+  const wasHanded = (set, g) => handKeysOf(g).some((key) => set.has(key));
+  const markHanded = (set, g) => { for (const key of handKeysOf(g)) set.add(key); };
+  const unmarkHanded = (set, g) => { for (const key of handKeysOf(g)) set.delete(key); };
+  // The close's bar: three limit-ups, or one for a candidate reading like a line's tag.
+  const closeBar = (g) => g.limitUpCount >= CLOSE_MIN_LIMIT_UPS || (Array.isArray(g.nearLine) && g.nearLine.length > 0 && g.limitUpCount >= 1);
+  // The candidates a round hands over from a pool, and its others (line-neighbors.mjs).
+  function roundOf(pool, tags, s, enough, skip = () => false) {
+    const reasonsOf = (symbol) => tags.get(symbol) ?? [];
+    const { basis, groups } = groupByLines(pool, reasonsOf, s);
+    if (basis !== "reason") return { basis, candidates: [], others: [] };
+    return { basis, ...pickRound({ groups, unbound: unboundTagsOf(pool, reasonsOf, s), enough, wide, skip }) };
+  }
+  // A new word goes as a candidate of its own: its tags are no one's neighbour or other the same round.
+  function withoutWords(round, words) {
+    const keys = new Set(words.flatMap((g) => [g.tag, ...(g.newWord?.merged ?? [])]).map(tagKey));
+    if (!keys.size) return round;
+    return {
+      ...round,
+      candidates: round.candidates.map((g) => (Array.isArray(g.neighbors) ? { ...g, neighbors: g.neighbors.filter((n) => !keys.has(tagKey(n.tag))) } : g)),
+      others: round.others.filter((o) => !keys.has(tagKey(o.tag))),
+    };
+  }
 
   function load() {
     if (records) return records;
@@ -342,8 +375,8 @@ export function createLineService({
   // The close's naming of `candidates`, then the day's answers. A naming the
   // model did not come through leaves its candidates unhanded and is tried
   // again in closeRetryMs.
-  function closeRound({ date, at, candidates, state: s }) {
-    const named = startNaming({ kind: "close", date, at, candidates, state: s });
+  function closeRound({ date, at, candidates, others = [], state: s }) {
+    const named = startNaming({ kind: "close", date, at, candidates, others, state: s });
     keep(named.then((result) => {
       if (closing?.date !== date) return;
       if (!notThrough(result)) {
@@ -351,7 +384,7 @@ export function createLineService({
         return;
       }
       closing.namingFailed = true;
-      if (handed.date === date) for (const g of candidates) handed.close.delete(g.key);
+      if (handed.date === date) for (const g of candidates) unmarkHanded(handed.close, g);
       closeAgain(date, "起名");
     }));
     // The new words the model made lines of get their themes once the naming has ended (named or not).
@@ -391,13 +424,14 @@ export function createLineService({
     const at = isoOf(now());
     if (closing?.date === date && closing.namingFailed) {
       const s = state();
-      const { basis, groups } = groupByLines(closing.pool, (symbol) => closing.tags.get(symbol) ?? [], s);
-      const regular = basis === "reason" ? groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS) : [];
-      const ready = [...regular, ...wordsFor(closing.newWords, closing.pool, s, regular)];
-      if (handed.date === date) for (const g of ready) handed.close.add(g.key);
+      const round = roundOf(closing.pool, closing.tags, s, closeBar);
+      const words = wordsFor(closing.newWords, closing.pool, s, round.candidates);
+      const { candidates: regular, others } = withoutWords(round, words);
+      const ready = [...regular, ...words];
+      if (handed.date === date) for (const g of ready) markHanded(handed.close, g);
       // Nothing left to name (named meanwhile): the naming is not waited for any more.
       if (!ready.length) closing.namingFailed = false;
-      closeRound({ date, at, candidates: ready, state: s });
+      closeRound({ date, at, candidates: ready, others, state: s });
       return;
     }
     startAnswering(Promise.resolve(null), { date, at });
@@ -676,6 +710,54 @@ export function createLineService({
     return results;
   }
 
+  // The themes on the list that share a line, folded into one (line-themes.mjs
+  // planThemeFold): the one kept saved first, then the others taken off the
+  // list, each on record; when the one kept is not saved, that line is left
+  // for the next time. Never throws. True when something was recorded.
+  // The trading day a fold or a delete is filed under: the session's, else the latest closed one (undefined off the calendar).
+  function dayOfNow() {
+    try {
+      return getMarketSession(now()).expectedQuoteDate ?? lastClosedDay(now()) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  async function foldNow(at, day) {
+    let plans = [];
+    try {
+      plans = planThemeFold({ state: state(), themes: themes.list() });
+    } catch (error) {
+      log(`同一条线上的题材没并：${error?.message ?? error}`);
+      return false;
+    }
+    let wrote = false;
+    for (const plan of plans) {
+      const { keeper } = plan;
+      const m = (why) => meta(at, "rule", { why, day });
+      if (keeper.after) {
+        let saved;
+        try {
+          saved = await themes.upsert(keeper.after);
+        } catch (error) {
+          log(`题材 ${keeper.themeId} 没并成（下次再试）：${error?.message ?? error}`);
+          continue;
+        }
+        if (record({ kind: "theme.change", themeId: keeper.themeId, themeName: saved.name, lineId: plan.lineId, action: keeper.action, before: keeper.before, after: saved }, m(keeper.why)).record) wrote = true;
+      }
+      if (plan.noRoom) noteNoRoom({ themeId: keeper.themeId, lineId: plan.lineId, name: keeper.before.name }, plan.noRoom, at, day);
+      for (const gone of plan.retire) {
+        try {
+          themes.remove(gone.themeId);
+        } catch (error) {
+          log(`并过的题材 ${gone.themeId} 没撤下：${error?.message ?? error}`);
+          continue;
+        }
+        if (record({ kind: "theme.change", themeId: gone.themeId, themeName: gone.before.name, lineId: plan.lineId, action: "retire", before: gone.before, after: null }, m(gone.why)).record) wrote = true;
+      }
+    }
+    return wrote;
+  }
+
   // An agent theme gone from the list though the agent's last write kept it
   // there was deleted by hand: it is the owner's from now on (so it is not
   // made again). True when something was recorded.
@@ -750,6 +832,7 @@ export function createLineService({
   }
 
   function reviewLines(lines, s, listed, results) {
+    const shared = new Map([...themesSharingLines({ state: s, themes: listed })].map(([lineId, list]) => [lineId, list.map((e) => e.theme.name)]));
     return lines.map((group) => {
       const base = { ...group, outcome: "none", themeId: null, themeName: null, reason: null };
       if (group.candidate) return { ...base, outcome: "candidate" };
@@ -757,7 +840,9 @@ export function createLineService({
       const result = results.get(group.lineId) ?? {};
       if (result.added) return { ...base, outcome: "added", themeId: result.added.id, themeName: result.added.name };
       const theme = themeOfLine(group.lineId, s, listed);
-      if (theme) return { ...base, outcome: "listed", themeId: theme.id, themeName: theme.name, reason: result.noRoom ?? null };
+      // The owner's themes sharing the line (the agent's are folded): he may fold them into one.
+      const together = shared.get(group.lineId);
+      if (theme) return { ...base, outcome: "listed", themeId: theme.id, themeName: theme.name, reason: result.noRoom ?? null, ...(together ? { together } : {}) };
       if (result.noRoom) return { ...base, outcome: "noRoom", reason: result.noRoom };
       return base;
     });
@@ -784,6 +869,7 @@ export function createLineService({
       listed = themes.list();
       if (linkNewThemes(listed, when)) s = state();
       if (handDeleted(listed, s, when, date)) s = state();
+      if (await foldNow(when, date)) { s = state(); listed = themes.list(); }
       stages = stagesOn(date, pool, tags, s, listed);
       const actions = planThemeSync({
         state: s, groups, themes: listed, quiet: quietOf(date, s),
@@ -812,17 +898,19 @@ export function createLineService({
     // moment) go to the namer, during the session only: from the close on (the
     // day's review the next morning too) the day's candidates are closeDay's to hand over.
     focusDay(date);
-    const nameable = groups.filter((g) => g.candidate && meetsNamingBar(g));
     const inSession = Date.parse(when) < closeOf(date);
     if (inSession && (!lastNameable || lastNameable.at !== when)) {
+      // Over the naming bar now (on its own, or early with its neighbours) and at the look before.
+      const nameable = roundOf(pool, tags, s, meetsNamingBar).candidates;
       const before = lastNameable && lastNameable.date === date ? lastNameable.keys : new Set();
-      const ready = nameable.filter((g) => before.has(g.key) && !handed.intraday.has(g.key));
-      for (const g of ready) handed.intraday.add(g.key);
-      const named = startNaming({ kind: "intraday", date, at: when, candidates: ready, state: s });
+      const round = roundOf(pool, tags, s, meetsNamingBar, (g) => !before.has(g.key) || wasHanded(handed.intraday, g));
+      const ready = round.candidates;
+      for (const g of ready) markHanded(handed.intraday, g);
+      const named = startNaming({ kind: "intraday", date, at: when, candidates: ready, others: round.others, state: s });
       // Not through: the next look that finds them over the naming bar again hands them again (the model's day cap still holds).
       if (ready.length) keep(named.then((result) => {
         if (!notThrough(result) || handed.date !== date) return;
-        for (const g of ready) handed.intraday.delete(g.key);
+        for (const g of ready) unmarkHanded(handed.intraday, g);
         log(`盘中起名这轮没成（${date}），下次检查还够起名的门槛就再交：${ready.map((g) => g.name).join("、")}`);
       }));
       lastNameable = { date, at: when, keys: new Set(nameable.map((g) => g.key)) };
@@ -847,7 +935,7 @@ export function createLineService({
   function wordsFor(input, pool, s, regular) {
     if (!input?.record) return [];
     try {
-      const taken = new Set(regular.map((g) => tagKey(g.tag ?? "")));
+      const taken = new Set(regular.flatMap(tagsOfGroup).map(tagKey));
       return newWordCandidates({ record: input.record, earlier: input.earlier ?? [], themes: themes.list(), state: s, pool })
         .filter((g) => !taken.has(tagKey(g.tag)))
         .slice(0, Math.max(0, MAX_CANDIDATES - regular.length));
@@ -871,20 +959,20 @@ export function createLineService({
       log(`盘后新词没交上（${date}）：${error?.message ?? error}`);
     }
     const s = state();
-    const { basis, groups } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
     focusDay(date);
-    const regularAll = basis === "reason" ? groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS) : [];
-    const regular = regularAll.filter((g) => !handed.close.has(g.key));
-    const words = wordsFor(newWords, pool, s, regularAll).filter((g) => !handed.close.has(g.key));
+    const all = roundOf(pool, tags, s, closeBar);
+    const round = roundOf(pool, tags, s, closeBar, (g) => wasHanded(handed.close, g));
+    const words = wordsFor(newWords, pool, s, all.candidates).filter((g) => !wasHanded(handed.close, g));
+    const { candidates: regular, others } = withoutWords(round, words);
     // The answers stand on the day book, not on this pool: they come even when it has no reasons (and no new word).
-    if (basis !== "reason" && !words.length) {
+    if (round.basis !== "reason" && !words.length) {
       startAnswering(Promise.resolve(), { date, at: isoOf(at) });
       return;
     }
     const ready = [...regular, ...words];
-    for (const g of ready) handed.close.add(g.key);
+    for (const g of ready) markHanded(handed.close, g);
     if (closing?.date !== date) closing = { date, pool, tags, newWords, namingFailed: false };
-    closeRound({ date, at: isoOf(at), candidates: ready, state: s });
+    closeRound({ date, at: isoOf(at), candidates: ready, others, state: s });
   }
 
   // The input of a look or a close with its pool and the day's tags, found
@@ -1246,7 +1334,17 @@ export function createLineService({
       const ready = await withTags(input);
       return serial(() => closeNow(ready));
     },
-    decide: (decisions, m) => serial(() => decideNow(decisions, m)),
+    // A merge recorded folds the themes that come to share a line at once (not at the next look).
+    decide: (decisions, m) => serial(async () => {
+      const result = decideNow(decisions, m);
+      if (result.records.some((r) => r.kind === "line.merge")) await foldNow(isoOf(now()), dayOfNow());
+      return result;
+    }),
+    /** A theme deleted from the list (DELETE /api/themes/:id): its link ends on record, by the owner. */
+    themeDeleted: (themeId, themeName) => serial(() => {
+      const at = isoOf(now());
+      record({ kind: "theme.unlink", themeId, ...(typeof themeName === "string" ? { themeName } : {}) }, meta(at, "owner", { why: "你从名单删了这个题材。", day: dayOfNow() }));
+    }),
     /** @returns {Promise<{ applied: string[], proposals: string[] }>} record ids written; theme ids only proposed to */
     applyAnswer: (input) => serial(() => applyAnswerNow(input)),
     /** The owner adopts one stock's proposed identity on one theme. @throws {RangeError} */
