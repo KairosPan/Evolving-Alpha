@@ -411,7 +411,8 @@ export function createNamer({
       }
       const evidence = buildNamingEvidence({
         date, at, state,
-        candidates: [...candidates].sort(strength),
+        // The regular ones strongest first; the new words after them, in the order given.
+        candidates: [...candidates.filter((g) => !g?.newWord).sort(strength), ...candidates.filter((g) => g?.newWord)],
         recent: recent(date, state) ?? new Map(),
         members: membersOf(state),
         news: await gather("消息", () => news(date, { candidates, state })),

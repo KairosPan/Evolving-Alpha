@@ -706,3 +706,9 @@ test("without new words the lines' section is as before; a day with only new wor
   const old = reviewPageHtml({ days: ["2026-12-07"], day: DAY, review: { ...REVIEW, newWords: NEW_WORDS } });
   assert.ok(text(old).includes("JEPA（也写作 LeCun）"));
 });
+
+test("a change that came of a new word after the close says so", () => {
+  const section = changesOf(page({ changes: [{ ...CHANGES[0], origin: { kind: "newWord", word: "<JEPA>" } }, CHANGES[1]] }));
+  assert.match(section, /（因为盘后新词 &lt;JEPA&gt;）/);
+  assert.equal(section.match(/因为盘后新词/g).length, 1);
+});

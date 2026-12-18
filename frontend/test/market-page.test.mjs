@@ -1638,3 +1638,30 @@ test("a follower of a theme without identities can be adopted", async (t) => {
   assert.match(html, /<strong>神州信息<\/strong><\/button><span class="ans-by">模型提<\/span><span class="ans-prop">跟风<\/span><span class="n ans-since">12-11 起<\/span><span class="ans-right"><button type="button" class="ans-adopt" data-market-page="adopt" data-theme-id="quantum" data-symbol="sz000555" data-answer-id="ans-1">采纳<\/button><\/span>/);
   assert.doesNotMatch(html, /不在这个题材的名单里/);
 });
+
+test("the line ends with the new words after the close, for the day it shows", async (t) => {
+  const shown = async (extra) => {
+    const f = fixture(t, routes({ board: BOARD, review: { ...REVIEW, ...extra } }));
+    f.page.setActive(true); await settle();
+    return /<summary>([^<]*)<\/summary>/.exec(f.page.render())?.[1];
+  };
+  assert.equal(await shown({ newWords: { date: "2026-12-07", line: "盘后新词：JEPA（3 家，等 20:30 模型认）" } }),
+    "12-07 收盘复盘：加了 1 个题材：IT服务Ⅱ；盘后新词：JEPA（3 家，等 20:30 模型认）");
+  assert.equal(await shown({ newWords: { date: "2026-12-06", line: "盘后新词：JEPA" } }), "12-07 收盘复盘：加了 1 个题材：IT服务Ⅱ");
+  assert.equal(await shown({ newWords: null }), "12-07 收盘复盘：加了 1 个题材：IT服务Ⅱ");
+  assert.equal(await shown({ model: { enabled: true, rounds: { "2026-12-07": rounds("2026-12-07") } }, newWords: { date: "2026-12-07", line: "盘后新词：JEPA → 新线 世界模型" } }),
+    "12-07 收盘复盘：加了 1 个题材：IT服务Ⅱ；模型今天 3 轮没成：步数用完了、超时了；盘后新词：JEPA → 新线 世界模型");
+});
+
+test("during the session the line ends with Tonghuashun's new words, only a hint", async (t) => {
+  const look = (extra) => ({ v: 1, live: true, date: "2026-12-08", at: "2026-12-08T02:00:00.000Z", headline: "没有新主线", text: "2026-12-08 盘中", ...extra });
+  const shown = async (live) => {
+    const f = fixture(t, routes({ board: BOARD, review: { ...REVIEW, live } }));
+    f.page.setActive(true); await settle();
+    return /<summary>([^<]*)<\/summary>/.exec(f.page.render())?.[1];
+  };
+  assert.equal(await shown(look({ newWords: [{ word: "JEPA", count: 2 }] })), "12-08 盘中 10:00：没有新主线；同花顺口径的新词：JEPA（2 家，只是提示，收盘后再认）");
+  assert.equal(await shown(look({ newWords: [{ word: "JEPA", count: 2 }, { word: "香精", count: 3 }] })), "12-08 盘中 10:00：没有新主线；同花顺口径的新词：JEPA（2 家）、香精（3 家），只是提示，收盘后再认");
+  assert.equal(await shown(look({ closed: true, newWords: [{ word: "JEPA", count: 2 }] })), "12-08 收盘 10:00：没有新主线");
+  assert.equal(await shown(look({ newWords: [] })), "12-08 盘中 10:00：没有新主线");
+});

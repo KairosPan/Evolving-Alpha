@@ -36,7 +36,8 @@ import { LEDGER_FILE, ROUND_WHY, foldLedger, lineOf, planDecision, planUndo, tag
 import { groupByLines, isMainGroup, lineCounts } from "./line-groups.mjs";
 import { QUIET_DAYS, planThemeSync } from "./line-themes.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
-import { newsLinks } from "./line-naming.mjs";
+import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
+import { newWordCandidates } from "./new-word-candidates.mjs";
 
 const NO_ROOM = "theme.noRoom";
 const BOOT_WHY = "起步";
@@ -57,6 +58,7 @@ const DECIDE_BY = new Set(["model", "owner", "session"]);
 const AGENT_BY = new Set(["model", "session"]);
 const ROUND_WORDS = new Set(Object.values(ROUND_WHY));
 const RULE_ONLY = "题材的归属和改动只由规则来记。";
+const WORD_BY_HOST = "按词归只由宿主给新词记，或者由你定。";
 const NOT_LISTED = "名单里没有这个题材，刷新页面后再试。";
 const KEEPER_ONLY = "交给谁管只改归谁管，不改题材挂在哪条线上。";
 const UNREADABLE_RECORD = "这条记录看不懂，没有撤回。";
@@ -180,6 +182,11 @@ function textOf(r, byId) {
  *   again every answerRetryMs, answerRetries times at most; no answer is
  *   started while the session is open (inSession(now())), a retry that falls
  *   in it is dropped, logged. setTimer/clearTimer: the retries' timers.
+ *   newWordsOf: (date) => { record, earlier } | null (new-words-service.mjs
+ *   closeInputOf): the day's new words after the close; the closing round
+ *   hands those still waiting for the model after the regular candidates
+ *   (new-word-candidates.mjs, three at most, within the round's eight), and a
+ *   retry works them out again from the same run.
  */
 export function createLineService({
   store,
@@ -206,6 +213,10 @@ export function createLineService({
     return timer;
   },
   clearTimer = (timer) => clearTimeout(timer),
+  newWordsOf = null,
+  // During the session: ({ date, pool, tags, themes, state }) => [{ word, count }],
+  // Tonghuashun's new words of the pool, only shown (new-words-service.mjs intradayOf).
+  hint = null,
 }) {
   let records = null;
   let folded = null;
@@ -235,7 +246,7 @@ export function createLineService({
     chain = result.catch(() => {});
     return result;
   };
-  const meta = (at, by, extra = {}) => ({ id: newId(), at, by, run: extra.run ?? null, why: extra.why ?? "", evidence: extra.evidence ?? [], day: extra.day });
+  const meta = (at, by, extra = {}) => ({ id: newId(), at, by, run: extra.run ?? null, why: extra.why ?? "", evidence: extra.evidence ?? [], day: extra.day, origin: extra.origin });
   // A line id short enough that its theme id (line-<id>) stays within 32 characters.
   const shortId = () => String(newId()).replaceAll("-", "").slice(0, 12);
 
@@ -318,8 +329,8 @@ export function createLineService({
     waitTimers.set(date, timer);
   }
 
-  // The close of a day as it was handed over (its pool and tags), kept for a
-  // retry of its naming: { date, pool, tags, namingFailed }.
+  // The close of a day as it was handed over (its pool and tags, and its new
+  // words' run), kept for a retry of its naming: { date, pool, tags, newWords, namingFailed }.
   let closing = null;
   // The close's naming of `candidates`, then the day's answers. A naming the
   // model did not come through leaves its candidates unhanded and is tried
@@ -372,7 +383,8 @@ export function createLineService({
     if (closing?.date === date && closing.namingFailed) {
       const s = state();
       const { basis, groups } = groupByLines(closing.pool, (symbol) => closing.tags.get(symbol) ?? [], s);
-      const ready = basis === "reason" ? groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS) : [];
+      const regular = basis === "reason" ? groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS) : [];
+      const ready = [...regular, ...wordsFor(closing.newWords, closing.pool, s, regular)];
       if (handed.date === date) for (const g of ready) handed.close.add(g.key);
       // Nothing left to name (named meanwhile): the naming is not waited for any more.
       if (!ready.length) closing.namingFailed = false;
@@ -644,7 +656,34 @@ export function createLineService({
       }));
       lastMain = { date, at: when, keys: new Set(mainCandidates.map((g) => g.key)) };
     }
-    return { basis, unlabelled, lines: reviewLines(groups, s, listed, results) };
+    // The session's hint of new words: shown only, nothing kept.
+    let newWords;
+    if (inSession && typeof hint === "function") {
+      try {
+        const found = hint({ date, pool, tags, themes: listed, state: s });
+        if (Array.isArray(found)) newWords = found;
+      } catch (error) {
+        tellOnce(`hint:${date}`, `盘中的新词提示没算出来（${date}）：${error?.message ?? error}`);
+      }
+    }
+    return { basis, unlabelled, lines: reviewLines(groups, s, listed, results), ...(newWords ? { newWords } : {}) };
+  }
+
+  // The new words of a run still waiting for the model, as candidates: as
+  // many as the round has room for after `regular` (none when it cannot be read).
+  // A word that is a regular candidate's tag today (`regular`, the regular
+  // candidates) goes as that one only: one tag, one answer.
+  function wordsFor(input, pool, s, regular) {
+    if (!input?.record) return [];
+    try {
+      const taken = new Set(regular.map((g) => tagKey(g.tag ?? "")));
+      return newWordCandidates({ record: input.record, earlier: input.earlier ?? [], themes: themes.list(), state: s, pool })
+        .filter((g) => !taken.has(tagKey(g.tag)))
+        .slice(0, Math.max(0, MAX_CANDIDATES - regular.length));
+    } catch (error) {
+      log(`盘后新词没交上（${input.record.date ?? ""}）：${error?.message ?? error}`);
+      return [];
+    }
   }
 
   async function closeNow({ date, pool, tags, at }) {
@@ -654,17 +693,26 @@ export function createLineService({
     } catch (error) {
       log(`收盘时没给新加的题材补线：${error?.message ?? error}`);
     }
+    let newWords = null;
+    try {
+      newWords = typeof newWordsOf === "function" ? newWordsOf(date) ?? null : null;
+    } catch (error) {
+      log(`盘后新词没交上（${date}）：${error?.message ?? error}`);
+    }
     const s = state();
     const { basis, groups } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
-    // The answers stand on the day book, not on this pool: they come even when it has no reasons.
-    if (basis !== "reason") {
+    focusDay(date);
+    const regularAll = basis === "reason" ? groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS) : [];
+    const regular = regularAll.filter((g) => !handed.close.has(g.key));
+    const words = wordsFor(newWords, pool, s, regularAll).filter((g) => !handed.close.has(g.key));
+    // The answers stand on the day book, not on this pool: they come even when it has no reasons (and no new word).
+    if (basis !== "reason" && !words.length) {
       startAnswering(Promise.resolve(), { date, at: isoOf(at) });
       return;
     }
-    focusDay(date);
-    const ready = groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS && !handed.close.has(g.key));
+    const ready = [...regular, ...words];
     for (const g of ready) handed.close.add(g.key);
-    if (closing?.date !== date) closing = { date, pool, tags, namingFailed: false };
+    if (closing?.date !== date) closing = { date, pool, tags, newWords, namingFailed: false };
     closeRound({ date, at: isoOf(at), candidates: ready, state: s });
   }
 
@@ -757,9 +805,15 @@ export function createLineService({
       } else if (kind === "line.create" && decision.line !== null && typeof decision.line === "object" && decision.line.id === undefined) {
         taken = { ...decision, line: { ...decision.line, id: shortId() } };
       }
+      // A bind by the word is the host's, for a new word only, or the owner's or a session's.
+      if (decision.match !== undefined && m.by === "model" && decision.origin?.kind !== "newWord") {
+        refused.push({ decision, reason: WORD_BY_HOST });
+        continue;
+      }
       const own = {
         ...(typeof decision.why === "string" && decision.why.trim() ? { why: decision.why.trim() } : {}),
         ...(Array.isArray(decision.evidence) ? { evidence: decision.evidence } : {}),
+        ...(decision.origin ? { origin: decision.origin } : {}),
       };
       const planned = planDecision(state(), taken, meta(at, m.by, { ...m, ...own }));
       if (planned.record) { append(planned.record); applied += 1; records.push(planned.record); }
@@ -895,8 +949,26 @@ export function createLineService({
         // A model's record made before each decision kept its reason holds
         // only which round it was: no reason.
         const why = AGENT_BY.has(r.by) && typeof r.why === "string" && !ROUND_WORDS.has(r.why) ? r.why : "";
-        return { id: r.id, at: r.at, by: r.by, run: r.run ?? null, text: textOf(r, byId), why, undone, canUndo };
+        // What a change came of: a new word after the close (its word only).
+        const origin = r.origin?.kind === "newWord" && typeof r.origin.word === "string" ? { origin: { kind: "newWord", word: r.origin.word } } : {};
+        return { id: r.id, at: r.at, by: r.by, run: r.run ?? null, text: textOf(r, byId), why, undone, canUndo, ...origin };
       });
+  }
+
+  // The words the model placed after the close (records with a new word's
+  // origin still in effect): Map<tagKey(word), { created }>, `created` when a
+  // new line was made of it.
+  function wordOrigins() {
+    const s = state();
+    const out = new Map();
+    for (const r of load()) {
+      if (r?.origin?.kind !== "newWord" || typeof r.origin.word !== "string" || s.undone.has(r.id)) continue;
+      if (r.kind !== "line.create" && r.kind !== "tag.bind" && r.kind !== "tag.generic") continue;
+      const key = tagKey(r.origin.word);
+      const created = r.kind === "line.create" && Boolean(lineOf(s, r.line?.id));
+      out.set(key, { created: (out.get(key)?.created ?? false) || created });
+    }
+    return out;
   }
 
   // What became of a review's candidates since the review was made, by the
@@ -949,6 +1021,7 @@ export function createLineService({
     adoptIgnition: (input) => serial(() => adoptIgnitionNow(input)),
     undo: (recordId) => serial(() => undoNow(recordId)),
     changes,
+    wordOrigins,
     /** What one record changed, in the words of the changes list. */
     describe: (record) => textOf(record, new Map(load().map((r) => [r.id, r]))),
     recheck,

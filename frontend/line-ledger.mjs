@@ -11,13 +11,19 @@
 // it cannot change what the owner fixed.
 // `day` (YYYY-MM-DD, from meta.day) is the trading day the record is about,
 // when that is not the Beijing date of `at` (a review the morning after).
+// `origin` (from meta.origin, only when whole): what the decision came out
+// of, { kind: "newWord", word, record } for a new word after the close
+// (record: the new-words.jsonl run's id).
 // The nine decision kinds and what their records add:
 //   line.create   { line: { id, name, catalyst, events, links, pending } }
 //   line.rename   { lineId, name, before: { name, pending } }
 //   line.catalyst { lineId, lineName, catalyst, events, links, before: { catalyst, events, links } }
 //   line.ignition { lineId, lineName, date, before: { date: string|null } }
 //   line.merge    { from, into, fromName, intoName }
-//   tag.bind      { tag, lineId, lineName, before: { lineId: string|null, lineName: string|null, generic: boolean } }
+//   tag.bind      { tag, lineId, lineName, match?: "word", before: { lineId: string|null, lineName: string|null, generic: boolean, match?: "word" } }
+//     match "word": the tag is a word (a new word after the close) bound by
+//     the word: a limit-up is the line's when the word is found in its whole
+//     reason (wordIn), not only when one of its tags is the word.
 //   tag.generic   { tag, before: { lineId: string|null, lineName: string|null } }
 //   theme.link    { themeId, themeName?, lineId, lineName, owner, before: { lineId, lineName, owner }|null, theme? }
 //     theme: the whole theme as it stood when it was handed to the agent; the
@@ -68,6 +74,7 @@ const UNREADABLE = "这个决定看不懂。";
 const TAKEN = "这条线已经有了。";
 const CHANGED_SINCE = "这一处之后又改过，先撤回后来的那条。";
 const IGNITION_SET = "起爆日已经定了，要改先撤回。";
+const SHORT_WORD = "按词归的词要英文至少 3 个字符、汉字至少 2 个字。";
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 // A real calendar day in YYYY-MM-DD.
@@ -86,6 +93,27 @@ export function tagKey(tag) {
   if (typeof tag !== "string") return "";
   return tag.normalize("NFKC").replace(/\s+/gu, "").toLowerCase();
 }
+
+const isLatin = (word) => /^[A-Za-z0-9-]+$/.test(word) && /[A-Za-z]/.test(word);
+const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Whether `word` is in `text`: English as a whole word (no letter or digit next to it; a hyphen is a break), Han by containing. Case is not minded. */
+export function wordIn(word, text) {
+  if (typeof word !== "string" || !word || typeof text !== "string") return false;
+  const w = word.toUpperCase(), t = text.toUpperCase();
+  if (isLatin(word)) return new RegExp(`(^|[^A-Z0-9])${escapeRe(w)}([^A-Z0-9]|$)`).test(t);
+  return t.includes(w);
+}
+
+/** Whether a word may be bound by the word: English at least 3 characters without the hyphens, else at least 2. */
+export function isMatchWord(word) {
+  if (typeof word !== "string") return false;
+  const trimmed = word.trim();
+  if (isLatin(trimmed)) return trimmed.replace(/-/g, "").length >= 3;
+  return [...trimmed].length >= 2;
+}
+
+const isOrigin = (o) => isObject(o) && o.kind === "newWord" && typeof o.word === "string" && o.word !== "" && typeof o.record === "string" && o.record !== "";
 
 function cleanName(name) {
   if (typeof name !== "string") return null;
@@ -172,7 +200,7 @@ function applyForward(s, r) {
       const key = tagKey(r.tag);
       if (!key || !isId(r.lineId)) return false;
       s.generic.delete(key);
-      s.tags.set(key, { tag: r.tag, lineId: r.lineId });
+      s.tags.set(key, { tag: r.tag, lineId: r.lineId, ...(r.match === "word" ? { match: "word" } : {}) });
       return true;
     }
     case "tag.generic": {
@@ -242,7 +270,7 @@ function applyUndo(s, t) {
       s.tags.delete(key);
       s.generic.delete(key);
       if (before.generic === true) s.generic.set(key, t.tag);
-      else if (isId(before.lineId)) s.tags.set(key, { tag: t.tag, lineId: before.lineId });
+      else if (isId(before.lineId)) s.tags.set(key, { tag: t.tag, lineId: before.lineId, ...(before.match === "word" ? { match: "word" } : {}) });
       s.fixed.add(key);
       return;
     }
@@ -293,6 +321,7 @@ function baseOf(meta) {
     v: 1, id: meta.id, at: meta.at, by: meta.by, run: meta.run ?? null,
     why: typeof meta.why === "string" ? meta.why : "", evidence: cleanStrings(meta.evidence),
     ...(typeof meta.day === "string" && DAY_RE.test(meta.day) ? { day: meta.day } : {}),
+    ...(isOrigin(meta.origin) ? { origin: { kind: meta.origin.kind, word: meta.origin.word, record: meta.origin.record } } : {}),
   };
 }
 
@@ -349,12 +378,17 @@ function plan(s, d, by) {
     case "tag.bind": {
       const key = tagKey(d.tag);
       if (!key) return { refused: UNREADABLE };
+      if (d.match !== undefined && d.match !== "word") return { refused: UNREADABLE };
+      const byWord = d.match === "word";
+      if (byWord && !isMatchWord(d.tag)) return { refused: SHORT_WORD };
       if (!owner && s.fixed.has(key)) return { refused: FIXED_TAG };
       const line = lineOf(s, d.lineId);
       if (!line) return { refused: NO_LINE };
       const now = s.tags.get(key);
-      if (now && lineOf(s, now.lineId)?.id === line.id) return { noop: true };
-      return { fields: { tag: d.tag.trim(), lineId: line.id, lineName: line.name, before: { lineId: now ? now.lineId : null, lineName: nameOf(s, now), generic: s.generic.has(key) } } };
+      // The same line: nothing to do, unless a plain bind is made a bind by the word (a plain one never undoes that).
+      if (now && lineOf(s, now.lineId)?.id === line.id && (!byWord || now.match === "word")) return { noop: true };
+      const before = { lineId: now ? now.lineId : null, lineName: nameOf(s, now), generic: s.generic.has(key), ...(now?.match === "word" ? { match: "word" } : {}) };
+      return { fields: { tag: d.tag.trim(), lineId: line.id, lineName: line.name, ...(byWord ? { match: "word" } : {}), before } };
     }
     case "tag.generic": {
       const key = tagKey(d.tag);

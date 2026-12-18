@@ -580,3 +580,18 @@ test("POST /api/lines/decisions takes only the owner or a session, these kinds, 
   const fits = await call("POST", "/api/lines/decisions", { headers: JSON_HEADERS, body: JSON.stringify({ by: "session", decisions: many }) });
   assert.deepEqual([fits.status, fits.data.applied], [200, 50]);
 });
+
+test("POST /api/lines/decisions: the owner or a session may bind a word by the word; nothing else is taken for match", async (t) => {
+  const { post, lines } = await decisionsServer(t);
+  const done = await post({ by: "owner", decisions: [
+    { kind: "line.create", line: { id: "jepa1", name: "JEPA" }, why: "所有者定的" },
+    { kind: "tag.bind", tag: "JEPA", lineId: "jepa1", match: "word", why: "各种写法的 JEPA 都算" },
+  ] });
+  assert.equal(done.status, 200);
+  assert.deepEqual(done.data.refused, []);
+  assert.equal(lines.state().tags.get("jepa").match, "word");
+  const bad = await post({ by: "owner", decisions: [{ kind: "tag.bind", tag: "JEPA", lineId: "jepa1", match: "tag", why: "x" }] });
+  assert.equal(bad.status, 400);
+  const other = await post({ by: "owner", decisions: [{ kind: "tag.generic", tag: "JEPA", match: "word", why: "x" }] });
+  assert.equal(other.status, 400);
+});

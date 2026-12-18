@@ -379,6 +379,8 @@ export function createDailyReviewService({
       // whether the market had closed by then; only the day's review is ever
       // saved, with the time it was made.
       ...(isLive ? { live: true, at: new Date(at).toISOString(), closed: at >= closeOf(date) } : { reviewedAt: new Date(at).toISOString() }),
+      // During the session, the lines service's hint of Tonghuashun's new words (only shown).
+      ...(isLive && Array.isArray(looked?.newWords) && looked.newWords.length ? { newWords: looked.newWords } : {}),
       total: pool.total,
       received: pool.received,
       truncated: pool.truncated,

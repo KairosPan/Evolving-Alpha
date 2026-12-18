@@ -103,8 +103,10 @@ function decisionsProblem(input) {
     if (!isPlainObject(d) || !Object.hasOwn(DECISION_KEYS, d.kind))
       return `${at}：只收建线（line.create）、改名（line.rename）、并线（line.merge）、标签归线（tag.bind）、泛标签（tag.generic）和题材归谁管（theme.link）。`;
     const keys = DECISION_KEYS[d.kind];
-    if (Object.keys(d).some((key) => !["kind", "why", "evidence", ...keys].includes(key)) || keys.some((key) => d[key] === undefined))
-      return `${at}（${d.kind}）要带 ${keys.join("、")}，另外只能带 why 和 evidence。`;
+    const optional = d.kind === "tag.bind" ? ["match"] : [];
+    if (Object.keys(d).some((key) => !["kind", "why", "evidence", ...keys, ...optional].includes(key)) || keys.some((key) => d[key] === undefined))
+      return `${at}（${d.kind}）要带 ${keys.join("、")}，另外只能带 why 和 evidence${optional.length ? "，标签归线还可以带 match: \"word\"（按词归）" : ""}。`;
+    if (d.match !== undefined && d.match !== "word") return `${at}：按词归写 match: "word"。`;
     if (!isFilledText(d.why) || [...d.why.trim()].length > MAX_WHY) return `${at}要带一句原因（why），${MAX_WHY} 字以内。`;
     if (d.evidence !== undefined && (!Array.isArray(d.evidence) || d.evidence.length > MAX_EVIDENCE || !d.evidence.every((e) => typeof e === "string")))
       return `${at}的 evidence 要是最多 ${MAX_EVIDENCE} 个文字。`;
@@ -540,6 +542,10 @@ export function createWorkbenchServer({
       store: workbenchStore(), themes: themesService(), reasons: lineReasons(), dayBook: roleDayBook(),
       now, log: (line) => console.log(line), namer, answers: answerBook(),
       answerer: linesModelOn() ? lineAnswerer() : null,
+      // The day's new words after the close, for the closing round (the run before the morning's).
+      newWordsOf: (date) => newWordsService().closeInputOf(date),
+      // During the session, Tonghuashun's new words of each look's pool: only shown.
+      hint: (input) => newWordsService().intradayOf(input),
     }));
   };
   // The lines as the page shows them: merged-away lines left out, each with
@@ -559,6 +565,32 @@ export function createWorkbenchServer({
       lines: live.map(({ id, name, catalyst, pending }) => ({ id, name, catalyst, pending, tags: tagsOf.get(id), themes: themesOf.get(id) })),
       model: lineModelService().status(),
     };
+  }
+  // What the new words of `date` are read against: the list and the ledger as
+  // they are now, what the model made of each word, whether the day's closing
+  // round was made (its review is saved) and when it is due (Beijing HH:MM).
+  function wordsContext(date, handed) {
+    let due = null;
+    try {
+      const at = reviewService().dueAt?.(date);
+      if (Number.isFinite(at)) due = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(at));
+    } catch { /* no time said */ }
+    const lines = lineService();
+    return { themes: themesService().list(), state: lines.state(), origins: typeof lines.wordOrigins === "function" ? lines.wordOrigins() : new Map(), handed, due };
+  }
+  // The market line's new words: of the day the line shows (the session's
+  // look, else the latest review), { date, line }; null without one.
+  function withNewWords(state) {
+    const date = [state?.live?.date, state?.review?.date].find((d) => typeof d === "string" && isRealDate(d));
+    if (!date) return { ...state, newWords: null };
+    try {
+      const service = newWordsService();
+      const line = typeof service.lineOf === "function" ? service.lineOf(date, wordsContext(date, state?.review?.date === date)) : null;
+      return { ...state, newWords: line ? { date, line } : null };
+    } catch (error) {
+      console.error(`${date} 的盘后新词那半句没读出来：${error?.message ?? error}`);
+      return { ...state, newWords: null };
+    }
   }
   // How the model's runs about trading day `date` went (line-model.mjs
   // roundsOf), or null when that cannot be said: the reviews answer without it.
@@ -627,7 +659,8 @@ export function createWorkbenchServer({
       if (!line) return null;
       const tags = lineTagsOf(state).get(line.id) ?? [];
       // Who looks after the theme in the ledger: "owner" or "agent".
-      return { id: line.id, name: line.name, tagKeys: new Set(tags.map((item) => item.key)), tags: tags.map((item) => item.tag), owner: link.owner };
+      return { id: line.id, name: line.name, tagKeys: new Set(tags.map((item) => item.key)), tags: tags.map((item) => item.tag),
+        lineWords: tags.filter((item) => item.match === "word").map((item) => item.tag), owner: link.owner };
     } catch {
       return null;
     }
@@ -1057,7 +1090,7 @@ export function createWorkbenchServer({
     {
       path: /^\/api\/review$/,
       methods: {
-        GET: async (req, res) => json(res, 200, withModelRounds(reviewService().status())),
+        GET: async (req, res) => json(res, 200, withNewWords(withModelRounds(reviewService().status()))),
       },
     },
     {
@@ -1082,7 +1115,7 @@ export function createWorkbenchServer({
           // The new words of the day are an extra too, read against the list and the ledger as they are now.
           let words = null;
           try {
-            words = newWordsService().viewOf(date, { themes: themesService().list(), state: lineService().state() }) ?? null;
+            words = newWordsService().viewOf(date, wordsContext(date, day.review != null)) ?? null;
           } catch (error) {
             console.error(`${date} 的盘后新词没读出来：${error?.message ?? error}`);
           }

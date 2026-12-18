@@ -378,12 +378,12 @@ test("a line without a theme is answered from board.lineFactsOf, under no theme,
   // Nine lines: l1..l8 with a theme, l9 with none and the most limit-ups. Its facts are a theme's with no theme.
   const themeless = (input) => ({ ...themeFacts({ themeId: null, lineId: input.line.id, lineName: input.line.name, prefix: "90000" }), themeId: null, owner: null, ignition: null, candidates: [] });
   const { answerer, calls, book } = setup({ count: 8, lineFactsOf: themeless,
-    moreLive: [{ lineId: "l9", lineName: "商业航天", themeIds: [], lineUp: 99, words: [], stocks: new Map(), tagKeys: ["商业航天"], tags: ["商业航天"] }] });
+    moreLive: [{ lineId: "l9", lineName: "商业航天", themeIds: [], lineUp: 99, words: [], stocks: new Map(), tagKeys: ["商业航天"], tags: ["商业航天"], lineWords: ["卫星"] }] });
   // An earlier answer of l9 named a 总龙: it is handed to lineFactsOf.
   book.add({ lineId: "l9", lineName: "商业航天", day: "2026-12-01", run: "r", themeIds: [],
     resolved: { stocks: [{ symbol: "sz900001", name: "甲", identity: "总龙", since: "2026-12-01", basis: [], watch: null }] }, evidenceSummary: {} });
   const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
-  assert.deepEqual(calls.lineFactsOf, [{ date: DATE, line: { id: "l9", name: "商业航天", tagKeys: ["商业航天"], tags: ["商业航天"] }, proposedDragon: "sz900001" }]);
+  assert.deepEqual(calls.lineFactsOf, [{ date: DATE, line: { id: "l9", name: "商业航天", tagKeys: ["商业航天"], tags: ["商业航天"], lineWords: ["卫星"] }, proposedDragon: "sz900001" }]);
   // It counts toward the eight like any line: it goes first (most limit-ups), and l8 has no room.
   assert.deepEqual(results.map((r) => r.lineId), ["l9", "l1", "l2", "l3", "l4", "l5", "l6", "l7"]);
   assert.equal(calls.requests[0].lineName, "商业航天");

@@ -1,6 +1,6 @@
 // A day's limit-up pool grouped into lines by the stocks' limit-up reasons.
 // Pure: the caller passes the pool, a reasons lookup and the ledger state.
-import { tagKey, lineOf } from "./line-ledger.mjs";
+import { tagKey, lineOf, wordIn } from "./line-ledger.mjs";
 import { leaderOrder, rankIndustries } from "./strongest-service.mjs";
 import { reasonTags } from "./ths-pool-provider.mjs";
 
@@ -14,6 +14,29 @@ const OTHER_INDUSTRY = "其他";
 export function isMainGroup(group, rules = LINE_RULES) {
   return group.limitUpCount >= rules.minLimitUps ||
     (group.limitUpCount >= rules.ladderLimitUps && group.leader.streak >= rules.ladderStreak);
+}
+
+/**
+ * The words bound by the word (a new word after the close), by the line they
+ * stand for now (merges followed): Map<lineId, [{ key, word }]>.
+ */
+export function lineWordsOf(state) {
+  const out = new Map();
+  for (const [key, bound] of state.tags) {
+    if (bound.match !== "word" || state.generic.has(key)) continue;
+    const id = lineOf(state, bound.lineId)?.id;
+    if (!id) continue;
+    if (!out.has(id)) out.set(id, []);
+    out.get(id).push({ key, word: bound.tag });
+  }
+  return out;
+}
+// The lines whose words bound by the word are found in a whole reason.
+function linesByWord(byWord, text) {
+  const ids = [];
+  if (!text) return ids;
+  for (const [id, words] of byWord) if (words.some(({ word }) => wordIn(word, text))) ids.push(id);
+  return ids;
 }
 
 function byStrength(a, b) {
@@ -39,7 +62,18 @@ export function groupByLines(stocks, reasonsOf, state) {
     return { basis: "industry", groups, unlabelled: stocks.length };
   }
   const found = new Map();
+  const byWord = lineWordsOf(state);
   let unlabelled = 0;
+  const join = (id, target, tag, stock) => {
+    let group = found.get(id);
+    if (!group) {
+      group = target
+        ? { key: id, lineId: target.id, name: target.name, tag: null, candidate: false, members: [] }
+        : { key: id, lineId: null, name: tag, tag, candidate: true, members: [] };
+      found.set(id, group);
+    }
+    if (!group.members.includes(stock)) group.members.push(stock);
+  };
   for (const { stock, tags } of tagged) {
     if (tags.length === 0) unlabelled += 1;
     for (const tag of tags) {
@@ -47,16 +81,10 @@ export function groupByLines(stocks, reasonsOf, state) {
       if (state.generic.has(key)) continue;
       const bound = state.tags.get(key);
       const target = bound ? lineOf(state, bound.lineId) : null;
-      const id = target ? `line:${target.id}` : `tag:${key}`;
-      let group = found.get(id);
-      if (!group) {
-        group = target
-          ? { key: id, lineId: target.id, name: target.name, tag: null, candidate: false, members: [] }
-          : { key: id, lineId: null, name: tag, tag, candidate: true, members: [] };
-        found.set(id, group);
-      }
-      if (!group.members.includes(stock)) group.members.push(stock);
+      join(target ? `line:${target.id}` : `tag:${key}`, target, tag, stock);
     }
+    // A word bound by the word, anywhere in the stock's whole reason.
+    for (const id of linesByWord(byWord, tags.join("+"))) join(`line:${id}`, state.lines.get(id), null, stock);
   }
   const groups = [...found.values()].map((g) => {
     g.members.sort(leaderOrder);
@@ -72,8 +100,9 @@ const tagsOfEntry = (entry) => (typeof entry?.r === "string" ? reasonTags(entry.
 /** How many limit-ups each line had on a closed day (a stock once per line). */
 export function lineCounts(dayUp, state) {
   const counts = new Map();
+  const byWord = lineWordsOf(state);
   for (const entry of Object.values(dayUp ?? {})) {
-    const lines = new Set();
+    const lines = new Set(linesByWord(byWord, typeof entry?.r === "string" ? entry.r : tagsOfEntry(entry).join("+")));
     for (const tag of tagsOfEntry(entry)) {
       const bound = state.tags.get(tagKey(tag));
       const target = bound && !state.generic.has(tagKey(tag)) ? lineOf(state, bound.lineId) : null;

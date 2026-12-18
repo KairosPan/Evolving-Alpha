@@ -191,3 +191,22 @@ test("with autoNewWords the new words' timer starts when the server listens and 
   await close();
   assert.deepEqual(seen, { start: 1, stop: 1 });
 });
+
+test("GET /api/review carries the market line's new words of the day it shows; the 复盘 day's view gets where each word went", async (t) => {
+  const review = { status: () => ({ review: { date: "2026-12-16" }, live: null }), reviewOf: (date) => ({ date, review: { date }, live: null }), dueAt: () => Date.parse("2026-12-16T20:30:00+08:00"), start() {}, stop() {} };
+  const contexts = [];
+  const newWords = {
+    viewOf: (date, context) => { contexts.push(context); return { date }; },
+    lineOf: (date, context) => { contexts.push(context); return date === "2026-12-16" ? "盘后新词：JEPA（3 家，模型还没认出去向）" : null; },
+    start() {}, stop() {},
+  };
+  const { call } = await serve(t, { review, newWords, store: await tempStore(t) });
+  const state = await call("GET", "/api/review");
+  assert.deepEqual(state.data.newWords, { date: "2026-12-16", line: "盘后新词：JEPA（3 家，模型还没认出去向）" });
+  await call("GET", "/api/review/2026-12-16");
+  for (const context of contexts) {
+    assert.equal(context.handed, true);
+    assert.equal(context.due, "20:30");
+    assert.ok(context.origins instanceof Map);
+  }
+});

@@ -1362,3 +1362,13 @@ test("each theme says how strong it is: its stocks in today's pool, their highes
     { limitUps: null, topStreak: null, averageChange: 0.5 },
   ]);
 });
+
+test("a line's words bound by the word find its limit-ups, for a theme's facts and a themeless line's", async () => {
+  const { service } = setup({ themes: [{ ...QUANTUM_NO_IGNITION, reasonWords: undefined }], records: QUANTUM_RECORDS, now: "2026-12-14T07:30:00Z",
+    lineOf: () => ({ id: "L1", name: "某线", tagKeys: new Set(), tags: [], lineWords: ["抗量子"] }) });
+  const theme = (await service.snapshot()).themes[0];
+  assert.equal(theme.candidates[0].date, "2026-11-30");
+  const facts = await factsService({ themes: [], records: SPACE_RECORDS.map, tableDays: 8 })
+    .lineFactsOf({ date: SPACE_DAY, line: { id: "L9", name: "某线", tagKeys: new Set(), tags: [], lineWords: ["卫星"] } });
+  assert.equal(facts.members.length, 8);
+});

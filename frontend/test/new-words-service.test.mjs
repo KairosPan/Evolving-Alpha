@@ -125,7 +125,7 @@ test("the words of the two trading days before come back as reported before", as
   await r.at("2026-12-17", "17:30");
   const view = r.service.viewOf("2026-12-17", { themes: [], state: null });
   assert.equal(view.items.length, 0);
-  assert.deepEqual(view.earlier, ["前几天报过：JEPA 今天开盘啦口径 2 家、同花顺口径 0 家，还没交模型认（交给模型认是下一段，还没上线）"]);
+  assert.deepEqual(view.earlier, ["前几天报过：JEPA 今天开盘啦口径 2 家、同花顺口径 0 家，等定稿那一轮交模型认"]);
 });
 
 test("on a Saturday and on Monday before the close, the day is Friday's; its next-morning fetch is Saturday 08:40", async () => {
@@ -144,4 +144,31 @@ test("a slot whose answer could not be kept is still not asked again", async () 
   await r.at("2026-12-16", "15:41");
   r.archive.record = record;
   assert.equal(r.asked.length, 1);
+});
+
+test("each run has an id; closeInputOf gives the day's last run before the morning, with the two days before", async () => {
+  const { service, at } = rig();
+  await at("2026-12-16", "15:40");
+  await at("2026-12-16", "20:10");
+  await at("2026-12-17", "08:40");
+  const input = service.closeInputOf("2026-12-16");
+  assert.equal(input.record.slot, "preclose");
+  assert.equal(typeof input.record.id, "string");
+  assert.ok(input.record.id.length > 0);
+  assert.deepEqual(input.earlier.map((item) => item.date), []);
+  assert.equal(service.closeInputOf("2026-12-18"), null);
+});
+
+test("during the session: Tonghuashun's new words of the pool as it stands, history read once a day, nothing written", async () => {
+  let reads = 0;
+  const r = rig({ start: bj("2026-12-16", "10:00"), thsOf: (date) => { reads += 1; return thsFiller; } });
+  const pool = [{ symbol: "sh601777", name: "千里科技", streak: 1, firstSealTime: 93000 }, { symbol: "sz300608", name: "思特奇", streak: 2, firstSealTime: 94000 }, { symbol: "sh600999", name: "填充", streak: 1 }];
+  const tags = new Map([["sh601777", ["JEPA", "智能驾驶"]], ["sz300608", ["参股考拉悠然（JEPA概念）"]], ["sh600999", ["填充"]]]);
+  const first = r.service.intradayOf({ date: "2026-12-16", pool, tags, themes: [], state: null });
+  assert.deepEqual(first, [{ word: "JEPA", count: 2 }]);
+  const after = reads;
+  assert.deepEqual(r.service.intradayOf({ date: "2026-12-16", pool, tags, themes: [], state: null }), first);
+  assert.equal(reads, after, "the history is kept for the day");
+  assert.deepEqual(r.service.intradayOf({ date: "2026-12-16", pool, tags, themes: [{ id: "j", name: "JEPA", reasonWords: ["JEPA"] }], state: null }), []);
+  assert.equal(r.data.readLines("new-words.jsonl").records.length, 0);
 });

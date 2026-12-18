@@ -65,7 +65,7 @@ test("the live lines: their themes, today's limit-ups first, eight at most", () 
   const records = new Map([["2026-12-01", day({ a: up("白酒") })], ["2026-12-02", day(ups)]]);
   const found = liveLinesOf({ state, records, dates: ["2026-12-01", "2026-12-02"] });
   assert.equal(found.length, 8);
-  assert.deepEqual(Object.keys(found[0]), ["lineId", "lineName", "themeIds", "lineUp", "words", "stocks", "tagKeys", "tags"]);
+  assert.deepEqual(Object.keys(found[0]), ["lineId", "lineName", "themeIds", "lineUp", "words", "stocks", "tagKeys", "tags", "lineWords"]);
   assert.deepEqual([found[0].tagKeys, found[0].tags], [[tagKey("抗量子密码")], ["抗量子密码"]], "the line's bound tags, for lineFactsOf");
   assert.equal(found[0].lineId, "l-a", "the most limit-ups first");
   assert.equal(found[0].lineUp, 4);
@@ -76,4 +76,27 @@ test("the live lines: their themes, today's limit-ups first, eight at most", () 
   // The theme links can be given in the theme list's order.
   const ordered = liveLinesOf({ state, records, dates: ["2026-12-01", "2026-12-02"], themeLinks: [["quantum2", { lineId: "l-c" }], ["quantum", { lineId: "l-a" }]] });
   assert.deepEqual(ordered[0].themeIds, ["quantum2", "quantum"]);
+});
+
+test("a line's words bound by the word match whole words in the whole reason", () => {
+  const belongs = belongsTo({ tagKeys: new Set(), words: [], lineWords: ["JEPA"] });
+  assert.equal(belongs(up("WA-JEPA+物理AI")), true);
+  assert.equal(belongs(up("JEPAX")), false);
+  assert.equal(belongs(up("白酒")), false);
+});
+
+test("liveLinesOf counts a line's word bound by the word and hands the word on", async () => {
+  const { foldLedger, planDecision } = await import("../line-ledger.mjs");
+  const m = (n) => ({ id: `r${n}`, at: "2026-12-16T12:00:00.000Z", by: "owner" });
+  let recs = [];
+  for (const [n, d] of [[1, { kind: "line.create", line: { id: "lj", name: "世界模型" } }], [2, { kind: "tag.bind", tag: "JEPA", lineId: "lj", match: "word" }]]) {
+    const p = planDecision(foldLedger(recs), d, m(n));
+    recs = [...recs, p.record];
+  }
+  const state = foldLedger(recs);
+  const records = new Map([["2026-12-16", day({ a: up("物理AI；JEPA"), b: up("参股考拉悠然（JEPA概念）"), c: up("JEPA世界模型") })]]);
+  const live = liveLinesOf({ state, records, dates: ["2026-12-16"] });
+  assert.equal(live.length, 1);
+  assert.equal(live[0].lineUp, 3);
+  assert.deepEqual(live[0].lineWords, ["JEPA"]);
 });

@@ -522,12 +522,12 @@ test("a groups function that returns no groups gives a fresh empty snapshot with
   assert.throws(() => fixture({ groups: [] }), RangeError);
 });
 
-test("the board takes up to 16 themes and 128 series; one theme or one series more is refused", () => {
-  assert.deepEqual([MAX_SECTOR_GROUPS, MAX_SECTOR_RESOURCES], [16, 128]);
+test("the board takes up to 16 themes and 192 series; one theme or one series more is refused", () => {
+  assert.deepEqual([MAX_SECTOR_GROUPS, MAX_SECTOR_RESOURCES], [16, 192]);
   const stock = (n) => ({ symbol: `sz00${1000 + n}`, name: `股${n}` });
   const theme = (i, stocks) => ({ id: `t${i}`, name: `题材${i}`, index: null, cores: stocks.slice(0, 1), followers: stocks.slice(1) });
-  // 16 themes of 8 different stocks: 128 series.
-  const sixteen = Array.from({ length: 16 }, (_, i) => theme(i, Array.from({ length: 8 }, (_, j) => stock(i * 8 + j))));
+  // 16 themes of 12 different stocks: 192 series.
+  const sixteen = Array.from({ length: 16 }, (_, i) => theme(i, Array.from({ length: 12 }, (_, j) => stock(i * 12 + j))));
   assert.doesNotThrow(() => createCoreSectorService({ groups: sixteen }));
   // A 17th theme of a stock already in the list adds no series, and is still one theme too many.
   assert.throws(() => createCoreSectorService({ groups: [...sixteen, theme(16, [stock(0)])] }), /Invalid core-sector groups/);

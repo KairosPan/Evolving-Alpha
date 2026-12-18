@@ -522,3 +522,12 @@ test("kind answer runs runAnswer, not runLines, and its retry counts as answers"
   assert.deepEqual(countOf(store), { v: 1, date: "2026-12-14", runs: 0, intraday: 0, answers: 2 });
   await assert.rejects(() => model.ready("other"), TypeError);
 });
+
+test("the namer puts the new-word candidates after the regular ones, whatever their strength", async () => {
+  const asked = [];
+  const model = { request: async (input) => { asked.push(input); return { status: "failed", run: "r", reason: "x" }; } };
+  const namer = createNamer({ model, lines: () => ({ decide: async () => ({ refused: [] }) }) });
+  const word = { ...group("JEPA", 9, 5), key: "word:jepa", newWord: { word: "JEPA", merged: [], kpl: 3, ths: 0, likely: null, earlierFrom: null, record: "w1", at: null, quotes: [] } };
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [word, group("国企改革", 3, 1), group("量子", 5, 2)] });
+  assert.deepEqual(asked[0].evidence.candidates.map((c) => c.tag), ["量子", "国企改革", "JEPA"]);
+});

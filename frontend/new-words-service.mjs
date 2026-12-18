@@ -15,9 +15,10 @@
 // chased, and a service started late fetches the last time only. From 17:35,
 // while the 开盘啦 history of the 20 trading days before is short, one missing
 // day is fetched a minute, oldest first, ten a Beijing day at most.
+import { randomUUID } from "node:crypto";
 import { fetchKplReasons } from "./kpl-reasons.mjs";
 import { getMarketSession, previousTradingDates } from "./market-calendar.mjs";
-import { HISTORY_DAYS, newWordsFor, newWordsView } from "./new-words.mjs";
+import { HISTORY_DAYS, destinationOf, findNewWords, historyFor, newWordsFor, newWordsLine, newWordsView, thsRowsOf } from "./new-words.mjs";
 
 const FILE = "new-words.jsonl";
 const BACKFILL_FILE = "kpl-backfill.json";
@@ -26,6 +27,10 @@ const BACKFILL_FROM = "17:35";
 const PRECLOSE_MS = 20 * 60_000;
 const DAY_MS = 86_400_000;
 const EARLIER_DAYS = 2;
+// The session's hint names this many words at most.
+const HINT_MAX = 3;
+// A hint leaves out the words already placed.
+const PLACED = new Set(["listed", "line", "fixed", "generic"]);
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -63,6 +68,7 @@ export function createNewWordsService({
   setIntervalImpl = setInterval,
   clearIntervalImpl = clearInterval,
   tickMs = 60_000,
+  newId = randomUUID,
 } = {}) {
   if (typeof gate?.run !== "function" || typeof thsOf !== "function" || !archive) throw new RangeError("Invalid new words options");
   let timer = null;
@@ -70,6 +76,8 @@ export function createNewWordsService({
   let prunedOn = null;
   // The slots tried by this process ("date slot"), so an answer that could not be kept is not asked again.
   const tried = new Set();
+  // The session's hint reads the history of its day once: { date, history }.
+  let hintHistory = null;
 
   // The latest trading day whose close has passed at `at`.
   function targetDate(at) {
@@ -140,7 +148,7 @@ export function createNewWordsService({
     const result = newWordsFor({ date, kplOf, thsOf: thsDay, earlier, generic: tags });
     const kept = kplOf(date);
     const record = {
-      v: 1, kind: "run", at: now().toISOString(), date, slot,
+      v: 1, kind: "run", id: String(newId()), at: now().toISOString(), date, slot,
       kplAt: kept?.lastOkAt ?? null, kplOk: fetched.ok, kplError: fetched.ok ? null : fetched.error,
       total: result.total, version: result.version, result,
     };
@@ -205,10 +213,55 @@ export function createNewWordsService({
   return {
     tick,
     latestOf: (date) => latestOf(date),
+    /**
+     * What the closing round of `date` hands the model from (new-word-candidates.mjs):
+     * { record: the day's last run before the morning's, earlier: [{ date, record }] of
+     * the two trading days before that have one }, null when the day has none.
+     */
+    closeInputOf(date) {
+      const list = runs();
+      const record = list.filter((r) => r.date === date && r.slot !== "morning").at(-1) ?? null;
+      if (!record) return null;
+      const earlier = previousTradingDates(date, EARLIER_DAYS).map((day) => ({ date: day, record: latestOf(day, list) })).filter((item) => item.record);
+      return { record, earlier };
+    },
     /** The 复盘 tab's lines for `date` (newWordsView), null when the day has no run. */
     viewOf(date, context = {}) {
       const record = latestOf(date);
       return record ? newWordsView(record, context) : null;
+    },
+    /**
+     * During the session (稿子第四节): Tonghuashun's new words of the pool as it
+     * stands, `tags` its reasons by symbol (what the reason book already holds),
+     * against the history of both sources kept (read once a day). The 开盘啦
+     * source is not asked. Words already placed (on the list, on a line, made
+     * generic, undone by the owner) are left out; HINT_MAX at most. Only shown:
+     * nothing is kept, nothing goes to the model. [{ word, count }]
+     */
+    intradayOf({ date, pool = [], tags = new Map(), themes = [], state = null }) {
+      if (!DATE_RE.test(date ?? "")) return [];
+      if (hintHistory?.date !== date) {
+        const kplOf = (day) => { try { return archive.dayOf(day); } catch { return null; } };
+        const thsDay = (day) => { try { return thsOf(day) ?? null; } catch { return null; } };
+        hintHistory = { date, history: historyFor({ date, kplOf, thsOf: thsDay }) };
+      }
+      const up = {};
+      for (const stock of Array.isArray(pool) ? pool : []) {
+        const reason = (tags.get?.(stock?.symbol) ?? []).filter((tag) => typeof tag === "string" && tag).join("+");
+        if (typeof stock?.symbol === "string" && reason)
+          up[stock.symbol] = { s: Number.isSafeInteger(stock.streak) ? stock.streak : 1, f: Number.isSafeInteger(stock.firstSealTime) ? stock.firstSealTime : null, n: stock.name ?? null, r: reason };
+      }
+      let tagsOfLedger = [];
+      try { tagsOfLedger = generic(); } catch { /* none */ }
+      const result = findNewWords({ date, today: { kpl: null, ths: thsRowsOf({ up, reasons: true }) }, history: hintHistory.history,
+        total: Array.isArray(pool) ? pool.length : 0, generic: tagsOfLedger });
+      return result.words.filter((entry) => !PLACED.has(destinationOf(entry, { themes, state }).kind))
+        .slice(0, HINT_MAX).map((entry) => ({ word: entry.word, count: entry.holders.length }));
+    },
+    /** The market line's half sentence for `date` (newWordsLine), null when the day has no run or no word. */
+    lineOf(date, context = {}) {
+      const record = latestOf(date);
+      return record ? newWordsLine(record, context) : null;
     },
     start() {
       if (timer) return;

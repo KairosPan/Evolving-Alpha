@@ -401,7 +401,8 @@ export function createMarketBoardService({
     const words = [...new Set([...reasonWords, ...lineTags])];
     const facts = { leaders, members, identities, ignition, line, lineTags, words };
     if (!window) return { ...facts, tracked, outside: new Map(), events: new Map(), parts: null };
-    const counts = countsOf({ dates: window.tableDates, records, belongs: belongsTo({ tagKeys, words: reasonWords }) });
+    const lineWords = Array.isArray(line?.lineWords) ? line.lineWords.filter(isText) : [];
+    const counts = countsOf({ dates: window.tableDates, records, belongs: belongsTo({ tagKeys, words: reasonWords, lineWords }) });
     const from = ignition?.date ?? roundStart(counts) ?? (whole ? window.tableDates[0] : window.dates[0]);
     // The days the events are counted over: the tracks', or the table's from its first day.
     const eventDays = whole ? window.tableDates.filter((date) => date >= from) : window.dates;
@@ -485,7 +486,8 @@ export function createMarketBoardService({
     const name = isText(line.name) ? line.name : "";
     const tagKeys = new Set(line.tagKeys ?? []);
     const tags = Array.isArray(line.tags) ? line.tags.filter(isText) : [];
-    const counts = countsOf({ dates: window.tableDates, records, belongs: belongsTo({ tagKeys, words: [name].filter(isText) }) });
+    const lineWords = Array.isArray(line.lineWords) ? line.lineWords.filter(isText) : [];
+    const counts = countsOf({ dates: window.tableDates, records, belongs: belongsTo({ tagKeys, words: [name].filter(isText), lineWords }) });
     const from = roundStart(counts);
     // Each limit-up of the round: its highest board, its first seal (day, then time) and its last name.
     const seen = new Map();
@@ -510,7 +512,7 @@ export function createMarketBoardService({
     const asTheme = { id: null, name, cores, followers: [], reasonWords: [name].filter(isText), ignition: null };
     const facts = themeFactsOf(asTheme, {
       window, records, stages, group: null, nameOf: closedNameOf, todayQuote: () => null, todayPool: null, whole: true, stripRoles: true,
-      proposedDragon, ofLine: { id: line.id, name, tagKeys, tags },
+      proposedDragon, ofLine: { id: line.id, name, tagKeys, tags, lineWords },
     });
     return closedFacts({ themeId: null, themeName: name, owner: null, catalysts: [], facts, window, stages });
   }
