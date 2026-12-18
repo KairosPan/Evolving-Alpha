@@ -371,3 +371,7 @@ test("a dated fact for a role is the rules' own: not a placed stock, let go firs
   const [moved] = run(r2, [mainGroup("l1", ["事实:3", ...NAMES5.slice(1)])], [roomy]);
   assert.equal([...moved.after.cores, ...moved.after.followers].find((m) => m.name === "事实").role, "领涨");
 });
+
+test("a main line held for its new word's theme gets no regular theme from the rules", () => {
+  assert.deepEqual(run(base(), [mainGroup("l1", NAMES5)], [], () => 0, { held: new Set(["l1"]) }), []);
+});

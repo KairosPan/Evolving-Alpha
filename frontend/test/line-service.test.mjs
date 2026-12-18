@@ -1707,3 +1707,37 @@ test("spareThemes: the two agent themes longest without a limit-up, never seen f
   await lines.bootstrap();
   assert.deepEqual(lines.spareThemes(DATE), [{ themeId: "auto-c", name: "租", last: null }, { themeId: "auto-a", name: "光", last: "2026-12-10" }]);
 });
+
+test("no room said as a promise only while it can still be kept: past the window, or the day's one made, it is 'missed'", async (t) => {
+  const D = "2026-12-16";
+  const now = "2026-12-16T12:30:00.000Z";
+  let made;
+  const namer = wordNamer(() => made.lines);
+  made = await setup(t, { seed: sixteen(), namer, now, reasons: new Map(), deps: { newWordsOf: (day) => (day === D ? { record: wordRunOn(D, ["JEPA"]), earlier: [] } : null) } });
+  const { lines } = made;
+  await lines.closeDay({ date: D, stocks: POOL, at: now });
+  await lines.settled();
+  assert.match(lines.wordOrigins().get("jepa").noRoom, /题材最多 16 个/);
+  assert.equal(lines.wordOrigins({ today: "2026-12-18" }).get("jepa").noRoom !== undefined, true);
+  const late = lines.wordOrigins({ today: "2026-12-21" }).get("jepa");
+  assert.equal(late.noRoom, undefined);
+  assert.match(late.missed, /题材最多 16 个/);
+  // The line merged away: no promise either.
+  await lines.decide([line("lz", "别的"), { kind: "line.merge", from: "n0", into: "lz" }], OWNER);
+  const merged = lines.wordOrigins({ today: "2026-12-18" }).get("jepa");
+  assert.equal(merged.noRoom, undefined);
+});
+
+test("a theme the list refuses for another reason than room is not 'no room'", async (t) => {
+  const logged = [];
+  let made;
+  const namer = wordNamer(() => made.lines);
+  made = await setup(t, { namer, reasons: new Map(), log: (l) => logged.push(l), deps: { newWordsOf: (day) => (day === DATE ? { record: wordRunOn(DATE, ["JEPA"]), earlier: [] } : null) } });
+  const realUpsert = made.themes.upsert;
+  made.themes.upsert = async () => { throw new RangeError("分组依据的每一条要有标题。"); };
+  await made.lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await made.lines.settled();
+  made.themes.upsert = realUpsert;
+  assert.equal(made.records().filter((r) => r.kind === "theme.noRoom").length, 0);
+  assert.ok(logged.some((l) => l.includes("分组依据的每一条要有标题")));
+});

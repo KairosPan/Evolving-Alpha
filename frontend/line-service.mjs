@@ -569,8 +569,10 @@ export function createLineService({
         try {
           saved = await themes.upsert(theme);
         } catch (error) {
-          if (error instanceof RangeError) noteNoRoom(who, error.message, at, day, origin);
-          else log(`盘后新词 ${r.origin.word} 的题材没存上：${error?.message ?? error}`);
+          // Room is checked above: a refusal for another reason is no matter of room, and deleting a theme would not help.
+          const room = error instanceof RangeError ? noRoomReason(themes.list(), theme) : null;
+          if (room !== null) noteNoRoom(who, room, at, day, origin);
+          else tellOnce(`refused:${themeId}:${day}`, `盘后新词 ${r.origin.word} 的题材没存上：${error?.message ?? error}`);
           continue;
         }
         record({ kind: "theme.change", themeId, themeName: saved.name, lineId: line.id, action: "create", before: null, after: saved }, meta(at, "rule", { why: newWordWhy(r.origin.word), day, origin }));
@@ -593,6 +595,16 @@ export function createLineService({
       if (r.action === "create" && isNewWordOrigin(r) && !s.undone.has(r.id)) out.add(r.themeId);
       else if (r.action === "members" && r.by === "rule") out.delete(r.themeId);
     }
+    return out;
+  }
+  // The lines a new word's theme of `date` itself may still be made for: on
+  // the word's evening a look between the model's line and its theme leaves
+  // the line to it (later days the rules go by the main line as usual).
+  function heldLines(date) {
+    const s = state();
+    const out = new Set();
+    for (const r of load())
+      if (r.kind === "line.create" && r.by === "model" && isNewWordOrigin(r) && dayOf(r) === date && !s.undone.has(r.id) && stillPlaceable(date, r.line?.id, date)) out.add(r.line.id);
     return out;
   }
   // The trading day of now: the session's (its quote date), else the latest closed one.
@@ -731,10 +743,15 @@ export function createLineService({
         reordered: reorderedOn(date),
         byWords: (words) => pool.filter((stock) => hasWord(reasonText(tags.get(stock.symbol)), words)),
         young: youngThemes(),
+        held: heldLines(date),
       });
       results = await applyActions(actions, when, s, date);
       // A new word's theme that found no room may find it now.
-      await placeNow(date, when);
+      try {
+        await placeNow(date, when);
+      } catch (error) {
+        log(`盘后新词的题材没建：${error?.message ?? error}`);
+      }
       s = state();
       listed = themes.list();
     } catch (error) {
@@ -1062,7 +1079,23 @@ export function createLineService({
   // The words the model placed after the close (records with a new word's
   // origin still in effect): Map<tagKey(word), { created }>, `created` when a
   // new line was made of it.
-  function wordOrigins() {
+  // Whether a new word's theme of word-day `day` for `lineId` may still be
+  // made: the day within the window from `date`, none made of it that day,
+  // the line still there and not merged away.
+  function stillPlaceable(day, lineId, date) {
+    if (!date) return false;
+    let days = [date];
+    try { days = [date, ...previousTradingDatesImpl(date, NEW_WORD_DAYS)]; } catch { /* the day only */ }
+    if (!days.includes(day)) return false;
+    if (load().some((r) => r.kind === "theme.change" && r.action === "create" && isNewWordOrigin(r) && dayOf(r) === day)) return false;
+    const line = state().lines.get(lineId);
+    return Boolean(line && line.mergedInto === null);
+  }
+
+  // `today`: the trading day the words are read on (by default today's):
+  // a word whose theme found no room is `noRoom` while it may still be made
+  // (stillPlaceable), else `missed`.
+  function wordOrigins({ today: on = today() } = {}) {
     const s = state();
     const out = new Map();
     const of = (word) => {
@@ -1081,8 +1114,14 @@ export function createLineService({
         delete value.noRoom;
       } else if (r.kind === NO_ROOM) {
         const value = of(r.origin.word);
-        if (!value.theme) value.noRoom = r.why;
+        if (!value.theme) { value.noRoom = r.why; value.at = { day: dayOf(r), lineId: r.lineId }; }
       }
+    }
+    for (const value of out.values()) {
+      const at = value.at;
+      delete value.at;
+      if (value.noRoom === undefined || !at) continue;
+      if (!stillPlaceable(at.day, at.lineId, on)) { value.missed = value.noRoom; delete value.noRoom; }
     }
     return out;
   }

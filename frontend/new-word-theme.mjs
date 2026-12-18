@@ -66,7 +66,7 @@ export function newWordTheme({ day, line, entry, pool = [], tags = [], poolSourc
     cores,
     followers,
     universeNote: UNIVERSE_NOTE,
-    sources: [poolSource, ...(Array.isArray(line.links) ? line.links : []).filter((l) => isHttps(l?.url)).map((l) => ({ label: l.label, url: l.url }))],
+    sources: [poolSource, ...(Array.isArray(line.links) ? line.links : []).filter((l) => isHttps(l?.url) && isText(l.label)).map((l) => ({ label: l.label, url: l.url }))],
     ...(words.length ? { reasonWords: words } : {}),
   };
 }

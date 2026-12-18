@@ -134,12 +134,14 @@ function withWords(group, found, line) {
  * owner's themes go by the lines' tags only. `young`: the themes a new word
  * after the close was made into whose line has not been main yet (stage 3):
  * below the main line they only gather the line's limit-ups of the day at
- * the end of their followers, like an owner's theme.
+ * the end of their followers, like an owner's theme. `held`: lines whose
+ * new word's theme is still to be made by the lines service (with its note
+ * and origin): the rules make no regular theme for them meanwhile.
  * @param {{ state: object, groups: object[], themes: object[], quiet: (lineId: string, words?: string[]) => number, poolSource: object,
- *   lastUp?: (symbol: string) => string|null, reordered?: Set<string>, byWords?: (words: string[]) => object[], young?: Set<string> }} input
+ *   lastUp?: (symbol: string) => string|null, reordered?: Set<string>, byWords?: (words: string[]) => object[], young?: Set<string>, held?: Set<string> }} input
  * @returns {object[]} actions, in theme order, creates last
  */
-export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp = () => null, reordered = new Set(), byWords = () => [], young = new Set() }) {
+export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp = () => null, reordered = new Set(), byWords = () => [], young = new Set(), held = new Set() }) {
   const actions = [];
   const byLine = new Map(groups.filter((g) => g.lineId).map((g) => [g.lineId, g]));
   const haveTheme = new Set();
@@ -233,7 +235,7 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
     if (!group.lineId || group.candidate || !isMainGroup(group)) continue;
     const line = state.lines.get(group.lineId);
     if (!line || line.mergedInto !== null) continue;
-    if (haveTheme.has(line.id) || ownerDeleted.has(line.id) || themes.some((t) => t.id === themeIdOf(line.id))) continue;
+    if (held.has(line.id) || haveTheme.has(line.id) || ownerDeleted.has(line.id) || themes.some((t) => t.id === themeIdOf(line.id))) continue;
     const after = themeForLine(line, group, { poolSource });
     if (after.cores.length === 0) continue;
     const reason = noRoomReason([...themes, ...created], after);

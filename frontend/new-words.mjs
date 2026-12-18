@@ -334,6 +334,7 @@ function destinationWords(where, word, rank = 0, context = {}) {
   switch (where.kind) {
     case "listed": return placed?.theme?.name === where.name ? `模型认成新线，当晚加了题材 ${where.name}` : `已在名单（题材 ${where.name}）`;
     case "line":
+      if (placed?.created && placed.missed) return `模型认成新线 ${where.name}；名单放不下（${placed.missed}），没加题材，也不再补建`;
       if (placed?.created && placed.noRoom) return `模型认成新线 ${where.name}；名单放不下（${placed.noRoom}），没加题材。删一个题材，${NEW_WORD_DAYS_TEXT}内会补建`;
       if (placed?.theme) return `模型认成新线 ${where.name}，当晚加了题材 ${placed.theme.name}`;
       return placed ? `模型${placed.created ? "认成新线" : "接到线"} ${where.name}` : `已有线 ${where.name}`;
@@ -365,6 +366,7 @@ export function newWordsLine(record, context = {}) {
           const spare = spareOf(context);
           return `${entry.word} → 新线 ${where.name}（放不下${spare.length ? `；可删 ${spare.map((t) => t.name).join("、")}，在复盘栏点` : ""}）`;
         }
+        if (placed?.created && placed.missed) return `${entry.word} → 新线 ${where.name}（放不下，没加题材）`;
         return `${entry.word} → ${placed?.created ? "新线" : "线"} ${where.name}`;
       }
       case "generic": return `${entry.word} → 泛标签`;

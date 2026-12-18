@@ -305,3 +305,17 @@ test("a word whose new line got its theme, and one whose theme found no room wit
   // No spare given: said without them.
   assert.equal(newWordsLine(record(one), { ...full, spare: [] }), "盘后新词：JEPA → 新线 JEPA·世界模型（放不下）");
 });
+
+test("a word's theme that will not be made up for any more says so, with no 删", () => {
+  const state = ledger([
+    { kind: "line.create", line: { id: "lj", name: "JEPA·世界模型" }, origin: { kind: "newWord", word: "JEPA", record: "w1" } },
+    { kind: "tag.bind", tag: "JEPA", lineId: "lj", match: "word", origin: { kind: "newWord", word: "JEPA", record: "w1" } },
+  ]);
+  const one = { ...fiveWords(), words: fiveWords().words.slice(0, 1) };
+  const context = { themes: [], state, handed: true, spare: [{ themeId: "a", name: "光", last: null }],
+    origins: new Map([["jepa", { created: true, missed: "题材最多 16 个，先删掉一个再加。" }]]) };
+  const view = newWordsView(record(one), context);
+  assert.deepEqual(view.items[0].lines, ["去向：模型认成新线 JEPA·世界模型；名单放不下（题材最多 16 个，先删掉一个再加。），没加题材，也不再补建"]);
+  assert.equal(view.items[0].spare, undefined);
+  assert.equal(newWordsLine(record(one), context), "盘后新词：JEPA → 新线 JEPA·世界模型（放不下，没加题材）");
+});
