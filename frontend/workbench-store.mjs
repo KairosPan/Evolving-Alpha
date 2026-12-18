@@ -116,6 +116,16 @@ export function createStore({ dir, fs = nodeFs }) {
       return entries.filter((name) => NAME.test(name) && name.startsWith(prefix)).sort();
     },
 
+    // Gives the data file `from` the name `to`. An existing `to` is never
+    // overwritten (EEXIST); a missing `from` is ENOENT. The new name is linked
+    // before the old one goes, so the file always has at least one of them.
+    rename(from, to) {
+      const fromPath = pathOf(from);
+      const toPath = pathOf(to);
+      fs.linkSync(fromPath, toPath);
+      fs.unlinkSync(fromPath);
+    },
+
     readLines(name) {
       const text = readText(pathOf(name));
       const records = [];
