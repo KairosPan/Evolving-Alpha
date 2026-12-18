@@ -323,3 +323,16 @@ test("settings: defaults without a file, the last good line wins, bad values are
     { maxNames: 3, nameShare: [1, 3], dailyLossPct: 3 }, { ...first, extra: 1 },
   ]) assert.throws(() => checkSettings(wrong), RangeError, JSON.stringify(wrong));
 });
+
+// ---- Final review ----
+
+test("gate 2: a book still quoted the day before is not fresh, in the auction too, for buys and sells", () => {
+  const friday = kaisa({ at: "2026-12-18 15:00:03" });
+  refused(checkBuy(intent(), ctx({ book: friday })), 2, /不是今天/);
+  refused(checkBuy(intent(), ctx({ book: friday, phase: "open-auction", venue: "auction" })), 2, /不是今天/);
+  const held = foldAccount([open(), ...holding("sz000796")]);
+  refused(checkSell({ symbol: "sz000796", priceCents: 307, venue: "auction" },
+    { account: held, date: TODAY, phase: "open-auction", book: friday, fresh: true, rules: RULES_2026 }), 2, /不是今天/);
+  assert.equal(checkSell({ symbol: "sz000796", priceCents: 307, venue: "auction" },
+    { account: held, date: TODAY, phase: "open-auction", book: kaisa({ at: "09:15:03" }), fresh: true, rules: RULES_2026 }).ok, true);
+});

@@ -12,7 +12,7 @@
 // nothing has traded when the 排板 goes in at 09:15 (preflight D8). Every other
 // order (continuous, and held ones decided from 09:25 or at lunch) needs a
 // trade today.
-import { checkPrice, inScope, lotsDown, rulesOn, worstFees } from "./exchange-rules.mjs";
+import { beijing, checkPrice, inScope, lotsDown, rulesOn, worstFees } from "./exchange-rules.mjs";
 import { frozenBy, liveOn, sellableOf } from "./paper-ledger.mjs";
 import { STAGE_TO_MODE } from "./mode-words.js";
 
@@ -112,11 +112,13 @@ export function lockState(account, totalCents, settings, date) {
 
 const refuse = (gate, why, extra = {}) => ({ ok: false, gate, why, ...extra });
 
-// Gate 2: the quote is fresh; an auction order needs the code, the name and
-// the limits; any other order needs a trade today.
-function quoteGate(sideOf, symbol, name, venue, { book, fresh }) {
+// Gate 2: the quote is fresh and quoted today (a book still showing the day
+// before carries the day before's limits); an auction order needs the code,
+// the name and the limits; any other order needs a trade today.
+function quoteGate(sideOf, symbol, name, venue, { book, fresh, date }) {
   if (!book) return refuse(2, "没有报价");
   if (!fresh) return refuse(2, "报价不新");
+  if (!Number.isFinite(book.quotedMs) || beijing(book.quotedMs).date !== date) return refuse(2, "报价还不是今天的");
   if (sideOf === "buy") {
     const scope = inScope({ symbol, name: book.name || name });
     if (!scope.ok) return refuse(2, `不在交易范围：${scope.why}`);
