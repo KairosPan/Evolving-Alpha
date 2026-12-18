@@ -168,9 +168,11 @@ function checkShape(record) {
   }
 }
 
-// Whether an order can still trade on `date`: held or open, and of that day
-// (an order from an earlier day has lapsed).
-const liveOn = (order, date) => LIVE.has(order.state) && order.record.date >= date;
+/**
+ * Whether an order can still trade on `date`: held or open, and of that day
+ * (an order from an earlier day has lapsed, even before a record of `date` says so).
+ */
+export const liveOn = (order, date) => LIVE.has(order.state) && order.record.date >= date;
 
 // The shares of a symbol that sell orders live on `date` still mean to sell.
 function sellingOf(account, symbol, date) {
@@ -253,17 +255,20 @@ export function checkAppend(account, record) {
   }
 }
 
-// What resting buys hold back: price × the shares left, and the most fees
-// those shares can still cost on top of what the order has paid.
+/**
+ * What a resting buy holds back: price × the shares left, and the most fees
+ * those shares can still cost on top of what the order has paid. 0 for a sell.
+ */
+export function frozenBy(order) {
+  if (order.record.side !== "buy") return 0;
+  const rest = order.record.priceCents * order.remaining;
+  const fees = feesFor("buy", order.amountCents, rest, rulesOn(order.record.date));
+  return rest + fees.commission + fees.transfer + fees.stamp;
+}
+
 function refreshCash(account) {
   let frozen = 0;
-  for (const id of account.live) {
-    const order = account.orders.get(id);
-    if (order.record.side !== "buy") continue;
-    const rest = order.record.priceCents * order.remaining;
-    const fees = feesFor("buy", order.amountCents, rest, rulesOn(order.record.date));
-    frozen += rest + fees.commission + fees.transfer + fees.stamp;
-  }
+  for (const id of account.live) frozen += frozenBy(account.orders.get(id));
   account.frozenCents = frozen;
   account.availableCents = account.cashCents - frozen;
 }
