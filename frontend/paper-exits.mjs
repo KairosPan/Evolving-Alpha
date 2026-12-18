@@ -96,6 +96,9 @@ export function checkRules(rules, symbol) {
   });
   if (!rules.some((rule) => rule.kind === "stop")) throw new RangeError("卖法里要有一条“跌到就卖”");
   if (!rules.some((rule) => rule.kind === "days")) throw new RangeError("卖法里要有一条“最多拿几天”");
+  // Two 到点卖 at one time would share one spent key (spentKey).
+  const times = rules.filter((rule) => rule.kind === "at").map((rule) => rule.time);
+  if (new Set(times).size !== times.length) throw new RangeError("同一个时刻只能有一条“到点卖”");
   return rules;
 }
 
@@ -221,8 +224,9 @@ const lookup = (table, symbol) => (table instanceof Map ? table.get(symbol) : ta
  * 收盘没板明天卖 whose close is not the limit up ("收盘没板"), and a held stock
  * whose sell order expired unfilled today ("没卖掉"). One entry a symbol;
  * 没卖掉 wins over 收盘没板. A 收盘没板明天卖 holding whose close or limit up is
- * not known comes back as "收盘价不明": not owed, for the account to note.
+ * not known is not owed: it comes back in `unknown`, for the account to note.
  * closesCents / limitsUp: Map or object by symbol; expiredSells: symbols or { symbol }.
+ * → { owed: [{ symbol, why: "收盘没板" | "没卖掉" }], unknown: [symbol] }
  */
 export function closeDecisions(account, closesCents, limitsUp, expiredSells = []) {
   const owed = new Map();
@@ -231,13 +235,14 @@ export function closeDecisions(account, closesCents, limitsUp, expiredSells = []
     if (account.positions.has(symbol) && !owed.has(symbol)) owed.set(symbol, { symbol, why: "没卖掉" });
   }
   const noSeal = [];
+  const unknown = [];
   for (const [symbol, position] of account.positions) {
     if (owed.has(symbol)) continue;
     if (!(position.rules?.list ?? []).some((rule) => rule.kind === "noSeal")) continue;
     const close = lookup(closesCents, symbol);
     const up = lookup(limitsUp, symbol);
-    if (!positiveInt(close) || !positiveInt(up)) noSeal.push({ symbol, why: "收盘价不明" });
+    if (!positiveInt(close) || !positiveInt(up)) unknown.push(symbol);
     else if (close !== up) noSeal.push({ symbol, why: "收盘没板" });
   }
-  return [...noSeal, ...owed.values()];
+  return { owed: [...noSeal, ...owed.values()], unknown };
 }

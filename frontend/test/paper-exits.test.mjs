@@ -290,6 +290,7 @@ test("checkRules refuses an unknown kind, bad numbers, and a list without 跌到
     [...base, { kind: "at", time: "09:29" }],
     [...base, { kind: "at", time: "14:57" }],
     [...base, { kind: "at", time: "10:30", onlyUnsealed: "yes" }],
+    [...base, { kind: "at", time: "10:30", onlyUnsealed: true }, { kind: "at", time: "10:30" }],
     [...base, { kind: "break", waitMin: -1 }],
     [...base, { kind: "auction", when: [] }],
     [...base, { kind: "auction", when: [{ kind: "oneWord", is: true }, { kind: "oneWord", is: true },
@@ -320,18 +321,18 @@ test("closeDecisions: a 收盘没板明天卖 holding not sealed at the close is
   };
   const closes = { sz000796: 700, sh600001: 743, sh600002: 700, sh600003: 700 };
   const limits = { sz000796: 743, sh600001: 743, sh600002: 743, sh600003: 743 };
-  assert.deepEqual(closeDecisions(account, closes, limits, []), [{ symbol: "sz000796", why: "收盘没板" }]);
-  assert.deepEqual(closeDecisions(account, new Map(Object.entries(closes)), new Map(Object.entries(limits)), ["sh600002"]), [
-    { symbol: "sz000796", why: "收盘没板" },
-    { symbol: "sh600002", why: "没卖掉" },
-  ]);
-  // A close or limit not known: 收盘价不明, for the account to note, not 收盘没板.
-  assert.deepEqual(closeDecisions(account, { sh600001: 743 }, limits, []), [{ symbol: "sz000796", why: "收盘价不明" }]);
-  assert.deepEqual(closeDecisions(account, closes, { sz000796: 743 }, []), [
-    { symbol: "sz000796", why: "收盘没板" }, { symbol: "sh600001", why: "收盘价不明" },
-  ]);
+  assert.deepEqual(closeDecisions(account, closes, limits, []), { owed: [{ symbol: "sz000796", why: "收盘没板" }], unknown: [] });
+  assert.deepEqual(closeDecisions(account, new Map(Object.entries(closes)), new Map(Object.entries(limits)), ["sh600002"]), {
+    owed: [{ symbol: "sz000796", why: "收盘没板" }, { symbol: "sh600002", why: "没卖掉" }],
+    unknown: [],
+  });
+  // A close or limit not known: not owed (no sell at the open), listed apart for the account to note.
+  assert.deepEqual(closeDecisions(account, { sh600001: 743 }, limits, []), { owed: [], unknown: ["sz000796"] });
+  assert.deepEqual(closeDecisions(account, closes, { sz000796: 743 }, []), {
+    owed: [{ symbol: "sz000796", why: "收盘没板" }], unknown: ["sh600001"],
+  });
   // One entry a symbol, 没卖掉 first; a sell that expired for a stock no longer held owes nothing.
-  assert.deepEqual(closeDecisions(account, closes, limits, [{ symbol: "sz000796" }, "sh600999"]), [
-    { symbol: "sz000796", why: "没卖掉" },
-  ]);
+  assert.deepEqual(closeDecisions(account, closes, limits, [{ symbol: "sz000796" }, "sh600999"]), {
+    owed: [{ symbol: "sz000796", why: "没卖掉" }], unknown: [],
+  });
 });
