@@ -278,3 +278,30 @@ test("where a word goes, before and after the closing round, and past the three 
   assert.equal(newWordsLine(record({ ...fiveWords(), words: [] }), {}), null);
   assert.equal(newWordsLine(null, {}), null);
 });
+
+// ---- 第三段：建成了、放不下 ----
+
+test("a word whose new line got its theme, and one whose theme found no room with the two to delete", () => {
+  const state = ledger([
+    { kind: "line.create", line: { id: "lj", name: "JEPA·世界模型" }, origin: { kind: "newWord", word: "JEPA", record: "w1" } },
+    { kind: "tag.bind", tag: "JEPA", lineId: "lj", match: "word", origin: { kind: "newWord", word: "JEPA", record: "w1" } },
+  ]);
+  const one = { ...fiveWords(), words: fiveWords().words.slice(0, 1) };
+  const built = { themes: [{ id: "line-lj", name: "JEPA·世界模型", reasonWords: ["JEPA"] }], state, handed: true,
+    origins: new Map([["jepa", { created: true, theme: { id: "line-lj", name: "JEPA·世界模型" } }]]) };
+  assert.equal(placeOf(newWordsView(record(one), built), 0), "去向：模型认成新线，当晚加了题材 JEPA·世界模型");
+  assert.equal(newWordsView(record(one), built).items[0].spare, undefined);
+  assert.equal(newWordsLine(record(one), built), "盘后新词：JEPA → 新线 JEPA·世界模型，加了题材");
+  const spare = [{ themeId: "auto-c", name: "租", last: null }, { themeId: "auto-a", name: "光", last: "2026-12-10" }];
+  const full = { themes: [], state, handed: true, spare,
+    origins: new Map([["jepa", { created: true, noRoom: "题材最多 16 个，先删掉一个再加。" }]]) };
+  const view = newWordsView(record(one), full);
+  assert.deepEqual(view.items[0].lines.slice(-2), [
+    "去向：模型认成新线 JEPA·世界模型；名单放不下（题材最多 16 个，先删掉一个再加。），没加题材。删一个题材，两个交易日内会补建",
+    "最久没涨停的 agent 题材：租（日线本里没见过涨停）、光（12-10 以后没涨停）",
+  ]);
+  assert.deepEqual(view.items[0].spare, spare);
+  assert.equal(newWordsLine(record(one), full), "盘后新词：JEPA → 新线 JEPA·世界模型（放不下；可删 租、光，在复盘栏点）");
+  // No spare given: said without them.
+  assert.equal(newWordsLine(record(one), { ...full, spare: [] }), "盘后新词：JEPA → 新线 JEPA·世界模型（放不下）");
+});

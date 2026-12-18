@@ -319,12 +319,24 @@ function waitingWords(rank, { handed = false, due = null } = {}) {
   if (rank >= HANDED_MAX) return `今天交不下（一天最多交模型 ${HANDED_MAX} 个），之后两个交易日再交`;
   return handed ? "交给模型了，还没认出去向（那一轮没成的会再试，被上限挡住的之后两个交易日再交）" : (due ? `等 ${due} 定稿那一轮交模型认` : "等定稿那一轮交模型认");
 }
-// `origins`: the words the model placed (line-service wordOrigins: key -> { created }).
+// A new word's theme with no room is made up for this long (line-service.mjs).
+const NEW_WORD_DAYS_TEXT = "两个交易日";
+// A word whose new line found no room for its theme (stage 3): `origins` says so.
+const roomless = (where, word, context) => {
+  const placed = context.origins instanceof Map ? context.origins.get(tagKey(word)) : null;
+  return where.kind === "line" && placed?.created === true && typeof placed.noRoom === "string";
+};
+const spareOf = (context) => (Array.isArray(context.spare) ? context.spare.filter((t) => typeof t?.themeId === "string" && typeof t.name === "string") : []);
+const spareText = (spare) => `最久没涨停的 agent 题材：${spare.map((t) => `${t.name}（${typeof t.last === "string" ? `${t.last.slice(5)} 以后没涨停` : "日线本里没见过涨停"}）`).join("、")}`;
+// `origins`: the words the model placed (line-service wordOrigins: key -> { created, theme?, noRoom? }).
 function destinationWords(where, word, rank = 0, context = {}) {
   const placed = context.origins instanceof Map ? context.origins.get(tagKey(word)) : null;
   switch (where.kind) {
-    case "listed": return `已在名单（题材 ${where.name}）`;
-    case "line": return placed ? `模型${placed.created ? "认成新线" : "接到线"} ${where.name}` : `已有线 ${where.name}`;
+    case "listed": return placed?.theme?.name === where.name ? `模型认成新线，当晚加了题材 ${where.name}` : `已在名单（题材 ${where.name}）`;
+    case "line":
+      if (placed?.created && placed.noRoom) return `模型认成新线 ${where.name}；名单放不下（${placed.noRoom}），没加题材。删一个题材，${NEW_WORD_DAYS_TEXT}内会补建`;
+      if (placed?.theme) return `模型认成新线 ${where.name}，当晚加了题材 ${placed.theme.name}`;
+      return placed ? `模型${placed.created ? "认成新线" : "接到线"} ${where.name}` : `已有线 ${where.name}`;
     case "generic": return "模型判成泛标签，不成线";
     case "fixed": return "这个词的归属你撤回过";
     case "regular": return "已在常规候选里（同花顺标签够 3 家，收盘那一轮照常交模型）";
@@ -347,8 +359,14 @@ export function newWordsLine(record, context = {}) {
     const n = Array.isArray(entry.holders) ? entry.holders.length : 0;
     const placed = context.origins instanceof Map ? context.origins.get(tagKey(entry.word)) : null;
     switch (where.kind) {
-      case "listed": return `${entry.word} 已在名单`;
-      case "line": return `${entry.word} → ${placed?.created ? "新线" : "线"} ${where.name}`;
+      case "listed": return placed?.theme?.name === where.name ? `${entry.word} → 新线 ${where.name}，加了题材` : `${entry.word} 已在名单`;
+      case "line": {
+        if (roomless(where, entry.word, context)) {
+          const spare = spareOf(context);
+          return `${entry.word} → 新线 ${where.name}（放不下${spare.length ? `；可删 ${spare.map((t) => t.name).join("、")}，在复盘栏点` : ""}）`;
+        }
+        return `${entry.word} → ${placed?.created ? "新线" : "线"} ${where.name}`;
+      }
       case "generic": return `${entry.word} → 泛标签`;
       case "fixed": return `${entry.word}（你撤回过）`;
       case "regular": return `${entry.word}（${n} 家，常规候选）`;
@@ -407,6 +425,10 @@ export function newWordsView(record, context = {}) {
     const { where } = ranked[i];
     const place = destinationWords(where, entry.word, ranked[i].rank, context);
     const title = `${entry.word}${entry.merged?.length ? `（也写作 ${entry.merged.join("、")}）` : ""}：${holders.length} 家——${holders.map((h) => h.name).join("、")}`;
+    if (roomless(where, entry.word, context)) {
+      const spare = spareOf(context);
+      return { title, lines: [`去向：${place}`, ...(spare.length ? [spareText(spare)] : [])], ...(spare.length ? { spare } : {}) };
+    }
     if (!isWaiting(where)) return { title, lines: [`去向：${place}`] };
     const lines = [`开盘啦口径 ${entry.kpl} 家、同花顺口径 ${entry.ths} 家${kplUsed && taken ? `（${taken} 取的）` : ""}`];
     const quoted = holders.find((holder) => typeof holder.quote === "string" && holder.quote);

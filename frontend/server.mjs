@@ -576,7 +576,14 @@ export function createWorkbenchServer({
       if (Number.isFinite(at)) due = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(at));
     } catch { /* no time said */ }
     const lines = lineService();
-    return { themes: themesService().list(), state: lines.state(), origins: typeof lines.wordOrigins === "function" ? lines.wordOrigins() : new Map(), handed, due };
+    // A word whose theme found no room names the two agent themes longest without a limit-up.
+    let spare = [];
+    try {
+      spare = typeof lines.spareThemes === "function" ? lines.spareThemes(date) ?? [] : [];
+    } catch (error) {
+      console.error(`${date} 可删的题材没算出来：${error?.message ?? error}`);
+    }
+    return { themes: themesService().list(), state: lines.state(), origins: typeof lines.wordOrigins === "function" ? lines.wordOrigins() : new Map(), handed, due, spare };
   }
   // The market line's new words: of the day the line shows (the session's
   // look, else the latest review), { date, line }; null without one.
@@ -1269,6 +1276,14 @@ export function createWorkbenchServer({
             return;
           }
           service.remove(id);
+          // Room made: a new word's theme waiting for it is made now, not at the next look (not waited for).
+          try {
+            const lines = lineService();
+            if (typeof lines.fillNewWords === "function")
+              Promise.resolve(lines.fillNewWords()).catch((error) => console.error(`删题材后补建盘后新词的题材没成：${error?.message ?? error}`));
+          } catch (error) {
+            console.error(`删题材后补建盘后新词的题材没成：${error?.message ?? error}`);
+          }
           res.writeHead(204, { "Cache-Control": "no-store" });
           res.end();
         },

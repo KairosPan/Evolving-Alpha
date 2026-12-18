@@ -712,3 +712,15 @@ test("a change that came of a new word after the close says so", () => {
   assert.match(section, /（因为盘后新词 &lt;JEPA&gt;）/);
   assert.equal(section.match(/因为盘后新词/g).length, 1);
 });
+
+test("a word whose theme found no room shows 删 for the two agent themes longest without a limit-up", () => {
+  const spare = [{ themeId: "auto-c", name: "租", last: null }, { themeId: "auto-a", name: "光", last: "2026-12-10" }];
+  const words = { ...NEW_WORDS, items: [{ title: "JEPA：3 家", lines: ["去向：模型认成新线 JEPA；名单放不下"], spare }] };
+  const html = reviewPageHtml({ days: ["2026-12-07"], day: DAY, review: { ...REVIEW, review: FULL, newWords: words }, themeIds: ["auto-a", "auto-c"] });
+  const ids = [...html.matchAll(/data-review="delete-theme" data-theme-id="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(ids.includes("auto-c") && ids.includes("auto-a"), ids.join(","));
+  // Deleted meanwhile: said so, no button.
+  const gone = reviewPageHtml({ days: ["2026-12-07"], day: DAY, review: { ...REVIEW, review: FULL, newWords: words }, themeIds: ["auto-a"] });
+  assert.ok(!gone.includes('data-theme-id="auto-c"'));
+  assert.ok(text(gone).includes("已不在名单"));
+});
