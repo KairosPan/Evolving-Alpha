@@ -1345,7 +1345,9 @@ test("a retried sellNow after a crash between its control and its order places t
   s.setNow("10:00:02");
   const retried = account.sellNow("sz000796", { opId: "k-1" });
   assert.equal(retried.order.id, id);
-  assert.equal(account.sellNow("sz000796", { opId: "k-1" }).order.id, id);
+  assert.equal(retried.duplicate, false, "the order went out now: not a duplicate");
+  const again = account.sellNow("sz000796", { opId: "k-1" });
+  assert.deepEqual([again.order.id, again.duplicate], [id, true]);
   assert.deepEqual(s.fresh().map((r) => [r.kind, r.id]), [["order", id]]);
 
   // The reset renamed the ledger, then the service died before the opening.

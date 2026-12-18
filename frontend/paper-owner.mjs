@@ -186,7 +186,7 @@ export function createOwnerOps(core) {
       const record = prior ?? ownerRecord("sellNow", opId, at, { why: "所有者卖掉", symbol, orderId: id });
       if (!prior) core.append(record);
       core.append(order);
-      return { record, order, duplicate: Boolean(prior) };
+      return { record, order, duplicate: false }; // placed now, also on a retry that found only its control
     },
 
     resumeDrawdown({ opId } = {}) {

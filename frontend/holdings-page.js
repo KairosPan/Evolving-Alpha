@@ -450,7 +450,7 @@ const SELL_CAP = "“卖掉”要点两次。连续竞价时马上报出去，�
 const ORDERS_CAP = "状态是这些里的一个：压着（到 09:30 或 13:00 才报出去）、在竞价里、排队中（前面还有多少）、挂着、部分成交、已成交（怎么成交的）、已撤、过期、没下单（为什么）。还在场内的单子每张一个“撤单”。";
 const PAPER_NOT_READ = "模拟账户暂时读不出来，稍后再试。";
 const PAPER_STALE = "模拟账户这次没读出来，下面是上一次的。";
-const PAPER_NO_ANSWER = "没收到回音，网络不通。看下面的账户办没办成，没办成就再点一次。";
+const PAPER_NO_ANSWER = "没收到回音（网络不通或服务太慢）。看看账户办没办成，没办成就再点一次。";
 const PAPER_NOT_DONE = "没办成，稍后再试。";
 const DONE_BEFORE = "这一下之前已经办过了。";
 const DRAWDOWN_LOCKED = "回撤闸锁了：不开新仓，等你点“恢复”";
@@ -530,7 +530,8 @@ function createPaperPage({ onChange, toast, getToken, newOpId, timers }) {
     active: false, view: null, failed: false, loading: false,
     busy: false, // a write is out: one at a time across the page
     armed: null, // the control waiting for its confirming click: "sell:<symbol>" or "reset"
-    // What the last write said, where it was made: { text, account } (the account as it stood then).
+    // What the last write said, where it was made: { text, account }, `account` being the
+    // account as the first read after the note showed it (undefined until that read lands).
     notes: { top: null, holdings: null, orders: null, foot: null },
   };
   // The opId of each operation ("stop", "cancel:<id>", "sell:<symbol>", …) with
@@ -541,14 +542,16 @@ function createPaperPage({ onChange, toast, getToken, newOpId, timers }) {
   const noteTimers = {};
   let timer, readId = 0, reading = null;
   const changed = () => { if (state.active) onChange(); };
-  // A note goes with the next read that changes the account, or after 60 s.
+  // A note goes with a read that changes the account from what the first read
+  // after it showed (that first read, the write's own reload, only sets the
+  // baseline), or after 60 s.
   function unsay(where) {
     timers.clearTimeout(noteTimers[where]);
     state.notes[where] = null;
   }
   function say(where, text) {
     unsay(where);
-    state.notes[where] = { text, account: accountOf(state.view) };
+    state.notes[where] = { text, account: undefined };
     noteTimers[where] = timers.setTimeout(() => {
       state.notes[where] = null;
       changed();
@@ -580,6 +583,7 @@ function createPaperPage({ onChange, toast, getToken, newOpId, timers }) {
       state.view = data;
       for (const [key, op] of ops) if (id >= op.from) ops.delete(key);
       const account = accountOf(data);
+      for (const note of Object.values(state.notes)) if (note && note.account === undefined) note.account = account;
       for (const where of Object.keys(state.notes)) if (state.notes[where] && state.notes[where].account !== account) unsay(where);
     }
     state.failed = !data;

@@ -1129,7 +1129,7 @@ test("stop, cancel and sell go out with the token and one opId, sell and reset a
   const id = PAPER.orders[0].id;
   answer = () => { throw new TypeError("fetch failed"); };
   f.click("paper-cancel", { id }); await settle();
-  assert.match(f.page.render(), /<h2>今天的委托和成交<\/h2><p class="wb-warn" role="alert"><span>没收到回音，网络不通。看下面的账户办没办成，没办成就再点一次。<\/span><\/p>/);
+  assert.match(f.page.render(), /<h2>今天的委托和成交<\/h2><p class="wb-warn" role="alert"><span>没收到回音（网络不通或服务太慢）。看看账户办没办成，没办成就再点一次。<\/span><\/p>/);
   answer = () => ({ record: {}, cancelled: false, duplicate: false });
   view = paperView({ stopped: true, orders: [{ ...PAPER.orders[0], cancelRequested: true }, PAPER.orders[1]] });
   f.click("paper-cancel", { id }); await settle();
@@ -1302,5 +1302,43 @@ test("fix 4: a refusal's line goes with the next read that changes the account, 
   clock.tick(55000); await settle();
   assert.match(f.page.render(), line);
   clock.tick(5000); await settle();
+  assert.doesNotMatch(f.page.render(), /role="alert"/);
+});
+
+// ---- Task 17 fix round 2 ----
+
+test("fix 2.1: a refusal's line is measured from the read after it, so a change already on its way does not take it", async (t) => {
+  let view = paperView();
+  const filled = { ...PAPER.orders[0], status: "已成交", fills: [{ at: at("10:43:00"), priceCents: 743, qty: 2600, how: "排队排到", feesCents: 5 }] };
+  const f = fixture(t, (url, o) => {
+    if (o?.method !== "POST") return view;
+    // While the 卖掉 was out, an unrelated order filled: the write's own reload shows it.
+    view = paperView({ orders: [filled, PAPER.orders[1]] });
+    return httpError(422, { error: { code: "PAPER_REFUSED", message: "这只的报价不新，等报价恢复再卖" } });
+  });
+  const line = /<h2>手里的<\/h2><p class="wb-warn" role="alert"><span>这只的报价不新，等报价恢复再卖<\/span><\/p>/;
+  f.page.setActive(true); await settle();
+  f.click("paper-sell", { symbol: "sz000796" }); f.click("paper-sell", { symbol: "sz000796" }); await settle();
+  assert.equal(f.reads().length, 2, "the write's reload landed");
+  assert.match(f.page.render(), line, "the reload set the baseline; it is not a change");
+  f.visibility(false); await settle();
+  assert.match(f.page.render(), line);
+  view = paperView({ orders: [filled, PAPER.orders[1]], stopped: true });
+  f.visibility(false); await settle();
+  assert.doesNotMatch(f.page.render(), /role="alert"/, "a later change takes it");
+});
+
+test("fix 2.4: a line made before any good read is measured from the first good read", async (t) => {
+  let view = httpError(503, null);
+  const f = fixture(t, (url, o) => (o?.method === "POST" ? (() => { throw new TypeError("fetch failed"); })() : view));
+  f.page.setActive(true); await settle();
+  f.click("paper-stop"); await settle();
+  const line = /<p class="wb-warn" role="alert"><span>没收到回音（网络不通或服务太慢）。看看账户办没办成，没办成就再点一次。<\/span><\/p>/;
+  assert.match(f.page.render(), line);
+  view = paperView();
+  f.visibility(false); await settle();
+  assert.match(f.page.render(), line, "the first good read is the baseline, not a change");
+  view = paperView({ stopped: true });
+  f.visibility(false); await settle();
   assert.doesNotMatch(f.page.render(), /role="alert"/);
 });
