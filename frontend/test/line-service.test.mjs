@@ -1529,3 +1529,18 @@ test("the day's changes say which came of a new word; wordOrigins knows what the
   await lines.undo(shown[0].id);
   assert.equal(lines.wordOrigins().has("jepa"), false);
 });
+
+test("a look during the session carries the hint of Tonghuashun's new words; one after the close does not ask", async (t) => {
+  const asked = [];
+  const hint = (input) => { asked.push(input); return [{ word: "JEPA", count: 2 }]; };
+  const { lines } = await setup(t, { deps: { hint } });
+  const look = await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  assert.deepEqual(look.newWords, [{ word: "JEPA", count: 2 }]);
+  assert.equal(asked[0].date, DATE);
+  assert.ok(asked[0].tags instanceof Map && Array.isArray(asked[0].themes) && asked[0].state);
+  const late = await lines.look({ date: DATE, stocks: POOL, at: "2026-12-14T08:00:00.000Z" });
+  assert.equal(late.newWords, undefined);
+  assert.equal(asked.length, 1);
+  const broken = await setup(t, { deps: { hint: () => { throw new Error("x"); } } });
+  assert.equal((await broken.lines.look({ date: DATE, stocks: POOL, at: T1 })).newWords, undefined);
+});

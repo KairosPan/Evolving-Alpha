@@ -544,6 +544,8 @@ export function createWorkbenchServer({
       answerer: linesModelOn() ? lineAnswerer() : null,
       // The day's new words after the close, for the closing round (the run before the morning's).
       newWordsOf: (date) => newWordsService().closeInputOf(date),
+      // During the session, Tonghuashun's new words of each look's pool: only shown.
+      hint: (input) => newWordsService().intradayOf(input),
     }));
   };
   // The lines as the page shows them: merged-away lines left out, each with

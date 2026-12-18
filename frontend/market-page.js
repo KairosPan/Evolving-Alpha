@@ -958,6 +958,14 @@ export function createMarketPage({
     const words = state.daily?.newWords;
     return words?.date === date && isText(words.line) ? `；${words.line}` : "";
   }
+  // During the session, the look's hint of Tonghuashun's new words: shown only, recognised after the close.
+  function hintNote(shown) {
+    if (shown?.live !== true || shown.closed === true) return "";
+    const words = list(shown.newWords).filter((item) => isText(item?.word) && finite(item.count));
+    if (!words.length) return "";
+    if (words.length === 1) return `；同花顺口径的新词：${words[0].word}（${words[0].count} 家，只是提示，收盘后再认）`;
+    return `；同花顺口径的新词：${words.map((item) => `${item.word}（${item.count} 家）`).join("、")}，只是提示，收盘后再认`;
+  }
   // One line, folded to its headline: the server's look at today's pool while
   // the day has no review yet (盘中, or 收盘 once the market has closed, with
   // the time the pool stood so), else the latest day's review. Above it, the day a review could not be made for.
@@ -970,7 +978,7 @@ export function createMarketPage({
     const [shown, label] = usable(live) ? [live, `${live.closed === true ? "收盘" : "盘中"} ${clock(live.at)}`] : usable(review) ? [review, "收盘复盘"] : [null, ""];
     if (!shown) return failed;
     return `${failed}<details class="day-review" data-market-page-daily${state.dailyOpen ? " open" : ""}>` +
-      `<summary>${esc(`${shown.date.slice(5)} ${label}：${shown.headline}${roundsNote(shown.date)}${newWordsNote(shown.date)}`)}</summary><div class="day-review-text">${esc(shown.text)}</div></details>`;
+      `<summary>${esc(`${shown.date.slice(5)} ${label}：${shown.headline}${roundsNote(shown.date)}${hintNote(shown)}${newWordsNote(shown.date)}`)}</summary><div class="day-review-text">${esc(shown.text)}</div></details>`;
   }
   const stalePool = (receivedAt) => `涨停池这次没拿到，下面是 ${clock(receivedAt)} 的。`;
   function poolRow(group, followed) {

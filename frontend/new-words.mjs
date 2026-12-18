@@ -247,6 +247,15 @@ export function thsRowsOf(record) {
 export function newWordsFor({ date, kplOf, thsOf, earlier = [], generic = [], useKpl = true }) {
   const kplDay = useKpl ? kplOf(date) : null;
   const thsRecord = thsOf(date);
+  const history = historyFor({ date, kplOf, thsOf, useKpl });
+  const kplRows = kplDay?.stocks ?? null;
+  const thsRows = thsRowsOf(thsRecord);
+  const total = Math.max(kplRows?.length ?? 0, thsRows?.length ?? 0, Number.isSafeInteger(thsRecord?.totals?.up) ? thsRecord.totals.up : 0);
+  return findNewWords({ date, today: { kpl: kplRows, ths: thsRows }, history, total, generic, earlier });
+}
+
+/** The texts of the 20 trading days before `date`, both sources (newWordsFor's `history`). */
+export function historyFor({ date, kplOf, thsOf, useKpl = true }) {
   const history = { kpl: { days: 0, texts: [] }, ths: { days: 0, texts: [] } };
   for (const day of previousTradingDates(date, HISTORY_DAYS)) {
     const pastKpl = useKpl ? kplOf(day) : null;
@@ -260,10 +269,7 @@ export function newWordsFor({ date, kplOf, thsOf, earlier = [], generic = [], us
       for (const row of pastThs) history.ths.texts.push(row.main);
     }
   }
-  const kplRows = kplDay?.stocks ?? null;
-  const thsRows = thsRowsOf(thsRecord);
-  const total = Math.max(kplRows?.length ?? 0, thsRows?.length ?? 0, Number.isSafeInteger(thsRecord?.totals?.up) ? thsRecord.totals.up : 0);
-  return findNewWords({ date, today: { kpl: kplRows, ths: thsRows }, history, total, generic, earlier });
+  return history;
 }
 
 /**

@@ -214,6 +214,9 @@ export function createLineService({
   },
   clearTimer = (timer) => clearTimeout(timer),
   newWordsOf = null,
+  // During the session: ({ date, pool, tags, themes, state }) => [{ word, count }],
+  // Tonghuashun's new words of the pool, only shown (new-words-service.mjs intradayOf).
+  hint = null,
 }) {
   let records = null;
   let folded = null;
@@ -653,7 +656,17 @@ export function createLineService({
       }));
       lastMain = { date, at: when, keys: new Set(mainCandidates.map((g) => g.key)) };
     }
-    return { basis, unlabelled, lines: reviewLines(groups, s, listed, results) };
+    // The session's hint of new words: shown only, nothing kept.
+    let newWords;
+    if (inSession && typeof hint === "function") {
+      try {
+        const found = hint({ date, pool, tags, themes: listed, state: s });
+        if (Array.isArray(found)) newWords = found;
+      } catch (error) {
+        tellOnce(`hint:${date}`, `盘中的新词提示没算出来（${date}）：${error?.message ?? error}`);
+      }
+    }
+    return { basis, unlabelled, lines: reviewLines(groups, s, listed, results), ...(newWords ? { newWords } : {}) };
   }
 
   // The new words of a run still waiting for the model, as candidates: as

@@ -955,3 +955,12 @@ test("dueAt(date) is when that day's review is due on the timer's clock, null wi
   assert.equal(createDailyReviewService({ ...base, time: null }).dueAt("2026-12-16"), null);
   assert.equal(ny.dueAt("2026/12/16"), null);
 });
+
+test("a look during the session keeps the lines service's hint of new words; the day's review does not", async (t) => {
+  const { build, lines } = await session(t, { stocks: [...QUIET, ...NEW_LINE] });
+  const service = build({ lines: { ...lines, look: async (input) => ({ ...(await lines.look(input)), newWords: [{ word: "JEPA", count: 2 }] }) } });
+  const first = await service.tick();
+  assert.deepEqual(first.live.newWords, [{ word: "JEPA", count: 2 }]);
+  const plain = await build().tick();
+  assert.equal(Object.hasOwn(plain.live, "newWords"), false);
+});

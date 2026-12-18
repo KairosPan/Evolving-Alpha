@@ -158,3 +158,17 @@ test("each run has an id; closeInputOf gives the day's last run before the morni
   assert.deepEqual(input.earlier.map((item) => item.date), []);
   assert.equal(service.closeInputOf("2026-12-18"), null);
 });
+
+test("during the session: Tonghuashun's new words of the pool as it stands, history read once a day, nothing written", async () => {
+  let reads = 0;
+  const r = rig({ start: bj("2026-12-16", "10:00"), thsOf: (date) => { reads += 1; return thsFiller; } });
+  const pool = [{ symbol: "sh601777", name: "千里科技", streak: 1, firstSealTime: 93000 }, { symbol: "sz300608", name: "思特奇", streak: 2, firstSealTime: 94000 }, { symbol: "sh600999", name: "填充", streak: 1 }];
+  const tags = new Map([["sh601777", ["JEPA", "智能驾驶"]], ["sz300608", ["参股考拉悠然（JEPA概念）"]], ["sh600999", ["填充"]]]);
+  const first = r.service.intradayOf({ date: "2026-12-16", pool, tags, themes: [], state: null });
+  assert.deepEqual(first, [{ word: "JEPA", count: 2 }]);
+  const after = reads;
+  assert.deepEqual(r.service.intradayOf({ date: "2026-12-16", pool, tags, themes: [], state: null }), first);
+  assert.equal(reads, after, "the history is kept for the day");
+  assert.deepEqual(r.service.intradayOf({ date: "2026-12-16", pool, tags, themes: [{ id: "j", name: "JEPA", reasonWords: ["JEPA"] }], state: null }), []);
+  assert.equal(r.data.readLines("new-words.jsonl").records.length, 0);
+});
