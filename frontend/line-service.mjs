@@ -682,6 +682,14 @@ export function createLineService({
   // planThemeFold): the one kept saved first, then the others taken off the
   // list, each on record; when the one kept is not saved, that line is left
   // for the next time. Never throws. True when something was recorded.
+  // The trading day a fold or a delete is filed under: the session's, else the latest closed one (undefined off the calendar).
+  function dayOfNow() {
+    try {
+      return getMarketSession(now()).expectedQuoteDate ?? lastClosedDay(now()) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
   async function foldNow(at, day) {
     let plans = [];
     try {
@@ -1295,13 +1303,13 @@ export function createLineService({
     // A merge recorded folds the themes that come to share a line at once (not at the next look).
     decide: (decisions, m) => serial(async () => {
       const result = decideNow(decisions, m);
-      if (result.records.some((r) => r.kind === "line.merge")) await foldNow(isoOf(now()), today() ?? undefined);
+      if (result.records.some((r) => r.kind === "line.merge")) await foldNow(isoOf(now()), dayOfNow());
       return result;
     }),
     /** A theme deleted from the list (DELETE /api/themes/:id): its link ends on record, by the owner. */
     themeDeleted: (themeId, themeName) => serial(() => {
       const at = isoOf(now());
-      record({ kind: "theme.unlink", themeId, ...(typeof themeName === "string" ? { themeName } : {}) }, meta(at, "owner", { why: "你从名单删了这个题材。", day: today() ?? undefined }));
+      record({ kind: "theme.unlink", themeId, ...(typeof themeName === "string" ? { themeName } : {}) }, meta(at, "owner", { why: "你从名单删了这个题材。", day: dayOfNow() }));
     }),
     /** @returns {Promise<{ applied: string[], proposals: string[] }>} record ids written; theme ids only proposed to */
     applyAnswer: (input) => serial(() => applyAnswerNow(input)),
