@@ -232,23 +232,23 @@ test("every seed theme keeps the rules, and the whole seed fits the sector board
 
 test("all themes together stay within the sector board's limit on stocks and indices; shared ones count once", async (t) => {
   const { file, themes } = await serviceIn(t, { seed: [] });
-  // Seven themes of 16 stocks and an index each (119), then 8 stocks and an index: exactly 128.
-  const full = (id, start, index, followers = 12) =>
+  // Seven themes of 24 stocks and an index each (175), then 16 stocks and an index: exactly 192.
+  const full = (id, start, index, followers = 20) =>
     valid({ id, index: { symbol: index }, cores: freshCodes(4, start), followers: freshCodes(followers, start + 4) });
-  for (const [i, id] of ["a", "b", "c", "d", "e", "f", "g"].entries()) await themes.upsert(full(id, i * 16, `BK000${i + 1}`));
-  assert.equal(MAX_SECTOR_RESOURCES, 128);
-  await themes.upsert(full("h", 112, "BK0008", 4));
+  for (const [i, id] of ["a", "b", "c", "d", "e", "f", "g"].entries()) await themes.upsert(full(id, i * 24, `BK000${i + 1}`));
+  assert.equal(MAX_SECTOR_RESOURCES, 192);
+  await themes.upsert(full("h", 168, "BK0008", 12));
   assert.equal(themes.list().length, 8);
   const atCap = readFileSync(file, "utf8");
 
   for (const over of [
     valid({ id: "i", cores: freshCodes(1, 500) }), // one new stock
     valid({ id: "i", index: { symbol: "BK0009" }, cores: freshCodes(1, 0) }), // one new index
-    full("h", 112, "BK0008", 5), // a replaced theme that grows
+    full("h", 168, "BK0008", 13), // a replaced theme that grows
   ]) {
     const error = await themes.upsert(over).then(() => null, (refusal) => refusal);
     assert.ok(error instanceof RangeError, JSON.stringify(over));
-    assert.match(error.message, /最多 128 只.*会有 129 个/);
+    assert.match(error.message, /最多 192 只.*会有 193 个/);
     assert.equal(readFileSync(file, "utf8"), atCap);
   }
   // Codes and an index other themes already use add nothing.
@@ -455,15 +455,15 @@ test("a damaged or wrong-shape themes.json is reported, never swapped for the se
     { v: 1, themes: [stored, stored] },
     { v: 1, themes: Array.from({ length: 17 }, (_, i) => ({ ...stored, id: `t${i}` })) },
     { v: 1, themes: [{ ...stored, cores: [{ symbol: "sh689009", name: "九号公司", role: "龙头" }] }] },
-    // Nine themes of 16 different stocks: 144, over the sector board's 128.
+    // Nine themes of 24 different stocks: 216, over the sector board's 192.
     {
       v: 1,
       themes: Array.from({ length: 9 }, (_, i) => ({
         ...stored,
         id: `t${i}`,
         index: null,
-        cores: freshCodes(4, i * 16).map(({ symbol }) => ({ symbol, name: symbol, role: "龙头" })),
-        followers: freshCodes(12, i * 16 + 4).map(({ symbol }) => ({ symbol, name: symbol, role: "同题材观察" })),
+        cores: freshCodes(4, i * 24).map(({ symbol }) => ({ symbol, name: symbol, role: "龙头" })),
+        followers: freshCodes(20, i * 24 + 4).map(({ symbol }) => ({ symbol, name: symbol, role: "同题材观察" })),
       })),
     },
   ]) {

@@ -52,9 +52,9 @@ export const MAX_SECTOR_GROUPS = 16;
 /**
  * Daily-bar series one snapshot may need: distinct stocks plus distinct sector
  * indices. Each is read once a trading day, at most 40 an hour (the daily-bar
- * gate), so a full list takes some three hours after the close to be read.
+ * gate), so a full list takes some four hours after the close to be read.
  */
-export const MAX_SECTOR_RESOURCES = 128;
+export const MAX_SECTOR_RESOURCES = 192;
 
 // Checks a group list and copies it, with the daily-bar resources it needs,
 // in the order they are read: every theme's index and leaders, then the
