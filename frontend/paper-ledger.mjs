@@ -13,7 +13,8 @@
 //   queue     orderId, aheadShares, volumeShares, quotedMs, brokenCount    id `${orderId}:q${quotedMs}`
 //   cancel    orderId, why, by: "system"|"owner"                           id `${orderId}:x`
 //   notPlaced side, symbol, origin, gate: 1–9, why, look                   id `${date}:${origin}:n${gate}`
-//   sellRules symbol, rules, from: null|{planId, version}                  id `${date}:rules:${symbol}:${k}`
+//   sellRules symbol, rules, from: null|{planId, version}, origin?        id `${date}:rules:${symbol}:${k}`
+//             (origin: the buy's origin, needed when nothing of the symbol is held yet)
 //   settle    closesCents, cashCents, valueCents, equityCents, peakCents, owed: [{symbol, why}], notes
 //                                                                          id `${date}:settle`
 //   control   what, by, why, opId, orderId?, symbol?, rule?                the owner's `owner:${opId}`,
@@ -23,6 +24,10 @@
 // Order venues are the exchange's three: "auction", "held", "continuous". The
 // exit rules' "immediate" and "take" are ways of pricing and are written as
 // "continuous" (preflight M7).
+//
+// Orders are day orders: an order still held or open when a record of a later
+// date comes is dead from then on (state "cancelled", lapsed: true), even with
+// no cancel record; a cancel recorded for it later is still accepted.
 //
 // Control records: "sellNow" (symbol, opId) is written just before the owner's
 // sell order, so a retried 卖掉 can be told from a conflicting one (M4);
@@ -89,10 +94,10 @@ function emptyAccount() {
     spent: new Set(),
     notes: [],
     notPlaced: [],
-    // Rules registered for a symbol ({list, from, at, date}); a holding takes
-    // them when it opens, and they go when it closes or when the buy they
-    // waited for ends with nothing held.
-    sellRules: new Map(),
+    // Rules registered ahead of their buy, by the buy's origin (shared by every
+    // attempt of that buy): {symbol, list, from, at}. The holding that a buy of
+    // that origin opens takes them; a buy of another origin never does.
+    waitingRules: new Map(),
     // Every record that carried an opId, by that opId: the owner's operations
     // are found here to tell a retry from a conflict.
     ops: new Map(),
@@ -140,6 +145,7 @@ function checkShape(record) {
       break;
     case "sellRules":
       if (!nonEmpty(record.symbol)) throw broken(record, "no symbol");
+      if (record.origin != null && !nonEmpty(record.origin)) throw broken(record, "bad origin");
       if (!Array.isArray(record.rules)) throw broken(record, "no rules");
       break;
     case "settle":
@@ -162,12 +168,16 @@ function checkShape(record) {
   }
 }
 
-// The shares of a symbol that live sell orders still mean to sell.
-function sellingOf(account, symbol) {
+// Whether an order can still trade on `date`: held or open, and of that day
+// (an order from an earlier day has lapsed).
+const liveOn = (order, date) => LIVE.has(order.state) && order.record.date >= date;
+
+// The shares of a symbol that sell orders live on `date` still mean to sell.
+function sellingOf(account, symbol, date) {
   let shares = 0;
   for (const id of account.live) {
     const order = account.orders.get(id);
-    if (order.record.side === "sell" && order.record.symbol === symbol) shares += order.remaining;
+    if (order.record.side === "sell" && order.record.symbol === symbol && liveOn(order, date)) shares += order.remaining;
   }
   return shares;
 }
@@ -191,7 +201,7 @@ export function checkAppend(account, record) {
     case "order":
       if (record.side === "sell") {
         const sellable = sellableOf(account.positions.get(record.symbol), record.date);
-        if (record.qty + sellingOf(account, record.symbol) > sellable)
+        if (record.qty + sellingOf(account, record.symbol, record.date) > sellable)
           throw broken(record, `selling ${record.qty} beyond the ${sellable} sellable`);
       }
       break;
@@ -199,6 +209,7 @@ export function checkAppend(account, record) {
       const order = account.orders.get(record.orderId);
       if (!order) throw broken(record, "no such order");
       if (order.state === "cancelled") throw broken(record, "the order was cancelled");
+      if (!liveOn(order, record.date)) throw broken(record, `the order of ${order.record.date} has lapsed`);
       if (record.qty > order.remaining) throw broken(record, `filling ${record.qty} beyond the ${order.remaining} left`);
       if (order.record.side === "sell") {
         const sellable = sellableOf(account.positions.get(order.record.symbol), record.date);
@@ -209,18 +220,26 @@ export function checkAppend(account, record) {
     case "queue": {
       const order = account.orders.get(record.orderId);
       if (!order) throw broken(record, "no such order");
-      if (!LIVE.has(order.state)) throw broken(record, `the order is ${order.state}`);
+      if (!liveOn(order, record.date)) throw broken(record, `the order is ${order.lapsed ? "lapsed" : order.state}`);
       break;
     }
     case "cancel": {
       const order = account.orders.get(record.orderId);
       if (!order) throw broken(record, "no such order");
-      if (!LIVE.has(order.state)) throw broken(record, `the order is ${order.state}`);
+      // A lapsed order may still get the cancel that says why it ended.
+      const lapsed = order.lapsed || (LIVE.has(order.state) && order.record.date < record.date);
+      if (!LIVE.has(order.state) && !lapsed) throw broken(record, `the order is ${order.state}`);
       break;
     }
+    case "sellRules":
+      if (!account.positions.has(record.symbol) && !nonEmpty(record.origin))
+        throw broken(record, "rules for a symbol not held need the origin of their buy");
+      break;
     case "settle": {
       // The stored peak is the one the fold comes to, so the two cannot drift.
-      const peak = Math.max(account.peakCents, record.equityCents);
+      // A late settle for an earlier day leaves the peak where it is.
+      const latest = !account.lastSettle || record.date >= account.lastSettle.date;
+      const peak = latest ? Math.max(account.peakCents, record.equityCents) : account.peakCents;
       if (record.peakCents !== peak) throw broken(record, `peak ${record.peakCents} is not the ledger's ${peak}`);
       break;
     }
@@ -232,15 +251,6 @@ export function checkAppend(account, record) {
     default:
       break;
   }
-}
-
-// Whether a buy of `symbol` is still held or open.
-function liveBuyOf(account, symbol) {
-  for (const id of account.live) {
-    const { side, symbol: of } = account.orders.get(id).record;
-    if (side === "buy" && of === symbol) return true;
-  }
-  return false;
 }
 
 // What resting buys hold back: price × the shares left, and the most fees
@@ -275,8 +285,9 @@ function applyFill(account, record) {
     account.cashCents -= amount + fees;
     let position = account.positions.get(symbol);
     if (!position) {
-      const waiting = account.sellRules.get(symbol);
-      const rules = waiting ? { list: waiting.list, from: waiting.from, at: waiting.at } : null;
+      const waiting = account.waitingRules.get(order.record.origin);
+      const rules = waiting?.symbol === symbol ? { list: waiting.list, from: waiting.from, at: waiting.at } : null;
+      if (rules) account.waitingRules.delete(order.record.origin);
       position = {
         symbol, name, qty: 0, lots: [], costCents: 0, openedOn: record.date, buyOrderId: order.record.id, rules,
         // For the closed trade: every share bought, and what the sells made over their cost.
@@ -316,7 +327,6 @@ function applyFill(account, record) {
       pnlCents: position.realizedCents, buyOrderId: position.buyOrderId, sellOrderId: order.record.id,
     });
     account.positions.delete(symbol);
-    account.sellRules.delete(symbol);
   }
 }
 
@@ -337,8 +347,21 @@ function applyControl(account, record) {
   }
 }
 
+// Orders of a day before `date` still held or open have lapsed.
+function lapseBefore(account, date) {
+  for (const id of account.live) {
+    const order = account.orders.get(id);
+    if (order.record.date < date) {
+      order.state = "cancelled";
+      order.lapsed = true;
+      account.live.delete(id);
+    }
+  }
+}
+
 /** Folds `record` into `account` in place. Call `checkAppend` first. */
 export function applyRecord(account, record) {
+  lapseBefore(account, record.date);
   account.ids.add(record.id);
   if (nonEmpty(record.opId)) account.ops.set(record.opId, record);
   switch (record.kind) {
@@ -350,13 +373,8 @@ export function applyRecord(account, record) {
     case "order":
       account.orders.set(record.id, {
         record, state: record.venue === "held" ? "held" : "open", filled: 0, remaining: record.qty,
-        amountCents: 0, feesCents: 0, queue: null, lastQuotedMs: null, cancelRequested: false,
+        amountCents: 0, feesCents: 0, queue: null, lastQuotedMs: null, cancelRequested: false, lapsed: false,
       });
-      // Rules waiting from before, with nothing held and no buy under way, were
-      // for an earlier buy that never filled: this buy does not take them.
-      if (record.side === "buy" && !account.positions.has(record.symbol) && !liveBuyOf(account, record.symbol)
-        && account.sellRules.get(record.symbol)?.date < record.date)
-        account.sellRules.delete(record.symbol);
       account.live.add(record.id);
       break;
     case "fill":
@@ -370,32 +388,28 @@ export function applyRecord(account, record) {
       if (order.state === "held") order.state = "open";
       break;
     }
-    case "cancel": {
-      const order = account.orders.get(record.orderId);
-      order.state = "cancelled";
+    case "cancel":
+      account.orders.get(record.orderId).state = "cancelled";
       account.live.delete(record.orderId);
-      // A buy that ends with nothing held takes its waiting rules with it.
-      const { side, symbol } = order.record;
-      if (side === "buy" && !account.positions.has(symbol) && !liveBuyOf(account, symbol)) account.sellRules.delete(symbol);
       break;
-    }
     case "notPlaced":
       account.notPlaced.push(record);
       break;
     case "sellRules": {
       const rules = { list: record.rules, from: record.from ?? null, at: record.at };
-      account.sellRules.set(record.symbol, { ...rules, date: record.date });
       const position = account.positions.get(record.symbol);
       if (position) position.rules = rules;
+      else account.waitingRules.set(record.origin, { symbol: record.symbol, ...rules });
       break;
     }
     case "settle":
       account.settles.push(record);
-      account.peakCents = Math.max(account.peakCents, record.equityCents);
-      // A late settle for an earlier day does not roll the latest one back.
+      // A late settle for an earlier day moves neither the latest settle, nor
+      // what is owed, nor the peak.
       if (!account.lastSettle || record.date >= account.lastSettle.date) {
         account.lastSettle = record;
         account.owed = record.owed;
+        account.peakCents = Math.max(account.peakCents, record.equityCents);
       }
       break;
     case "control":
