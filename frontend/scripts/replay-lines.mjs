@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseThsLimitUpPool } from "../ths-pool-provider.mjs";
-import { groupByLines, isMainGroup } from "../line-groups.mjs";
+import { groupByLines, meetsNamingBar } from "../line-groups.mjs";
 import { foldLedger, tagKey } from "../line-ledger.mjs";
 
 const TOP_TAGS = 12;
@@ -43,7 +43,7 @@ export function replayDay(payload, state) {
   const { basis, total, topTags, groups } = groupDay(payload, state);
   return {
     basis, total, topTags,
-    groups: groups.map((g) => ({ name: g.name, candidate: g.candidate, main: isMainGroup(g), limitUpCount: g.limitUpCount, leader: g.leader?.name ?? g.leader?.symbol ?? "" })),
+    groups: groups.map((g) => ({ name: g.name, candidate: g.candidate, nameable: meetsNamingBar(g), limitUpCount: g.limitUpCount, leader: g.leader?.name ?? g.leader?.symbol ?? "" })),
   };
 }
 
@@ -64,13 +64,13 @@ function printDay(path, state) {
   console.log(`按${basis === "reason" ? "涨停原因" : "行业"}分，涨停 ${total} 家，${groups.length} 组`);
   console.log(`标签最多的：${topTags.slice(0, TOP_TAGS).map(([t, n]) => `${t} ${n}`).join("、") || "无"}`);
   for (const g of groups) {
-    if (g.limitUpCount < 2 && !isMainGroup(g)) continue;
+    if (g.limitUpCount < 2 && !meetsNamingBar(g)) continue;
     const kind = g.candidate ? "候选" : basis === "reason" ? "线" : "行业";
-    const main = isMainGroup(g) ? "，算主线" : "";
+    const bar = meetsNamingBar(g) ? "，够起名的门槛" : "";
     const members = g.members.map((m) => `${m.name ?? m.symbol}${m.streak > 1 ? `(${m.streak}板)` : ""}`).join("、");
-    console.log(`  [${kind}] ${g.name}：${g.limitUpCount} 家${main}；${members}`);
+    console.log(`  [${kind}] ${g.name}：${g.limitUpCount} 家${bar}；${members}`);
   }
-  const singles = groups.filter((g) => g.limitUpCount < 2 && !isMainGroup(g)).length;
+  const singles = groups.filter((g) => g.limitUpCount < 2 && !meetsNamingBar(g)).length;
   if (singles) console.log(`  （另有 ${singles} 组只有 1 家，没列）`);
   console.log("");
 }

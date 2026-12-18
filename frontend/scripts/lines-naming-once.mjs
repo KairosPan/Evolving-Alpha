@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { loadAnalysisConfiguration } from "../analysis-config.mjs";
 import { safeErrors } from "../analysis-service.mjs";
 import { runHarnessLines } from "../harness/runner.mjs";
-import { groupByLines, isMainGroup } from "../line-groups.mjs";
+import { groupByLines, meetsNamingBar } from "../line-groups.mjs";
 import { lineOf } from "../line-ledger.mjs";
 import { lineMembersOf, namerNewsOf, namerWordsOf } from "../line-model.mjs";
 import { buildNamingEvidence, decisionsOf } from "../line-naming.mjs";
@@ -99,7 +99,7 @@ async function main(argv) {
   const bySymbol = new Map(stocks.map((s) => [s.symbol, s.reasons]));
   const { groups } = groupByLines(stocks, (symbol) => bySymbol.get(symbol) ?? [], state);
   const candidates = groups
-    .filter((g) => g.candidate && (args.kind === "intraday" ? isMainGroup(g) : g.limitUpCount >= CLOSE_MIN_LIMIT_UPS))
+    .filter((g) => g.candidate && (args.kind === "intraday" ? meetsNamingBar(g) : g.limitUpCount >= CLOSE_MIN_LIMIT_UPS))
     .sort(strength);
   if (!candidates.length) {
     console.log("这一刻没有要起名的候选线，不调模型。");

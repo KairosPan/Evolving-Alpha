@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LINE_RULES, groupByLines, isMainGroup, lineCounts } from "../line-groups.mjs";
+import { NAMING_BAR, groupByLines, meetsNamingBar, lineCounts } from "../line-groups.mjs";
 import { tagKey, foldLedger, planDecision, planUndo } from "../line-ledger.mjs";
 
 const stock = (symbol, name, streak, firstSealTime = 93000, industry = "IT服务Ⅱ") => ({ symbol, name, streak, firstSealTime, industry, changePercent: 10, brokenCount: 0 });
@@ -19,9 +19,9 @@ function ledger() {
 }
 const state = foldLedger(ledger());
 
-test("rules", () => {
-  assert.deepEqual({ ...LINE_RULES }, { minLimitUps: 5, ladderLimitUps: 3, ladderStreak: 3 });
-  assert.ok(Object.isFrozen(LINE_RULES));
+test("the naming bar: the old main-line threshold, renamed (a line's stage is line-stages.mjs's)", () => {
+  assert.deepEqual({ ...NAMING_BAR }, { minLimitUps: 5, ladderLimitUps: 3, ladderStreak: 3 });
+  assert.ok(Object.isFrozen(NAMING_BAR));
 });
 
 test("bound tags gather a line, unbound ones a candidate, generic ones nothing", () => {
@@ -53,11 +53,11 @@ test("a stock counts once per group even with two tags into the same group", () 
   assert.equal(groups[0].limitUpCount, 1);
 });
 
-test("three limit-ups led by a three-board stock make a main line; four first boards do not", () => {
-  assert.equal(isMainGroup({ limitUpCount: 3, leader: { streak: 3 } }), true);
-  assert.equal(isMainGroup({ limitUpCount: 4, leader: { streak: 1 } }), false);
-  assert.equal(isMainGroup({ limitUpCount: 5, leader: { streak: 1 } }), true);
-  assert.equal(isMainGroup({ limitUpCount: 2, leader: { streak: 9 } }), false);
+test("three limit-ups led by a three-board stock are over the naming bar; four first boards are not", () => {
+  assert.equal(meetsNamingBar({ limitUpCount: 3, leader: { streak: 3 } }), true);
+  assert.equal(meetsNamingBar({ limitUpCount: 4, leader: { streak: 1 } }), false);
+  assert.equal(meetsNamingBar({ limitUpCount: 5, leader: { streak: 1 } }), true);
+  assert.equal(meetsNamingBar({ limitUpCount: 2, leader: { streak: 9 } }), false);
 });
 
 test("a pool with no reasons at all is grouped by industry, for show only", () => {

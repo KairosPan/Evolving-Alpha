@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDailyReviewService, parseReviewTime, REVIEW_RULES } from "../daily-review-service.mjs";
 import { parseLimitUpPool } from "../limit-up-provider.mjs";
-import { LINE_RULES } from "../line-groups.mjs";
+import { NAMING_BAR } from "../line-groups.mjs";
 import { createLineService } from "../line-service.mjs";
 import { rankIndustries } from "../strongest-service.mjs";
 import { createThemesService } from "../themes-service.mjs";
@@ -96,7 +96,7 @@ async function setup(t, { seed = SEED, pool = poolOf(MONDAY, MONDAY_STOCKS), clo
 }
 
 test("a main line is a line with five limit-ups, or three led by a three-day streak: the lines service's own rules", () => {
-  assert.equal(REVIEW_RULES, LINE_RULES);
+  assert.equal(REVIEW_RULES, NAMING_BAR);
   assert.deepEqual(REVIEW_RULES, { minLimitUps: 5, ladderLimitUps: 3, ladderStreak: 3 });
 });
 

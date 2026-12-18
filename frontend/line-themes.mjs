@@ -11,7 +11,7 @@
 //   relink: the theme stays as it is; `lineId` is the surviving line to move
 //   the owner's theme onto (the caller records a theme.link to it).
 import { lineOf } from "./line-ledger.mjs";
-import { isMainGroup } from "./line-groups.mjs";
+import { meetsNamingBar } from "./line-groups.mjs";
 import { isSectorStockSymbol } from "./core-sector-service.mjs";
 import { noRoomReason } from "./themes-service.mjs";
 import { leaderOrder } from "./strongest-service.mjs";
@@ -161,7 +161,7 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
       push("retire", theme, line.id, null, `这条线连续 ${QUIET_DAYS} 个交易日没有涨停。`);
       continue;
     }
-    if (!group || !isMainGroup(group)) continue;
+    if (!group || !meetsNamingBar(group)) continue;
     if (agent) {
       const today = usable(group.members).map((m) => ({ symbol: m.symbol, name: m.name }));
       const seen = new Set(today.map((m) => m.symbol));
@@ -217,7 +217,7 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
 
   const created = [];
   for (const group of groups) {
-    if (!group.lineId || group.candidate || !isMainGroup(group)) continue;
+    if (!group.lineId || group.candidate || !meetsNamingBar(group)) continue;
     const line = state.lines.get(group.lineId);
     if (!line || line.mergedInto !== null) continue;
     if (haveTheme.has(line.id) || ownerDeleted.has(line.id) || themes.some((t) => t.id === themeIdOf(line.id))) continue;

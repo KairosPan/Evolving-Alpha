@@ -12,7 +12,7 @@
 // time a review is shown, the lines service reads its candidates again
 // (recheck), and the headline and the text follow what became of them.
 import { fetchLimitUpPool } from "./limit-up-provider.mjs";
-import { LINE_RULES } from "./line-groups.mjs";
+import { NAMING_BAR } from "./line-groups.mjs";
 import { getMarketSession } from "./market-calendar.mjs";
 import { rankIndustries } from "./strongest-service.mjs";
 
@@ -28,7 +28,7 @@ const DEFAULT_TIME = Object.freeze({ hour: 7, minute: 30 });
  * `ladderLimitUps` of them led by a stock on a streak of `ladderStreak` or
  * more. The lines service's own rules; the name is kept for older readers.
  */
-export const REVIEW_RULES = LINE_RULES;
+export const REVIEW_RULES = NAMING_BAR;
 
 const NO_CALENDAR = "交易日历缺失，不知道该复盘哪一天。";
 const POOL_DOWN = "涨停池暂时拿不到。";

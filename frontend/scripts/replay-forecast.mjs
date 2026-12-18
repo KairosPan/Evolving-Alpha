@@ -191,7 +191,7 @@ const themesOfLine = (state, themes, lineId) => themes.filter((theme) => lineOf(
 
 /**
  * The lines live at the close of the last of `dates` (liveLinesOf's rule:
- * three limit-ups that day, or a main line in the last five days read), a
+ * three limit-ups that day, or over the naming bar in the last five days read), a
  * line's limit-ups found by its tags, its name and its themes' words (the
  * forecast's frozen belongs); eight at most, the most limit-ups that day first.
  */

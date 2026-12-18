@@ -33,7 +33,7 @@
 // written at most once a trading day per theme (or per line still without one).
 import { randomUUID } from "node:crypto";
 import { LEDGER_FILE, ROUND_WHY, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
-import { groupByLines, isMainGroup, lineCounts } from "./line-groups.mjs";
+import { groupByLines, meetsNamingBar, lineCounts } from "./line-groups.mjs";
 import { QUIET_DAYS, planThemeSync } from "./line-themes.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
@@ -222,7 +222,7 @@ export function createLineService({
   let folded = null;
   let chain = Promise.resolve();
   const naming = new Set();
-  let lastMain = null; // { date, at, keys: Set } of the look before
+  let lastNameable = null; // { date, at, keys: Set } of the look before: the candidates over the naming bar
   const handed = { date: null, intraday: new Set(), close: new Set() };
 
   function load() {
@@ -596,7 +596,7 @@ export function createLineService({
 
   function reviewLines(groups, s, listed, results) {
     return groups.map((group) => {
-      const main = isMainGroup(group);
+      const main = meetsNamingBar(group);
       const base = { ...group, main, outcome: "none", themeId: null, themeName: null, reason: null };
       if (group.candidate) return { ...base, outcome: "candidate" };
       if (!group.lineId) return base;
@@ -614,8 +614,8 @@ export function createLineService({
     let s = state();
     const { basis, groups, unlabelled } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
     if (basis !== "reason") {
-      lastMain = null;
-      return { basis, unlabelled, lines: groups.map((g) => ({ ...g, main: isMainGroup(g), outcome: "none", themeId: null, themeName: null, reason: null })) };
+      lastNameable = null;
+      return { basis, unlabelled, lines: groups.map((g) => ({ ...g, main: meetsNamingBar(g), outcome: "none", themeId: null, themeName: null, reason: null })) };
     }
     let results = new Map();
     let listed = [];
@@ -637,24 +637,24 @@ export function createLineService({
       log(`线的检查没动名单：${error?.message ?? error}`);
     }
 
-    // Candidates main at this look and the one before (another moment) go to
-    // the namer, during the session only: from the close on (the day's review
-    // the next morning too) the day's candidates are closeDay's to hand over.
+    // Candidates over the naming bar at this look and the one before (another
+    // moment) go to the namer, during the session only: from the close on (the
+    // day's review the next morning too) the day's candidates are closeDay's to hand over.
     focusDay(date);
-    const mainCandidates = groups.filter((g) => g.candidate && isMainGroup(g));
+    const nameable = groups.filter((g) => g.candidate && meetsNamingBar(g));
     const inSession = Date.parse(when) < closeOf(date);
-    if (inSession && (!lastMain || lastMain.at !== when)) {
-      const before = lastMain && lastMain.date === date ? lastMain.keys : new Set();
-      const ready = mainCandidates.filter((g) => before.has(g.key) && !handed.intraday.has(g.key));
+    if (inSession && (!lastNameable || lastNameable.at !== when)) {
+      const before = lastNameable && lastNameable.date === date ? lastNameable.keys : new Set();
+      const ready = nameable.filter((g) => before.has(g.key) && !handed.intraday.has(g.key));
       for (const g of ready) handed.intraday.add(g.key);
       const named = startNaming({ kind: "intraday", date, at: when, candidates: ready, state: s });
       // Not through: the next look that finds them main again hands them again (the model's day cap still holds).
       if (ready.length) keep(named.then((result) => {
         if (!notThrough(result) || handed.date !== date) return;
         for (const g of ready) handed.intraday.delete(g.key);
-        log(`盘中起名这轮没成（${date}），下次检查还够主线就再交：${ready.map((g) => g.name).join("、")}`);
+        log(`盘中起名这轮没成（${date}），下次检查还够起名的门槛就再交：${ready.map((g) => g.name).join("、")}`);
       }));
-      lastMain = { date, at: when, keys: new Set(mainCandidates.map((g) => g.key)) };
+      lastNameable = { date, at: when, keys: new Set(nameable.map((g) => g.key)) };
     }
     // The session's hint of new words: shown only, nothing kept.
     let newWords;
