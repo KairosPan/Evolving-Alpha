@@ -17,7 +17,7 @@
 //             (origin: the buy's origin, needed when nothing of the symbol is held yet)
 //   settle    closesCents, cashCents, valueCents, equityCents, peakCents, owed: [{symbol, why}], notes
 //                                                                          id `${date}:settle`
-//   control   what, by, why, opId, orderId?, symbol?, rule?                the owner's `owner:${opId}`,
+//   control   what, by, why, opId, orderId?, symbol?, time?, rule? the owner's `owner:${opId}`,
 //                                                                          the system's `${date}:${what}:…`
 //   note      what, text, symbol?, from?, to?                              id `${date}:note:${what}:${symbol ?? from}`
 //
@@ -31,8 +31,10 @@
 //
 // Control records: "sellNow" (symbol, opId) is written just before the owner's
 // sell order, so a retried 卖掉 can be told from a conflicting one (M4);
-// "ruleSpent" (symbol, rule = the rule's index in the registered list) spends
-// that one rule for the day, keyed `date:symbol:rule` (M9).
+// "ruleSpent" (symbol, time = the 到点卖's "HH:MM:SS", rule? = its index for the
+// page) spends that 到点卖 for the day, keyed by its content
+// `date:symbol:at@time`, so a list replaced the same day cannot silence
+// another rule that lands at the same index (M9 as amended).
 import { feesFor, rulesOn } from "./exchange-rules.mjs";
 
 export const ACCOUNT_FILE = "paper-account.jsonl";
@@ -56,6 +58,11 @@ export function orderId(date, origin, n) {
   if (!Number.isInteger(n) || n < 1) throw new RangeError(`attempt must be a whole number from 1: ${n}`);
   return `${date}:${origin}:${n}`;
 }
+
+const SPENT_TIME = /^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/;
+
+/** The key a 到点卖 spent for the day is kept under: its content, not its index. */
+export const spentKey = (date, symbol, time) => `${date}:${symbol}:at@${time}`;
 
 /** The shares of a holding bought before `date`: what T+1 lets be sold that day. */
 export function sellableOf(position, date) {
@@ -157,8 +164,9 @@ function checkShape(record) {
       if (record.what === "cancelRequest" && !nonEmpty(record.orderId)) throw broken(record, "no order");
       if (record.what === "sellNow" && (!nonEmpty(record.symbol) || !nonEmpty(record.opId)))
         throw broken(record, "sellNow needs the symbol and the opId");
-      if (record.what === "ruleSpent" && (!nonEmpty(record.symbol) || !Number.isInteger(record.rule) || record.rule < 0))
-        throw broken(record, "ruleSpent needs the symbol and the rule's index");
+      if (record.what === "ruleSpent" && (!nonEmpty(record.symbol) || !SPENT_TIME.test(record.time ?? "")
+        || (record.rule !== undefined && (!Number.isInteger(record.rule) || record.rule < 0))))
+        throw broken(record, "ruleSpent needs the symbol and the 到点卖's time");
       break;
     case "note":
       if (!NOTES.has(record.what)) throw broken(record, `note ${JSON.stringify(record.what)}`);
@@ -347,7 +355,7 @@ function applyControl(account, record) {
       account.peakCents = account.lastSettle ? account.lastSettle.equityCents : account.opened.capitalCents;
       break;
     case "cancelRequest": account.orders.get(record.orderId).cancelRequested = true; break;
-    case "ruleSpent": account.spent.add(`${record.date}:${record.symbol}:${record.rule}`); break;
+    case "ruleSpent": account.spent.add(spentKey(record.date, record.symbol, record.time)); break;
     default: break; // sellNow: kept by its opId only
   }
 }

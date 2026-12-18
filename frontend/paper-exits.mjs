@@ -14,10 +14,11 @@
 //   noSeal   收盘没板明天卖    (decided at the close: closeDecisions)
 //   days     最多拿几天        n: trading days, the buying day is day 0
 //
-// A rule is named by its index in the registered list: the account spends a
-// 到点卖 for the day under `${date}:${symbol}:${index}` (preflight M9).
+// A 到点卖 spent for the day is named by its content, `spentKey(date, symbol,
+// "HH:MM:SS")`, not by its index: a list replaced the same day must not lose
+// another rule that lands at a spent index (preflight M9 as amended).
 import { holds, readContinuous } from "./paper-book.mjs";
-import { sellableOf } from "./paper-ledger.mjs";
+import { sellableOf, spentKey } from "./paper-ledger.mjs";
 import { tradingDaysBetween as calendarDaysBetween } from "./market-calendar.mjs";
 
 export const SELL_KINDS = Object.freeze(["open", "auction", "at", "break", "stop", "take", "noSeal", "days"]);
@@ -34,8 +35,10 @@ const finite = (x) => typeof x === "number" && Number.isFinite(x);
 // A 到点卖 time is a minute of continuous trading.
 const inContinuous = (time) => (time >= "09:30" && time < "11:30") || (time >= "13:00" && time < "14:57");
 
-function checkCondition(condition) {
+// Conditions on another stock are not read yet: a condition names no stock or the holding's own.
+function checkCondition(condition, symbol) {
   if (!condition || !AUCTION_CONDITIONS.has(condition.kind)) return false;
+  if (condition.symbol !== undefined && condition.symbol !== symbol) return false;
   switch (condition.kind) {
     case "openChange": {
       const { min, max } = condition;
@@ -58,14 +61,14 @@ function checkLine(rule) {
   return finite(rule.pct) && rule.pct > 0 && (rule.kind === "take" || rule.pct < 100);
 }
 
-function ruleIsGood(rule) {
+function ruleIsGood(rule, symbol) {
   if (!rule || typeof rule !== "object") return false;
   switch (rule.kind) {
     case "open":
     case "noSeal":
       return true;
     case "auction":
-      return Array.isArray(rule.when) && rule.when.length >= 1 && rule.when.length <= 3 && rule.when.every(checkCondition);
+      return Array.isArray(rule.when) && rule.when.length >= 1 && rule.when.length <= 3 && rule.when.every((condition) => checkCondition(condition, symbol));
     case "at":
       return typeof rule.time === "string" && CLOCK.test(rule.time) && inContinuous(rule.time)
         && (rule.onlyUnsealed === undefined || typeof rule.onlyUnsealed === "boolean");
@@ -83,12 +86,13 @@ function ruleIsGood(rule) {
 
 /**
  * The list as given when every rule is known and its numbers are good and it
- * has a 跌到就卖 and a 最多拿几天; RangeError otherwise.
+ * has a 跌到就卖 and a 最多拿几天; RangeError otherwise. `symbol` is the
+ * holding's: a 竞价卖 condition naming any other stock is refused.
  */
-export function checkRules(rules) {
+export function checkRules(rules, symbol) {
   if (!Array.isArray(rules) || rules.length === 0) throw new RangeError("卖法的列表是空的");
   rules.forEach((rule, i) => {
-    if (!ruleIsGood(rule)) throw new RangeError(`第 ${i + 1} 条卖法不认识或数不对: ${JSON.stringify(rule)}`);
+    if (!ruleIsGood(rule, symbol)) throw new RangeError(`第 ${i + 1} 条卖法不认识或数不对: ${JSON.stringify(rule)}`);
   });
   if (!rules.some((rule) => rule.kind === "stop")) throw new RangeError("卖法里要有一条“跌到就卖”");
   if (!rules.some((rule) => rule.kind === "days")) throw new RangeError("卖法里要有一条“最多拿几天”");
@@ -141,8 +145,9 @@ function ruleAt(rule, holding, ctx, opening) {
     case "at": {
       const from = rule.time === "09:30" ? "09:25:00" : `${rule.time}:00`;
       if (clock < from) return null;
-      if (rule.onlyUnsealed && sealedNow(ctx)) return { why: `到点卖 ${rule.time}：封着板，今天不卖了`, spend: true };
-      return { why: `到点卖 ${rule.time}`, venue: openingVenue(clock) };
+      const time = `${rule.time}:00`;
+      if (rule.onlyUnsealed && sealedNow(ctx)) return { why: `到点卖 ${rule.time}：封着板，今天不卖了`, time, spend: true };
+      return { why: `到点卖 ${rule.time}`, time, venue: openingVenue(clock) };
     }
     default:
       break;
@@ -169,6 +174,8 @@ function ruleAt(rule, holding, ctx, opening) {
     case "days": {
       const bought = holding.openedOn ?? holding.lots?.[0]?.date;
       const between = ctx.tradingDaysBetween ?? calendarDaysBetween;
+      // null past the calendar's end; by then phaseAt is already "unknown", so
+      // exitFor has returned null for every rule, system-wide, before getting here.
       const held = bought ? between(bought, ctx.date) : null;
       if (!Number.isInteger(held)) return null;
       if (held < rule.n || (held === rule.n && clock < "14:50:00")) return null;
@@ -183,12 +190,13 @@ function ruleAt(rule, holding, ctx, opening) {
  * The sell a holding's rules call for at this look, or null.
  * ctx: { date, clock (Beijing "HH:MM:SS"), phase (phaseAt's), book, state
  * (DayState), auction (readAuction's), open? (readOpen's), spent (Set of
- * `${date}:${symbol}:${index}`), tradingDaysBetween? }.
+ * spentKey(date, symbol, "HH:MM:SS") — the spent 到点卖s), tradingDaysBetween? }.
  * Nothing before 09:15, at lunch, or from 14:57; nothing for shares bought
  * today. From 09:15 to 09:30 only 开盘卖, 竞价卖 and 到点卖 09:30 are read.
- * → { kind, why, rule (its index), fallback, venue: "auction"|"held"|"immediate"|"take", lineCents? }
- *   or, for a 到点卖 只在没封板时卖 that finds the board sealed, { kind, why, rule, fallback, spend: true }:
- *   no sell, and that rule is not read again today.
+ * → { kind, why, rule (its index), fallback, venue: "auction"|"held"|"immediate"|"take", lineCents?, time? }
+ *   (time: a 到点卖's "HH:MM:SS"), or, for a 到点卖 只在没封板时卖 that finds the
+ *   board sealed, { kind, why, rule, fallback, time, spend: true }: no sell, and
+ *   the account spends that 到点卖 (ruleSpent with its time) for the day.
  */
 export function exitFor(holding, ctx) {
   const opening = OPENING_PHASES.has(ctx.phase);
@@ -198,8 +206,8 @@ export function exitFor(holding, ctx) {
   const fallback = !Array.isArray(registered) || registered.length === 0;
   const list = fallback ? FALLBACK_RULES : registered;
   for (let index = 0; index < list.length; index += 1) {
-    if (ctx.spent?.has(`${ctx.date}:${holding.symbol}:${index}`)) continue;
     const rule = list[index];
+    if (rule.kind === "at" && ctx.spent?.has(spentKey(ctx.date, holding.symbol, `${rule.time}:00`))) continue;
     const exit = ruleAt(rule, holding, ctx, opening);
     if (exit) return { kind: rule.kind, rule: index, fallback, ...exit };
   }
@@ -212,7 +220,8 @@ const lookup = (table, symbol) => (table instanceof Map ? table.get(symbol) : ta
  * What the close leaves owed for the next trading day's open: a holding with a
  * 收盘没板明天卖 whose close is not the limit up ("收盘没板"), and a held stock
  * whose sell order expired unfilled today ("没卖掉"). One entry a symbol;
- * 没卖掉 wins over 收盘没板. A holding whose close or limit is not known is left out.
+ * 没卖掉 wins over 收盘没板. A 收盘没板明天卖 holding whose close or limit up is
+ * not known comes back as "收盘价不明": not owed, for the account to note.
  * closesCents / limitsUp: Map or object by symbol; expiredSells: symbols or { symbol }.
  */
 export function closeDecisions(account, closesCents, limitsUp, expiredSells = []) {
@@ -227,8 +236,8 @@ export function closeDecisions(account, closesCents, limitsUp, expiredSells = []
     if (!(position.rules?.list ?? []).some((rule) => rule.kind === "noSeal")) continue;
     const close = lookup(closesCents, symbol);
     const up = lookup(limitsUp, symbol);
-    if (!positiveInt(close) || !positiveInt(up)) continue;
-    if (close !== up) noSeal.push({ symbol, why: "收盘没板" });
+    if (!positiveInt(close) || !positiveInt(up)) noSeal.push({ symbol, why: "收盘价不明" });
+    else if (close !== up) noSeal.push({ symbol, why: "收盘没板" });
   }
   return [...noSeal, ...owed.values()];
 }

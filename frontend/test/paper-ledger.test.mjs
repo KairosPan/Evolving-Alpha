@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  ACCOUNT_FILE, PaperLedgerError, orderId, foldAccount, checkAppend, applyRecord, sellableOf,
+  ACCOUNT_FILE, PaperLedgerError, orderId, foldAccount, checkAppend, applyRecord, sellableOf, spentKey,
 } from "../paper-ledger.mjs";
 
 // Builders for ledger records; every record carries v, kind, id, at and date.
@@ -234,13 +234,20 @@ test("stop holds until resume; a daily lock only on its date; a drawdown lock un
   assert.deepEqual(owed.owed, [{ symbol: "sh600000", why: "没卖掉" }]);
 });
 
-test("a spent rule is keyed on its index, so two timed sells on one holding stay apart", () => {
+test("a spent 到点卖 is keyed on its time, so two timed sells on one holding stay apart and a replaced list keeps it", () => {
   const account = foldAccount([
-    open(), control("2026-12-22", "ruleSpent", { id: "2026-12-22:ruleSpent:sz000796:0", symbol: "sz000796", rule: 0 }),
+    open(), control("2026-12-22", "ruleSpent", {
+      id: "2026-12-22:ruleSpent:sz000796:at@10:30:00", symbol: "sz000796", time: "10:30:00", rule: 1,
+    }),
   ]);
-  assert.equal(account.spent.has("2026-12-22:sz000796:0"), true);
+  assert.equal(account.spent.has("2026-12-22:sz000796:at@10:30:00"), true);
+  assert.equal(account.spent.has(spentKey("2026-12-22", "sz000796", "10:30:00")), true);
+  assert.equal(account.spent.has("2026-12-22:sz000796:at@14:30:00"), false);
   assert.equal(account.spent.has("2026-12-22:sz000796:1"), false);
   brokenBy(() => foldAccount([open(), control("2026-12-22", "ruleSpent", { symbol: "sz000796" })]));
+  brokenBy(() => foldAccount([open(), control("2026-12-22", "ruleSpent", { symbol: "sz000796", rule: 1 })]));
+  brokenBy(() => foldAccount([open(), control("2026-12-22", "ruleSpent", { symbol: "sz000796", time: "10:30" })]));
+  brokenBy(() => foldAccount([open(), control("2026-12-22", "ruleSpent", { symbol: "sz000796", time: "10:30:00", rule: -1 })]));
 });
 
 test("the owner's controls are found by their opId: cancelRequest marks the order, sellNow is kept", () => {

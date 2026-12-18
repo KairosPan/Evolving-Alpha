@@ -5,6 +5,7 @@ import {
 } from "../paper-exits.mjs";
 import { readAuction } from "../paper-book.mjs";
 import { phaseAt } from "../exchange-rules.mjs";
+import { spentKey } from "../paper-ledger.mjs";
 import { book, instant } from "./fixtures/paper-books.mjs";
 
 // 4,500 shares bought 12-21 at a cost of 3,038,289 cents with the fees.
@@ -74,6 +75,8 @@ test("竞价卖 fires on the first look from 09:20:00 to 09:24:50 whose conditio
   // Conditions not holding: nothing.
   const up = quote("09:21:00", { last: 675, bids: [[680, 20_000]], asks: [[680, 20_000]] });
   assert.equal(exitFor(h, ctxAt("09:21:00", { b: up, auction: readAuction(up) })), null);
+  // A condition that cannot be told (no auction price) does not fire it.
+  assert.equal(exitFor(h, ctxAt("09:21:00", { auction: null })), null);
 });
 
 test("到点卖 fires at its time; with 只在没封板时卖 a sealed board spends it for the day", () => {
@@ -91,13 +94,36 @@ test("到点卖 fires at its time; with 只在没封板时卖 a sealed board spe
   assert.equal(spent.kind, "at");
   assert.equal(spent.rule, 1);
   assert.equal(spent.venue, undefined);
-  const spentSet = new Set([`${DATE}:sz000796:1`]);
+  assert.equal(spent.time, "10:30:00");
+  assert.equal(open.time, "10:30:00");
+  const spentSet = new Set([spentKey(DATE, "sz000796", "10:30:00")]);
   assert.equal(exitFor(h, ctxAt("10:31:00", { spent: spentSet })), null);
   // Spent on another day does not count today.
-  assert.equal(exitFor(h, ctxAt("10:31:00", { spent: new Set(["2026-12-21:sz000796:1"]) })).kind, "at");
+  assert.equal(exitFor(h, ctxAt("10:31:00", { spent: new Set([spentKey("2026-12-21", "sz000796", "10:30:00")]) })).kind, "at");
+  // Another 到点卖 on the same holding is not spent with it.
+  const two = holding([
+    { kind: "stop", pct: 5 }, { kind: "at", time: "10:30", onlyUnsealed: true }, { kind: "at", time: "10:31" },
+    { kind: "days", n: 3 },
+  ]);
+  const second = exitFor(two, ctxAt("10:31:00", { spent: spentSet }));
+  assert.equal(second.rule, 2);
+  assert.equal(second.time, "10:31:00");
   // Without 只在没封板时卖 a sealed board is sold all the same.
   const plain = holding([{ kind: "at", time: "10:30" }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }]);
   assert.equal(exitFor(plain, ctxAt("10:30:00", { b: sealedBook("10:30:00"), state: sealedState })).venue, "immediate");
+});
+
+test("a spent 到点卖 is known by its time: a list replaced the same day keeps it spent and loses no other rule", () => {
+  const spent = new Set([spentKey(DATE, "sz000796", "10:30:00")]); // spent while it sat at index 1
+  const low = quote("10:31:00", { last: 600 });
+  // The new list puts a 跌到就卖 at index 1: it still fires.
+  const replaced = holding([{ kind: "take", pct: 10 }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }]);
+  const fired = exitFor(replaced, ctxAt("10:31:00", { b: low, spent }));
+  assert.equal(fired.kind, "stop");
+  assert.equal(fired.rule, 1);
+  // The same 到点卖 moved to index 0 stays spent.
+  const moved = holding([{ kind: "at", time: "10:30", onlyUnsealed: true }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }]);
+  assert.equal(exitFor(moved, ctxAt("10:31:00", { spent })), null);
 });
 
 test("到点卖 09:30 is decided from 09:25 and goes held", () => {
@@ -107,6 +133,21 @@ test("到点卖 09:30 is decided from 09:25 and goes held", () => {
   assert.equal(fired.kind, "at");
   assert.equal(fired.venue, "held");
   assert.equal(exitFor(h, ctxAt("09:31:00")).venue, "immediate");
+  // 只在没封板时卖 on a sealed post-auction book (no asks, bid1 at the limit up): spent.
+  const unsealed = holding([{ kind: "at", time: "09:30", onlyUnsealed: true }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }]);
+  const oneWord = quote("09:26:00", { last: 743, open: 743, bids: [[743, 800_000]], asks: [] });
+  const spent = exitFor(unsealed, ctxAt("09:26:00", { b: oneWord }));
+  assert.equal(spent.spend, true);
+  assert.equal(spent.time, "09:30:00");
+  assert.equal(exitFor(unsealed, ctxAt("09:26:00")).venue, "held");
+});
+
+test("sealed now falls back to the day state when the book reads nothing", () => {
+  const h = holding([{ kind: "at", time: "10:30", onlyUnsealed: true }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }]);
+  const empty = quote("10:30:00", { last: 743 }); // ten zero levels
+  const sealedState = { ...blank, sealedOnce: true, sealedNow: true, touchedOnce: true };
+  assert.equal(exitFor(h, ctxAt("10:30:00", { b: empty, state: sealedState })).spend, true);
+  assert.equal(exitFor(h, ctxAt("10:30:00", { b: empty })).venue, "immediate");
 });
 
 test("炸板卖 after the wait without a reseal", () => {
@@ -170,6 +211,10 @@ test("最多拿几天 on day N at 14:50, or at the first look after", () => {
   // Not in the opening auction, and not from 14:57.
   assert.equal(on("09:20:00", "2026-12-18"), null);
   assert.equal(on("14:57:00", "2026-12-17"), null);
+  // With no openedOn the first lot's date is the buying day.
+  const lotOnly = { ...h, openedOn: undefined };
+  assert.equal(exitFor(lotOnly, ctxAt("14:50:00", { date: "2026-12-17" })).kind, "days");
+  assert.equal(exitFor(lotOnly, ctxAt("14:49:59", { date: "2026-12-17" })), null);
   // The calendar comes from ctx when given.
   const days = { ...ctxAt("10:00:00", { date: "2026-12-16" }), tradingDaysBetween: () => 4 };
   assert.equal(exitFor(h, days).kind, "days");
@@ -250,8 +295,17 @@ test("checkRules refuses an unknown kind, bad numbers, and a list without 跌到
     [...base, { kind: "auction", when: [{ kind: "oneWord", is: true }, { kind: "oneWord", is: true },
       { kind: "oneWord", is: true }, { kind: "oneWord", is: true }] }],
     [...base, { kind: "auction", when: [{ kind: "sealedNow" }] }],
+    [...base, { kind: "auction", when: [{ kind: "auctionAmount", minWan: 0 }] }],
+    [...base, { kind: "auction", when: [{ kind: "auctionSeal" }] }],
+    [...base, { kind: "auction", when: [{ kind: "openChange", min: 2, max: -3 }] }],
+    [...base, { kind: "auction", when: [{ kind: "openChange" }] }],
+    [...base, { kind: "auction", when: [{ kind: "oneWord", is: false, symbol: "sz000001" }] }],
   ];
-  for (const rules of bad) assert.throws(() => checkRules(rules), RangeError, JSON.stringify(rules));
+  for (const rules of bad) assert.throws(() => checkRules(rules, "sz000796"), RangeError, JSON.stringify(rules));
+  // A condition naming the holding itself is taken; naming it with no holding given is not.
+  const own = [...base, { kind: "auction", when: [{ kind: "auctionAmount", minWan: 3000, symbol: "sz000796" }] }];
+  assert.equal(checkRules(own, "sz000796"), own);
+  assert.throws(() => checkRules(own), RangeError);
 });
 
 test("closeDecisions: a 收盘没板明天卖 holding not sealed at the close is owed; sealed is not; an expired sell is owed", () => {
@@ -270,6 +324,11 @@ test("closeDecisions: a 收盘没板明天卖 holding not sealed at the close is
   assert.deepEqual(closeDecisions(account, new Map(Object.entries(closes)), new Map(Object.entries(limits)), ["sh600002"]), [
     { symbol: "sz000796", why: "收盘没板" },
     { symbol: "sh600002", why: "没卖掉" },
+  ]);
+  // A close or limit not known: 收盘价不明, for the account to note, not 收盘没板.
+  assert.deepEqual(closeDecisions(account, { sh600001: 743 }, limits, []), [{ symbol: "sz000796", why: "收盘价不明" }]);
+  assert.deepEqual(closeDecisions(account, closes, { sz000796: 743 }, []), [
+    { symbol: "sz000796", why: "收盘没板" }, { symbol: "sh600001", why: "收盘价不明" },
   ]);
   // One entry a symbol, 没卖掉 first; a sell that expired for a stock no longer held owes nothing.
   assert.deepEqual(closeDecisions(account, closes, limits, [{ symbol: "sz000796" }, "sh600999"]), [
