@@ -34,6 +34,10 @@ const isHttps = (url) => {
 };
 
 const DEFAULT_ROLES = new Set([LEADER_ROLE, FOLLOWER_ROLE]);
+// A dated fact the rules write for a new word's follower ("12-16 首板，开盘啦口径带
+// JEPA，没核实", new-word-theme.mjs): the rules' own, like the two above.
+export const NEW_WORD_ROLE_RE = /^\d{2}-\d{2} .*没核实$/;
+const isRuleRole = (role) => DEFAULT_ROLES.has(role) || NEW_WORD_ROLE_RE.test(role);
 const MAX_MEMBERS = MAX_CORES + MAX_FOLLOWERS;
 // Later than any trading day: today's limit-ups are the most recent of all.
 const TODAY = "9999-12-31";

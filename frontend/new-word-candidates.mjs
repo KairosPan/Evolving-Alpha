@@ -40,6 +40,32 @@ const headOf = (quote) => (isText(quote) ? quote.split(/[;；]/)[0].trim() : nul
 const order = (a, b) => (b.streak ?? 1) - (a.streak ?? 1) || (a.firstSealTime ?? Infinity) - (b.firstSealTime ?? Infinity);
 
 /**
+ * The holders of a word as members, Shanghai and Shenzhen only, the higher
+ * board first, then the earlier first seal: { symbol, name, streak,
+ * firstSealTime, reasons (Tonghuashun tags), kplHead, from }. `quotesFrom`:
+ * the holders whose quotes and tags stand (the day the word was found).
+ */
+export function holderMembers(holders, pool = [], quotesFrom = holders) {
+  const bySymbol = new Map(list(pool).filter((stock) => isText(stock?.symbol)).map((stock) => [stock.symbol, stock]));
+  const byCode = new Map([...bySymbol.keys()].map((symbol) => [symbol.replace(/^[a-z]{2}/, ""), symbol]));
+  const quoteOf = new Map(list(quotesFrom).filter((h) => isText(h?.quote)).map((h) => [h.code, h.quote]));
+  const tagsOf = new Map(list(quotesFrom).map((h) => [h?.code, list(h?.tags)]));
+  return list(holders).filter((h) => h?.bj !== true && isText(h?.code)).map((h) => {
+    const symbol = symbolOf(h.code, byCode);
+    const stock = symbol ? bySymbol.get(symbol) : null;
+    const tags = list(h.tags ?? tagsOf.get(h.code));
+    return symbol && {
+      symbol, name: isText(h.name) ? h.name : stock?.name ?? h.code,
+      streak: Number.isSafeInteger(stock?.streak) ? stock.streak : 1,
+      firstSealTime: Number.isFinite(stock?.firstSealTime) ? stock.firstSealTime : null,
+      reasons: tags.length ? [...tags] : list(stock?.reasons).filter(isText),
+      kplHead: headOf(quoteOf.get(h.code)),
+      from: list(h.from).filter(isText),
+    };
+  }).filter(Boolean).sort(order);
+}
+
+/**
  * @param {object} input
  * @param {object} input.record the day's run (new-words.jsonl)
  * @param {{ date: string, record: object }[]} [input.earlier] the runs of the two trading days before
@@ -50,8 +76,6 @@ const order = (a, b) => (b.streak ?? 1) - (a.streak ?? 1) || (a.firstSealTime ??
  */
 export function newWordCandidates({ record, earlier = [], themes = [], state, pool = [] }) {
   const result = isObject(record?.result) ? record.result : {};
-  const bySymbol = new Map(list(pool).filter((stock) => isText(stock?.symbol)).map((stock) => [stock.symbol, stock]));
-  const byCode = new Map([...bySymbol.keys()].map((symbol) => [symbol.replace(/^[a-z]{2}/, ""), symbol]));
   const entries = list(result.words).filter((entry) => isText(entry?.word)).map((entry) => ({ entry, holders: list(entry.holders), quotesFrom: list(entry.holders), earlierFrom: null }));
   for (const item of list(result.earlier)) {
     if (!isText(item?.word) || !list(item.holders).length) continue;
@@ -69,19 +93,7 @@ export function newWordCandidates({ record, earlier = [], themes = [], state, po
     const where = destinationOf({ ...entry, holders: holders.map((h) => ({ ...h, tags: h.tags ?? quotesFrom.find((q) => q.code === h.code)?.tags ?? [] })) }, { themes, state });
     if (where.kind !== "waiting" && where.kind !== "likely") continue;
     const quoteOf = new Map(quotesFrom.filter((h) => isText(h?.quote)).map((h) => [h.code, h.quote]));
-    const tagsOf = new Map(quotesFrom.map((h) => [h.code, list(h.tags)]));
-    const members = holders.filter((h) => h?.bj !== true && isText(h?.code)).map((h) => {
-      const symbol = symbolOf(h.code, byCode);
-      const stock = symbol ? bySymbol.get(symbol) : null;
-      const tags = list(h.tags ?? tagsOf.get(h.code));
-      return symbol && {
-        symbol, name: isText(h.name) ? h.name : stock?.name ?? h.code,
-        streak: Number.isSafeInteger(stock?.streak) ? stock.streak : 1,
-        firstSealTime: Number.isFinite(stock?.firstSealTime) ? stock.firstSealTime : null,
-        reasons: tags.length ? [...tags] : list(stock?.reasons).filter(isText),
-        kplHead: headOf(quoteOf.get(h.code)),
-      };
-    }).filter(Boolean).sort(order);
+    const members = holderMembers(holders, pool, quotesFrom).map(({ from, ...member }) => member);
     if (!members.length) continue;
     seen.add(key);
     const quotes = members.filter((m) => quoteOf.has(m.symbol.replace(/^[a-z]{2}/, ""))).slice(0, KPL_QUOTES)
