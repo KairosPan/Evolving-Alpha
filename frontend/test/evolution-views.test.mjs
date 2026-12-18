@@ -66,7 +66,7 @@ test("今天 on the owner's ledger also counts the signals bought, and lists the
   assert.match(html, /<p class="wb-empty">近 30 天没有纠错。<\/p>/);
   assert.match(html, /<div class="evo-note"><strong>连板股首阴次日反包<\/strong><small>发酵：预算 0% → 15%<\/small><\/div>/);
   assert.match(html, /<div class="evo-note"><strong>停用一个打法。<\/strong><small>人气股上影线次日反包在所有模式下都暂时没有预算。<\/small><\/div>/);
-  assert.match(html, /<p class="evo-box">近 30 天系统给了 <b class="n">41<\/b> 个信号，你买了其中 <b class="n">9<\/b> 个。<a href="#holdings">看持仓<\/a><\/p>/);
+  assert.match(html, /<p class="evo-box">近 30 天系统给了 <b class="n">41<\/b> 个信号，你买了其中 <b class="n">9<\/b> 个。<a href="#holdings\/mine">看持仓<\/a><\/p>/);
 });
 
 test("改动: whether evolving helped, from the weekly report; then the changes in the gates, the versions and the library", async () => {

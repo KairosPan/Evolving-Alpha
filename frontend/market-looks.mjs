@@ -35,14 +35,20 @@ const isAuctionTime = ({ session, date }) => session.status === "auction" || (se
  * @param {(record) => Promise<unknown>} [options.judge] told of each complete key board look
  * @param {(date: string) => Promise<string|null>} [options.current] the mode in force on a day, which a look
  *   judges with (cycle-reading.mjs judgeStage); by default the looks' own mode (look-log.mjs marketOn)
+ * @param {(record, pools: { members, brokenMembers }) => unknown} [options.seen] told of each key board
+ *   look once it is written, with the limit-up and 炸板 pools it read (each null when not fresh); what it
+ *   does or throws does not touch the look (the paper watch's tape list takes the codes)
  */
 export function createMarketLooks({
   store, cycle, market, fetchUpPool, judge = async () => {}, current = async (date) => marketOn(store, date)?.mode ?? null,
+  seen = () => {},
   now = () => new Date(), getPhase = getWorkbenchPhase, timers = globalThis,
   tickMs = 30_000, freshMs = 60_000, retryMs = RETRY_MS, waitMs = 20_000,
 }) {
   let tail = Promise.resolve();
   const fetched = new Map(); // previous trading day -> its limit-up members, as asked of Eastmoney
+  // A board look's pools, beside its record: the stored record keeps members at 15:00 only.
+  const poolsOf = new WeakMap();
   let active = 0, manual = null, ticking = false, lastTick = null, resumedAt = now(), timer = null, on = false;
 
   // Looks are taken one at a time, key and manual alike.
@@ -83,7 +89,7 @@ export function createMarketLooks({
       const { auction, complete, missing } = await readAuction({ quotes: (symbols) => market.quotes(symbols), members, date: previous });
       return { ...base, date: day, complete, missing, notes: [], auction };
     }
-    const { snapshot, complete: whole, missing: gaps, members } = await cycle.look({ maxAgeMs: freshMs });
+    const { snapshot, complete: whole, missing: gaps, members, brokenMembers } = await cycle.look({ maxAgeMs: freshMs });
     const day = date ?? snapshot?.date;
     if (!realDate(day)) return null;
     const missing = [...gaps];
@@ -98,10 +104,20 @@ export function createMarketLooks({
       } catch { /* none */ }
       judged = judgeStage(snapshot, inForce);
     }
-    return {
+    const record = {
       ...base, date: day, complete, missing, notes: snapshot?.notes ?? [], snapshot, judged,
       members: keyTime === "15:00" && complete ? members : null,
     };
+    poolsOf.set(record, { members: members ?? null, brokenMembers: brokenMembers ?? null });
+    return record;
+  }
+
+  // Hands a written key board look's pools to `seen`, never waiting on it nor failing the look.
+  function handOver(record) {
+    try {
+      const answer = seen(record, poolsOf.get(record) ?? { members: null, brokenMembers: null });
+      if (typeof answer?.then === "function") answer.then(undefined, () => {});
+    } catch { /* the look is kept all the same */ }
   }
 
   const coolingAfter = (at) => {
@@ -124,6 +140,7 @@ export function createMarketLooks({
           const record = await take({ ...item, trigger: "key" });
           if (!record) return;
           appendLook(store, record);
+          if (record.kind === "board") handOver(record);
           if (record.kind === "board" && record.complete) {
             try {
               await judge(record);

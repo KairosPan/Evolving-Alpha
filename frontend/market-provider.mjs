@@ -114,15 +114,18 @@ function emptyQuote(symbol) {
   };
 }
 
-/** Parse already-decoded GB18030 text; requested symbols retain their order and missing fields. */
-export function parseTencentQuotes(text, requestedSymbols = []) {
-  const requested = validateSymbols(requestedSymbols);
+/**
+ * The quote records of already-decoded GB18030 text, as [symbol, fields] in
+ * the order they appear; records of symbols not requested (when some are) and
+ * records whose code field does not match their symbol are left out.
+ */
+function quoteRecords(text, requested) {
   if (typeof text !== "string")
     throw providerError("INVALID_RESPONSE", "报价响应必须为文本。");
   if (text.length > MAX_RESPONSE_BYTES)
     throw providerError("RESPONSE_TOO_LARGE", "报价响应超过大小限制。");
   const allowed = new Set(requested);
-  const quotes = new Map();
+  const found = [];
   // Only accept literal assignments; no eval, Function, JSONP execution or escape interpretation.
   const records =
     /(?:^|[;\r\n])\s*(?:var\s+)?v_((?:sh|sz)\d{6})\s*=\s*"([^"\\\r\n]*)"\s*(?=;|$|[\r\n])/g;
@@ -131,12 +134,25 @@ export function parseTencentQuotes(text, requestedSymbols = []) {
     if (requested.length && !allowed.has(symbol)) continue;
     const fields = payload.split("~");
     if (fields.length < 6 || fields[2] !== symbol.slice(2)) continue;
+    found.push([symbol, fields]);
+  }
+  return found;
+}
+
+function quoteName(value) {
+  const name = value?.trim();
+  return name && name.length <= 100 && !/[\u0000-\u001f\u007f\ufffd]/.test(name)
+    ? name
+    : null;
+}
+
+/** Parse already-decoded GB18030 text; requested symbols retain their order and missing fields. */
+export function parseTencentQuotes(text, requestedSymbols = []) {
+  const requested = validateSymbols(requestedSymbols);
+  const quotes = new Map();
+  for (const [symbol, fields] of quoteRecords(text, requested)) {
     const quote = emptyQuote(symbol);
-    const name = fields[1]?.trim();
-    quote.name =
-      name && name.length <= 100 && !/[\u0000-\u001f\u007f\ufffd]/.test(name)
-        ? name
-        : null;
+    quote.name = quoteName(fields[1]);
     quote.last = numeric(fields[3], { positive: true });
     quote.previousClose = numeric(fields[4], { positive: true });
     quote.open = numeric(fields[5], { positive: true });
@@ -152,6 +168,91 @@ export function parseTencentQuotes(text, requestedSymbols = []) {
   return requested.length
     ? requested.map((symbol) => quotes.get(symbol) ?? emptyQuote(symbol))
     : [...quotes.values()];
+}
+
+/** A provider price in yuan as integer cents; unreadable or zero is null. */
+function priceCents(value) {
+  const yuan = numeric(value, { positive: true });
+  return yuan === null ? null : Math.round(yuan * 100);
+}
+
+/** A provider count in lots (or ten-thousand yuan) scaled to an integer; unreadable is null. */
+function wholeScaled(value, factor) {
+  const number = scaled(value, factor);
+  return number === null ? null : Math.round(number);
+}
+
+// Book levels: bid1..bid5 price/lots at fields 9..18, ask1..ask5 at 19..28.
+// A level's 0.00 price stays 0 (in an auction look the second level shows the
+// unmatched quantity at price 0.00); an unreadable level counts as {0, 0}.
+function bookLevels(fields, first) {
+  const levels = [];
+  for (let i = 0; i < 5; i += 1) {
+    const yuan = numeric(fields[first + 2 * i], { nonnegative: true });
+    const qty = wholeScaled(fields[first + 2 * i + 1], 100);
+    levels.push(
+      yuan === null || qty === null
+        ? { price: 0, qty: 0 }
+        : { price: Math.round(yuan * 100), qty },
+    );
+  }
+  return levels;
+}
+
+function emptyBook(symbol) {
+  return {
+    symbol,
+    name: null,
+    quotedAt: null,
+    quotedMs: null,
+    last: null,
+    prevClose: null,
+    open: null,
+    high: null,
+    low: null,
+    limitUp: null,
+    limitDown: null,
+    volume: null,
+    amountYuan: null,
+    turnoverPct: null,
+    bids: Array.from({ length: 5 }, () => ({ price: 0, qty: 0 })),
+    asks: Array.from({ length: 5 }, () => ({ price: 0, qty: 0 })),
+  };
+}
+
+/**
+ * Five-level books from already-decoded GB18030 text, in the order of
+ * `symbols`. Prices are integer cents (null when unreadable or zero), except
+ * book levels, whose 0.00 is kept as 0; quantities are shares (lots x 100).
+ * A requested stock that did not come back has null prices and zero levels.
+ */
+export function parseTencentBooks(text, symbols = []) {
+  const requested = validateSymbols(symbols);
+  const books = new Map();
+  for (const [symbol, fields] of quoteRecords(text, requested)) {
+    const quotedAt = quoteTime(fields[30]);
+    books.set(symbol, {
+      symbol,
+      name: quoteName(fields[1]),
+      quotedAt,
+      quotedMs: quotedAt === null ? null : Date.parse(quotedAt),
+      last: priceCents(fields[3]),
+      prevClose: priceCents(fields[4]),
+      open: priceCents(fields[5]),
+      high: priceCents(fields[33]),
+      low: priceCents(fields[34]),
+      limitUp: priceCents(fields[47]),
+      limitDown: priceCents(fields[48]),
+      volume: wholeScaled(fields[6], 100),
+      amountYuan: wholeScaled(fields[37], 10000),
+      turnoverPct: numeric(fields[38], { nonnegative: true }),
+      bids: bookLevels(fields, 9),
+      asks: bookLevels(fields, 19),
+    });
+  }
+  return requested.length
+    ? requested.map((symbol) => books.get(symbol) ?? emptyBook(symbol))
+    : [...books.values()];
 }
 
 /** Parse JSON (or an already-decoded JSON object); no executable JSONP is accepted. */
@@ -305,24 +406,28 @@ async function fetchBytes(url, fetchImpl, timeoutMs) {
   }
 }
 
-export async function fetchQuotes(
+/** The raw quote text for `symbols` from the fixed quote endpoint, decoded from GB18030. */
+export async function fetchQuoteText(
   symbols,
   { fetchImpl = fetch, timeoutMs = 7000 } = {},
 ) {
   const requested = validateSymbols(symbols);
-  if (!requested.length) return [];
   const bytes = await fetchBytes(
     `${QUOTE_URL}${requested.join(",")}`,
     fetchImpl,
     timeoutMs,
   );
-  let text;
   try {
-    text = new TextDecoder("gb18030", { fatal: true }).decode(bytes);
+    return new TextDecoder("gb18030", { fatal: true }).decode(bytes);
   } catch {
     throw providerError("INVALID_ENCODING", "腾讯报价不是有效 GB18030 文本。");
   }
-  return parseTencentQuotes(text, requested);
+}
+
+export async function fetchQuotes(symbols, options = {}) {
+  const requested = validateSymbols(symbols);
+  if (!requested.length) return [];
+  return parseTencentQuotes(await fetchQuoteText(requested, options), requested);
 }
 
 const GATE_CLOCK = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });

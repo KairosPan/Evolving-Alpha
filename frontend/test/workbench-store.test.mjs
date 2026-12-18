@@ -125,3 +125,23 @@ test("names lists the files with a prefix, sorted, and never creates the directo
   nodeFs.writeFileSync(join(dir, "looks-x.txt"), "no");
   assert.deepEqual(store.names("looks-"), ["looks-2026-12-04.jsonl", "looks-2026-12-07.jsonl"]);
 });
+
+test("rename moves a data file and refuses an existing target or a name outside the pattern", async () => {
+  const dir = await fresh();
+  const store = createStore({ dir });
+  store.appendLine("paper-account.jsonl", { id: "open" });
+  store.rename("paper-account.jsonl", "paper-account-20261221-153000.jsonl");
+  assert.deepEqual(store.readLines("paper-account.jsonl"), { records: [], damaged: 0 });
+  assert.deepEqual(store.readLines("paper-account-20261221-153000.jsonl"), { records: [{ id: "open" }], damaged: 0 });
+
+  // An existing target is never overwritten.
+  store.appendLine("paper-account.jsonl", { id: "new" });
+  assert.throws(() => store.rename("paper-account.jsonl", "paper-account-20261221-153000.jsonl"), { code: "EEXIST" });
+  assert.deepEqual(store.readLines("paper-account.jsonl"), { records: [{ id: "new" }], damaged: 0 });
+  assert.deepEqual(store.readLines("paper-account-20261221-153000.jsonl"), { records: [{ id: "open" }], damaged: 0 });
+
+  assert.throws(() => store.rename("paper-account.jsonl", "../escape.jsonl"), RangeError);
+  assert.throws(() => store.rename("Paper.jsonl", "paper-b.jsonl"), RangeError);
+  assert.throws(() => store.rename("missing.jsonl", "other.jsonl"), { code: "ENOENT" });
+  assert.deepEqual(store.names("paper-account"), ["paper-account-20261221-153000.jsonl", "paper-account.jsonl"]);
+});

@@ -3,10 +3,10 @@
 // and holds what the pages share: the dialog, the toast, and the session token
 // that every write carries. The markup and its logic live in shell-ui.js. The
 // mode module is on every tab: its chip in the top bar, its drill banner, and
-// its line above the holdings.
+// its line above the owner's own trades (#holdings/mine).
 import { INDICES } from "./market-defaults.js";
 import { createEvolutionPage } from "./evolution-page.js";
-import { createHoldingsPage } from "./holdings-page.js";
+import { createHoldingsPage, holdingsTabs } from "./holdings-page.js";
 import { createMarketPage } from "./market-page.js";
 import { createMemoryPage } from "./memory-page.js";
 import { createModeUI } from "./mode-page.js";
@@ -82,7 +82,8 @@ const pages = { market: marketPage, mode: modeUI, review: reviewPage, news: news
 function pageHtml({ tab, sub }) {
   if (tab === "evolution") return evolutionPage.render(sub);
   if (tab === "memory") return memoryPage.render(sub);
-  if (tab === "holdings") return modeUI.holdingsNote() + holdingsPage.render();
+  // 持仓 opens on the paper account; the owner's own trades are one level down, under the mode's note.
+  if (tab === "holdings") return sub === "mine" ? holdingsTabs(sub) + modeUI.holdingsNote() + holdingsPage.render(sub) : holdingsPage.render(sub);
   return pages[tab]?.render() ?? placeholderPage(tab);
 }
 // Every page's onChange: the whole of #app again, synchronously.
@@ -95,6 +96,7 @@ function render() {
 function activate({ tab, sub }) {
   if (tab === "evolution") evolutionPage.setActive(true, sub);
   else if (tab === "memory") memoryPage.setActive(true, sub);
+  else if (tab === "holdings") holdingsPage.setActive(true, sub);
   else pages[tab]?.setActive(true);
 }
 // The phase and the clock change in place, without re-rendering the page under them.

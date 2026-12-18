@@ -365,10 +365,12 @@ export function createCycleService({
       if (!quotes.indices.every((index) => finite(index.changePercent))) missing.push("指数");
       if (history.length < PAST_DAYS || history.some((item) => item.missing)) missing.push("前几天的最高板");
       const members = upFresh ? membersOfGroups(today.groups).map(({ symbol, name, streak, industry }) => ({ symbol, name: name ?? null, streak, industry })) : null;
-      return { snapshot: answer, complete: missing.length === 0, missing, members };
+      const brokenSymbols = freshPool("broken", date, since) ? pools.get("broken").value.symbols : null;
+      const brokenMembers = Array.isArray(brokenSymbols) ? [...brokenSymbols] : null;
+      return { snapshot: answer, complete: missing.length === 0, missing, members, brokenMembers };
     } catch {
       const answer = { ...empty, reading: readCycle(empty) };
-      return fresh ? { snapshot: answer, complete: false, missing: ["涨停池", ...Object.values(POOL_NAMES), "指数", "前几天的最高板"], members: null } : answer;
+      return fresh ? { snapshot: answer, complete: false, missing: ["涨停池", ...Object.values(POOL_NAMES), "指数", "前几天的最高板"], members: null, brokenMembers: null } : answer;
     }
   }
   const snapshot = () => observe(null);
@@ -377,7 +379,8 @@ export function createCycleService({
    * within `maxAgeMs` (asked again when older), the past days are waited for,
    * and the answer says whether it got them all: { snapshot, complete,
    * missing: names of what is not fresh, members: the data day's limit-up
-   * stocks when that pool is fresh, else null }.
+   * stocks when that pool is fresh, else null, brokenMembers: the 炸板 pool's
+   * codes when that pool is fresh, else null }.
    */
   const look = ({ maxAgeMs = 60_000 } = {}) => observe({ maxAgeMs });
   /** The end of the Eastmoney cool-down in force, or null. */
