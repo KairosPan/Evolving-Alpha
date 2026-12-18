@@ -48,7 +48,7 @@ test("a day's review reads top to bottom: the summary, the lines beside the ladd
   const html = page();
   assert.deepEqual([...html.matchAll(/data-review="day" data-day="([^"]+)" aria-pressed="(true|false)">([^<]+)</g)].map((m) => [m[1], m[2], m[3]]),
     [["2026-12-08", "false", "今天 12-08"], ["2026-12-07", "true", "12-07"]]);
-  const order = ["12-07 复盘", "主线", "连板梯队", "名单里的题材", "周期理解", "盘面细节", "竞价和看盘记录（3 次）", "复盘原文"].map((word) => html.indexOf(word));
+  const order = ["12-07 复盘", "题材线", "连板梯队", "名单里的题材", "周期理解", "盘面细节", "竞价和看盘记录（3 次）", "复盘原文"].map((word) => html.indexOf(word));
   assert.ok(order.every((index) => index >= 0), JSON.stringify(order));
   assert.deepEqual([...order].sort((a, b) => a - b), order, "in this order");
   const hero = text(part(html, /<section class="rv-hero">[\s\S]*?<\/section>/));
@@ -69,7 +69,7 @@ test("a day's review reads top to bottom: the summary, the lines beside the ladd
   assert.doesNotMatch(html, /data-plan=/, "nothing here is the mode tab's");
 });
 
-test("each main line is a block: its tag, its leader once, the rest as names, and why it was left out", () => {
+test("each line is a block: its tag, its leader once, the rest as names, and why it was left out", () => {
   const lines = [...page().matchAll(/<article class="rv-line">([\s\S]*?)<\/article>/g)].map((m) => m[1]);
   assert.equal(lines.length, 4);
   assert.equal(text(lines[0]), "通用设备 涨停 11 家 已加进名单 领涨 夏厦精密 2 板 泰嘉股份 利欧股份");
@@ -79,6 +79,31 @@ test("each main line is a block: its tag, its leader once, the rest as names, an
   assert.equal(text(lines[2]), "房地产开 涨停 7 家 没放下 领涨 荣丰控股 首板 所有题材合起来最多 64 只股票和板块指数（几个题材共用的只算一次），这样保存会有 68 个。");
   assert.match(lines[2], /class="rv-tag is-left"/);
   assert.equal(text(lines[3]), "半导体 涨停 6 家 没放下 领涨 诚邦股份 首板 前面已经放不下，这个没有再试。");
+});
+
+test("a staged line says its stage where the count was, and its dragon on the line's own boards", () => {
+  const staged = (over) => ({ ...FULL.lines[0], ...over });
+  const lines = [
+    staged({ name: "机器人", industry: "机器人", outcome: "listed", themeName: "物理AI·机器人", leader: stock("sh600376", "首开股份", 4),
+      members: [stock("sh600376", "首开股份", 4), stock("sz002803", "鸣志电器", 2)],
+      stage: { tier: "主线", rising: false, leader: { symbol: "sh600376", name: "首开股份", boards: 4 }, label: "主线 · 涨停 13 家" } }),
+    staged({ name: "海南自贸港", industry: "海南自贸港", outcome: "none", themeId: null, leader: stock("sz000572", "海马汽车"), members: [stock("sz000572", "海马汽车")],
+      stage: { tier: "启动", leader: { symbol: "sz000572", name: "海马汽车", boards: 1 }, label: "启动 · 涨停 8 家" } }),
+    staged({ name: "JEPA", industry: "JEPA", outcome: "listed", themeName: "JEPA", leader: null, members: [],
+      stage: { tier: null, waveEnd: "启动没接上", leader: null, label: "启动第 2 天，启动没接上 · 涨停 0 家，晋级 0 只" } }),
+    staged({ name: "量子科技", industry: "量子科技", outcome: "listed", themeName: "量子科技", leader: stock("sz002268", "电科网安", 6), members: [stock("sz002268", "电科网安", 6)],
+      stage: { tier: null, fell: { tier: "主线" }, leader: { symbol: "sz002268", name: "电科网安", boards: 6 },
+        label: "昨天是主线，今天不够了 · 昨天的龙头 电科网安 今天涨停，6 板，这条线今天涨停 1 家" } }),
+  ];
+  const html = page({ review: { ...REVIEW_FULL, review: { ...FULL, lines } } });
+  const blocks = [...html.matchAll(/<article class="rv-line">([\s\S]*?)<\/article>/g)].map((m) => text(m[1]));
+  assert.deepEqual(blocks, [
+    "机器人 主线 · 涨停 13 家 已在名单：物理AI·机器人 龙头 首开股份 4 板 鸣志电器 2 板",
+    "海南自贸港 启动 · 涨停 8 家 龙头 海马汽车 首板",
+    "JEPA 启动第 2 天，启动没接上 · 涨停 0 家，晋级 0 只 已在名单：JEPA",
+    "量子科技 昨天是主线，今天不够了 · 昨天的龙头 电科网安 今天涨停，6 板，这条线今天涨停 1 家 已在名单：量子科技 龙头 电科网安 6 板",
+  ]);
+  assert.match(html, /<section class="rv-lines"><h2>题材线<\/h2>/);
 });
 
 test("in the session a line waits for the next look, or for the review once closed; a full day says so", () => {
@@ -100,11 +125,11 @@ test("the ladder goes by height, and the list's themes say which of theirs board
   assert.equal(text(part(flat, /<section class="rv-ladder">[\s\S]*?<\/section>/)), "连板梯队 没有连板");
 });
 
-test("a day without a main line says so and names the industries with the most limit-ups", () => {
+test("a day without a staged line says so and names the industries with the most limit-ups", () => {
   const quiet = { ...FULL, headline: "没有新主线", lines: [],
     strongest: [{ industry: "IT服务Ⅱ", limitUpCount: 3, leader: stock("sz000555", "神州信息", 2) }, { industry: "计算机设", limitUpCount: 3, leader: stock("sz002268", "电科网安", 1) }] };
   const lines = text(part(page({ review: { ...REVIEW_FULL, review: quiet } }), /<section class="rv-lines">[\s\S]*?<\/section>/));
-  assert.equal(lines, "主线 没有够线的主线。 涨停最多的：IT服务Ⅱ 3 家（领涨 神州信息 2 板）、计算机设 3 家（领涨 电科网安 首板）");
+  assert.equal(lines, "题材线 没有主线，也没有在确认、启动的线。 涨停最多的：IT服务Ⅱ 3 家（领涨 神州信息 2 板）、计算机设 3 家（领涨 电科网安 首板）");
 });
 
 test("a record without the structure falls back to its text, shown open", () => {
@@ -485,7 +510,7 @@ test("no changes says so; a model switched off says so", () => {
 
 test("a review grouped by industry says the list was left alone; the closing words follow the basis", () => {
   const industry = page({ review: { ...REVIEW_FULL, review: { ...FULL, basis: "industry" } } });
-  assert.match(part(industry, /<section class="rv-lines">[\s\S]*?<h2>主线<\/h2><p class="wb-cap rv-basis">[^<]*/), /涨停原因暂时拿不到，这次是按行业分的，没有动名单。$/);
+  assert.match(part(industry, /<section class="rv-lines">[\s\S]*?<h2>题材线<\/h2><p class="wb-cap rv-basis">[^<]*/), /涨停原因暂时拿不到，这次是按行业分的，没有动名单。$/);
   assert.match(text(part(industry, /<p class="wb-cap rv-caveat">[\s\S]*?<\/p>/)), /^涨停原因暂时拿不到，这次是按行业分的，没有动名单。只描述行情，不是买卖建议。$/);
   const reason = page({ review: { ...REVIEW_FULL, review: NAMED } });
   assert.match(text(part(reason, /<p class="wb-cap rv-caveat">[\s\S]*?<\/p>/)), /^这段复盘按同花顺的涨停原因把股票归到线上；.*“agent 改了什么”里。只描述行情，不是买卖建议。$/);

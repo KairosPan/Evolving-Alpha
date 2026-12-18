@@ -148,7 +148,7 @@ test("a named main line gets its theme at a look, once, and the change is on rec
   const look = await lines.look({ date: DATE, stocks: POOL, at: T1 });
   assert.equal(look.basis, "reason");
   const found = look.lines.find((l) => l.lineId === "l1");
-  assert.equal(found.main, true);
+  assert.equal(found.stage.tier, "主线", "three boards and five limit-ups: the day's main line");
   assert.equal(found.outcome, "added");
   assert.equal(found.themeId, "line-l1");
   assert.equal(found.themeName, "国产算力");
@@ -242,6 +242,99 @@ test("a full list is recorded once a day as 没放进名单, and the theme comes
   assert.equal(themes.list().some((x) => x.id === "line-l1"), true);
 });
 
+// The five trading days before DATE (12-14), kept with none of the line's limit-ups.
+const QUIET_WEEK = (() => {
+  const days = new Map(["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"].map((d) => [d, { up: { sh600519: { s: 1, r: "白酒" } }, reasons: true }]));
+  return { days: () => days, reasonsOf: (date) => (days.has(date) ? new Map([["sh600519", ["白酒"]]]) : null) };
+})();
+
+test("a named line's first day with five first boards is 启动: no theme is made, and the look says so", async (t) => {
+  const { lines, themes, records } = await setup(t, { dayBook: QUIET_WEEK });
+  await namedLine(lines);
+  const firsts = POOL.map((s) => ({ ...s, streak: 1 }));
+  const look = await lines.look({ date: DATE, stocks: firsts, at: T1 });
+  const found = look.lines.find((l) => l.lineId === "l1");
+  assert.equal("main" in found, false, "nothing is called a main line by the old threshold any more");
+  assert.equal(found.nameable, true, "still over the naming bar");
+  assert.deepEqual([found.stage.tier, found.stage.day, found.stage.limitUps, found.stage.leader.name, found.stage.label],
+    ["启动", 1, 5, "浙大网新", "启动 · 涨停 5 家"]);
+  assert.equal(found.stage.sentence, "启动。龙头 浙大网新 首板，涨停 5 家。");
+  assert.equal("members" in found.stage, false, "the members are the line's own");
+  assert.equal(found.outcome, "none");
+  assert.equal(themes.list().some((x) => x.id === "line-l1"), false);
+  assert.equal(records().some((r) => r.kind === "theme.change"), false);
+  // With no days before kept, the same five are no known new wave.
+  const fresh = await setup(t);
+  await namedLine(fresh.lines);
+  const unknown = (await fresh.lines.look({ date: DATE, stocks: firsts, at: T1 })).lines.find((l) => l.lineId === "l1");
+  assert.deepEqual([unknown.stage.tier, unknown.stage.crowd, unknown.stage.label], [null, true, "涨停 5 家，最高 1 板，没到主线档"]);
+});
+
+test("a line whose stocks sealed on the kept days before is the main line, its boards counted over those days, and its theme says so", async (t) => {
+  const reason = "DeepSeek概念+算力";
+  const days = new Map([
+    ["2026-12-10", { up: { sh600797: { s: 1, r: reason, n: "浙大网新" } }, reasons: true }],
+    ["2026-12-11", { up: { sh600797: { s: 2, r: reason, n: "浙大网新" }, sz000409: { s: 1, r: reason } }, reasons: true }],
+    // The day looked at, kept already (a review the morning after): the pool is the day, not this.
+    [DATE, { up: { sh600797: { s: 9, r: reason } }, reasons: true }],
+  ]);
+  const { lines, records } = await setup(t, { dayBook: { days: () => days, reasonsOf: () => null } });
+  await namedLine(lines);
+  // The pool writes 浙大网新 as a first board (as Tonghuashun does for a run with a break in it).
+  const today = [{ ...POOL[0], streak: 1 }, { ...POOL[1], streak: 2 }, POOL[4]];
+  const look = await lines.look({ date: DATE, stocks: today, at: T1 });
+  const found = look.lines.find((l) => l.lineId === "l1");
+  assert.deepEqual([found.stage.tier, found.stage.leader.boards, found.stage.promoted, found.limitUpCount], ["主线", 3, 2, 3]);
+  assert.deepEqual(found.members.map((m) => [m.name, m.streak]), [["浙大网新", 3], ["云鼎科技", 2], ["恒为科技", 1]], "the boards on the line's own count");
+  assert.equal(found.leader.name, "浙大网新");
+  assert.equal(found.outcome, "added");
+  const made = records().find((r) => r.kind === "theme.change" && r.action === "create");
+  assert.equal(made.why, "这条线今天是主线（龙头 浙大网新 3 板，涨停 3 家），还没有题材。");
+});
+
+test("two lines on the main tier: the higher dragon is the main line, the other a branch line, and both get a theme", async (t) => {
+  const robots = [stock("sz002031", "巨轮智能", 3, 93500), stock("sz002527", "新时达", 1, 93600), stock("sz300024", "机器人", 1, 93700)];
+  const reasons = new Map([...DEEPSEEK, ...robots.map((s) => [s.symbol, ["人形机器人"]])]);
+  const { lines, themes, records } = await setup(t, { reasons });
+  await namedLine(lines);
+  assert.equal((await lines.decide([line("l2", "机器人"), bind("人形机器人", "l2")], OWNER)).applied, 2);
+  const pool = [{ ...POOL[0], streak: 4 }, POOL[1], POOL[4], ...robots];
+  const look = await lines.look({ date: DATE, stocks: pool, at: T1 });
+  const tiers = Object.fromEntries(look.lines.filter((l) => l.lineId).map((l) => [l.lineId, l.stage?.tier]));
+  assert.deepEqual(tiers, { l1: "主线", l2: "支线" });
+  assert.deepEqual(themes.list().map((x) => x.id).sort(), ["line-l1", "line-l2"]);
+  const whys = records().filter((r) => r.kind === "theme.change").map((r) => [r.themeId, r.why]);
+  assert.deepEqual(whys, [
+    ["line-l1", "这条线今天是主线（龙头 浙大网新 4 板，涨停 3 家），还没有题材。"],
+    ["line-l2", "这条线今天到了主线档，是支线（龙头 巨轮智能 3 板，涨停 3 家），还没有题材。"],
+  ]);
+});
+
+test("a stock listed on the owner's theme of a line counts for the line's stage the day it seals, whatever its reason", async (t) => {
+  const seed = [theme("robotics", "物理AI·机器人", ["sh600376"])];
+  const robots = new Map([...POOL.map((s) => [s.symbol, ["人形机器人"]]), ["sh600376", ["房地产开发", "北京国资"]]]);
+  const { lines } = await setup(t, { seed, reasons: robots });
+  await lines.bootstrap();
+  const lineId = await tagLineOf(lines, "robotics", "人形机器人");
+  const look = await lines.look({ date: DATE, stocks: [...POOL, stock("sh600376", "首开股份", 2, 92000)], at: T1 });
+  const found = look.lines.find((l) => l.lineId === lineId);
+  assert.equal(found.limitUpCount, 6, "the five by the tag and the one listed");
+  assert.ok(found.members.some((m) => m.name === "首开股份"));
+  assert.equal(found.stage.limitUps, 6);
+});
+
+test("a line found by its agent theme's own words alone is among the look's lines, with its stage", async (t) => {
+  const seed = [{ ...theme("auto-20261217-01", "JEPA", ["sh600797"], "2026-12-17 盘中自动加的：JEPA"), reasonWords: ["JEPA"] }];
+  const reasons = new Map(POOL.map((s) => [s.symbol, ["JEPA世界模型", "算力"]]));
+  const { lines } = await setup(t, { seed, reasons });
+  await lines.bootstrap();
+  const lineId = lines.state().themes.get("auto-20261217-01").lineId;
+  const look = await lines.look({ date: DATE, stocks: POOL.map((s) => ({ ...s, streak: 1 })), at: T1 });
+  const found = look.lines.find((l) => l.lineId === lineId);
+  assert.ok(found, "no tag is bound to it: the grouping alone does not find it");
+  assert.deepEqual([found.name, found.limitUpCount, found.stage.tier, found.stage.crowd, found.outcome, found.themeId], ["JEPA", 5, null, true, "listed", "auto-20261217-01"]);
+});
+
 test("a candidate that is a main line at two looks goes to the namer once", async (t) => {
   const calls = [];
   const namer = { name: async (input) => { calls.push(input); } };
@@ -249,7 +342,8 @@ test("a candidate that is a main line at two looks goes to the namer once", asyn
   const first = await lines.look({ date: DATE, stocks: POOL, at: T1 });
   const candidate = first.lines.find((l) => l.candidate);
   assert.equal(candidate.tag, "DeepSeek概念");
-  assert.equal(candidate.main, true);
+  assert.equal(candidate.nameable, true, "over the naming bar");
+  assert.equal(candidate.stage, null, "a candidate is not a line yet: no stage");
   assert.equal(candidate.outcome, "candidate");
   assert.equal(candidate.themeId, null);
   await lines.look({ date: DATE, stocks: POOL, at: T1 });
@@ -671,7 +765,7 @@ test("the changes give the model's own reason for each; which round it was is no
 });
 
 // A main line as a saved review keeps it (daily-review-service.mjs), still a candidate.
-const candidate = (tag) => ({ key: `tag:${tag}`, lineId: null, name: tag, industry: tag, tag, candidate: true, main: true, limitUpCount: 5, leader: null, members: [], outcome: "candidate", themeId: null, themeName: null, reason: null });
+const candidate = (tag) => ({ key: `tag:${tag}`, lineId: null, name: tag, industry: tag, tag, candidate: true, nameable: true, stage: null, limitUpCount: 5, leader: null, members: [], outcome: "candidate", themeId: null, themeName: null, reason: null });
 const MODEL = { by: "model", run: "run-1", why: "收盘后起名" };
 
 test("a review's candidate is read again from the ledger: on the list, named but not listed, too wide, or still waiting", async (t) => {
@@ -1679,7 +1773,7 @@ test("made up for on the two trading days after the word's day, not later", asyn
   assert.equal(newWordThemes(themes).length, 1);
 });
 
-test("before its line is main the new word's theme gathers the line's limit-ups at the end", async (t) => {
+test("before its line is over the naming bar the new word's theme gathers the line's limit-ups at the end", async (t) => {
   const reasons = new Map([["sh600126", ["JEPA世界模型"]]]);
   const { lines, themes } = await wordSetup(t, { reasons });
   await lines.closeDay({ date: DATE, stocks: POOL.slice(0, 2), at: EVENING });

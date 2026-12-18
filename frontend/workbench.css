@@ -940,7 +940,7 @@ main > [data-market-page-review] {
 .quote-news .news-tl .src b { color: var(--ink2); }
 .quote-news .news-tl li:last-child { padding-bottom: 0; }
 /* The latest daily review, folded under the index strip:
-   <details class="day-review"><summary>12-07 收盘复盘：没有新主线</summary><div class="day-review-text">…</div></details> */
+   <details class="day-review"><summary>12-07 收盘复盘：没有主线；启动：海南自贸港</summary><div class="day-review-text">…</div></details> */
 .day-review-text {
   margin: 0 0 8px;
   color: var(--ink2);
@@ -2611,9 +2611,9 @@ main > [data-market-page-review] {
    <section class="rv-hero"><div class="rv-top"><h1 class="review-title">12-08 复盘</h1><div class="rv-mode"><span>收盘</span><b>修复</b></div></div>
      <p class="rv-when">收盘复盘 20:30 定稿</p><div class="wb-tiles rv-tiles"><div><span>涨停</span><b class="n">108 家</b></div>…</div>
      <p class="wb-cap">12-08 收盘的数</p><p class="rv-say">加了 1 个题材：…</p><p class="review-trail">模式：…</p></section>
-   <div class="wb-two rv-two"><section class="rv-lines"><h2>主线</h2>
-       <article class="rv-line"><div class="rv-line-head"><b>通用设备</b><span>涨停 11 家</span><span class="rv-tag is-added">已加进名单</span></div>
-         <p class="rv-lead">领涨 <b>夏厦精密</b> 2 板</p><div class="rv-chips"><span>泰嘉股份</span>…</div><p class="wb-cap">…</p></article></section>
+   <div class="wb-two rv-two"><section class="rv-lines"><h2>题材线</h2>
+       <article class="rv-line"><div class="rv-line-head"><b>机器人</b><span>主线 · 涨停 11 家</span><span class="rv-tag is-added">已加进名单</span></div>
+         <p class="rv-lead">龙头 <b>夏厦精密</b> 3 板</p><div class="rv-chips"><span>泰嘉股份</span>…</div><p class="wb-cap">…</p></article></section>
      <div><section class="rv-ladder"><h2>连板梯队</h2><div class="rv-step"><span class="n">4 板</span><div class="rv-chips">…</div></div></section>
        <section class="rv-themes"><h2>名单里的题材</h2><div class="rv-theme [is-quiet]"><b>羊字辈</b><span>10 只里涨停 4 只</span><div class="rv-chips">…</div></div></section></div></div>
    <div class="rv-rest"><section class="cyc">… <details class="cyc-why"><summary>看依据</summary>…</details></section>

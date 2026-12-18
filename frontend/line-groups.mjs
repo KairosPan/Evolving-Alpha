@@ -4,14 +4,17 @@ import { tagKey, lineOf, wordIn } from "./line-ledger.mjs";
 import { leaderOrder, rankIndustries } from "./strongest-service.mjs";
 import { reasonTags } from "./ths-pool-provider.mjs";
 
-// A main line: five limit-ups, or three led by a three-board stock.
-export const LINE_RULES = Object.freeze({ minLimitUps: 5, ladderLimitUps: 3, ladderStreak: 3 });
+// The naming bar (够起名的门槛): five limit-ups, or three led by a three-board
+// stock. It was called the main line's until 2026-12-18; a line's stage (主线
+// among them) is line-stages.mjs's now. The bar still says which candidates go
+// to the namer and when a theme follows its line's limit-ups of the day.
+export const NAMING_BAR = Object.freeze({ minLimitUps: 5, ladderLimitUps: 3, ladderStreak: 3 });
 
 const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const OTHER_INDUSTRY = "其他";
 
-/** Whether a group is a main line under the rules. */
-export function isMainGroup(group, rules = LINE_RULES) {
+/** Whether a group is over the naming bar. */
+export function meetsNamingBar(group, rules = NAMING_BAR) {
   return group.limitUpCount >= rules.minLimitUps ||
     (group.limitUpCount >= rules.ladderLimitUps && group.leader.streak >= rules.ladderStreak);
 }

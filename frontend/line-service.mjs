@@ -33,13 +33,14 @@
 // written at most once a trading day per theme (or per line still without one).
 import { randomUUID } from "node:crypto";
 import { LEDGER_FILE, ROUND_WHY, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
-import { groupByLines, isMainGroup, lineCounts } from "./line-groups.mjs";
+import { groupByLines, meetsNamingBar, lineCounts } from "./line-groups.mjs";
 import { QUIET_DAYS, planThemeSync, themeIdOf, wordsOf } from "./line-themes.mjs";
 import { newWordTheme } from "./new-word-theme.mjs";
 import { noRoomReason } from "./themes-service.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
 import { newWordCandidates } from "./new-word-candidates.mjs";
+import { dayOfPool, lineBelongsOf, lineStages, stageLabel, stageSaid, stageSentence } from "./line-stages.mjs";
 
 const NO_ROOM = "theme.noRoom";
 const BOOT_WHY = "起步";
@@ -228,7 +229,7 @@ export function createLineService({
   let folded = null;
   let chain = Promise.resolve();
   const naming = new Set();
-  let lastMain = null; // { date, at, keys: Set } of the look before
+  let lastNameable = null; // { date, at, keys: Set } of the look before: the candidates over the naming bar
   const handed = { date: null, intraday: new Set(), close: new Set() };
 
   function load() {
@@ -586,7 +587,7 @@ export function createLineService({
     const up = dayBook?.days?.().get(day)?.up ?? {};
     return Object.entries(up).map(([symbol, e]) => ({ symbol, name: e?.n, streak: e?.s, firstSealTime: e?.f }));
   }
-  // The new words' themes still below the main line: made of a new word, no member change by the rules since.
+  // The new words' themes still below the naming bar: made of a new word, no member change by the rules since.
   function youngThemes() {
     const s = state();
     const out = new Set();
@@ -599,7 +600,7 @@ export function createLineService({
   }
   // The lines a new word's theme of `date` itself may still be made for: on
   // the word's evening a look between the model's line and its theme leaves
-  // the line to it (later days the rules go by the main line as usual).
+  // the line to it (later days the rules make a theme on the main tier as usual).
   function heldLines(date) {
     const s = state();
     const out = new Set();
@@ -701,10 +702,56 @@ export function createLineService({
     return null;
   }
 
-  function reviewLines(groups, s, listed, results) {
-    return groups.map((group) => {
-      const main = isMainGroup(group);
-      const base = { ...group, main, outcome: "none", themeId: null, themeName: null, reason: null };
+  // Today's stage of each line (line-stages.mjs): the kept day records
+  // before `date`, and the pool as the day itself (during the session and at
+  // the close alike, so the stage counts the stocks the look shows). Never
+  // throws: a failure is logged once a day and no line has a stage.
+  function stagesOn(date, pool, tags, s, listed) {
+    try {
+      const records = new Map();
+      for (const [day, record] of dayBook ? dayBook.days() : new Map()) if (day < date) records.set(day, record);
+      records.set(date, dayOfPool(pool, (symbol) => tags.get(symbol) ?? []));
+      return lineStages({ records, lines: lineBelongsOf(s, listed) }).get(date) ?? new Map();
+    } catch (error) {
+      tellOnce(`stages:${date}`, `线的档没算出来（${date}）：${error?.message ?? error}`);
+      return new Map();
+    }
+  }
+
+  // The look's lines: each group with its stage (null for a candidate, and
+  // for a line with none) and whether it is over the naming bar. A line with
+  // a stage shows the stocks the stage counted (its themes' words and the
+  // stocks carried over from the day before too), on the stage's own count of
+  // boards. A line whose stage is said (stageSaid) without a group of its own
+  // (found by its themes' words or carried over alone) comes after the groups.
+  function withStages(groups, stages, pool) {
+    const bySymbol = new Map(pool.map((stock) => [stock.symbol, stock]));
+    const membersOf = (stage) => stage.members.map((m) => ({ ...(bySymbol.get(m.symbol) ?? { symbol: m.symbol, name: m.name }), streak: m.boards }));
+    const shown = (stage) => {
+      const { members, lineId, name, date, ...rest } = stage;
+      return { ...rest, label: stageLabel(stage), sentence: stageSentence(stage) };
+    };
+    const seen = new Set();
+    const out = groups.map((group) => {
+      const stage = group.lineId ? stages.get(group.lineId) : undefined;
+      const nameable = meetsNamingBar(group);
+      if (!stage) return { ...group, nameable, stage: null };
+      seen.add(group.lineId);
+      const members = membersOf(stage);
+      return { ...group, members, limitUpCount: members.length, leader: members[0] ?? group.leader, nameable, stage: shown(stage) };
+    });
+    for (const stage of stages.values()) {
+      if (seen.has(stage.lineId) || !stageSaid(stage)) continue;
+      const members = membersOf(stage);
+      const group = { key: `line:${stage.lineId}`, lineId: stage.lineId, name: stage.name, tag: null, candidate: false, limitUpCount: members.length, leader: members[0] ?? null, members };
+      out.push({ ...group, nameable: members.length > 0 && meetsNamingBar(group), stage: shown(stage) });
+    }
+    return out;
+  }
+
+  function reviewLines(lines, s, listed, results) {
+    return lines.map((group) => {
+      const base = { ...group, outcome: "none", themeId: null, themeName: null, reason: null };
       if (group.candidate) return { ...base, outcome: "candidate" };
       if (!group.lineId) return base;
       const result = results.get(group.lineId) ?? {};
@@ -721,27 +768,30 @@ export function createLineService({
     let s = state();
     const { basis, groups, unlabelled } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
     if (basis !== "reason") {
-      lastMain = null;
+      lastNameable = null;
       // Grouped without reasons the list is not moved; a new word's theme waiting for room still is made.
       try {
         await placeNow(date, when);
       } catch (error) {
         log(`盘后新词的题材没建：${error?.message ?? error}`);
       }
-      return { basis, unlabelled, lines: groups.map((g) => ({ ...g, main: isMainGroup(g), outcome: "none", themeId: null, themeName: null, reason: null })) };
+      return { basis, unlabelled, lines: groups.map((g) => ({ ...g, nameable: meetsNamingBar(g), stage: null, outcome: "none", themeId: null, themeName: null, reason: null })) };
     }
     let results = new Map();
     let listed = [];
+    let stages = new Map();
     try {
       listed = themes.list();
       if (linkNewThemes(listed, when)) s = state();
       if (handDeleted(listed, s, when, date)) s = state();
+      stages = stagesOn(date, pool, tags, s, listed);
       const actions = planThemeSync({
         state: s, groups, themes: listed, quiet: quietOf(date, s),
         poolSource: { label: `同花顺涨停池（${date}）`, url: POOL_URL },
         lastUp: lastUpOf(date),
         reordered: reorderedOn(date),
         byWords: (words) => pool.filter((stock) => hasWord(reasonText(tags.get(stock.symbol)), words)),
+        stageOf: (lineId) => stages.get(lineId) ?? null,
         young: youngThemes(),
         held: heldLines(date),
       });
@@ -758,24 +808,24 @@ export function createLineService({
       log(`线的检查没动名单：${error?.message ?? error}`);
     }
 
-    // Candidates main at this look and the one before (another moment) go to
-    // the namer, during the session only: from the close on (the day's review
-    // the next morning too) the day's candidates are closeDay's to hand over.
+    // Candidates over the naming bar at this look and the one before (another
+    // moment) go to the namer, during the session only: from the close on (the
+    // day's review the next morning too) the day's candidates are closeDay's to hand over.
     focusDay(date);
-    const mainCandidates = groups.filter((g) => g.candidate && isMainGroup(g));
+    const nameable = groups.filter((g) => g.candidate && meetsNamingBar(g));
     const inSession = Date.parse(when) < closeOf(date);
-    if (inSession && (!lastMain || lastMain.at !== when)) {
-      const before = lastMain && lastMain.date === date ? lastMain.keys : new Set();
-      const ready = mainCandidates.filter((g) => before.has(g.key) && !handed.intraday.has(g.key));
+    if (inSession && (!lastNameable || lastNameable.at !== when)) {
+      const before = lastNameable && lastNameable.date === date ? lastNameable.keys : new Set();
+      const ready = nameable.filter((g) => before.has(g.key) && !handed.intraday.has(g.key));
       for (const g of ready) handed.intraday.add(g.key);
       const named = startNaming({ kind: "intraday", date, at: when, candidates: ready, state: s });
-      // Not through: the next look that finds them main again hands them again (the model's day cap still holds).
+      // Not through: the next look that finds them over the naming bar again hands them again (the model's day cap still holds).
       if (ready.length) keep(named.then((result) => {
         if (!notThrough(result) || handed.date !== date) return;
         for (const g of ready) handed.intraday.delete(g.key);
-        log(`盘中起名这轮没成（${date}），下次检查还够主线就再交：${ready.map((g) => g.name).join("、")}`);
+        log(`盘中起名这轮没成（${date}），下次检查还够起名的门槛就再交：${ready.map((g) => g.name).join("、")}`);
       }));
-      lastMain = { date, at: when, keys: new Set(mainCandidates.map((g) => g.key)) };
+      lastNameable = { date, at: when, keys: new Set(nameable.map((g) => g.key)) };
     }
     // The session's hint of new words: shown only, nothing kept.
     let newWords;
@@ -787,7 +837,7 @@ export function createLineService({
         tellOnce(`hint:${date}`, `盘中的新词提示没算出来（${date}）：${error?.message ?? error}`);
       }
     }
-    return { basis, unlabelled, lines: reviewLines(groups, s, listed, results), ...(newWords ? { newWords } : {}) };
+    return { basis, unlabelled, lines: reviewLines(withStages(groups, stages, pool), s, listed, results), ...(newWords ? { newWords } : {}) };
   }
 
   // The new words of a run still waiting for the model, as candidates: as

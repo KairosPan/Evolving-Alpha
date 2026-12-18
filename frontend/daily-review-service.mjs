@@ -2,7 +2,8 @@
 // reads that day's limit-up pool, hands it to the lines service
 // (line-service.mjs), which groups it into lines by the stocks' limit-up
 // reasons and moves the theme list by its own rules, and keeps a
-// plain-language review of the day's main lines in reviews.jsonl. This service
+// plain-language review of the day's lines, each by its stage (line-stages.mjs:
+// 主线, 支线, 确认, 启动), in reviews.jsonl. This service
 // never writes the theme list itself. When no stock of the pool has a reason,
 // the lines are the pool's industries, for show only, and the list is left alone.
 //
@@ -12,7 +13,8 @@
 // time a review is shown, the lines service reads its candidates again
 // (recheck), and the headline and the text follow what became of them.
 import { fetchLimitUpPool } from "./limit-up-provider.mjs";
-import { LINE_RULES } from "./line-groups.mjs";
+import { NAMING_BAR } from "./line-groups.mjs";
+import { STAGE_RULES, TIER_ORDER, stageHeadline, stageRuleWords, stageSaid } from "./line-stages.mjs";
 import { getMarketSession } from "./market-calendar.mjs";
 import { rankIndustries } from "./strongest-service.mjs";
 
@@ -24,11 +26,11 @@ const UNLABELLED = "其他";
 const DEFAULT_TIME = Object.freeze({ hour: 7, minute: 30 });
 
 /**
- * What makes a line a main line of the day: `minLimitUps` limit-ups, or
- * `ladderLimitUps` of them led by a stock on a streak of `ladderStreak` or
- * more. The lines service's own rules; the name is kept for older readers.
+ * What the review's lines are staged by: the lines' own rules (line-stages.mjs).
+ * A review by industry (no reasons) lists the industries over the naming bar
+ * (line-groups.mjs) instead, unstaged.
  */
-export const REVIEW_RULES = LINE_RULES;
+export const REVIEW_RULES = STAGE_RULES;
 
 const NO_CALENDAR = "交易日历缺失，不知道该复盘哪一天。";
 const POOL_DOWN = "涨停池暂时拿不到。";
@@ -109,8 +111,8 @@ const brief = (stock) => ({ symbol: stock.symbol, name: nameOf(stock), streak: s
 const streakWords = (streak) => (streak === 1 ? "首板" : `${streak} 连板`);
 const withStreak = (stock) => `${stock.name}（${streakWords(stock.streak)}）`;
 
-const ruleWords = (rules) =>
-  `一条线涨停满 ${rules.minLimitUps} 家，或满 ${rules.ladderLimitUps} 家且领涨股至少 ${rules.ladderStreak} 连板`;
+// The naming bar in words, for a review by industry.
+const barWords = (bar = NAMING_BAR) => `涨停满 ${bar.minLimitUps} 家，或满 ${bar.ladderLimitUps} 家且领涨股至少 ${bar.ladderStreak} 连板`;
 
 // The pool as the provider parses it, asked for `date`; anything else is a
 // reason not to review. The source serves the day it is asked for (a past one
@@ -166,7 +168,7 @@ const beijingClock = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai
 const beijingTime = (ms) => beijingClock.format(new Date(ms));
 const closeOf = (date) => Date.parse(`${date}T15:00:00+08:00`);
 
-// What the list got of a main line, in words.
+// What the list got of a line, in words.
 function lineSentence(line) {
   if (line.outcome === "added") return `名单里没有，已加成题材“${line.themeName}”。`;
   if (line.outcome === "listed") return `已在名单里（题材“${line.themeName}”）。`;
@@ -178,29 +180,53 @@ function lineSentence(line) {
   return "";
 }
 
-// The first that holds: themes added, candidates waiting for a name,
-// candidates left without a line by the owner's undo (nobody will name them),
-// candidates the model named onto a line the list has no theme of, lines the
-// list had no room for, lines already listed, lines by industry, candidates
-// whose tag the model found too wide (no lines, so they come last), none.
-function headlineOf(lines) {
+// The headline: the day's stages (the main line with its dragon, then the
+// branch lines, the lines confirming and the lines launched), then what the
+// list got, the first that holds: themes added, candidates waiting for a
+// name, candidates left without a line by the owner's undo (nobody will name
+// them), candidates the model named onto a line the list has no theme of,
+// lines the list had no room for, candidates named onto a listed line since,
+// candidates whose tag the model found too wide. A review by industry names
+// its industries over the naming bar. A review saved before the stages (no
+// line of it carries one) says no stage.
+function headlineOf(lines, basis) {
   const of = (outcome) => lines.filter((line) => line.outcome === outcome);
   const names = (list) => [...new Set(list)].join("、");
-  const added = of("added"), candidates = of("candidate"), fixed = of("fixed"), named = of("named"), noRoom = of("noRoom"), listed = of("listed"), generic = of("generic");
-  if (added.length) return `加了 ${added.length} 个题材：${names(added.map((line) => line.themeName))}`;
-  if (candidates.length) return `有新主线等模型认：${names(candidates.map((line) => line.name))}`;
-  if (fixed.length) return `有主线的标签你撤回过，没有归到线上：${names(fixed.map((line) => line.name))}`;
-  if (named.length) return `模型认了主线：${names(named.map((line) => line.lineName))}，名单里没有它的题材`;
-  if (noRoom.length) return `有主线没放进名单：${names(noRoom.map((line) => line.name))}`;
-  if (listed.length) return `主线已在名单里：${names(listed.map((line) => line.themeName))}`;
-  const rest = lines.filter((line) => line.outcome !== "generic");
-  if (rest.length) return `按行业看的主线：${names(rest.map((line) => line.name))}`;
-  if (generic.length) return `够主线的标签太泛，不成线：${names(generic.map((line) => line.name))}`;
-  return "没有新主线";
+  if (basis === "industry") return lines.length ? `按行业看：${names(lines.map((line) => line.name))}` : "按行业看，没有够门槛的行业";
+  const staged = lines.some((line) => line && "stage" in line);
+  const stages = staged ? stageHeadline(lines.filter((line) => line.stage).map((line) => ({ ...line.stage, name: line.name }))) : null;
+  const added = of("added"), candidates = of("candidate"), fixed = of("fixed"), named = of("named"), noRoom = of("noRoom"), generic = of("generic");
+  const listed = of("listed").filter((line) => !line.stage);
+  const list = added.length ? `加了 ${added.length} 个题材：${names(added.map((line) => line.themeName))}`
+    : candidates.length ? `有新题材等模型认：${names(candidates.map((line) => line.name))}`
+      : fixed.length ? `有标签你撤回过，没有归到线上：${names(fixed.map((line) => line.name))}`
+        : named.length ? `模型认了线：${names(named.map((line) => line.lineName))}，名单里没有它的题材`
+          : noRoom.length ? `有线没放进名单：${names(noRoom.map((line) => line.name))}`
+            : listed.length ? `已在名单里：${names(listed.map((line) => line.themeName))}`
+              : generic.length ? `标签太泛，不成线：${names(generic.map((line) => line.name))}` : null;
+  return [stages, list].filter(Boolean).join("；") || "没有主线";
 }
 
-// A main line as the review keeps it: the stocks cut to name and streak, and
-// `industry` (the line's name) for the pages and readers of the older shape.
+// The lines a review keeps, in the order it shows them: the lines whose stage
+// is said (the main line, the branch lines, then 确认, 启动, and the days
+// without a tier that are written out: the wave broke, yesterday's main or
+// branch line not enough today, five or more without a new wave), each
+// tier's highest dragon first, then the lines over the naming bar without a
+// stage (candidates; industries in a review by industry).
+function shownLines(found) {
+  const rank = (line) => (line.stage ? TIER_ORDER.indexOf(line.stage.tier) : TIER_ORDER.length);
+  return found
+    .filter((line) => (line.stage ? stageSaid(line.stage) : line.nameable === true))
+    .map((line, i) => ({ line, i }))
+    .sort((a, b) => rank(a.line) - rank(b.line) ||
+      (b.line.stage?.leader?.boards ?? 0) - (a.line.stage?.leader?.boards ?? 0) || (b.line.stage?.limitUps ?? 0) - (a.line.stage?.limitUps ?? 0) || a.i - b.i)
+    .map(({ line }) => line);
+}
+
+// A line as the review keeps it: the stocks cut to name and streak (a
+// staged line's on its own count of boards), `industry` (the line's name)
+// for the pages and readers of the older shape, and its stage (null for a
+// candidate or an industry; the page shows its `label`).
 const keptLine = (line) => ({
   key: line.key,
   lineId: line.lineId ?? null,
@@ -208,22 +234,22 @@ const keptLine = (line) => ({
   industry: line.name,
   tag: line.tag ?? null,
   candidate: line.candidate === true,
-  main: true,
   limitUpCount: line.limitUpCount,
-  leader: brief(line.leader),
+  leader: line.leader ? brief(line.leader) : null,
   members: line.members.map(brief),
   outcome: line.outcome,
   themeId: line.themeId ?? null,
   themeName: line.themeName ?? null,
   reason: line.reason ?? null,
+  stage: line.stage ?? null,
 });
 
 // The review in plain words, one fact a line: the day's review after the
 // close, or (`record.live`) the same look at the pool as it stood at
 // `record.at` during the session. `top` is the day's strongest group, for a
-// day without a main line. It describes the market and what the list got; it
-// gives no advice.
-function reviewText(record, rules, top = null) {
+// day without a line to list. It describes the market and what the list got;
+// it gives no advice.
+function reviewText(record, top = null) {
   const day = record.live && !record.closed ? "现在" : "当天";
   const note = NOTES[record.basis] ?? NOTES.reason;
   const out = [record.live
@@ -234,17 +260,23 @@ function reviewText(record, rules, top = null) {
   out.push(`涨停 ${record.total} 家，` + (record.topStreak > 1 ? `最高 ${record.topStreak} 连板（${topNames.join("、")}）。` : "没有连板的。") +
     (record.truncated ? `涨停的太多，这里只看了前 ${record.received} 只。` : ""));
   out.push("");
+  const industry = record.basis === "industry";
   if (record.lines.length) {
-    out.push(`${day}的主线（${ruleWords(rules)}）：`);
+    // A review saved before the stages (no line carries one) lists its lines unstaged.
+    const staged = record.lines.some((line) => "stage" in line);
+    out.push(industry ? `${day}按行业看，够门槛的（${barWords()}）：` : staged ? `${day}的线（${stageRuleWords()}）：` : `${day}的线：`);
     record.lines.forEach((line, i) => {
-      out.push(`${i + 1}. ${line.name}：涨停 ${line.limitUpCount} 家，领涨 ${withStreak(line.leader)}。${lineSentence(line)}`);
-      out.push(`   相关个股：${line.members.map(withStreak).join("、")}。`);
+      out.push(`${i + 1}. ${line.name}：` + (line.stage ? line.stage.sentence : `涨停 ${line.limitUpCount} 家，领涨 ${withStreak(line.leader)}。`) + lineSentence(line));
+      if (line.members.length) out.push(`   相关个股：${line.members.map(withStreak).join("、")}。`);
     });
+  } else if (industry) {
+    out.push(`${day}按行业看，没有够门槛的行业。` + (top
+      ? `涨停最多的行业是 ${top.name}：${top.limitUpCount} 家，领涨 ${withStreak(brief(top.leader))}。门槛是：${barWords()}。`
+      : "涨停的股票都没有行业分组。"));
   } else {
-    const what = record.basis === "industry" ? "行业" : "线";
-    out.push(`${day}没有新主线。` + (top
-      ? `涨停最多的${what}是 ${top.name}：${top.limitUpCount} 家，领涨 ${withStreak(brief(top.leader))}。算主线的线是：${ruleWords(rules)}。`
-      : record.basis === "industry" ? "涨停的股票都没有行业分组。" : "涨停的股票都没有归到哪条线上。"));
+    out.push(`${day}没有主线，也没有在确认、启动的线。` + (top
+      ? `涨停最多的线是 ${top.name}：${top.limitUpCount} 家，领涨 ${withStreak(brief(top.leader))}。`
+      : "涨停的股票都没有归到哪条线上。"));
   }
   if (record.themes.length) {
     out.push("", "名单里的题材：");
@@ -366,7 +398,7 @@ export function createDailyReviewService({
     try { listed = themes.list(); } catch { throw new ReviewError(THEMES_UNREADABLE); }
     const looked = await lines.look({ date, stocks: pool.stocks, at: new Date(at).toISOString() });
     const found = Array.isArray(looked?.lines) ? looked.lines : [];
-    const main = found.filter((line) => line.main === true).map(keptLine);
+    const kept = shownLines(found).map(keptLine);
     const codesOf = (theme) => [...theme.cores, ...theme.followers].map((member) => member.symbol);
     const ladder = pool.stocks.filter((stock) => stock.streak > 1)
       .sort((a, b) => b.streak - a.streak || (a.firstSealTime ?? Infinity) - (b.firstSealTime ?? Infinity) || compareText(a.symbol, b.symbol))
@@ -388,19 +420,20 @@ export function createDailyReviewService({
       // Only a look that says it grouped by reason is taken as one.
       basis: looked?.basis === "reason" ? "reason" : "industry",
       unlabelled: Number.isSafeInteger(looked?.unlabelled) ? looked.unlabelled : 0,
-      headline: headlineOf(main),
-      lines: main,
+      headline: null,
+      lines: kept,
       strongest: rankIndustries(pool.stocks).filter((group) => group.industry !== UNLABELLED).slice(0, 5)
         .map((group) => ({ industry: group.industry, limitUpCount: group.limitUpCount, leader: brief(group.leader) })),
       // The themes the list held before this review, and their limit-ups of the day.
-      themes: listed.filter((theme) => !main.some((line) => line.outcome === "added" && line.themeId === theme.id)).map((theme) => {
+      themes: listed.filter((theme) => !kept.some((line) => line.outcome === "added" && line.themeId === theme.id)).map((theme) => {
         const members = [...new Set(codesOf(theme))];
         return { id: theme.id, name: theme.name, size: members.length,
           limitUps: members.filter((symbol) => bySymbol.has(symbol)).map((symbol) => brief(bySymbol.get(symbol))).sort((a, b) => b.streak - a.streak) };
       }),
       ladder,
     };
-    record.text = reviewText(record, REVIEW_RULES, found[0] ?? null);
+    record.headline = headlineOf(kept, record.basis);
+    record.text = reviewText(record, found[0] ?? null);
     return record;
   }
 
@@ -496,7 +529,7 @@ export function createDailyReviewService({
     if (snap.state === "empty") {
       const record = { v: 1, date: today, live: true, at: new Date(at).toISOString(), closed: at >= closeOf(today), total: 0, received: 0, truncated: false,
         topStreak: 0, basis: "reason", unlabelled: 0, headline: "还没有涨停的", lines: [], strongest: [], themes: [], ladder: [] };
-      record.text = reviewText(record, REVIEW_RULES);
+      record.text = reviewText(record);
       live = record;
       return;
     }
@@ -546,11 +579,11 @@ export function createDailyReviewService({
   // cannot read them again, or fails to, leaves the review as it was made.
   function current(record) {
     if (!record || !Array.isArray(record.lines) || typeof lines.recheck !== "function") return record;
-    let main;
-    try { main = lines.recheck(record.lines); } catch { return record; }
-    if (!Array.isArray(main) || main.length !== record.lines.length || main.every((line, i) => line === record.lines[i])) return record;
-    const next = { ...record, lines: main, headline: headlineOf(main) };
-    next.text = reviewText(next, REVIEW_RULES);
+    let shown;
+    try { shown = lines.recheck(record.lines); } catch { return record; }
+    if (!Array.isArray(shown) || shown.length !== record.lines.length || shown.every((line, i) => line === record.lines[i])) return record;
+    const next = { ...record, lines: shown, headline: headlineOf(shown, record.basis) };
+    next.text = reviewText(next);
     return next;
   }
   // The look to show: today's, until the day has its review.

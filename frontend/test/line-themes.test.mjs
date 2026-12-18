@@ -45,10 +45,14 @@ const agentTheme = (over = {}) => ({
 const link = (owner, themeId = "line-l1", lineId = "l1") => ({ kind: "theme.link", themeId, lineId, owner });
 const written = (theme, lineId = "l1") => ({ kind: "theme.change", themeId: theme.id, lineId, action: "create", before: null, after: theme });
 const run = (records, groups, themes, quiet = () => 0, extra = {}) => planThemeSync({ state: foldLedger(records), groups, themes, quiet, poolSource: POOL_SOURCE, ...extra });
+// A line's stage of the day (line-stages.mjs), as far as the plan reads it.
+const stageOf = (tier, boards = 3, limitUps = 5) => () => ({ tier, leader: { symbol: sym("浙大网新"), name: "浙大网新", boards }, limitUps });
+const MAIN = { stageOf: stageOf("主线") };
 
-test("a named main line without a theme gets one, leaders first", () => {
-  const [action] = run(base(), [mainGroup("l1", NAMES5)], []);
+test("a named line that is the day's main line, without a theme, gets one, leaders first", () => {
+  const [action] = run(base(), [mainGroup("l1", NAMES5)], [], () => 0, MAIN);
   assert.equal(action.kind, "create");
+  assert.equal(action.why, "这条线今天是主线（龙头 浙大网新 3 板，涨停 5 家），还没有题材。");
   assert.equal(action.themeId, "line-l1");
   assert.equal(action.lineId, "l1");
   assert.equal(action.before, null);
@@ -88,7 +92,7 @@ test("when a line was merged away, its agent theme is retired and an owner's the
 
 test("a full list answers noRoom with the list's own words, and nothing is planned for the theme", () => {
   const themes = Array.from({ length: 16 }, (_, i) => ({ ...agentTheme({ id: `t${i}`, name: `题材${i}` }), cores: [member(`甲${String.fromCodePoint(0x4e00 + i)}`, "领涨")], followers: [] }));
-  const actions = run(base(), [mainGroup("l1", NAMES5)], themes);
+  const actions = run(base(), [mainGroup("l1", NAMES5)], themes, () => 0, MAIN);
   assert.equal(actions.length, 1);
   assert.equal(actions[0].kind, "noRoom");
   assert.equal(actions[0].why, "题材最多 16 个，先删掉一个再加。");
@@ -233,8 +237,8 @@ test("a change of who is on the theme is made whatever was reordered that day", 
 test("a line whose owner's theme the owner deleted gets no theme made again", () => {
   let r = base();
   r = apply(r, link("owner", "my-compute"));
-  // my-compute is off the list: the line is main again, nothing is planned for it.
-  assert.deepEqual(run(r, [mainGroup("l1", NAMES5)], []), []);
+  // my-compute is off the list: the line is the main line again, nothing is planned for it.
+  assert.deepEqual(run(r, [mainGroup("l1", NAMES5)], [], () => 0, MAIN), []);
   // While the owner's theme is on the list, it is appended to as before.
   const mine = agentTheme({ id: "my-compute", followers: [] , cores: [member("浙大网新", "领涨")] });
   assert.deepEqual(run(r, [mainGroup("l1", NAMES5)], [mine]).map((a) => a.kind), ["append"]);
@@ -306,18 +310,39 @@ test("a theme whose line is gone, and unlinked themes, plan nothing", () => {
 test("candidates and industry groups plan nothing", () => {
   const cand = { ...mainGroup("l1", NAMES5), lineId: null, candidate: true, tag: "DeepSeek概念", key: "tag:deepseek概念" };
   const industry = { ...mainGroup("l1", NAMES5), lineId: null, key: "industry:IT服务Ⅱ" };
-  assert.deepEqual(run(base(), [cand, industry], []), []);
+  assert.deepEqual(run(base(), [cand, industry], [], () => 0, MAIN), []);
 });
 
-test("a line that is not a main line gets no theme", () => {
-  assert.deepEqual(run(base(), [mainGroup("l1", ["浙大网新:1", "云鼎科技:1"])], []), []);
+test("a line below the main tier gets no theme, over the naming bar or not; without a stage none is made", () => {
+  assert.deepEqual(run(base(), [mainGroup("l1", ["浙大网新:1", "云鼎科技:1"])], [], () => 0, { stageOf: () => null }), [], "under the naming bar");
+  const fiveFirstBoards = mainGroup("l1", ["浙大网新:1", "云鼎科技:1", "杭钢股份:1", "航锦科技:1", "恒为科技:1"]);
+  for (const tier of ["启动", "确认", null])
+    assert.deepEqual(run(base(), [fiveFirstBoards], [], () => 0, { stageOf: stageOf(tier, 1) }), [], `a ${tier} line`);
+  assert.deepEqual(run(base(), [mainGroup("l1", NAMES5)], []), [], "no stage given");
+});
+
+test("a branch line gets a theme too, and the why says it is a branch line", () => {
+  const [action] = run(base(), [mainGroup("l1", NAMES5)], [], () => 0, { stageOf: stageOf("支线", 4, 6) });
+  assert.equal(action.kind, "create");
+  assert.equal(action.why, "这条线今天到了主线档，是支线（龙头 浙大网新 4 板，涨停 6 家），还没有题材。");
+});
+
+test("a theme a line has follows its limit-ups by the naming bar, whatever the line's stage", () => {
+  let r = base();
+  r = apply(r, link("agent"));
+  r = apply(r, written(agentTheme()));
+  const today = mainGroup("l1", ["新龙:2", "浙大网新:1", "云鼎科技:1", "杭钢股份:1", "航锦科技:1"]);
+  assert.deepEqual(run(r, [today], [agentTheme()], () => 0, { stageOf: stageOf("启动", 2) }).map((a) => a.kind), ["members"]);
+  let o = base();
+  o = apply(o, link("owner"));
+  assert.deepEqual(run(o, [today], [agentTheme()], () => 0, { stageOf: stageOf(null, 2) }).map((a) => a.kind), ["append"]);
 });
 
 test("the theme a line gets is one the themes service accepts, with the planned update on top", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "line-themes-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const service = createThemesService({ store: createStore({ dir }), seed: [] });
-  const [action] = run(base(), [mainGroup("l1", NAMES5)], []);
+  const [action] = run(base(), [mainGroup("l1", NAMES5)], [], () => 0, MAIN);
   const saved = await service.upsert(action.after);
   assert.equal(saved.id, "line-l1");
   assert.deepEqual(saved.cores.map((m) => m.name), ["浙大网新", "云鼎科技", "杭钢股份", "航锦科技"]);
@@ -347,7 +372,7 @@ test("a young new word's theme gathers today's limit-ups at the end of its follo
   assert.deepEqual(run(r, [smallGroup("l1", ["思特奇:2"])], [theme], () => 0, { young: new Set(["line-l1"]) }), []);
 });
 
-test("a young new word's theme whose line is main goes by the agent's rules", () => {
+test("a young new word's theme whose line is over the naming bar goes by the agent's rules", () => {
   const theme = agentTheme({ cores: ["千里科技", "思特奇"].map((n) => member(n, "领涨")), followers: [] });
   let r = base();
   r = apply(r, written(theme));
@@ -372,6 +397,7 @@ test("a dated fact for a role is the rules' own: not a placed stock, let go firs
   assert.equal([...moved.after.cores, ...moved.after.followers].find((m) => m.name === "事实").role, "领涨");
 });
 
-test("a main line held for its new word's theme gets no regular theme from the rules", () => {
-  assert.deepEqual(run(base(), [mainGroup("l1", NAMES5)], [], () => 0, { held: new Set(["l1"]) }), []);
+test("a line on the main tier held for its new word's theme gets no regular theme from the rules", () => {
+  assert.deepEqual(run(base(), [mainGroup("l1", NAMES5)], [], () => 0, { ...MAIN, held: new Set(["l1"]) }), []);
+  assert.equal(run(base(), [mainGroup("l1", NAMES5)], [], () => 0, MAIN)[0].kind, "create", "not held, the same line gets one");
 });

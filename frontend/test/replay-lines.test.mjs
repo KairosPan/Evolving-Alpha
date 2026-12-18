@@ -20,7 +20,7 @@ test("a day of three stocks: tags counted, a candidate group per tag, the leader
   assert.equal(out.total, 3);
   assert.deepEqual(out.topTags[0], ["算力", 2]);
   const compute = out.groups.find((g) => g.name === "算力");
-  assert.deepEqual(compute, { name: "算力", candidate: true, main: false, limitUpCount: 2, leader: "浙大网新" });
+  assert.deepEqual(compute, { name: "算力", candidate: true, nameable: false, limitUpCount: 2, leader: "浙大网新" });
   assert.ok(out.groups.every((g) => g.candidate));
   assert.equal(out.groups.length, 4);
 });

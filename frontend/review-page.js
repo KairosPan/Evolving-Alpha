@@ -131,7 +131,7 @@ function themeControl(id, name, list) {
 // A stock as a name block, its streak beside it when it has one.
 const chip = (stock) => `<span>${esc(nameOf(stock))}${finite(stock?.streak) && stock.streak > 1 ? ` <small>${esc(stock.streak)} 板</small>` : ""}</span>`;
 
-// What the list got of a main line, as a tag; `closed`: a live look at the closed market.
+// What the list got of a line, as a tag; `closed`: a live look at the closed market.
 function tagOf(line, closed) {
   if (line.outcome === "added") return ["is-added", "已加进名单"];
   if (line.outcome === "listed") return ["is-listed", `已在名单：${line.themeName ?? ""}`];
@@ -226,15 +226,19 @@ function lineAnswerHtml(line, themeless) {
   return "";
 }
 
-// A line whose theme the review added can take it off the list again.
+// A line whose theme the review added can take it off the list again. A
+// staged line (line-stages.mjs, as the server words it) says its stage where
+// the count was, and its 龙头 on the line's own count of boards; a candidate,
+// an industry and a line of a review saved before the stages say 领涨.
 function lineHtml(line, closed, themeList, themeless = themelessOf([])) {
   const tag = tagOf(line, closed);
   const rest = list(line.members).filter((member) => member?.symbol !== line.leader?.symbol);
   const note = noteOf(line);
-  return `<article class="rv-line"><div class="rv-line-head"><b>${esc(line.name ?? line.industry)}</b><span>${esc(`涨停 ${line.limitUpCount} 家`)}</span>` +
+  const label = isText(line.stage?.label) ? line.stage.label : `涨停 ${line.limitUpCount} 家`;
+  return `<article class="rv-line"><div class="rv-line-head"><b>${esc(line.name ?? line.industry)}</b><span>${esc(label)}</span>` +
     (tag ? `<span class="rv-tag ${tag[0]}">${esc(tag[1])}</span>` : "") +
     (line.outcome === "added" ? themeControl(line.themeId, line.themeName ?? line.industry, themeList) : "") + "</div>" +
-    (line.leader ? `<p class="rv-lead">领涨 <b>${esc(nameOf(line.leader))}</b> ${esc(boards(line.leader.streak))}</p>` : "") +
+    (line.leader ? `<p class="rv-lead">${line.stage ? "龙头" : "领涨"} <b>${esc(nameOf(line.leader))}</b> ${esc(boards(line.leader.streak))}</p>` : "") +
     (rest.length ? `<div class="rv-chips">${rest.map(chip).join("")}</div>` : "") +
     (note ? `<p class="wb-cap">${esc(note)}</p>` : "") + lineAnswerHtml(line, themeless) + "</article>";
 }
@@ -242,7 +246,7 @@ const strongText = (group) => `${group.industry} ${group.limitUpCount} 家${grou
 // A review grouped by industry (the reasons were out of reach) says so above its lines; a record without a basis is an old one and says nothing.
 const INDUSTRY_NOTE = "涨停原因暂时拿不到，这次是按行业分的，没有动名单。";
 // The day's new words after the close (new-words-service.mjs), as the server
-// words them: after the main lines, never numbered with them. Plain text, escaped.
+// words them: after the lines, never numbered with them. Plain text, escaped.
 function newWordsHtml(view, themeList = { themeIds: null }) {
   if (!view || !isText(view.header)) return "";
   const texts = (value) => list(value).filter(isText);
@@ -264,10 +268,11 @@ function linesHtml(record, themeList, answers = [], newWords = null) {
   const shown = new Set(lines.map((line) => line?.lineId).filter(isText));
   const rest = [...themeless.byLine.values()].filter((answer) => !shown.has(answer.lineId))
     .map((answer) => `<article class="rv-line"><div class="rv-line-head"><b>${esc(isText(answer.lineName) ? answer.lineName : answer.lineId)}</b></div>${answerHtml(answer)}</article>`).join("");
+  const none = record.basis === "industry" ? "按行业看，没有够门槛的行业。" : "没有主线，也没有在确认、启动的线。";
   const body = (lines.length ? lines.map((line) => lineHtml(line, record.closed === true, themeList, themeless)).join("")
-    : '<p class="rv-none">没有够线的主线。</p>' + (strongest.length ? `<p class="wb-cap">${esc(`涨停最多的：${strongest.map(strongText).join("、")}`)}</p>` : "")) + rest;
+    : `<p class="rv-none">${none}</p>` + (strongest.length ? `<p class="wb-cap">${esc(`涨停最多的：${strongest.map(strongText).join("、")}`)}</p>` : "")) + rest;
   const basis = record.basis === "industry" ? `<p class="wb-cap rv-basis">${INDUSTRY_NOTE}</p>` : "";
-  return `<section class="rv-lines"><h2>主线</h2>${basis}${body}${newWordsHtml(newWords, themeList)}</section>`;
+  return `<section class="rv-lines"><h2>题材线</h2>${basis}${body}${newWordsHtml(newWords, themeList)}</section>`;
 }
 
 // The streaks of the day, highest first, one row a height.

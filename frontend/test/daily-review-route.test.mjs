@@ -99,7 +99,7 @@ test("a review run through the server: the lines service adds the line's theme t
 
   const ran = await call("POST", "/api/review/run");
   assert.equal(ran.status, 200);
-  assert.equal(ran.data.review.headline, "加了 1 个题材：量子科技");
+  assert.equal(ran.data.review.headline, "主线：量子科技（龙头 名0 3 板，涨停 3 家）；加了 1 个题材：量子科技");
   assert.equal(ran.data.pending, null);
   const listed = (await call("GET", "/api/themes")).data.themes;
   assert.deepEqual(listed.map((item) => item.id), ["old", "line-l1"]);
@@ -122,7 +122,7 @@ test("the server's own review service looks at the pool through the server's str
   const ran = await call("POST", "/api/review/run");
   assert.equal(asked, 1);
   assert.deepEqual([ran.data.review.date, ran.data.live.date, ran.data.live.live, ran.data.live.headline],
-    ["2026-12-07", "2026-12-08", true, "按行业看的主线：IT服务Ⅱ"]);
+    ["2026-12-07", "2026-12-08", true, "按行业看：IT服务Ⅱ"]);
   assert.equal(ran.data.live.basis, "industry");
   assert.equal((await call("GET", "/api/review")).data.live.at, "2026-12-08T02:00:00.000Z");
   await call("GET", "/api/market/strongest");

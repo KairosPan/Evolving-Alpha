@@ -11,7 +11,8 @@
 //   relink: the theme stays as it is; `lineId` is the surviving line to move
 //   the owner's theme onto (the caller records a theme.link to it).
 import { lineOf } from "./line-ledger.mjs";
-import { isMainGroup } from "./line-groups.mjs";
+import { meetsNamingBar } from "./line-groups.mjs";
+import { stageDragonWords } from "./line-stages.mjs";
 import { isSectorStockSymbol } from "./core-sector-service.mjs";
 import { noRoomReason } from "./themes-service.mjs";
 import { leaderOrder } from "./strongest-service.mjs";
@@ -28,6 +29,16 @@ const placedFull = (left, placed) => `已满 ${MAX_CORES + MAX_FOLLOWERS} 只，
 const COMPARED = ["id", "name", "description", "index", "cores", "followers", "universeNote", "sources"];
 
 export const themeIdOf = (lineId) => `line-${lineId}`;
+
+// Why a line gets a theme made: it is on the main tier today (the main line or
+// a branch line); null for any other stage, and for none.
+function createWhy(stage) {
+  if (!stage?.leader) return null;
+  const facts = `${stageDragonWords(stage.leader)}，涨停 ${stage.limitUps} 家`;
+  if (stage.tier === "主线") return `这条线今天是主线（${facts}），还没有题材。`;
+  if (stage.tier === "支线") return `这条线今天到了主线档，是支线（${facts}），还没有题材。`;
+  return null;
+}
 
 const isHttps = (url) => {
   try { return new URL(url).protocol === "https:"; } catch { return false; }
@@ -131,17 +142,23 @@ function withWords(group, found, line) {
  * and the owner handed over, its line maybe without a tag yet) also counts the
  * limit-ups whose reason holds one of them: `byWords(words)` gives those of
  * the day, `quiet(lineId, words)` counts its quiet days by them too. The
- * owner's themes go by the lines' tags only. `young`: the themes a new word
- * after the close was made into whose line has not been main yet (stage 3):
- * below the main line they only gather the line's limit-ups of the day at
- * the end of their followers, like an owner's theme. `held`: lines whose
- * new word's theme is still to be made by the lines service (with its note
- * and origin): the rules make no regular theme for them meanwhile.
+ * owner's themes go by the lines' tags only. A theme follows its line's
+ * limit-ups on a day the line is over the naming bar (line-groups.mjs),
+ * whatever its stage; a line gets a theme made only on a day it is on the
+ * main tier (`stageOf(lineId)`: the line's stage of the day, line-stages.mjs,
+ * the main line or a branch line), and the why says which. `young`: the
+ * themes a new word after the close was made into whose line has not been
+ * over the naming bar yet (stage 3 of the new words): below the bar they only
+ * gather the line's limit-ups of the day at the end of their followers, like
+ * an owner's theme. `held`: lines whose new word's theme is still to be made
+ * by the lines service (with its note and origin): the rules make no regular
+ * theme for them meanwhile.
  * @param {{ state: object, groups: object[], themes: object[], quiet: (lineId: string, words?: string[]) => number, poolSource: object,
- *   lastUp?: (symbol: string) => string|null, reordered?: Set<string>, byWords?: (words: string[]) => object[], young?: Set<string>, held?: Set<string> }} input
+ *   lastUp?: (symbol: string) => string|null, reordered?: Set<string>, byWords?: (words: string[]) => object[],
+ *   stageOf?: (lineId: string) => object|null, young?: Set<string>, held?: Set<string> }} input
  * @returns {object[]} actions, in theme order, creates last
  */
-export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp = () => null, reordered = new Set(), byWords = () => [], young = new Set(), held = new Set() }) {
+export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp = () => null, reordered = new Set(), byWords = () => [], stageOf = () => null, young = new Set(), held = new Set() }) {
   const actions = [];
   const byLine = new Map(groups.filter((g) => g.lineId).map((g) => [g.lineId, g]));
   const haveTheme = new Set();
@@ -184,7 +201,7 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
       continue;
     }
     if (!group) continue;
-    if (!isMainGroup(group)) {
+    if (!meetsNamingBar(group)) {
       if (agent && young.has(theme.id)) appendTo(theme, line, group, others);
       continue;
     }
@@ -232,9 +249,11 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
 
   const created = [];
   for (const group of groups) {
-    if (!group.lineId || group.candidate || !isMainGroup(group)) continue;
+    if (!group.lineId || group.candidate) continue;
     const line = state.lines.get(group.lineId);
     if (!line || line.mergedInto !== null) continue;
+    const why = createWhy(stageOf(line.id));
+    if (why === null) continue;
     if (held.has(line.id) || haveTheme.has(line.id) || ownerDeleted.has(line.id) || themes.some((t) => t.id === themeIdOf(line.id))) continue;
     const after = themeForLine(line, group, { poolSource });
     if (after.cores.length === 0) continue;
@@ -244,7 +263,7 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
       continue;
     }
     created.push(after);
-    actions.push({ kind: "create", themeId: after.id, lineId: line.id, before: null, after, why: "这条线是主线，还没有题材。" });
+    actions.push({ kind: "create", themeId: after.id, lineId: line.id, before: null, after, why });
   }
   return actions;
 }

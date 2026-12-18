@@ -1,6 +1,7 @@
 // 哪只涨停算这条线的、逐日数家数、这一轮从哪天起、这条线还活着没有。都是纯函数，不碰网络和文件。
 import { reasonTags } from "./ths-pool-provider.mjs";
 import { lineOf, tagKey, wordIn } from "./line-ledger.mjs";
+import { NAMING_BAR } from "./line-groups.mjs";
 
 // `words` (a theme's own, a line's name) count when found anywhere in the
 // whole reason; `lineWords` (the line's words bound by the word, line-ledger
@@ -56,12 +57,17 @@ export function roundStart(counts, options = {}) {
   return null;
 }
 
+// A live line (the answers' and the morning forecast's): three limit-ups on
+// the last day read, or over the naming bar (line-groups.mjs) on one of the
+// last five days read. Not a stage (line-stages.mjs): a line launched the day
+// before is live, since whether it confirms is what is asked.
 export function isLive(counts, options = {}) {
   const leaderStreakOf = options.leaderStreakOf || (() => 0);
   const read = counts.filter((c) => c.read);
   if (read.length === 0) return false;
   if (read[read.length - 1].lineUp >= 3) return true;
-  return read.slice(-5).some((c) => c.lineUp >= 5 || (c.lineUp >= 3 && leaderStreakOf(c.date) >= 3));
+  return read.slice(-5).some((c) => c.lineUp >= NAMING_BAR.minLimitUps ||
+    (c.lineUp >= NAMING_BAR.ladderLimitUps && leaderStreakOf(c.date) >= NAMING_BAR.ladderStreak));
 }
 
 // Each line's bound tags by the line they stand for now (merges followed): Map lineId → [{ key, tag, match? }]
