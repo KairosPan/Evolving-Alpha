@@ -179,7 +179,7 @@ function togetherOf(line) {
 function lineSentence(line) {
   if (line.outcome === "added") return `名单里没有，已加成题材“${line.themeName}”。`;
   if (line.outcome === "listed") return `已在名单里（题材“${line.themeName}”）。${togetherOf(line)}`;
-  if (line.outcome === "candidate") return `还没认：这是按涨停原因“${line.tag ?? line.name}”聚的，等模型起名。`;
+  if (line.outcome === "candidate") return `还没认：这是按涨停原因${(familyOf(line) ?? [line.tag ?? line.name]).map((tag) => `“${tag}”`).join("")}聚的，等模型起名。`;
   if (line.outcome === "named") return `模型认成了“${line.lineName}”这条线，名单里没有它的题材。`;
   if (line.outcome === "generic") return `模型看过，“${line.tag ?? line.name}”这个标签太泛，不成线。`;
   if (line.outcome === "fixed") return `“${line.tag ?? line.name}”的归属你撤回过，agent 不能再改，所以没有归到线上。`;
@@ -234,12 +234,22 @@ function shownLines(found) {
 // staged line's on its own count of boards), `industry` (the line's name)
 // for the pages and readers of the older shape, and its stage (null for a
 // candidate or an industry; the page shows its `label`).
+// A family's tags (line-groups.mjs: unbound tags whose first four Han
+// characters agree, gathered for the namer), or null for a group of one tag.
+const familyOf = (line) => (Array.isArray(line?.tags) && line.tags.length > 1 && line.tags.every(isText) ? line.tags : null);
+// A line's name as the text says it: a family's other tags after it.
+const nameWords = (line) => {
+  const tags = familyOf(line);
+  return tags ? [line.name, ...tags.filter((tag) => tag !== line.name)].join(" · ") : line.name;
+};
+
 const keptLine = (line) => ({
   key: line.key,
   lineId: line.lineId ?? null,
   name: line.name,
   industry: line.name,
   tag: line.tag ?? null,
+  ...(familyOf(line) ? { tags: [...familyOf(line)] } : {}),
   candidate: line.candidate === true,
   limitUpCount: line.limitUpCount,
   leader: line.leader ? brief(line.leader) : null,
@@ -275,7 +285,7 @@ function reviewText(record, top = null) {
     const staged = record.lines.some((line) => "stage" in line);
     out.push(industry ? `${day}按行业看，够门槛的（${barWords()}）：` : staged ? `${day}的线（${stageRuleWords()}）：` : `${day}的线：`);
     record.lines.forEach((line, i) => {
-      out.push(`${i + 1}. ${line.name}：` + (line.stage ? line.stage.sentence : `涨停 ${line.limitUpCount} 家，领涨 ${withStreak(line.leader)}。`) + lineSentence(line));
+      out.push(`${i + 1}. ${nameWords(line)}：` + (line.stage ? line.stage.sentence : `涨停 ${line.limitUpCount} 家，领涨 ${withStreak(line.leader)}。`) + lineSentence(line));
       if (line.members.length) out.push(`   相关个股：${line.members.map(withStreak).join("、")}。`);
     });
   } else if (industry) {

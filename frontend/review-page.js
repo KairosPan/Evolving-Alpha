@@ -241,7 +241,11 @@ function lineHtml(line, closed, themeList, themeless = themelessOf([])) {
   const rest = list(line.members).filter((member) => member?.symbol !== line.leader?.symbol);
   const note = noteOf(line);
   const label = isText(line.stage?.label) ? line.stage.label : `涨停 ${line.limitUpCount} 家`;
-  return `<article class="rv-line"><div class="rv-line-head"><b>${esc(line.name ?? line.industry)}</b><span>${esc(label)}</span>` +
+  // A family of tags (gathered for the model) names the tags gathered into it in small type.
+  const name = line.name ?? line.industry;
+  const also = list(line.tags).filter((tag) => isText(tag) && tag !== name);
+  return `<article class="rv-line"><div class="rv-line-head"><b>${esc(name)}</b>` +
+    (also.length ? `<small class="rv-also">${esc(also.map((tag) => `· ${tag}`).join(" "))}</small>` : "") + `<span>${esc(label)}</span>` +
     (tag ? `<span class="rv-tag ${tag[0]}">${esc(tag[1])}</span>` : "") +
     (line.outcome === "added" ? themeControl(line.themeId, line.themeName ?? line.industry, themeList) : "") + "</div>" +
     (line.leader ? `<p class="rv-lead">${line.stage ? "龙头" : "领涨"} <b>${esc(nameOf(line.leader))}</b> ${esc(boards(line.leader.streak))}</p>` : "") +

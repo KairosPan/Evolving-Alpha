@@ -1015,6 +1015,20 @@ test("a look during the session keeps the lines service's hint of new words; the
   assert.equal(Object.hasOwn(plain.live, "newWords"), false);
 });
 
+test("a family of tags is said with the tags gathered into it", async (t) => {
+  const stocks = MONDAY_STOCKS.map((s) => (s.industry === "计算机设" ? { ...s, reasons: [s.symbol === "sz002990" || s.symbol === "sh603019" ? "海南自贸区" : "海南自贸港"] } : s));
+  const { service } = await setup(t, { pool: poolOf(MONDAY, stocks) });
+  const { review } = await service.tick();
+  const family = review.lines.find((l) => l.candidate);
+  assert.equal(family.name, "海南自贸港");
+  assert.deepEqual(family.tags, ["海南自贸港", "海南自贸区"]);
+  assert.match(review.text, /1\. 海南自贸港 · 海南自贸区：涨停 5 家/);
+  assert.match(review.text, /按涨停原因“海南自贸港”“海南自贸区”聚的/);
+  // A line of one tag carries none.
+  const { review: plain } = await (await setup(t, { pool: poolOf(MONDAY, tagged(MONDAY_STOCKS, "计算机设", ["DeepSeek概念"])) })).service.tick();
+  assert.equal("tags" in plain.lines[0], false);
+});
+
 // 2026-12-18: two owner's themes on one line are left as they are; the review says they can be one.
 test("a line with two of the owner's themes says in its sentence that they can be folded into one", async (t) => {
   const seed = [SEED[0], theme("lease", "算力租赁·华为算力", [["sz002268", "电科网安"]])];
