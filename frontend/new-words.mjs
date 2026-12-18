@@ -319,9 +319,8 @@ function waitingWords(rank, { handed = false, due = null } = {}) {
   if (rank >= HANDED_MAX) return `今天交不下（一天最多交模型 ${HANDED_MAX} 个），之后两个交易日再交`;
   return handed ? "交给模型了，还没认出去向（那一轮没成的会再试，被上限挡住的之后两个交易日再交）" : (due ? `等 ${due} 定稿那一轮交模型认` : "等定稿那一轮交模型认");
 }
-// A new word's theme with no room is made up for this long (line-service.mjs).
-const NEW_WORD_DAYS_TEXT = "两个交易日";
-// A word whose new line found no room for its theme (stage 3): `origins` says so.
+// A word whose new line found no room for its theme (stage 3; since 2026-12-18
+// the theme is made the day the line is on the main tier): `origins` says so.
 const roomless = (where, word, context) => {
   const placed = context.origins instanceof Map ? context.origins.get(tagKey(word)) : null;
   return where.kind === "line" && placed?.created === true && typeof placed.noRoom === "string";
@@ -332,12 +331,13 @@ const spareText = (spare) => `最久没涨停的 agent 题材：${spare.map((t) 
 function destinationWords(where, word, rank = 0, context = {}) {
   const placed = context.origins instanceof Map ? context.origins.get(tagKey(word)) : null;
   switch (where.kind) {
-    case "listed": return placed?.theme?.name === where.name ? `模型认成新线，当晚加了题材 ${where.name}` : `已在名单（题材 ${where.name}）`;
+    case "listed": return placed?.theme?.name === where.name ? `模型认成新线，到了主线档加了题材 ${where.name}` : `已在名单（题材 ${where.name}）`;
     case "line":
-      if (placed?.created && placed.missed) return `模型认成新线 ${where.name}；名单放不下（${placed.missed}），没加题材，也不再补建`;
-      if (placed?.created && placed.noRoom) return `模型认成新线 ${where.name}；名单放不下（${placed.noRoom}），没加题材。删一个题材，${NEW_WORD_DAYS_TEXT}内会补建`;
-      if (placed?.theme) return `模型认成新线 ${where.name}，当晚加了题材 ${placed.theme.name}`;
-      return placed ? `模型${placed.created ? "认成新线" : "接到线"} ${where.name}` : `已有线 ${where.name}`;
+      if (placed?.created && placed.missed) return `模型认成新线 ${where.name}；名单放不下（${placed.missed}），没加题材；这条线后来并进了别的线，不再补建`;
+      if (placed?.created && placed.noRoom) return `模型认成新线 ${where.name}，到了主线档；名单放不下（${placed.noRoom}），没加题材。删一个题材，这条线还在主线档时会补建`;
+      if (placed?.theme) return `模型认成新线 ${where.name}，到了主线档加了题材 ${placed.theme.name}`;
+      if (placed?.created) return `模型认成新线 ${where.name}，还没到主线档，先不建题材`;
+      return placed ? `模型接到线 ${where.name}` : `已有线 ${where.name}`;
     case "generic": return "模型判成泛标签，不成线";
     case "fixed": return "这个词的归属你撤回过";
     case "regular": return "已在常规候选里（同花顺标签够 3 家，收盘那一轮照常交模型）";
