@@ -38,7 +38,7 @@ import { QUIET_DAYS, planThemeSync } from "./line-themes.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
 import { newWordCandidates } from "./new-word-candidates.mjs";
-import { dayOfPool, lineBelongsOf, lineStages, stageLabel, stageSentence } from "./line-stages.mjs";
+import { dayOfPool, lineBelongsOf, lineStages, stageLabel, stageSaid, stageSentence } from "./line-stages.mjs";
 
 const NO_ROOM = "theme.noRoom";
 const BOOT_WHY = "起步";
@@ -613,9 +613,10 @@ export function createLineService({
 
   // The look's lines: each group with its stage (null for a candidate, and
   // for a line with none) and whether it is over the naming bar. A line with
-  // a stage shows the stocks the stage counted (its agent themes' words too),
-  // on the stage's own count of boards. A line staged without a group of its
-  // own (found by its agent theme's words alone) comes after the groups.
+  // a stage shows the stocks the stage counted (its themes' words and the
+  // stocks carried over from the day before too), on the stage's own count of
+  // boards. A line whose stage is said (stageSaid) without a group of its own
+  // (found by its themes' words or carried over alone) comes after the groups.
   function withStages(groups, stages, pool) {
     const bySymbol = new Map(pool.map((stock) => [stock.symbol, stock]));
     const membersOf = (stage) => stage.members.map((m) => ({ ...(bySymbol.get(m.symbol) ?? { symbol: m.symbol, name: m.name }), streak: m.boards }));
@@ -633,7 +634,7 @@ export function createLineService({
       return { ...group, members, limitUpCount: members.length, leader: members[0] ?? group.leader, nameable, stage: shown(stage) };
     });
     for (const stage of stages.values()) {
-      if (seen.has(stage.lineId) || (stage.tier === null && stage.note === null)) continue;
+      if (seen.has(stage.lineId) || !stageSaid(stage)) continue;
       const members = membersOf(stage);
       const group = { key: `line:${stage.lineId}`, lineId: stage.lineId, name: stage.name, tag: null, candidate: false, limitUpCount: members.length, leader: members[0] ?? null, members };
       out.push({ ...group, nameable: members.length > 0 && meetsNamingBar(group), stage: shown(stage) });

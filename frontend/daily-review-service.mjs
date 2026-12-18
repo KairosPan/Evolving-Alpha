@@ -14,7 +14,7 @@
 // (recheck), and the headline and the text follow what became of them.
 import { fetchLimitUpPool } from "./limit-up-provider.mjs";
 import { NAMING_BAR } from "./line-groups.mjs";
-import { STAGE_RULES, TIER_ORDER, stageHeadline, stageRuleWords } from "./line-stages.mjs";
+import { STAGE_RULES, TIER_ORDER, stageHeadline, stageRuleWords, stageSaid } from "./line-stages.mjs";
 import { getMarketSession } from "./market-calendar.mjs";
 import { rankIndustries } from "./strongest-service.mjs";
 
@@ -207,14 +207,16 @@ function headlineOf(lines, basis) {
   return [stages, list].filter(Boolean).join("；") || "没有主线";
 }
 
-// The lines a review keeps, in the order it shows them: the staged lines (the
-// main line, the branch lines, then 确认, 启动, and the day after a launch
-// short of 确认), each tier's highest dragon first, then the lines over the
-// naming bar without a stage (candidates; industries in a review by industry).
+// The lines a review keeps, in the order it shows them: the lines whose stage
+// is said (the main line, the branch lines, then 确认, 启动, and the days
+// without a tier that are written out: the wave broke, yesterday's main or
+// branch line not enough today, five or more without a new wave), each
+// tier's highest dragon first, then the lines over the naming bar without a
+// stage (candidates; industries in a review by industry).
 function shownLines(found) {
   const rank = (line) => (line.stage ? TIER_ORDER.indexOf(line.stage.tier) : TIER_ORDER.length);
   return found
-    .filter((line) => (line.stage ? line.stage.tier !== null || line.stage.note !== null : line.nameable === true))
+    .filter((line) => (line.stage ? stageSaid(line.stage) : line.nameable === true))
     .map((line, i) => ({ line, i }))
     .sort((a, b) => rank(a.line) - rank(b.line) ||
       (b.line.stage?.leader?.boards ?? 0) - (a.line.stage?.leader?.boards ?? 0) || (b.line.stage?.limitUps ?? 0) - (a.line.stage?.limitUps ?? 0) || a.i - b.i)

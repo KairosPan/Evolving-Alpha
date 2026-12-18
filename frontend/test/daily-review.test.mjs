@@ -44,7 +44,7 @@ const MONDAY_STOCKS = [
 ];
 
 // `bind`: [tag, lineId] pairs the ledger holds before the review, each line named after its tag.
-async function setup(t, { seed = SEED, pool = poolOf(MONDAY, MONDAY_STOCKS), clock = MONDAY_DUE, store: wrapStore, bind = [], ...options } = {}) {
+async function setup(t, { seed = SEED, pool = poolOf(MONDAY, MONDAY_STOCKS), clock = MONDAY_DUE, store: wrapStore, bind = [], dayBook = null, ...options } = {}) {
   const tmp = await mkdtemp(join(tmpdir(), "review-"));
   t.after(() => rm(tmp, { recursive: true, force: true }));
   const dir = join(tmp, "workbench");
@@ -54,7 +54,7 @@ async function setup(t, { seed = SEED, pool = poolOf(MONDAY, MONDAY_STOCKS), clo
   let n = 0;
   // The real lines service on the same data; the day's reasons come only with the pool's stocks.
   const realLines = createLineService({
-    store, themes,
+    store, themes, dayBook,
     reasons: { reasonsFor: async () => new Map() },
     now: () => new Date(state.clock),
     newId: () => `id${++n}`,
@@ -151,7 +151,7 @@ test("the day's lines are lines, not industries, each said by its stage", async 
   assert.deepEqual(review.lines.map((l) => [l.name, l.outcome]), [["量子科技", "added"]]);
   assert.equal(review.headline, "主线：量子科技（龙头 电科网安 3 板，涨停 5 家）；加了 1 个题材：量子科技");
   assert.match(review.text, /1\. 量子科技：主线。龙头 电科网安 3 板，涨停 5 家。名单里没有，已加成题材“量子科技”。/);
-  assert.match(review.text, /当天的线（主线：龙头 3 板以上、当天涨停 3 家以上的线里最强的一条，其余够这一档的叫支线；主线龙头 5 板以上、下面还有 2 只以上 2 板的叫主升；在确认：启动之后晋级 2 只以上；启动：当天涨停满 5 家）：/);
+  assert.match(review.text, /当天的线（主线：龙头 3 板以上、当天涨停 3 家以上的线里最强的一条，其余够这一档的叫支线；主线龙头 5 板以上、下面还有 2 只以上 2 板的叫主升；在确认：启动之后天天晋级 2 只以上；启动：当天涨停满 5 家，之前 5 个交易日没有哪天满 5 家）：/);
   assert.ok(review.text.endsWith("这段复盘按同花顺的涨停原因把股票归到线上；线的名字和催化是模型读消息栏认的，可能有错，每次改动都记在“agent 改了什么”里。只描述行情，不是买卖建议。"), review.text);
   assert.deepEqual(review.lines[0], {
     key: "line:l1", lineId: "l1", name: "量子科技", industry: "量子科技", tag: null, candidate: false, limitUpCount: 5,
@@ -160,8 +160,8 @@ test("the day's lines are lines, not industries, each said by its stage", async 
       .map(([symbol, name, streak]) => ({ symbol, name, streak })),
     outcome: "added", themeId: "line-l1", themeName: "量子科技", reason: null,
     stage: {
-      tier: "主线", rising: false, note: null, limitUps: 5, leader: { symbol: "sz002268", name: "电科网安", boards: 3 }, ladder: 1,
-      promoted: null, launch: MONDAY, day: 1, roundTop: 3, label: "主线 · 涨停 5 家", sentence: "主线。龙头 电科网安 3 板，涨停 5 家。",
+      tier: "主线", rising: false, limitUps: 5, leader: { symbol: "sz002268", name: "电科网安", boards: 3 }, ladder: 1,
+      promoted: null, launch: null, day: null, waveEnd: null, fell: null, crowd: false, label: "主线 · 涨停 5 家", sentence: "主线。龙头 电科网安 3 板，涨停 5 家。",
     },
   });
   // The theme is the lines service's; the review lists the themes that were there before it.
@@ -204,14 +204,30 @@ test("with no reasons the review shows industries and leaves the list alone", as
   assert.deepEqual(review.strongest.map((group) => [group.industry, group.limitUpCount]), [["计算机设", 5], ["通用设备", 4], ["IT服务Ⅱ", 3]]);
 });
 
+// The five trading days before MONDAY, kept with none of the line's limit-ups: a day of five on MONDAY is a new wave.
+const QUIET_WEEK = (() => {
+  const days = new Map(["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"].map((d) => [d, { up: { sh600519: { s: 1, r: "白酒" } }, reasons: true }]));
+  return { days: () => days, reasonsOf: (date) => (days.has(date) ? new Map([["sh600519", ["白酒"]]]) : null) };
+})();
+
 test("a named line's first day of five first boards is 启动, not a main line, and gets no theme", async (t) => {
   const firsts = MONDAY_STOCKS.map((s) => ({ ...s, streak: 1 }));
-  const { service, themes } = await setup(t, { pool: poolOf(MONDAY, tagged(firsts, "计算机设", ["量子科技"])), bind: [["量子科技", "l1"]] });
+  const { service, themes } = await setup(t, { pool: poolOf(MONDAY, tagged(firsts, "计算机设", ["量子科技"])), bind: [["量子科技", "l1"]], dayBook: QUIET_WEEK });
   const { review } = await service.tick();
   assert.equal(review.headline, "没有主线；启动：量子科技");
   assert.deepEqual(review.lines.map((l) => [l.name, l.stage.tier, l.outcome]), [["量子科技", "启动", "none"]]);
   assert.match(review.text, /1\. 量子科技：启动。龙头 电科网安 首板，涨停 5 家。\n/);
   assert.doesNotMatch(review.text, /主线：量子科技|当天的主线/);
+  assert.deepEqual(themes.list(), SEED);
+});
+
+test("five first boards with no days before kept is no known new wave: said as five that did not reach the main tier, not in the headline", async (t) => {
+  const firsts = MONDAY_STOCKS.map((s) => ({ ...s, streak: 1 }));
+  const { service, themes } = await setup(t, { pool: poolOf(MONDAY, tagged(firsts, "计算机设", ["量子科技"])), bind: [["量子科技", "l1"]] });
+  const { review } = await service.tick();
+  assert.equal(review.headline, "没有主线");
+  assert.deepEqual(review.lines.map((l) => [l.name, l.stage.tier, l.stage.crowd]), [["量子科技", null, true]]);
+  assert.match(review.text, /1\. 量子科技：涨停 5 家，最高 1 板，没到主线档。\n/);
   assert.deepEqual(themes.list(), SEED);
 });
 

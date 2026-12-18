@@ -90,7 +90,10 @@ test("a staged line says its stage where the count was, and its dragon on the li
     staged({ name: "海南自贸港", industry: "海南自贸港", outcome: "none", themeId: null, leader: stock("sz000572", "海马汽车"), members: [stock("sz000572", "海马汽车")],
       stage: { tier: "启动", leader: { symbol: "sz000572", name: "海马汽车", boards: 1 }, label: "启动 · 涨停 8 家" } }),
     staged({ name: "JEPA", industry: "JEPA", outcome: "listed", themeName: "JEPA", leader: null, members: [],
-      stage: { tier: null, note: "启动没接上", leader: null, label: "启动第 2 天，启动没接上 · 涨停 0 家，晋级 0 只" } }),
+      stage: { tier: null, waveEnd: "启动没接上", leader: null, label: "启动第 2 天，启动没接上 · 涨停 0 家，晋级 0 只" } }),
+    staged({ name: "量子科技", industry: "量子科技", outcome: "listed", themeName: "量子科技", leader: stock("sz002268", "电科网安", 6), members: [stock("sz002268", "电科网安", 6)],
+      stage: { tier: null, fell: { tier: "主线" }, leader: { symbol: "sz002268", name: "电科网安", boards: 6 },
+        label: "昨天是主线，今天不够了 · 昨天的龙头 电科网安 今天涨停，6 板，这条线今天涨停 1 家" } }),
   ];
   const html = page({ review: { ...REVIEW_FULL, review: { ...FULL, lines } } });
   const blocks = [...html.matchAll(/<article class="rv-line">([\s\S]*?)<\/article>/g)].map((m) => text(m[1]));
@@ -98,6 +101,7 @@ test("a staged line says its stage where the count was, and its dragon on the li
     "机器人 主线 · 涨停 13 家 已在名单：物理AI·机器人 龙头 首开股份 4 板 鸣志电器 2 板",
     "海南自贸港 启动 · 涨停 8 家 龙头 海马汽车 首板",
     "JEPA 启动第 2 天，启动没接上 · 涨停 0 家，晋级 0 只 已在名单：JEPA",
+    "量子科技 昨天是主线，今天不够了 · 昨天的龙头 电科网安 今天涨停，6 板，这条线今天涨停 1 家 已在名单：量子科技 龙头 电科网安 6 板",
   ]);
   assert.match(html, /<section class="rv-lines"><h2>题材线<\/h2>/);
 });

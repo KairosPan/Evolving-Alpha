@@ -242,8 +242,14 @@ test("a full list is recorded once a day as 没放进名单, and the theme comes
   assert.equal(themes.list().some((x) => x.id === "line-l1"), true);
 });
 
+// The five trading days before DATE (12-14), kept with none of the line's limit-ups.
+const QUIET_WEEK = (() => {
+  const days = new Map(["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"].map((d) => [d, { up: { sh600519: { s: 1, r: "白酒" } }, reasons: true }]));
+  return { days: () => days, reasonsOf: (date) => (days.has(date) ? new Map([["sh600519", ["白酒"]]]) : null) };
+})();
+
 test("a named line's first day with five first boards is 启动: no theme is made, and the look says so", async (t) => {
-  const { lines, themes, records } = await setup(t);
+  const { lines, themes, records } = await setup(t, { dayBook: QUIET_WEEK });
   await namedLine(lines);
   const firsts = POOL.map((s) => ({ ...s, streak: 1 }));
   const look = await lines.look({ date: DATE, stocks: firsts, at: T1 });
@@ -257,6 +263,11 @@ test("a named line's first day with five first boards is 启动: no theme is mad
   assert.equal(found.outcome, "none");
   assert.equal(themes.list().some((x) => x.id === "line-l1"), false);
   assert.equal(records().some((r) => r.kind === "theme.change"), false);
+  // With no days before kept, the same five are no known new wave.
+  const fresh = await setup(t);
+  await namedLine(fresh.lines);
+  const unknown = (await fresh.lines.look({ date: DATE, stocks: firsts, at: T1 })).lines.find((l) => l.lineId === "l1");
+  assert.deepEqual([unknown.stage.tier, unknown.stage.crowd, unknown.stage.label], [null, true, "涨停 5 家，最高 1 板，没到主线档"]);
 });
 
 test("a line whose stocks sealed on the kept days before is the main line, its boards counted over those days, and its theme says so", async (t) => {
@@ -308,7 +319,7 @@ test("a line found by its agent theme's own words alone is among the look's line
   const look = await lines.look({ date: DATE, stocks: POOL.map((s) => ({ ...s, streak: 1 })), at: T1 });
   const found = look.lines.find((l) => l.lineId === lineId);
   assert.ok(found, "no tag is bound to it: the grouping alone does not find it");
-  assert.deepEqual([found.name, found.limitUpCount, found.stage.tier, found.outcome, found.themeId], ["JEPA", 5, "启动", "listed", "auto-20261217-01"]);
+  assert.deepEqual([found.name, found.limitUpCount, found.stage.tier, found.stage.crowd, found.outcome, found.themeId], ["JEPA", 5, null, true, "listed", "auto-20261217-01"]);
 });
 
 test("a candidate that is a main line at two looks goes to the namer once", async (t) => {
