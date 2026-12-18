@@ -23,6 +23,7 @@ import { createDailyReviewService, parseReviewTime } from "./daily-review-servic
 import { createLineService } from "./line-service.mjs";
 import { createReasonBook } from "./line-reasons.mjs";
 import { createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf, parseLinesModelSwitch, recentLimitUps } from "./line-model.mjs";
+import { parseNeighborsSwitch } from "./line-neighbors.mjs";
 import { lineOf } from "./line-ledger.mjs";
 import { createAnswerBook } from "./line-answers.mjs";
 import { createAnswerer } from "./line-answerer.mjs";
@@ -441,6 +442,19 @@ export function createWorkbenchServer({
     }
     return modelOn;
   };
+  // The neighbours and the day's other tags for the namer (line-neighbors.mjs):
+  // on unless LUNHUI_LINES_NEIGHBORS says off; a value that cannot be read turns them off.
+  let neighborsOn;
+  const linesNeighborsOn = () => {
+    if (neighborsOn !== undefined) return neighborsOn;
+    try {
+      neighborsOn = parseNeighborsSwitch(process.env.LUNHUI_LINES_NEIGHBORS);
+    } catch (error) {
+      console.error(`${error.message}相近标签先关着。`);
+      neighborsOn = false;
+    }
+    return neighborsOn;
+  };
   const lineModelService = () =>
     (lineModel ??= createLineModel({
       store: workbenchStore(), directory: linesRunDir, enabled: linesModelOn(), now, log: (line) => console.log(line),
@@ -542,6 +556,7 @@ export function createWorkbenchServer({
       store: workbenchStore(), themes: themesService(), reasons: lineReasons(), dayBook: roleDayBook(),
       now, log: (line) => console.log(line), namer, answers: answerBook(),
       answerer: linesModelOn() ? lineAnswerer() : null,
+      wide: linesNeighborsOn(),
       // The day's new words after the close, for the closing round (the run before the morning's).
       newWordsOf: (date) => newWordsService().closeInputOf(date),
       // During the session, Tonghuashun's new words of each look's pool: only shown.

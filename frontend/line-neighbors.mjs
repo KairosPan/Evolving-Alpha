@@ -138,3 +138,10 @@ export function pickRound({ groups, unbound, enough, wide = false, skip = () => 
   for (const g of candidates) for (const n of g.neighbors) used.add(tagKey(n.tag));
   return { candidates, others: othersOf(unbound, used) };
 }
+
+/** LUNHUI_LINES_NEIGHBORS: unset, "" or "on" → true; "off" → false; anything else is refused. */
+export function parseNeighborsSwitch(value) {
+  if (value === undefined || value === null || value === "" || value === "on") return true;
+  if (value === "off") return false;
+  throw new RangeError("LUNHUI_LINES_NEIGHBORS 只能写 on 或 off。");
+}

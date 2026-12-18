@@ -158,3 +158,12 @@ test("a near-line candidate goes at the close with one stock; the skip leaves ou
   assert.ok(handed.has(`tag:${tagKey("海南自贸区")}`));
   assert.deepEqual(pickRound({ groups, unbound, enough: closeBar, wide: false, skip: (g) => handKeysOf(g).some((k) => handed.has(k)) }).candidates, []);
 });
+
+test("the switch: on unless it says off; anything else is refused", async () => {
+  const { parseNeighborsSwitch } = await import("../line-neighbors.mjs");
+  assert.equal(parseNeighborsSwitch(undefined), true);
+  assert.equal(parseNeighborsSwitch(""), true);
+  assert.equal(parseNeighborsSwitch("on"), true);
+  assert.equal(parseNeighborsSwitch("off"), false);
+  assert.throws(() => parseNeighborsSwitch("yes"), RangeError);
+});
