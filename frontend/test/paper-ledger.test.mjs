@@ -26,9 +26,9 @@ const control = (date, what, fields = {}) => ({
   v: 1, kind: "control", id: fields.opId ? `owner:${fields.opId}` : `${date}:${what}`, at: at(date), date,
   what, by: fields.opId ? "owner" : "system", why: "", opId: null, ...fields,
 });
-const settle = (date, equityCents, owed = []) => ({
+const settle = (date, equityCents, owed = [], peakCents = equityCents) => ({
   v: 1, kind: "settle", id: `${date}:settle`, at: at(date, "15:05:00"), date,
-  closesCents: {}, cashCents: equityCents, valueCents: 0, equityCents, peakCents: equityCents, owed, notes: [],
+  closesCents: {}, cashCents: equityCents, valueCents: 0, equityCents, peakCents, owed, notes: [],
 });
 
 const buy21 = order("2026-12-21", "buy.p1.e1", { side: "buy", priceCents: 675, qty: 4_500 });
@@ -196,14 +196,14 @@ test("the latest queue record of an order stands", () => {
 
 test("settles give the equity history and the peak; drawdownResume restarts the peak from the latest settle", () => {
   const account = foldAccount([
-    open(), settle("2026-12-21", 10_500_000), settle("2026-12-22", 8_800_000),
+    open(), settle("2026-12-21", 10_500_000), settle("2026-12-22", 8_800_000, [], 10_500_000),
     control("2026-12-22", "drawdownLock"),
   ]);
   assert.deepEqual(account.settles.map((s) => [s.date, s.equityCents]), [["2026-12-21", 10_500_000], ["2026-12-22", 8_800_000]]);
   assert.equal(account.lastSettle.date, "2026-12-22");
   assert.equal(account.peakCents, 10_500_000);
   const resumed = foldAccount([
-    open(), settle("2026-12-21", 10_500_000), settle("2026-12-22", 8_800_000),
+    open(), settle("2026-12-21", 10_500_000), settle("2026-12-22", 8_800_000, [], 10_500_000),
     control("2026-12-22", "drawdownLock"), control("2026-12-23", "drawdownResume", { opId: "op-r1" }),
     settle("2026-12-23", 8_900_000),
   ]);
@@ -224,7 +224,7 @@ test("stop holds until resume; a daily lock only on its date; a drawdown lock un
   const daily = foldAccount([open(), control("2026-12-21", "dailyLock")]);
   assert.equal(daily.controls.dailyLockOn, "2026-12-21");
 
-  const drawdown = foldAccount([open(), control("2026-12-21", "drawdownLock"), settle("2026-12-22", 8_000_000)]);
+  const drawdown = foldAccount([open(), control("2026-12-21", "drawdownLock"), settle("2026-12-22", 8_000_000, [], 10_000_000)]);
   assert.equal(drawdown.controls.drawdownLocked, true);
 
   const owed = foldAccount([
@@ -304,4 +304,46 @@ test("orderId keeps to the date, the origin and the attempt", () => {
   assert.throws(() => orderId("2026-12-21", "Sell.x", 1), RangeError);
   assert.throws(() => orderId("2026-12-21", "sell.x", 0), RangeError);
   assert.throws(() => orderId("12/21", "sell.x", 1), RangeError);
+});
+
+test("a settle's stored peak must be the ledger's", () => {
+  brokenBy(() => foldAccount([open(), settle("2026-12-21", 10_500_000, [], 10_400_000)]));
+  brokenBy(() => foldAccount([open(), settle("2026-12-21", 9_000_000)])); // the peak stays at the capital
+  const ok = foldAccount([open(), settle("2026-12-21", 9_000_000, [], 10_000_000)]);
+  assert.equal(ok.peakCents, 10_000_000);
+});
+
+test("drawdownResume without a drawdown lock is BROKEN", () => {
+  brokenBy(() => foldAccount([
+    open(), settle("2026-12-21", 9_000_000, [], 10_000_000), control("2026-12-22", "drawdownResume", { opId: "op-r" }),
+  ]));
+});
+
+test("a late settle for an earlier day does not roll back the latest settle or what is owed", () => {
+  const account = foldAccount([
+    open(), settle("2026-12-22", 10_000_000, [{ symbol: "sh600000", why: "没卖掉" }]),
+    settle("2026-12-21", 10_200_000, [{ symbol: "sz000796", why: "收盘没板" }]),
+  ]);
+  assert.equal(account.lastSettle.date, "2026-12-22");
+  assert.deepEqual(account.owed, [{ symbol: "sh600000", why: "没卖掉" }]);
+  assert.equal(account.settles.length, 2);
+  assert.equal(account.peakCents, 10_200_000);
+});
+
+test("rules waiting for a buy that never fills do not pass to a later buy", () => {
+  const rules = {
+    v: 1, kind: "sellRules", id: "2026-12-21:rules:sz000796:1", at: at("2026-12-21"), date: "2026-12-21",
+    symbol: "sz000796", rules: [{ kind: "跌到就卖" }], from: null,
+  };
+  const fees = { commission: 500, transfer: 1, stamp: 0 };
+  // The buy is cancelled with nothing held.
+  const later = order("2027-01-11", "buy.p9.e1", { side: "buy", priceCents: 700, qty: 100 });
+  const cancelled = foldAccount([open(), buy21, rules, cancel(buy21, "2026-12-21"), later, fill(later, 1, "2027-01-11", 700, 100, fees)]);
+  assert.equal(cancelled.positions.get("sz000796").rules, null, "the later buy gets the fallback");
+  // The buy simply lapses without a cancel record: a later day's buy still does not take them.
+  const lapsed = foldAccount([open(), rules, later, fill(later, 1, "2027-01-11", 700, 100, fees)]);
+  assert.equal(lapsed.positions.get("sz000796").rules, null);
+  // Rules registered the same day ahead of their buy are kept.
+  const sameDay = foldAccount([open(), rules, buy21, fill(buy21, 1, "2026-12-21", 675, 4_500, { commission: 759, transfer: 30, stamp: 0 })]);
+  assert.deepEqual(sameDay.positions.get("sz000796").rules, { list: [{ kind: "跌到就卖" }], from: null, at: rules.at });
 });

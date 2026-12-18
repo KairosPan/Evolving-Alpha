@@ -89,8 +89,9 @@ function emptyAccount() {
     spent: new Set(),
     notes: [],
     notPlaced: [],
-    // Rules registered for a symbol; a holding takes them when it opens and
-    // they go when it closes.
+    // Rules registered for a symbol ({list, from, at, date}); a holding takes
+    // them when it opens, and they go when it closes or when the buy they
+    // waited for ends with nothing held.
     sellRules: new Map(),
     // Every record that carried an opId, by that opId: the owner's operations
     // are found here to tell a retry from a conflict.
@@ -217,12 +218,29 @@ export function checkAppend(account, record) {
       if (!LIVE.has(order.state)) throw broken(record, `the order is ${order.state}`);
       break;
     }
+    case "settle": {
+      // The stored peak is the one the fold comes to, so the two cannot drift.
+      const peak = Math.max(account.peakCents, record.equityCents);
+      if (record.peakCents !== peak) throw broken(record, `peak ${record.peakCents} is not the ledger's ${peak}`);
+      break;
+    }
     case "control":
       if (record.what === "cancelRequest" && !account.orders.has(record.orderId)) throw broken(record, "no such order");
+      if (record.what === "drawdownResume" && !account.controls.drawdownLocked)
+        throw broken(record, "no drawdown lock to resume from");
       break;
     default:
       break;
   }
+}
+
+// Whether a buy of `symbol` is still held or open.
+function liveBuyOf(account, symbol) {
+  for (const id of account.live) {
+    const { side, symbol: of } = account.orders.get(id).record;
+    if (side === "buy" && of === symbol) return true;
+  }
+  return false;
 }
 
 // What resting buys hold back: price × the shares left, and the most fees
@@ -257,7 +275,8 @@ function applyFill(account, record) {
     account.cashCents -= amount + fees;
     let position = account.positions.get(symbol);
     if (!position) {
-      const rules = account.sellRules.get(symbol) ?? null;
+      const waiting = account.sellRules.get(symbol);
+      const rules = waiting ? { list: waiting.list, from: waiting.from, at: waiting.at } : null;
       position = {
         symbol, name, qty: 0, lots: [], costCents: 0, openedOn: record.date, buyOrderId: order.record.id, rules,
         // For the closed trade: every share bought, and what the sells made over their cost.
@@ -333,6 +352,11 @@ export function applyRecord(account, record) {
         record, state: record.venue === "held" ? "held" : "open", filled: 0, remaining: record.qty,
         amountCents: 0, feesCents: 0, queue: null, lastQuotedMs: null, cancelRequested: false,
       });
+      // Rules waiting from before, with nothing held and no buy under way, were
+      // for an earlier buy that never filled: this buy does not take them.
+      if (record.side === "buy" && !account.positions.has(record.symbol) && !liveBuyOf(account, record.symbol)
+        && account.sellRules.get(record.symbol)?.date < record.date)
+        account.sellRules.delete(record.symbol);
       account.live.add(record.id);
       break;
     case "fill":
@@ -346,25 +370,33 @@ export function applyRecord(account, record) {
       if (order.state === "held") order.state = "open";
       break;
     }
-    case "cancel":
-      account.orders.get(record.orderId).state = "cancelled";
+    case "cancel": {
+      const order = account.orders.get(record.orderId);
+      order.state = "cancelled";
       account.live.delete(record.orderId);
+      // A buy that ends with nothing held takes its waiting rules with it.
+      const { side, symbol } = order.record;
+      if (side === "buy" && !account.positions.has(symbol) && !liveBuyOf(account, symbol)) account.sellRules.delete(symbol);
       break;
+    }
     case "notPlaced":
       account.notPlaced.push(record);
       break;
     case "sellRules": {
       const rules = { list: record.rules, from: record.from ?? null, at: record.at };
-      account.sellRules.set(record.symbol, rules);
+      account.sellRules.set(record.symbol, { ...rules, date: record.date });
       const position = account.positions.get(record.symbol);
       if (position) position.rules = rules;
       break;
     }
     case "settle":
       account.settles.push(record);
-      account.lastSettle = record;
       account.peakCents = Math.max(account.peakCents, record.equityCents);
-      account.owed = record.owed;
+      // A late settle for an earlier day does not roll the latest one back.
+      if (!account.lastSettle || record.date >= account.lastSettle.date) {
+        account.lastSettle = record;
+        account.owed = record.owed;
+      }
       break;
     case "control":
       applyControl(account, record);
