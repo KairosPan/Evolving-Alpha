@@ -55,7 +55,7 @@ export function newWordTheme({ day, line, entry, pool = [], tags = [], poolSourc
   const source = [
     `开盘啦口径的涨停原因里 ${kpl} 家带“${word}”${kplNames.length ? `（${kplNames.join("、")}）` : ""}，同花顺口径 ${ths} 家`,
     ...(ths > 0 && onlyKpl.length ? [`只在开盘啦口径带的：${onlyKpl.join("、")}`] : []),
-    ...(heads.length ? [`开盘啦口径的题材头：${heads.join("；")}`] : []),
+    ...(heads.length ? [`开盘啦口径的题材头：${heads.map((h) => `“${h}”`).join("")}`] : []),
   ].join("；");
   const words = [...new Set([word, ...(Array.isArray(tags) ? tags : [])].filter(isKeyword))].slice(0, MAX_WORDS);
   return {
