@@ -57,6 +57,7 @@ const DECIDE_BY = new Set(["model", "owner", "session"]);
 const AGENT_BY = new Set(["model", "session"]);
 const ROUND_WORDS = new Set(Object.values(ROUND_WHY));
 const RULE_ONLY = "题材的归属和改动只由规则来记。";
+const WORD_BY_HOST = "按词归只由宿主给新词记，或者由你定。";
 const NOT_LISTED = "名单里没有这个题材，刷新页面后再试。";
 const KEEPER_ONLY = "交给谁管只改归谁管，不改题材挂在哪条线上。";
 const UNREADABLE_RECORD = "这条记录看不懂，没有撤回。";
@@ -235,7 +236,7 @@ export function createLineService({
     chain = result.catch(() => {});
     return result;
   };
-  const meta = (at, by, extra = {}) => ({ id: newId(), at, by, run: extra.run ?? null, why: extra.why ?? "", evidence: extra.evidence ?? [], day: extra.day });
+  const meta = (at, by, extra = {}) => ({ id: newId(), at, by, run: extra.run ?? null, why: extra.why ?? "", evidence: extra.evidence ?? [], day: extra.day, origin: extra.origin });
   // A line id short enough that its theme id (line-<id>) stays within 32 characters.
   const shortId = () => String(newId()).replaceAll("-", "").slice(0, 12);
 
@@ -757,9 +758,15 @@ export function createLineService({
       } else if (kind === "line.create" && decision.line !== null && typeof decision.line === "object" && decision.line.id === undefined) {
         taken = { ...decision, line: { ...decision.line, id: shortId() } };
       }
+      // A bind by the word is the host's, for a new word only, or the owner's or a session's.
+      if (decision.match !== undefined && m.by === "model" && decision.origin?.kind !== "newWord") {
+        refused.push({ decision, reason: WORD_BY_HOST });
+        continue;
+      }
       const own = {
         ...(typeof decision.why === "string" && decision.why.trim() ? { why: decision.why.trim() } : {}),
         ...(Array.isArray(decision.evidence) ? { evidence: decision.evidence } : {}),
+        ...(decision.origin ? { origin: decision.origin } : {}),
       };
       const planned = planDecision(state(), taken, meta(at, m.by, { ...m, ...own }));
       if (planned.record) { append(planned.record); applied += 1; records.push(planned.record); }

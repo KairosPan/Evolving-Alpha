@@ -1438,3 +1438,18 @@ test("a theme put on the list since the last look gets its line before it is han
   assert.equal(link.owner, "agent");
   assert.equal(lines.state().lines.get(link.lineId).name, "JEPA");
 });
+
+test("a decision's origin goes on its record; the model binds by the word only for a new word", async (t) => {
+  const { lines, records } = await setup(t);
+  const origin = { kind: "newWord", word: "JEPA", record: "w1" };
+  const result = await lines.decide([
+    { ...line("lj", "JEPA·世界模型"), origin, why: "新题材" },
+    { ...bind("JEPA", "lj"), origin },
+    { ...bind("JEPA", "lj"), match: "word", origin },
+    { ...bind("算力", "lj"), match: "word" },
+  ], { by: "model", run: "run-1", why: "收盘后起名" });
+  assert.equal(result.applied, 3);
+  assert.deepEqual(result.refused.map((r) => r.reason), ["按词归只由宿主给新词记，或者由你定。"]);
+  assert.deepEqual(records().slice(-3).map((r) => [r.kind, r.match ?? null, r.origin?.word ?? null]), [["line.create", null, "JEPA"], ["tag.bind", null, "JEPA"], ["tag.bind", "word", "JEPA"]]);
+  assert.equal(records().at(-3).why, "新题材");
+});

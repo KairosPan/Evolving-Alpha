@@ -103,8 +103,10 @@ function decisionsProblem(input) {
     if (!isPlainObject(d) || !Object.hasOwn(DECISION_KEYS, d.kind))
       return `${at}：只收建线（line.create）、改名（line.rename）、并线（line.merge）、标签归线（tag.bind）、泛标签（tag.generic）和题材归谁管（theme.link）。`;
     const keys = DECISION_KEYS[d.kind];
-    if (Object.keys(d).some((key) => !["kind", "why", "evidence", ...keys].includes(key)) || keys.some((key) => d[key] === undefined))
-      return `${at}（${d.kind}）要带 ${keys.join("、")}，另外只能带 why 和 evidence。`;
+    const optional = d.kind === "tag.bind" ? ["match"] : [];
+    if (Object.keys(d).some((key) => !["kind", "why", "evidence", ...keys, ...optional].includes(key)) || keys.some((key) => d[key] === undefined))
+      return `${at}（${d.kind}）要带 ${keys.join("、")}，另外只能带 why 和 evidence${optional.length ? "，标签归线还可以带 match: \"word\"（按词归）" : ""}。`;
+    if (d.match !== undefined && d.match !== "word") return `${at}：按词归写 match: "word"。`;
     if (!isFilledText(d.why) || [...d.why.trim()].length > MAX_WHY) return `${at}要带一句原因（why），${MAX_WHY} 字以内。`;
     if (d.evidence !== undefined && (!Array.isArray(d.evidence) || d.evidence.length > MAX_EVIDENCE || !d.evidence.every((e) => typeof e === "string")))
       return `${at}的 evidence 要是最多 ${MAX_EVIDENCE} 个文字。`;
