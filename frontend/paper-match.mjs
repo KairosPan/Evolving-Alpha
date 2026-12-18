@@ -3,17 +3,17 @@
 // book at most 20% a level, queueing behind a sealed board, the board opening,
 // and the pull-back / spike fills of orders resting away from the book. Pure;
 // prices are integer cents, quantities shares, fills whole lots.
-import { RULES_2026, cage, limitPrices, lotsDown } from "./exchange-rules.mjs";
-import { readContinuous } from "./paper-book.mjs";
+import { RULES_2026, cage, lotsDown } from "./exchange-rules.mjs";
+import { limitsOf, readContinuous } from "./paper-book.mjs";
 
 const positive = (cents) => Number.isInteger(cents) && cents > 0;
 const present = (level) => Boolean(level) && level.price > 0 && level.qty > 0;
 
-// The day's limits: the quote's own, else 10% of the previous close.
-function limitsOf(book, rules) {
-  if (positive(book?.limitUp) && positive(book?.limitDown)) return { up: book.limitUp, down: book.limitDown };
-  if (positive(book?.prevClose)) return limitPrices(book.prevClose, rules);
-  throw new RangeError(`no limit prices for ${book?.symbol}`);
+// The day's limits; an order cannot be priced without them.
+function limitsNeeded(book, rules) {
+  const limits = limitsOf(book, rules);
+  if (limits.up === null) throw new RangeError(`no limit prices for ${book?.symbol}`);
+  return limits;
 }
 
 // price x (100 + pct) / 100 rounded down to the cent.
@@ -28,7 +28,7 @@ const raisedDown = (price, pct) => Math.floor((price * (100 + pct)) / 100);
 export function buyOrder(intent, ctx) {
   const params = intent?.params ?? {};
   const rules = ctx?.rules ?? RULES_2026;
-  const { up } = limitsOf(ctx.book, rules);
+  const { up } = limitsNeeded(ctx.book, rules);
   const order = (priceCents, venue, { releaseAt = null, until = null, checkAt = null } = {}) => ({
     priceCents, venue, releaseAt, until, checkAt, reprice: false,
   });
@@ -54,7 +54,7 @@ export function buyOrder(intent, ctx) {
       const price = positive(params.priceCents)
         ? params.priceCents
         : positive(prev) && Number.isFinite(params.prevPct)
-          ? Math.round((prev * (100 + params.prevPct)) / 100)
+          ? Math.floor((prev * (100 + params.prevPct) * 2 + 100) / 200) // half up, as limitPrices
           : null;
       if (!positive(price)) return null;
       return order(price, "continuous", { until: params.windowEnd ?? null });
@@ -66,7 +66,7 @@ export function buyOrder(intent, ctx) {
 
 // An immediate sell's price on a book: the cage's low bound, not below the limit down.
 function immediateSellPrice(book, rules) {
-  const { down } = limitsOf(book, rules);
+  const { down } = limitsNeeded(book, rules);
   const low = cage("sell", book, rules);
   return low === null ? down : Math.max(low, down);
 }
@@ -83,7 +83,7 @@ export function sellOrder(exit, ctx) {
   const base = { releaseAt: null, until: exit?.until ?? null, checkAt: null, how: null };
   switch (exit?.venue) {
     case "auction":
-      return { ...base, priceCents: limitsOf(ctx.book, rules).down, venue: "auction", reprice: false };
+      return { ...base, priceCents: limitsNeeded(ctx.book, rules).down, venue: "auction", reprice: false };
     case "held":
       return {
         ...base, priceCents: immediateSellPrice(ctx.book, rules), venue: "held",
@@ -155,15 +155,20 @@ export function matchContinuous(order, state, book, ctx = {}) {
       if (buying ? level.price > priceCents : level.price < priceCents) break;
       take(Math.min(remaining, lotsDown((level.qty * 20) / 100, rules)), level.price, buying ? "吃卖盘" : "吃买盘");
     }
+    // Design §7.7: only an order resting away from the book (ask1 above a buy,
+    // bid1 below a 涨到就卖 line) fills in full on a strict pull-back / spike.
+    const restsBelowAsk = !c.ask1 || c.ask1.price > priceCents;
+    const restsAboveBid = !c.bid1 || c.bid1.price < priceCents;
     if (remaining > 0) {
       if (buying && c.sealed && priceCents === up) {
         queue = { aheadShares: c.sealQty, volumeShares: book.volume, quotedMs: book.quotedMs, brokenCount };
       } else if (!buying && c.sealedDown && priceCents === down) {
         queue = { aheadShares: c.downQty, volumeShares: book.volume, quotedMs: book.quotedMs, brokenCount };
-      } else if (buying && positive(book.last) && book.last < priceCents) {
+      } else if (buying && restsBelowAsk && !(priceCents === up && (c.sealed || c.touching))
+        && positive(book.last) && book.last < priceCents) {
         take(remaining, priceCents, "回落成交");
-      } else if (!buying && !order.reprice && positive(book.last) && book.last > priceCents) {
-        // A sell resting above the book (涨到就卖). An immediate sell is repriced instead.
+      } else if (!buying && order.how === "涨到就卖" && restsAboveBid && !(priceCents === down && c.sealedDown)
+        && positive(book.last) && book.last > priceCents) {
         take(remaining, priceCents, "冲高成交");
       }
     }

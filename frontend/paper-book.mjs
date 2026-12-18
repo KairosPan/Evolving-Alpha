@@ -5,7 +5,7 @@
 // the seven conditions. Pure; prices are integer cents, quantities shares.
 // A book whose ten levels are all zero (the first moment of an auction, after
 // the close, a stock that did not come back) reads as nothing at all.
-import { limitPrices } from "./exchange-rules.mjs";
+import { RULES_2026, limitPrices } from "./exchange-rules.mjs";
 
 const positive = (cents) => Number.isInteger(cents) && cents > 0;
 const present = (level) => Boolean(level) && level.price > 0 && level.qty > 0;
@@ -16,10 +16,10 @@ export function isEmptyBook(book) {
   return [...(book?.bids ?? []), ...(book?.asks ?? [])].every((level) => !level?.price && !level?.qty);
 }
 
-// The day's limits: the quote's own, else 10% of the previous close.
-function limitsOf(book) {
-  if (positive(book.limitUp) && positive(book.limitDown)) return { up: book.limitUp, down: book.limitDown };
-  return positive(book.prevClose) ? limitPrices(book.prevClose) : { up: null, down: null };
+/** The day's limits: the quote's own, else 10% of the previous close; nulls when neither is there. */
+export function limitsOf(book, rules = RULES_2026) {
+  if (positive(book?.limitUp) && positive(book?.limitDown)) return { up: book.limitUp, down: book.limitDown };
+  return positive(book?.prevClose) ? limitPrices(book.prevClose, rules) : { up: null, down: null };
 }
 
 /**

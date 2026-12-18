@@ -263,3 +263,40 @@ test("sellOrder: an auction sell at the limit down, a held one repriced at relea
   assert.equal(held.reprice, true);
   assert.equal(sellOrder({ venue: "held", releaseAt: "13:00:00" }, { book: b }).releaseAt, "13:00:00");
 });
+
+test("打板 at the limit with ask1 at 338 and the last at 337 eats 20% and leaves the rest waiting", () => {
+  const order = buy(338, 4_500);
+  const result = matchContinuous(order, placed(order, "10:00:00"),
+    book({ at: "10:00:03", last: 337, bids: [[337, 50_000]], asks: [[338, 10_000]] }), {});
+  assert.deepEqual(result.fills, [{ qty: 2_000, priceCents: 338, how: "吃卖盘" }]);
+  assert.equal(result.state.remaining, 2_500);
+  assert.equal(result.queue, null);
+});
+
+test("低吸 above the market eats only 20% a level, no pull-back fill", () => {
+  const order = buy(650, 20_000);
+  const result = matchContinuous(order, placed(order, "10:00:00"),
+    ofSecond({ at: "10:00:03", last: 640, bids: [[640, 10_000]], asks: [[641, 10_000], [642, 10_000]] }), {});
+  assert.deepEqual(result.fills, [
+    { qty: 2_000, priceCents: 641, how: "吃卖盘" },
+    { qty: 2_000, priceCents: 642, how: "吃卖盘" },
+  ]);
+  assert.equal(result.state.remaining, 16_000);
+});
+
+test("涨到就卖 below the market eats only 20% a level, no spike fill", () => {
+  const order = { side: "sell", qty: 20_000, ...sellOrder({ venue: "take", lineCents: 700 }, { book: ofSecond({ last: 700, bids: [[700, 10_000]] }) }) };
+  const result = matchContinuous(order, placed(order, "10:00:00"),
+    ofSecond({ at: "10:00:03", last: 706, bids: [[705, 10_000]], asks: [[706, 10_000]] }), {});
+  assert.deepEqual(result.fills, [{ qty: 2_000, priceCents: 705, how: "吃买盘" }]);
+  assert.equal(result.state.remaining, 18_000);
+});
+
+test("an auction sell carried into continuous trading never fills all at the limit down", () => {
+  const order = { side: "sell", qty: 20_000, ...sellOrder({ venue: "auction" }, { book: ofSecond({ last: 650 }) }) };
+  assert.equal(order.priceCents, 600);
+  const result = matchContinuous(order, placed(order, "10:00:00"),
+    ofSecond({ at: "10:00:03", last: 655, bids: [[650, 10_000]], asks: [[656, 10_000]] }), {});
+  assert.deepEqual(result.fills, [{ qty: 2_000, priceCents: 650, how: "吃买盘" }]);
+  assert.equal(result.state.remaining, 18_000);
+});
