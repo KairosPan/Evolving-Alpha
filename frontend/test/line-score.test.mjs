@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   CURRENT_RUBRIC, MAX_MEMBERS, MEMBER_DAYS, MIN_QUOTED_SHARE, RUBRICS,
-  belongsOf, dragonFor, hitRate, judge, lineUpOn, membersBefore, ruleDragon, runsOf,
+  belongsOf, dayCloses, dragonFor, hitRate, judge, lineUpOn, membersBefore, ruleDragon, runsOf,
 } from "../line-score.mjs";
 import { tagKey } from "../line-ledger.mjs";
 import { previousTradingDates } from "../market-calendar.mjs";
@@ -240,4 +240,34 @@ test("a hit rate ending on a day off counts the trading days before it", () => {
   const rate = hitRate([{ day: "2026-12-11", rubric: CURRENT_RUBRIC, direction: "走强", hit: true }], { endDay: "2026-12-13" });
   assert.equal(rate.to, "2026-12-11");
   assert.equal(rate.total, 1);
+});
+
+// The day's closes: the list's daily bars first, the quotes kept for the day
+// (quote-days.mjs) for a member the bars do not give, else not known.
+const bar = (date, close) => ({ date, close });
+
+test("a member without the list's daily bars takes the close kept from the quotes", () => {
+  const bars = new Map([["m0", [bar("2026-12-10", 9), bar("2026-12-11", 10), bar("2026-12-14", 11)]]]);
+  const quotes = new Map([["m0", { change: -50 }], ["m1", { change: -4 }]]);
+  const closes = dayCloses({ date: T, bars, quotes });
+  assert.deepEqual([...closes.keys()].sort(), ["m0", "m1"]);
+  assert.ok(Math.abs(closes.get("m0").change - 10) < 1e-9, "the list's bar comes first");
+  assert.equal(closes.get("m0").from, "bars");
+  assert.deepEqual(closes.get("m1"), { change: -4, from: "quotes" });
+  const out = judge({ rubric: "v1", members: members(3), closes, lineUp: 1, lineUpBefore: 1, dragon: null });
+  assert.equal(out.figures.quoted, 2, "m2 is in neither: not known");
+  assert.ok(Math.abs(out.figures.avg - 3) < 1e-9);
+});
+
+test("the list's bar is a close only against the trading day before; else the quote", () => {
+  const bars = new Map([["m0", [bar("2026-12-10", 9), bar("2026-12-14", 11)]], ["m1", [bar("2026-12-14", 11)]]]);
+  const closes = dayCloses({ date: T, bars, quotes: new Map([["m0", { change: 1.5 }]]) });
+  assert.deepEqual(closes.get("m0"), { change: 1.5, from: "quotes" }, "no bar of 12-11");
+  assert.equal(closes.has("m1"), false);
+});
+
+test("a kept change that is not a number is no close", () => {
+  const closes = dayCloses({ date: T, quotes: new Map([["m0", { change: null }], ["m1", { change: Number.NaN }], ["m2", { change: 0 }]]) });
+  assert.deepEqual([...closes.keys()], ["m2"]);
+  assert.equal(dayCloses({ date: T }).size, 0);
 });

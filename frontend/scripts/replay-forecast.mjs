@@ -3,7 +3,9 @@
 // ledger (lines.jsonl), the theme list (themes.json) and the local daily-bar
 // store (d1/bars/<year>/<date>.csv, prices in cents), with the workbench's
 // daily bars (daily-bars.json, the list's stocks only) for the days the store
-// does not have yet. Reads those files only: no network, no model, writes
+// does not have yet, and with --quotes the quotes the workbench kept by day
+// (quote-days.mjs: <缓存目录>/quotes-<date>.json) for the members the list's
+// bars do not give. Reads those files only: no network, no model, writes
 // nothing (the result goes to standard output).
 //
 // For each trading day T whose three trading days before are kept too, the
@@ -15,7 +17,7 @@
 // day before's limit-ups, the members' closes of T.
 //
 //   node scripts/replay-forecast.mjs --days <role-days.json> --lines <lines.jsonl> --themes <themes.json>
-//     --bars <日线库目录> [--daily-bars <daily-bars.json>] [--looks <数据目录>]
+//     --bars <日线库目录> [--daily-bars <daily-bars.json>] [--quotes <缓存目录>] [--looks <数据目录>]
 //     [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--line 名字] [--features YYYY-MM-DD,...]
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -23,7 +25,8 @@ import { pathToFileURL } from "node:url";
 import { countsOf, isLive, lineTagsOf, MAX_LIVE_LINES } from "../line-days.mjs";
 import { foldLedger, lineOf, tagKey } from "../line-ledger.mjs";
 import { previousTradingDates } from "../market-calendar.mjs";
-import { CURRENT_RUBRIC, RUBRICS, belongsOf, dragonFor, judge, lineUpOn, membersBefore, ruleDragon } from "../line-score.mjs";
+import { CURRENT_RUBRIC, RUBRICS, belongsOf, dayCloses, dragonFor, judge, lineUpOn, membersBefore, ruleDragon } from "../line-score.mjs";
+import { closesIn, quotesFile } from "../quote-days.mjs";
 import { featuresOf } from "../line-features.mjs";
 import { isIdentity, shortRole } from "../role-tracks.mjs";
 import { reasonTags } from "../ths-pool-provider.mjs";
@@ -32,7 +35,7 @@ import { createStore } from "../workbench-store.mjs";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const USAGE = "用法：node scripts/replay-forecast.mjs --days <role-days.json> --lines <lines.jsonl> --themes <themes.json> --bars <日线库目录> " +
-  "[--daily-bars <daily-bars.json>] [--looks <数据目录>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--line 名字] [--features YYYY-MM-DD,...]";
+  "[--daily-bars <daily-bars.json>] [--quotes <缓存目录>] [--looks <数据目录>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--line 名字] [--features YYYY-MM-DD,...]";
 // Labels that are no identity of the "who leads" method (the answer design):
 // the owner's 中军 and 容量参照 are left out of the identities.
 const NOT_THE_METHODS = /中军|容量/;
@@ -47,7 +50,9 @@ const signed = (value) => {
   return `${shown > 0 ? "+" : shown < 0 ? "−" : ""}${Math.abs(shown).toFixed(1)}%`;
 };
 const BY = { owner: "你定的", model: "模型提的", rule: "规则" };
-const SOURCE = { store: "日线库", "daily-bars": "名单日线（只有名单里的）" };
+const SOURCE = { store: "日线库", "daily-bars": "名单日线（只有名单里的）", "daily-bars+quotes": "名单日线，名单外的用存下的报价", quotes: "存下的报价" };
+const NO_CLOSES = "日线库和名单日线都没有这一天的收盘";
+const NO_CLOSES_NOR_QUOTES = "日线库、名单日线和存下的报价都没有这一天的收盘";
 
 function readText(path) {
   try {
@@ -100,15 +105,33 @@ function dailyBarsOf(file) {
   return out;
 }
 
+// The closes kept from the quotes of `date` in a cache directory (quote-days.mjs),
+// read from its file alone; none when there is no file or it does not read.
+function keptQuotesReader(dir) {
+  return (date) => {
+    if (!dir) return new Map();
+    const path = join(dir, quotesFile(date));
+    if (!existsSync(path)) return new Map();
+    try {
+      return closesIn(JSON.parse(readFileSync(path, "utf8")), date);
+    } catch {
+      return new Map();
+    }
+  };
+}
+
 /**
- * Reads the replay's files: { records, state, themes, closesOn, barsFor, stageOf }.
- * `closesOn(date)` -> { source: "store"|"daily-bars"|null, closes: Map symbol -> { change } }:
- * the store's close against its preclose when it has the day (a suspended
- * stock is not a quote); else the list's daily bars, a close against the bar
- * of the trading day before; else none.
+ * Reads the replay's files: { records, state, themes, closesOn, barsFor, stageOf, noCloses }.
+ * `closesOn(date)` -> { source: "store"|"daily-bars"|"daily-bars+quotes"|"quotes"|null,
+ * closes: Map symbol -> { change } }: the store's close against its preclose
+ * when it has the day (a suspended stock is not a quote); else the list's
+ * daily bars, a close against the bar of the trading day before, and for a
+ * stock they do not give the close kept from the quotes (`quotes`, a cache
+ * directory; line-score's dayCloses); else none. `noCloses` says which were
+ * looked at, for a day none of them speaks of.
  * @throws {Error} with a Chinese message when a file cannot be read.
  */
-export function loadInputs({ days, lines, themes, bars, dailyBars = null, looks = null }) {
+export function loadInputs({ days, lines, themes, bars, dailyBars = null, quotes = null, looks = null }) {
   const dayFile = readJson(days);
   if (!dayFile || typeof dayFile.days !== "object") throw new Error(`读不了 ${days}（不是逐日记录文件）`);
   const records = new Map(Object.entries(dayFile.days).filter(([date]) => DATE_RE.test(date)).sort(([a], [b]) => (a < b ? -1 : 1)));
@@ -118,6 +141,7 @@ export function loadInputs({ days, lines, themes, bars, dailyBars = null, looks 
   const storeDay = storeDayReader(bars);
   const daily = dailyBars ? dailyBarsOf(readJson(dailyBars)) : new Map();
   const lookStore = looks ? createStore({ dir: looks }) : null;
+  const keptQuotes = keptQuotesReader(quotes);
 
   function closesOn(date) {
     const day = storeDay(date);
@@ -127,13 +151,10 @@ export function loadInputs({ days, lines, themes, bars, dailyBars = null, looks 
         if (!row.suspended && row.close > 0 && row.preclose > 0) closes.set(symbol, { change: ((row.close - row.preclose) / row.preclose) * 100 });
       return { source: "store", closes };
     }
-    const before = previousTradingDates(date, 1)[0];
-    const closes = new Map();
-    for (const [symbol, list] of daily) {
-      const at = list.findIndex((bar) => bar.date === date);
-      if (at > 0 && list[at - 1].date === before) closes.set(symbol, { change: (list[at].close / list[at - 1].close - 1) * 100 });
-    }
-    return closes.size ? { source: "daily-bars", closes } : { source: null, closes };
+    const closes = dayCloses({ date, bars: daily, quotes: keptQuotes(date) });
+    const from = new Set([...closes.values()].map((close) => close.from));
+    const source = from.has("bars") ? (from.has("quotes") ? "daily-bars+quotes" : "daily-bars") : from.has("quotes") ? "quotes" : null;
+    return { source, closes };
   }
   // A stock's closes over `dates`: the list's daily bars when it has them (one source throughout), else the store's.
   function barsFor(symbol, dates) {
@@ -149,7 +170,7 @@ export function loadInputs({ days, lines, themes, bars, dailyBars = null, looks 
     if (!lookStore) return null;
     try { return closingOf(readLooks(lookStore, date).records)?.stage ?? null; } catch { return null; }
   };
-  return { records, state: foldLedger(ledger), themes: themeList, closesOn, barsFor, stageOf };
+  return { records, state: foldLedger(ledger), themes: themeList, closesOn, barsFor, stageOf, noCloses: quotes ? NO_CLOSES_NOR_QUOTES : NO_CLOSES };
 }
 
 // Each line's theme words (merges followed), in the ledger's order of links.
@@ -209,11 +230,12 @@ function ownersOf(themes) {
 /**
  * Scores the live lines of every kept trading day T (T−3..T kept) by the
  * current rubric: { rows, days }. A row: { day, asOf, lineId, lineName,
- * frozen, members, missing, dragon, source, actual, figures } or with
- * `unscored` (the reason) in place of actual and figures. `line` keeps one
+ * frozen, members, missing, dragon, source, fromQuotes, actual, figures } or
+ * with `unscored` (the reason) in place of actual and figures; `fromQuotes`
+ * counts the members whose close came from the kept quotes. `line` keeps one
  * line by name; `from`, `to` bound T.
  */
-export function replayForecast({ records, state, themes, closesOn, from = null, to = null, line = null }) {
+export function replayForecast({ records, state, themes, closesOn, from = null, to = null, line = null, noCloses = NO_CLOSES }) {
   const wordsOfLine = themeWordsOf(state, themes);
   const days = [...records.keys()].filter((day) => (!from || day >= from) && (!to || day <= to) && previousTradingDates(day, 3).length === 3 &&
     previousTradingDates(day, 3).every((date) => records.has(date)));
@@ -229,10 +251,11 @@ export function replayForecast({ records, state, themes, closesOn, from = null, 
       const { members, missing } = membersBefore({ day, records, frozen: found.frozen });
       const dragon = dragonFor({ owner: owners.dragon, rule: ruleDragon({ day, records, frozen: found.frozen }) });
       const short = [asOf, day].filter((date) => records.get(date)?.truncated === true);
-      const row = { day, asOf, lineId: found.lineId, lineName: found.lineName, frozen: found.frozen, members, missing, dragon, owners, source, short };
+      const fromQuotes = members.filter((member) => closes.get(member.symbol)?.from === "quotes").length;
+      const row = { day, asOf, lineId: found.lineId, lineName: found.lineName, frozen: found.frozen, members, missing, dragon, owners, source, fromQuotes, short };
       const lineUp = lineUpOn({ date: day, records, frozen: found.frozen });
       const lineUpBefore = lineUpOn({ date: asOf, records, frozen: found.frozen });
-      if (!source && lineUp !== null) rows.push({ ...row, unscored: "日线库和名单日线都没有这一天的收盘" });
+      if (!source && lineUp !== null) rows.push({ ...row, unscored: noCloses });
       else rows.push({ ...row, ...judge({ rubric: CURRENT_RUBRIC, members, closes, lineUp, lineUpBefore, dragon }) });
     }
   }
@@ -275,8 +298,8 @@ export function featuresForRow(row, { records, state, themes, closesOn, barsFor,
 }
 
 function parseArgs(argv) {
-  const args = { days: null, lines: null, themes: null, bars: null, dailyBars: null, looks: null, from: null, to: null, line: null, features: [] };
-  const keys = { "--days": "days", "--lines": "lines", "--themes": "themes", "--bars": "bars", "--daily-bars": "dailyBars", "--looks": "looks", "--from": "from", "--to": "to", "--line": "line" };
+  const args = { days: null, lines: null, themes: null, bars: null, dailyBars: null, quotes: null, looks: null, from: null, to: null, line: null, features: [] };
+  const keys = { "--days": "days", "--lines": "lines", "--themes": "themes", "--bars": "bars", "--daily-bars": "dailyBars", "--quotes": "quotes", "--looks": "looks", "--from": "from", "--to": "to", "--line": "line" };
   for (let i = 0; i < argv.length; i += 1) {
     if (keys[argv[i]]) args[keys[argv[i]]] = argv[++i] ?? null;
     else if (argv[i] === "--features") args.features = (argv[++i] ?? "").split(",").map((d) => d.trim()).filter((d) => DATE_RE.test(d));
@@ -291,7 +314,8 @@ function rowText(row) {
   if (row.unscored) return `${head}  → ${resultOf(row)}  ${source}`;
   const f = row.figures;
   const dragon = row.dragon ? `总龙${row.dragon.name ?? row.dragon.symbol}（${BY[row.dragon.by]}）${f.dragonChange === null ? "没有收盘价" : signed(f.dragonChange)}` : "没有总龙";
-  return `${head}，报到 ${f.quoted} 只，平均 ${signed(f.avg)}，涨停 ${f.lineUp} 家（前一天 ${f.lineUpBefore} 家），${dragon}  → ${row.actual}  ${source}`;
+  const byQuotes = row.fromQuotes ? `（其中报价 ${row.fromQuotes} 只）` : "";
+  return `${head}，报到 ${f.quoted} 只${byQuotes}，平均 ${signed(f.avg)}，涨停 ${f.lineUp} 家（前一天 ${f.lineUpBefore} 家），${dragon}  → ${row.actual}  ${source}`;
 }
 const tally = (rows) => {
   const out = { 走强: 0, 分歧: 0, 走弱: 0, 没判成: 0 };

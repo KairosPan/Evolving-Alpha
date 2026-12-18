@@ -173,7 +173,60 @@ test("a missing file is a Chinese error and exit 1", () => {
 
 // The replay's input, read from the fixture with the script's own readers.
 import { loadInputs } from "../scripts/replay-forecast.mjs";
-function load(dir, { noStore = false } = {}) {
+function load(dir, { noStore = false, quotes = null } = {}) {
   return loadInputs({ days: join(dir, "role-days.json"), lines: join(dir, "lines.jsonl"), themes: join(dir, "themes.json"),
-    bars: noStore ? join(dir, "no-store") : join(dir, "store"), dailyBars: join(dir, "daily-bars.json") });
+    bars: noStore ? join(dir, "no-store") : join(dir, "store"), dailyBars: join(dir, "daily-bars.json"), quotes });
 }
+
+// The quotes kept by the workbench (quote-days.mjs), in a cache directory of
+// their own: 12-15's closes of 丁 and 戊, who have no daily bars on the list,
+// and of 甲, whose list bar comes first.
+const kept = (last, date = "2026-12-15") => ({ name: null, last, previousClose: 10, open: 10, volumeShares: 100, quotedAt: `${date}T15:00:03+08:00` });
+function withQuotes(dir) {
+  const quotes = join(dir, "cache");
+  mkdirSync(quotes);
+  writeFileSync(join(quotes, "quotes-2026-12-15.json"), JSON.stringify({ v: 1, date: "2026-12-15", asks: [], quotes: {
+    sz000001: kept(5), sz000004: kept(9.5), sz000005: kept(9.3), sz000003: kept(9, "2026-12-14"),
+  } }));
+  return quotes;
+}
+// Node with any fetch ending the process: the replay must never reach for the network.
+const NO_NETWORK = ["--import", "data:text/javascript,globalThis.fetch=()=>process.exit(9)"];
+
+test("with --quotes a member off the list takes the close kept from the quotes, read from the files alone", () => {
+  const dir = fixture();
+  const quotes = withQuotes(dir);
+  const before = hashes(dir);
+  const out = execFileSync(process.execPath, [...NO_NETWORK, SCRIPT, ...args(dir, "--quotes", quotes)], { encoding: "utf8" });
+  assert.deepEqual(hashes(dir), before, "nothing written, nothing changed, the quotes' directory included");
+  assert.match(out, /2026-12-15 +量子科技 +成员 4 只，报到 4 只（其中报价 2 只），平均 −3\.0%，涨停 1 家（前一天 1 家），总龙甲（你定的）\+10\.0% +→ 走弱 +收盘：名单日线，名单外的用存下的报价/);
+  assert.match(out, /2026-12-16 +量子科技 +成员 4 只 +→ 没判成：日线库、名单日线和存下的报价都没有这一天的收盘/);
+  assert.match(out, /2026-12-14 +量子科技 .*收盘：日线库$/m, "the store still comes first");
+});
+
+test("the kept quotes stand in where the list has no bar, never over it, and only of their own day", () => {
+  const dir = fixture();
+  const loaded = load(dir, { quotes: withQuotes(dir) });
+  const { source, closes } = loaded.closesOn("2026-12-15");
+  assert.equal(source, "daily-bars+quotes");
+  assert.equal(closes.get("sz000001").from, "bars");
+  assert.ok(Math.abs(closes.get("sz000001").change - 10) < 1e-9);
+  assert.equal(closes.get("sz000004").from, "quotes");
+  assert.ok(Math.abs(closes.get("sz000004").change + 5) < 1e-9);
+  assert.equal(closes.has("sz000003"), false, "a quote of 12-14 is not 12-15's close");
+  const row = replayForecast(loaded).rows.find((r) => r.day === "2026-12-15");
+  assert.equal(row.fromQuotes, 2);
+  assert.equal(row.actual, "走弱");
+});
+
+test("a day only the kept quotes speak of is scored from them; without --quotes nothing is read", () => {
+  const dir = fixture();
+  const quotes = withQuotes(dir);
+  writeFileSync(join(quotes, "quotes-2026-12-16.json"), JSON.stringify({ v: 1, date: "2026-12-16", asks: [], quotes: { sz000001: kept(10.5, "2026-12-16") } }));
+  writeFileSync(join(quotes, "quotes-2026-12-11.json"), "{ half a fi");
+  const loaded = load(dir, { quotes });
+  assert.equal(loaded.closesOn("2026-12-16").source, "quotes");
+  assert.equal(loaded.closesOn("2026-12-11").source, null, "a damaged file is no quotes");
+  assert.equal(load(dir).closesOn("2026-12-16").source, null);
+});
+

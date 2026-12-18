@@ -15,6 +15,9 @@
 // - the dragon: the owner's 总龙, else the model's last 总龙, else the
 //   round's highest board (the rules');
 // - the limit-ups of the day before.
+// The day's closes: the list's daily bars, and for a member off the list the
+// close kept from the day's quotes (quote-days.mjs); one in neither is not
+// known (dayCloses).
 //
 // A rubric has a version. A forecast is scored by the version it was shown
 // when it was made; a changed rubric is a new version and old scores stay.
@@ -146,6 +149,30 @@ export function dragonFor({ owner = null, model = null, rule = null } = {}) {
   for (const [by, dragon] of [["owner", owner], ["model", model], ["rule", rule]])
     if (dragon && typeof dragon.symbol === "string" && dragon.symbol) return { symbol: dragon.symbol, name: dragon.name ?? null, by };
   return null;
+}
+
+/**
+ * The closes of `date` a line's day is scored by: Map symbol -> { change (%),
+ * from: "bars" | "quotes" }. The list's daily bars first (`bars`: Map symbol
+ * -> [{ date, close }], forward-adjusted; a change only against the bar of the
+ * trading day before); then, for a stock they do not give, the close kept
+ * from the day's quotes (`quotes`: Map symbol -> { change }, quote-days.mjs
+ * closesOf). A stock in neither is left out: judge counts it as not quoted.
+ */
+export function dayCloses({ date, bars = new Map(), quotes = new Map() }) {
+  const before = previousTradingDates(date, 1)[0] ?? null;
+  const out = new Map();
+  for (const [symbol, list] of bars) {
+    if (!Array.isArray(list)) continue;
+    const at = list.findIndex((item) => item?.date === date);
+    const prior = at > 0 ? list[at - 1] : null;
+    if (!prior || prior.date !== before || !(list[at].close > 0) || !(prior.close > 0)) continue;
+    const change = (list[at].close / prior.close - 1) * 100;
+    if (finite(change)) out.set(symbol, { change, from: "bars" });
+  }
+  for (const [symbol, close] of quotes)
+    if (!out.has(symbol) && finite(close?.change)) out.set(symbol, { change: close.change, from: "quotes" });
+  return out;
 }
 
 /**
