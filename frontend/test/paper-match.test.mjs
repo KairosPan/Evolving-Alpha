@@ -234,6 +234,7 @@ test("buyOrder prices each method", () => {
   const bid330 = buyOrder({ method: "竞价买", params: {} }, { book: at0915, auction: auctionAt(330) });
   assert.equal(bid330.priceCents, 336);
   assert.equal(bid330.venue, "auction");
+  assert.equal(bid330.until, "14:50:00"); // only matters when a 一字 open carries it on
   assert.equal(buyOrder({ method: "竞价买" }, { book: at0915, auction: auctionAt(333) }).priceCents, 338);
   assert.equal(buyOrder({ method: "竞价买", params: { markupPct: 1 } }, { book: at0915, auction: auctionAt(330) }).priceCents, 333);
   const openAt = (open) => readOpen(book({ at: "09:25:03", open, last: open, bids: [[open, 10_000]], asks: [[open + 1, 10_000]] }));
@@ -323,13 +324,13 @@ const boardBuy = (qty = 4_500) => ({ side: "buy", priceCents: 338, qty, venue: "
 test("排板 一字: ahead is every bid at the limit when first seen, smaller only before 09:20; nothing filled; the rest queues on", () => {
   const order = boardBuy();
   let state = inAuction(order);
-  state = trackOpenAuction(order, state, auctionAt("09:15:03", 338, 2_000_000, { unmatchedBuy: 30_000_000 }), "09:15:03");
+  state = trackOpenAuction(order, state, auctionAt("09:15:03", 338, 2_000_000, { unmatchedBuy: 30_000_000 }));
   assert.equal(state.auction.aheadShares, 32_000_000);
-  state = trackOpenAuction(order, state, auctionAt("09:16:00", 330, 5_000_000, { unmatchedBuy: 1_000_000 }), "09:16:00");
+  state = trackOpenAuction(order, state, auctionAt("09:16:00", 330, 5_000_000, { unmatchedBuy: 1_000_000 }));
   assert.equal(state.auction.aheadShares, 32_000_000);
-  state = trackOpenAuction(order, state, auctionAt("09:18:00", 338, 3_000_000, { unmatchedBuy: 25_000_000 }), "09:18:00");
+  state = trackOpenAuction(order, state, auctionAt("09:18:00", 338, 3_000_000, { unmatchedBuy: 25_000_000 }));
   assert.equal(state.auction.aheadShares, 28_000_000);
-  state = trackOpenAuction(order, state, auctionAt("09:21:00", 338, 3_000_000, { unmatchedBuy: 17_000_000 }), "09:21:00");
+  state = trackOpenAuction(order, state, auctionAt("09:21:00", 338, 3_000_000, { unmatchedBuy: 17_000_000 }));
   assert.equal(state.auction.aheadShares, 28_000_000);
   const result = settleOpenAuction(order, state, openAt(338, 3_000_000, { bids: [[338, 18_000_000]] }));
   assert.deepEqual(result.fills, []);
@@ -340,9 +341,9 @@ test("排板 一字: ahead is every bid at the limit when first seen, smaller on
 test("an all-zero auction look and an order not at the limit leave the state alone", () => {
   const order = boardBuy();
   const state = inAuction(order);
-  assert.equal(trackOpenAuction(order, state, book({ at: "09:15:00", open: 0, volume: 0 }), "09:15:00"), state);
+  assert.equal(trackOpenAuction(order, state, book({ at: "09:15:00", open: 0, volume: 0 })), state);
   const below = { ...order, priceCents: 330 };
-  assert.equal(trackOpenAuction(below, inAuction(below), auctionAt("09:15:03", 338, 2_000_000, { unmatchedBuy: 30_000_000 }), "09:15:03").auction, undefined);
+  assert.equal(trackOpenAuction(below, inAuction(below), auctionAt("09:15:03", 338, 2_000_000, { unmatchedBuy: 30_000_000 })).auction, undefined);
 });
 
 test("排板 gets part when the auction volume passes what is ahead (竞价排到)", () => {
@@ -379,15 +380,16 @@ test("竞价买 above the open fills at the open; at the open, not at a limit, n
   assert.deepEqual(equal.fills, []);
   assert.equal(equal.carry, null);
   assert.equal(equal.expire, true);
-  const none = settleOpenAuction(at(335), inAuction(at(335)), book({ at: "09:25:03", open: 0, volume: 0 }));
-  assert.deepEqual(none, { fills: [], carry: null, expire: true, why: "没开盘" });
+  // a readable look with no open price: it did not open
+  const none = settleOpenAuction(at(335), inAuction(at(335)), book({ at: "09:25:03", last: 307, open: 0, volume: 0, bids: [[306, 10_000]], asks: [[308, 10_000]] }));
+  assert.deepEqual({ ...none, state: undefined }, { fills: [], carry: null, expire: true, why: "没开盘", state: undefined });
 });
 
 test("开盘卖 at the limit down fills at an open above it; a 一字 limit-down open queues behind every sell at the limit and goes on", () => {
   const order = { side: "sell", priceCents: 276, qty: 4_500, venue: "auction", reprice: false };
   const above = settleOpenAuction(order, inAuction(order), openAt(300, 3_000_000, { bids: [[299, 50_000]], asks: [[300, 50_000]] }));
   assert.deepEqual(above.fills, [{ qty: 4_500, priceCents: 300, how: "竞价成交" }]);
-  const tracked = trackOpenAuction(order, inAuction(order), auctionAt("09:15:03", 276, 1_000_000, { unmatchedSell: 4_000_000 }), "09:15:03");
+  const tracked = trackOpenAuction(order, inAuction(order), auctionAt("09:15:03", 276, 1_000_000, { unmatchedSell: 4_000_000 }));
   assert.equal(tracked.auction.aheadShares, 5_000_000);
   const down = settleOpenAuction(order, tracked, openAt(276, 1_000_000, { asks: [[276, 4_000_000]] }));
   assert.deepEqual(down.fills, []);
@@ -415,7 +417,7 @@ test("with no readable book before 09:30 the first look after it prices the rele
   // M11: the first look at or after 09:30:00 matches it, even the one that priced it.
   const state = { priceCents: out.priceCents, filled: 0, remaining: 1_000, queue: null, lastQuotedMs: out.lastQuotedMs };
   assert.equal(matchContinuous(order, state, first(670), {}).fills.length, 1);
-  assert.equal(releaseHeld(order, null, first(670)).lastQuotedMs, null);
+  assert.equal(releaseHeld(order, null, first(670)).lastQuotedMs, ms("09:30:00") - 1);
 });
 
 test("a held sell is priced at release, not before", () => {
@@ -494,4 +496,41 @@ test("an order at the limit not yet queued at 14:57 joins behind that side's qua
   // nothing at the limit on the last look: 0 ahead
   const open = freezeForClose(order, state, book({ at: "14:56:57", last: 337, bids: [[337, 10_000]], asks: [[338, 10_000]] }));
   assert.equal(open.queue.aheadShares, 0);
+});
+
+test("an all-zero first look after 09:25 settles nothing yet; the next readable look does", () => {
+  const order = boardBuy();
+  const state = { ...inAuction(order), auction: { aheadShares: 1_000_000 } };
+  const empty = book({ at: "09:25:00", last: 338, open: 338, volume: 3_000_000 });
+  const waiting = settleOpenAuction(order, state, empty);
+  assert.deepEqual(waiting, { fills: [], carry: null, expire: false, why: null, state, pending: true });
+  const noOpen = settleOpenAuction(order, inAuction(order), book({ at: "09:25:00", open: 0, volume: 0 }));
+  assert.equal(noOpen.pending, true);
+  assert.equal(noOpen.expire, false);
+  assert.equal(settleOpenAuction(order, state, openAt(338, 1_002_000, { bids: [[338, 9_000_000]] })).fills[0].qty, 2_000);
+});
+
+test("settleOpenAuction gives the order's next state: fills counted, the carry as its queue, the auction cleared", () => {
+  const order = boardBuy();
+  const state = { ...inAuction(order), auction: { aheadShares: 1_000_000 } };
+  const result = settleOpenAuction(order, state, openAt(338, 1_002_000, { bids: [[338, 9_000_000]] }));
+  assert.deepEqual(result.state, {
+    priceCents: 338, filled: 2_000, remaining: 2_500,
+    queue: { aheadShares: 0, volumeShares: 1_002_000, quotedMs: ms("09:25:03"), brokenCount: null },
+    lastQuotedMs: ms("09:25:03"),
+  });
+  // and it goes on in continuous trading: the next look's volume is its turn
+  const next = matchContinuous(order, result.state, book({ at: "09:30:03", last: 338, open: 338, volume: 1_004_500, bids: [[338, 9_000_000]] }), {});
+  assert.deepEqual(next.fills, [{ qty: 2_500, priceCents: 338, how: "排队排到" }]);
+  const full = settleOpenAuction(order, inAuction(order), openAt(330, 3_000_000, { bids: [[329, 50_000]], asks: [[330, 50_000]] }));
+  assert.equal(full.state.remaining, 0);
+  assert.equal(full.state.queue, null);
+});
+
+test("a freeze on the all-zero 14:57:00 look makes no queue, so 凯撒's close at the limit fills nothing", () => {
+  const order = buy(338, 4_500);
+  const state = { priceCents: 338, filled: 0, remaining: 4_500, queue: null, lastQuotedMs: recorded("145657", "sz000796").quotedMs };
+  const frozen = freezeForClose(order, state, recorded("145708", "sz000796"));
+  assert.equal(frozen.queue, null);
+  assert.deepEqual(settleCloseAuction(order, frozen, 47_797_900, recorded("150004", "sz000796")).fills, []);
 });
