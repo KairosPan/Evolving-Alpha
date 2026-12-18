@@ -441,11 +441,12 @@ export function createWorkbenchServer({
     return paper;
   };
   // For each code: its 炸板 count and whether it is in today's limit-up pool;
-  // nothing when the pool shown is not today's fresh one.
+  // nothing when the pool shown is not today's fresh, whole one.
   async function paperPoolFacts(symbols) {
     const facts = new Map();
     const pool = await strongestService().snapshot({ maxAgeMs: PAPER_POOL_MAX_AGE_MS });
-    if (pool.state !== "ok" && pool.state !== "empty") return facts;
+    // A pool cut off at one page cannot say a code is not in it.
+    if ((pool.state !== "ok" && pool.state !== "empty") || pool.truncated) return facts;
     const members = new Map(pool.groups.flatMap((group) => group.members).map((member) => [member.symbol, member]));
     for (const symbol of symbols) {
       const member = members.get(symbol);
@@ -472,7 +473,7 @@ export function createWorkbenchServer({
   function limitUpsBefore(date) {
     const previous = previousTradingDates(date, 1)[0];
     if (!previous) return [];
-    const kept = readLooks(workbenchStore(), previous).records.findLast((record) => Array.isArray(record.members));
+    const kept = readLooks(workbenchStore(), previous).records.findLast((record) => record.keyTime === "15:00" && Array.isArray(record.members));
     return kept ? kept.members.map(({ symbol, streak }) => ({ symbol, streak })) : [];
   }
   // Adds what tapeAdditions gives to the tape list; one call at a time.
@@ -1783,7 +1784,8 @@ export function createWorkbenchServer({
     server.once("listening", () => {
       try {
         paperAccount();
-        paperWatcher().start();
+        // start() returns the watch's first run; a rejection there must not take the service down.
+        Promise.resolve(paperWatcher().start()).catch((error) => console.error(`模拟账户的盯盘出错：${error?.message ?? error}`));
       } catch (error) {
         console.error(`模拟账户的盯盘没起来：${error?.message ?? error}`);
         return;

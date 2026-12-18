@@ -42,6 +42,15 @@ function withEnv(t, name, value) {
   });
 }
 
+// Waits for `done` (polled every 10 ms), failing after 5 s: no fixed sleep to race the timers.
+async function until(done, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await done())) {
+    if (Date.now() > deadline) throw new Error("timed out waiting");
+    await delay(10);
+  }
+}
+
 function fakeAccount(calls = []) {
   const op = (name) => (...args) => {
     calls.push([name, ...args]);
@@ -230,13 +239,12 @@ test("tapeAdditions adds codes to the tape list every tapeAdditionsEveryMs", asy
   let calls = 0;
   const tapeAdditions = async () => [`sz00200${(calls += 1)}`];
   const { close } = await start(t, { paper: fakeAccount(), quoteWatcher: watcher, paperWatch: true, tapeAdditions, tapeAdditionsEveryMs: 20 });
-  await delay(110);
+  const addedNow = () => watcher.log.filter((entry) => Array.isArray(entry)).map(([, symbols]) => symbols[0]);
+  await until(() => addedNow().length >= 3);
   await close();
-  const added = watcher.log.filter((entry) => Array.isArray(entry)).map(([, symbols]) => symbols[0]);
-  assert.ok(added.length >= 3, `added ${added.length} times`);
-  assert.deepEqual(added.slice(0, 3), ["sz002001", "sz002002", "sz002003"]);
+  assert.deepEqual(addedNow().slice(0, 3), ["sz002001", "sz002002", "sz002003"]);
   const settled = watcher.log.length;
-  await delay(60);
+  await delay(200);
   assert.equal(watcher.log.length, settled, "the timer stops with the server");
 });
 
@@ -260,8 +268,8 @@ test("the real watch: the tape list is yesterday's limit-ups by streak, then the
     paper: fakeAccount(),
     tapeAdditions: () => ["sz002001"], tapeAdditionsEveryMs: 20,
   });
-  await delay(80);
-  const { body } = await get("/api/paper");
+  let body;
+  await until(async () => (body = (await get("/api/paper")).body).watch.tapeSymbols.includes("sz002001"));
   await close();
   assert.equal(body.watch.recordOnly, true);
   assert.deepEqual(body.watch.tapeSymbols, ["sz000796", "sh600200", "sh600100", "sz002001"]);
@@ -303,4 +311,33 @@ test("trades.jsonl is the same bytes after every paper route", async (t) => {
   assert.equal((await get("/api/paper")).status, 200);
   assert.deepEqual(touched, []);
   assert.equal(readFileSync(join(dir, "trades.jsonl"), "utf8"), trades);
+});
+
+test("a watch whose start rejects is logged and the server stays up", async (t) => {
+  const logged = [];
+  const original = console.error;
+  console.error = (...args) => logged.push(args.join(" "));
+  t.after(() => { console.error = original; });
+  const watcher = { ...fakeWatcher(), start: () => Promise.reject(new Error("arm failed")) };
+  const { base } = await start(t, { paper: fakeAccount(), quoteWatcher: watcher, paperWatch: true });
+  await until(() => logged.length > 0);
+  assert.match(logged[0], /arm failed/);
+  assert.equal((await fetch(`${base}/api/session`)).status, 200);
+});
+
+test("the tape list takes only the previous trading day's 15:00 look, not an earlier one", async (t) => {
+  const dir = tempDir(t, "paper-route-");
+  withEnv(t, "LUNHUI_PAPER_TAPE", "on");
+  withEnv(t, "LUNHUI_WORKBENCH_CACHE", tempDir(t, "paper-route-cache-"));
+  const store = createStore({ dir });
+  appendLook(store, {
+    v: 1, id: "look-1430", at: "2026-12-18T06:30:30Z", date: "2026-12-18", kind: "board", trigger: "key", keyTime: "14:30",
+    complete: true, members: [{ symbol: "sz000796", name: "凯撒旅业", streak: 3 }],
+  });
+  const themes = { list: () => [{ id: "t1", name: "题材", cores: [{ symbol: "sh600100" }], followers: [] }] };
+  const { get, close } = await start(t, { store, themes, now: () => MONDAY_0912, paperWatch: true, paper: fakeAccount() });
+  let body;
+  await until(async () => (body = (await get("/api/paper")).body).watch.tapeSymbols.length > 0);
+  await close();
+  assert.deepEqual(body.watch.tapeSymbols, ["sh600100"]);
 });
