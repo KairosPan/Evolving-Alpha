@@ -1,9 +1,9 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
-import { dirname, extname, resolve, sep } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createMarketService, validateSymbols } from "./market-service.mjs";
-import { fetchDailyBars, fetchQuotes } from "./market-provider.mjs";
+import { fetchDailyBars, fetchQuoteText, fetchQuotes } from "./market-provider.mjs";
 import { createDailyBarGate, gateStateIn } from "./daily-bar-gate.mjs";
 import { createAnalysisService } from "./analysis-service.mjs";
 import { barCacheIn, createCoreSectorService, isSectorStockSymbol } from "./core-sector-service.mjs";
@@ -42,7 +42,10 @@ import { createEvolutionLedger } from "./evolution-ledger.mjs";
 import { createEvolutionService } from "./evolution-service.mjs";
 import { createNewsService, readSettings, xueqiuUid } from "./news-service.mjs";
 import { createXueqiuChrome } from "./xueqiu-chrome.mjs";
-import { getWorkbenchPhase } from "./market-calendar.mjs";
+import { getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
+import { createPaperAccount } from "./paper-account.mjs";
+import { createQuoteWatcher } from "./quote-watcher.mjs";
+import { createTape } from "./quote-tape.mjs";
 import { LedgerError } from "./trades-ledger.mjs";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
@@ -65,6 +68,11 @@ export function unpackedExtensionId(folder) {
 // The news extension of this repo, as the owner loads it (see extension/tgb-follow/README.md).
 const NEWS_EXTENSION_FOLDER = resolve(root, "extension", "tgb-follow");
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// A paper order's id (paper-ledger.mjs orderId) and a main-board code the paper account trades.
+const PAPER_ORDER_ID_RE = /^\d{4}-\d{2}-\d{2}:[a-z0-9.-]+:\d+$/;
+const PAPER_SYMBOL_RE = /^(sh60|sz00)\d{4}$/;
+// How fresh the limit-up pool must be for the paper account's 炸板 counts.
+const PAPER_POOL_MAX_AGE_MS = 180_000;
 // Workbench API methods that never write; every other method needs the write guard.
 const READ_METHODS = new Set(["GET", "HEAD"]);
 const isPlainObject = (value) =>
@@ -277,6 +285,20 @@ export function createWorkbenchServer({
   // (9:25, 10:00, 11:30, 14:30, the close) while the server runs: the schedule
   // starts when it listens and stops when it closes. Off unless asked for.
   keyLooks = false,
+  // The paper account (paper-account.mjs) and its quote watch
+  // (quote-watcher.mjs). Left out, the server builds them on first use: the
+  // account on paper-account.jsonl in the data directory, the watch reading
+  // Tencent's five levels and keeping its tape in the cache directory's tape/.
+  paper,
+  quoteWatcher,
+  // Whether the quote watch runs with the server (starts when it listens,
+  // stops when it closes). Off unless asked for, so a server built in a test
+  // never asks Tencent on its own.
+  paperWatch = false,
+  // While the watch runs: every tapeAdditionsEveryMs, the codes this returns
+  // (or resolves to) are added to the tape list (an isolated copy's recording).
+  tapeAdditions = null,
+  tapeAdditionsEveryMs = 600_000,
   getPhase = getWorkbenchPhase,
   // The clock of the workbench routes: the session's phase, and the holdings
   // and strongest-list services the server builds itself. Tests set it so they
@@ -401,7 +423,72 @@ export function createWorkbenchServer({
     (looks ??= createMarketLooks({
       store: workbenchStore(), cycle: cycleService(), market, fetchUpPool: gatedUpPool,
       judge: (record) => modeService().judge(record), current: (date) => modeService().modeNow(date), now, getPhase,
+      // While the tape records, a key look's limit-up and 炸板 pools join the tape list (limit-ups first).
+      seen: (record, { members, brokenMembers }) => {
+        if (paperWatch && paperTapeOn) paperWatcher().addToTape([...(members ?? []), ...(brokenMembers ?? [])]);
+      },
     }));
+  // The paper account: started at first use, so a ledger with nothing in it
+  // opens itself then (plan rule 25). It never reads the owner's trades.jsonl.
+  // The 炸板 counts come from the strongest list, three minutes old at most.
+  let paperStarted = false;
+  const paperAccount = () => {
+    paper ??= createPaperAccount({ store: workbenchStore(), now, pool: { facts: paperPoolFacts }, log: (line) => console.log(line) });
+    if (!paperStarted) {
+      paper.start();
+      paperStarted = true;
+    }
+    return paper;
+  };
+  // For each code: its 炸板 count and whether it is in today's limit-up pool;
+  // nothing when the pool shown is not today's fresh one.
+  async function paperPoolFacts(symbols) {
+    const facts = new Map();
+    const pool = await strongestService().snapshot({ maxAgeMs: PAPER_POOL_MAX_AGE_MS });
+    if (pool.state !== "ok" && pool.state !== "empty") return facts;
+    const members = new Map(pool.groups.flatMap((group) => group.members).map((member) => [member.symbol, member]));
+    for (const symbol of symbols) {
+      const member = members.get(symbol);
+      facts.set(symbol, member ? { brokenCount: member.brokenCount, inUpPool: true } : { brokenCount: null, inUpPool: false });
+    }
+    return facts;
+  }
+  // LUNHUI_PAPER_TAPE=on records the tape list besides the account's own codes
+  // (plan decision 10); the account's own codes are always on the tape, which
+  // a restart rebuilds the day from.
+  const paperTapeOn = process.env.LUNHUI_PAPER_TAPE === "on";
+  const paperWatcher = () =>
+    (quoteWatcher ??= createQuoteWatcher({
+      account: paperAccount(),
+      fetchText: fetchQuoteText,
+      tape: createTape({ dir: join(resolveCacheDir(), "tape") }),
+      now,
+      recordOnly: paperTapeOn,
+      previousUp: limitUpsBefore,
+      cores: () => themesService().list().flatMap((theme) => theme.cores ?? []).map((core) => core.symbol),
+      log: (line) => console.log(line),
+    }));
+  // The trading day before `date`: its limit-ups with their streaks, as its 15:00 look kept them.
+  function limitUpsBefore(date) {
+    const previous = previousTradingDates(date, 1)[0];
+    if (!previous) return [];
+    const kept = readLooks(workbenchStore(), previous).records.findLast((record) => Array.isArray(record.members));
+    return kept ? kept.members.map(({ symbol, streak }) => ({ symbol, streak })) : [];
+  }
+  // Adds what tapeAdditions gives to the tape list; one call at a time.
+  let addingToTape = false;
+  async function addToPaperTape() {
+    if (addingToTape) return;
+    addingToTape = true;
+    try {
+      const symbols = await tapeAdditions();
+      if (Array.isArray(symbols) && symbols.length) paperWatcher().addToTape(symbols);
+    } catch (error) {
+      console.error(`录带子的名单没加上：${error?.message ?? error}`);
+    } finally {
+      addingToTape = false;
+    }
+  }
   // Reads the ledger the mode tab reads (the drill's while one is on).
   const evolutionService = () =>
     (evolutionPages ??= createEvolutionService({ mode: modeService(), ledger: evolutionLedger, market, store: workbenchStore(), now }));
@@ -803,6 +890,21 @@ export function createWorkbenchServer({
       httpStatus: 400,
       code: "INVALID_REQUEST",
     });
+  // A path capture as text, or null when it is not valid percent-encoding.
+  const pathPart = (raw) => {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return null;
+    }
+  };
+  // A paper write's body: an object with no keys but `keys`, else a 400.
+  const paperBody = async (req, keys) => {
+    const input = await body(req);
+    if (!isPlainObject(input) || Object.keys(input).some((key) => !keys.includes(key)))
+      throw badRequest(`这个操作只带 ${keys.join("、")}。`);
+    return input;
+  };
   const json = (res, status, data) => {
     res.writeHead(status, {
       "Content-Type": "application/json; charset=utf-8",
@@ -919,6 +1021,62 @@ export function createWorkbenchServer({
             throw badRequest("撤销只需要带操作标识。");
           json(res, 201, holdingsService().voidRecord(id, { opId: input.opId }));
         },
+      },
+    },
+    {
+      path: /^\/api\/paper$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, { ...paperAccount().view(), watch: paperWatcher().status() }),
+      },
+    },
+    {
+      path: /^\/api\/paper\/stop$/,
+      methods: {
+        POST: async (req, res) => json(res, 201, paperAccount().stop(await paperBody(req, ["opId", "why"]))),
+      },
+    },
+    {
+      path: /^\/api\/paper\/resume$/,
+      methods: {
+        POST: async (req, res) => json(res, 201, paperAccount().resume(await paperBody(req, ["opId"]))),
+      },
+    },
+    {
+      path: /^\/api\/paper\/orders\/([^/]+)\/cancel$/,
+      methods: {
+        POST: async (req, res, [raw]) => {
+          const id = pathPart(raw);
+          if (!id || !PAPER_ORDER_ID_RE.test(id)) throw badRequest("单子编号不对，刷新页面后再试。");
+          json(res, 201, paperAccount().cancelOrder(id, await paperBody(req, ["opId"])));
+        },
+      },
+    },
+    {
+      path: /^\/api\/paper\/positions\/([^/]+)\/sell$/,
+      methods: {
+        POST: async (req, res, [raw]) => {
+          const symbol = pathPart(raw);
+          if (!symbol || !PAPER_SYMBOL_RE.test(symbol)) throw badRequest("代码不对：只卖沪深主板的股票，写成 sh60xxxx 或 sz00xxxx。");
+          json(res, 201, paperAccount().sellNow(symbol, await paperBody(req, ["opId"])));
+        },
+      },
+    },
+    {
+      path: /^\/api\/paper\/gates\/drawdown\/resume$/,
+      methods: {
+        POST: async (req, res) => json(res, 201, paperAccount().resumeDrawdown(await paperBody(req, ["opId"]))),
+      },
+    },
+    {
+      path: /^\/api\/paper\/reset$/,
+      methods: {
+        POST: async (req, res) => json(res, 201, paperAccount().reset(await paperBody(req, ["opId", "confirm"]))),
+      },
+    },
+    {
+      path: /^\/api\/paper\/settings$/,
+      methods: {
+        POST: async (req, res) => json(res, 201, paperAccount().saveSettings(await paperBody(req, ["opId", "values", "why"]))),
       },
     },
     {
@@ -1620,6 +1778,26 @@ export function createWorkbenchServer({
     server.once("listening", () => marketLooks().start());
     server.once("close", () => marketLooks().stop());
   }
+  if (paperWatch) {
+    let additions = null;
+    server.once("listening", () => {
+      try {
+        paperAccount();
+        paperWatcher().start();
+      } catch (error) {
+        console.error(`模拟账户的盯盘没起来：${error?.message ?? error}`);
+        return;
+      }
+      if (typeof tapeAdditions === "function") {
+        additions = setInterval(addToPaperTape, tapeAdditionsEveryMs);
+        additions.unref?.();
+      }
+    });
+    server.once("close", () => {
+      if (additions !== null) clearInterval(additions);
+      quoteWatcher?.stop();
+    });
+  }
   // A drill's files and the watch go when the server does; a mode service never used has neither.
   server.once("close", () => mode?.close?.());
   return server;
@@ -1631,7 +1809,7 @@ if (
   // A review time that cannot be read stops the start, with its reason.
   parseReviewTime(process.env.LUNHUI_REVIEW_TIME);
   // LUNHUI_NEW_WORDS=off keeps the new words' timer (and its asks to zzshare) off.
-  createWorkbenchServer({ autoReview: true, autoNewWords: process.env.LUNHUI_NEW_WORDS !== "off", bootLines: true, watchSignals: true, keyLooks: true, xueqiuChrome: true, autoNews: true }).listen(port, "127.0.0.1", () =>
+  createWorkbenchServer({ autoReview: true, autoNewWords: process.env.LUNHUI_NEW_WORDS !== "off", bootLines: true, watchSignals: true, keyLooks: true, paperWatch: true, xueqiuChrome: true, autoNews: true }).listen(port, "127.0.0.1", () =>
     console.log(`Lunhui workbench: http://127.0.0.1:${port}`),
   );
 }
