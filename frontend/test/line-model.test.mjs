@@ -551,3 +551,15 @@ test("the flashes the namer reads may mention a family's other tags or a neighbo
   const words = namerWordsOf([], STATE, [{ tag: "海南自贸港", tags: ["海南自贸港", "海南自贸区"], neighbors: [{ tag: "海南国资", members: [] }] }]);
   for (const word of ["海南自贸港", "海南自贸区", "海南国资"]) assert.ok(words.includes(word), word);
 });
+
+test("a candidate handed early comes after the ones over the bar on their own, whatever it reaches", async () => {
+  let evidence;
+  const namer = createNamer({
+    model: { request: async (input) => { evidence = input.evidence; return { status: "skipped", reason: "模型关着。" }; } },
+    lines: () => ({ decide: async () => ({ applied: 0, refused: [] }) }),
+  });
+  const early = { ...group("AI", 2, 1), neighbors: [], reach: 21, early: true };
+  const own = { ...group("量子", 3, 1), neighbors: [], reach: 3 };
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [early, own] });
+  assert.deepEqual(evidence.candidates.map((c) => c.tag), ["量子", "AI"]);
+});

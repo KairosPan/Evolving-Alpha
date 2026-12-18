@@ -17,14 +17,18 @@ import { leaderOrder } from "./strongest-service.mjs";
 export const STOP_HEADS = Object.freeze(["汽车", "智能", "电子", "数据", "商业", "精密", "高速", "先进", "中国", "海外", "三季", "回购", "股份", "定增", "拟收", "控股", "国企", "重组", "分红"]);
 export const MAX_NEIGHBORS = 8;
 export const MAX_NEIGHBOR_STOCKS = 20;
-export const MAX_OTHERS = 60;
+// 60 in the design; 150 after the replay of 10-26..12-18 (scripts/replay-tag-families.mjs):
+// a day leaves 80 to 320 other tags, most of one stock, and at 60 the one-stock
+// ones were cut by their text (12-17's 智能音箱 and 消费电子 among them).
+export const MAX_OTHERS = 150;
 export const OTHER_NAMES = 3;
 /** A candidate handed early on its neighbours' stocks must have this many of its own. */
 export const OWN_MIN = 2;
 
 const HAN = /^\p{Script=Han}+$/u;
 const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-const bySize = (a, b) => b.members.length - a.members.length || compareText(a.tag, b.tag);
+// The bigger first, then the one whose leader boarded more, then by the text.
+const bySize = (a, b) => b.members.length - a.members.length || (b.members[0]?.streak ?? 0) - (a.members[0]?.streak ?? 0) || compareText(a.tag, b.tag);
 
 /** The tags of a group: a family's all, else its one. */
 export const tagsOfGroup = (group) => (Array.isArray(group?.tags) && group.tags.length ? group.tags : typeof group?.tag === "string" ? [group.tag] : []);
@@ -108,7 +112,7 @@ const byReach = (a, b) => b.reach - a.reach || b.group.limitUpCount - a.group.li
  * reaching more stocks is taken first; a tag taken as a neighbour is not
  * handed on its own the same round, unless it is over the bar on its own.
  * `wide`: each candidate handed carries `neighbors` (the other handed
- * candidates' tags left out) and `reach`; `others` are the unbound tags in
+ * candidates' tags left out) and `reach`, and one handed early `early: true`; `others` are the unbound tags in
  * neither a handed candidate nor a neighbour. Without `wide` the candidates
  * are the ones over the bar on their own, as they were, and no others.
  * @returns {{ candidates: object[], others: object[] }}
@@ -133,7 +137,7 @@ export function pickRound({ groups, unbound, enough, wide = false, skip = () => 
     for (const n of x.neighbors) taken.add(tagKey(n.tag));
   }
   const handedKeys = new Set(picked.flatMap((x) => x.tags));
-  const candidates = picked.map((x) => ({ ...x.group, neighbors: x.neighbors.filter((n) => !handedKeys.has(tagKey(n.tag))), reach: x.reach }));
+  const candidates = picked.map((x) => ({ ...x.group, neighbors: x.neighbors.filter((n) => !handedKeys.has(tagKey(n.tag))), reach: x.reach, ...(x.own ? {} : { early: true }) }));
   const used = new Set(handedKeys);
   for (const g of candidates) for (const n of g.neighbors) used.add(tagKey(n.tag));
   return { candidates, others: othersOf(unbound, used) };

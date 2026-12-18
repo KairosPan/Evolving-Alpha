@@ -365,7 +365,8 @@ export function namerNewsOf(items, words) {
 // Strongest first: more stocks reached, more limit-ups, then the longer leader streak.
 // A candidate handed with its neighbours goes by the stocks it reaches with them (line-neighbors.mjs).
 const reachOf = (g) => (Number.isFinite(g.reach) ? g.reach : g.limitUpCount ?? 0);
-const strength = (a, b) => reachOf(b) - reachOf(a) || (b.limitUpCount ?? 0) - (a.limitUpCount ?? 0) || (b.leader?.streak ?? 0) - (a.leader?.streak ?? 0);
+// One handed early (not over the bar on its own) comes after the ones that are, so it never pushes one of them past the round's eight.
+const strength = (a, b) => (a.early === true) - (b.early === true) || reachOf(b) - reachOf(a) || (b.limitUpCount ?? 0) - (a.limitUpCount ?? 0) || (b.leader?.streak ?? 0) - (a.leader?.streak ?? 0);
 const shortLineId = () => randomUUID().replaceAll("-", "").slice(0, 12);
 
 export function createNamer({

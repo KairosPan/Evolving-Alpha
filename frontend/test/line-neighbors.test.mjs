@@ -28,7 +28,7 @@ test("the wide heads are a frozen list the owner may change", () => {
   assert.ok(Object.isFrozen(STOP_HEADS));
   for (const head of ["汽车", "智能", "电子", "数据", "商业", "精密", "高速", "先进", "中国", "海外", "三季", "回购", "股份", "定增", "拟收", "控股", "国企", "重组", "分红"]) assert.ok(STOP_HEADS.includes(head), head);
   assert.equal(STOP_HEADS.includes("华为"), false);
-  assert.deepEqual([MAX_NEIGHBORS, MAX_NEIGHBOR_STOCKS, MAX_OTHERS], [8, 20, 60]);
+  assert.deepEqual([MAX_NEIGHBORS, MAX_NEIGHBOR_STOCKS, MAX_OTHERS], [8, 20, 150], "the others' 60 raised to 150 after the replay");
 });
 
 test("neighbours: two Han heads alike (not a wide one), or one inside the other (the shorter two or more)", () => {
@@ -80,16 +80,16 @@ test("neighbours are cut to eight tags and twenty stocks, the bigger first", () 
   assert.equal(near[0].members.length, 4);
 });
 
-test("the others: by count, sixty at most, three names each, leaving out what is used", () => {
+test("the others: by count, then the leader's boards, MAX_OTHERS at most, three names each, leaving out what is used", () => {
   const rows = [];
-  for (let i = 0; i < 70; i += 1) rows.push([`s${i}`, `股${i}`, `标签${String(i).padStart(2, "0")}`]);
+  for (let i = 0; i < MAX_OTHERS + 10; i += 1) rows.push([`s${i}`, `股${i}`, `标签${String(i).padStart(3, "0")}`]);
   rows.push(["t1", "甲", "大标签"], ["t2", "乙", "大标签"], ["t3", "丙", "大标签"], ["t4", "丁", "大标签"]);
   const day = dayOf(rows);
   const unbound = unboundTagsOf(day.pool, day.reasonsOf, EMPTY);
-  const others = othersOf(unbound, new Set([tagKey("标签00")]));
+  const others = othersOf(unbound, new Set([tagKey("标签000")]));
   assert.equal(others.length, MAX_OTHERS);
   assert.deepEqual(others[0], { tag: "大标签", count: 4, names: ["甲", "乙", "丙"] });
-  assert.equal(others.some((o) => o.tag === "标签00"), false);
+  assert.equal(others.some((o) => o.tag === "标签000"), false);
 });
 
 test("early: a candidate of two with a neighbour of one goes at the close, and the neighbour does not go alone", () => {
@@ -99,6 +99,7 @@ test("early: a candidate of two with a neighbour of one goes at the close, and t
   const { candidates } = pickRound({ groups, unbound, enough: (g) => g.limitUpCount >= 3, wide: true });
   assert.deepEqual(candidates.map((g) => g.tag), ["储能电池"]);
   assert.deepEqual(candidates[0].neighbors.map((n) => n.tag), ["储能"]);
+  assert.equal(candidates[0].early, true);
   // Off: neither.
   assert.deepEqual(pickRound({ groups, unbound, enough: (g) => g.limitUpCount >= 3, wide: false }).candidates, []);
 });
@@ -166,4 +167,10 @@ test("the switch: on unless it says off; anything else is refused", async () => 
   assert.equal(parseNeighborsSwitch("on"), true);
   assert.equal(parseNeighborsSwitch("off"), false);
   assert.throws(() => parseNeighborsSwitch("yes"), RangeError);
+});
+
+test("among others of the same count, the one whose stock boarded more comes first", () => {
+  const day = dayOf([["a1", "甲", "乙标签", 1], ["b1", "乙", "甲标签", 3]]);
+  const others = othersOf(unboundTagsOf(day.pool, day.reasonsOf, EMPTY));
+  assert.deepEqual(others.map((o) => o.tag), ["甲标签", "乙标签"]);
 });
