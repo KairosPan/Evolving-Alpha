@@ -36,7 +36,8 @@ import { LEDGER_FILE, ROUND_WHY, foldLedger, lineOf, planDecision, planUndo, tag
 import { groupByLines, isMainGroup, lineCounts } from "./line-groups.mjs";
 import { QUIET_DAYS, planThemeSync } from "./line-themes.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
-import { newsLinks } from "./line-naming.mjs";
+import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
+import { newWordCandidates } from "./new-word-candidates.mjs";
 
 const NO_ROOM = "theme.noRoom";
 const BOOT_WHY = "起步";
@@ -181,6 +182,11 @@ function textOf(r, byId) {
  *   again every answerRetryMs, answerRetries times at most; no answer is
  *   started while the session is open (inSession(now())), a retry that falls
  *   in it is dropped, logged. setTimer/clearTimer: the retries' timers.
+ *   newWordsOf: (date) => { record, earlier } | null (new-words-service.mjs
+ *   closeInputOf): the day's new words after the close; the closing round
+ *   hands those still waiting for the model after the regular candidates
+ *   (new-word-candidates.mjs, three at most, within the round's eight), and a
+ *   retry works them out again from the same run.
  */
 export function createLineService({
   store,
@@ -207,6 +213,7 @@ export function createLineService({
     return timer;
   },
   clearTimer = (timer) => clearTimeout(timer),
+  newWordsOf = null,
 }) {
   let records = null;
   let folded = null;
@@ -319,8 +326,8 @@ export function createLineService({
     waitTimers.set(date, timer);
   }
 
-  // The close of a day as it was handed over (its pool and tags), kept for a
-  // retry of its naming: { date, pool, tags, namingFailed }.
+  // The close of a day as it was handed over (its pool and tags, and its new
+  // words' run), kept for a retry of its naming: { date, pool, tags, newWords, namingFailed }.
   let closing = null;
   // The close's naming of `candidates`, then the day's answers. A naming the
   // model did not come through leaves its candidates unhanded and is tried
@@ -373,7 +380,8 @@ export function createLineService({
     if (closing?.date === date && closing.namingFailed) {
       const s = state();
       const { basis, groups } = groupByLines(closing.pool, (symbol) => closing.tags.get(symbol) ?? [], s);
-      const ready = basis === "reason" ? groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS) : [];
+      const regular = basis === "reason" ? groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS) : [];
+      const ready = [...regular, ...wordsFor(closing.newWords, closing.pool, s, regular.length)];
       if (handed.date === date) for (const g of ready) handed.close.add(g.key);
       // Nothing left to name (named meanwhile): the naming is not waited for any more.
       if (!ready.length) closing.namingFailed = false;
@@ -648,6 +656,19 @@ export function createLineService({
     return { basis, unlabelled, lines: reviewLines(groups, s, listed, results) };
   }
 
+  // The new words of a run still waiting for the model, as candidates: as
+  // many as the round has room for after `regular` (none when it cannot be read).
+  function wordsFor(input, pool, s, regular) {
+    if (!input?.record) return [];
+    try {
+      return newWordCandidates({ record: input.record, earlier: input.earlier ?? [], themes: themes.list(), state: s, pool })
+        .slice(0, Math.max(0, MAX_CANDIDATES - regular));
+    } catch (error) {
+      log(`盘后新词没交上（${input.record.date ?? ""}）：${error?.message ?? error}`);
+      return [];
+    }
+  }
+
   async function closeNow({ date, pool, tags, at }) {
     // The namer is handed the lines as they stand: a theme added since the last look has its line first.
     try {
@@ -655,17 +676,25 @@ export function createLineService({
     } catch (error) {
       log(`收盘时没给新加的题材补线：${error?.message ?? error}`);
     }
+    let newWords = null;
+    try {
+      newWords = typeof newWordsOf === "function" ? newWordsOf(date) ?? null : null;
+    } catch (error) {
+      log(`盘后新词没交上（${date}）：${error?.message ?? error}`);
+    }
     const s = state();
     const { basis, groups } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
-    // The answers stand on the day book, not on this pool: they come even when it has no reasons.
-    if (basis !== "reason") {
+    focusDay(date);
+    const regular = basis === "reason" ? groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS && !handed.close.has(g.key)) : [];
+    const words = wordsFor(newWords, pool, s, regular.length).filter((g) => !handed.close.has(g.key));
+    // The answers stand on the day book, not on this pool: they come even when it has no reasons (and no new word).
+    if (basis !== "reason" && !words.length) {
       startAnswering(Promise.resolve(), { date, at: isoOf(at) });
       return;
     }
-    focusDay(date);
-    const ready = groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS && !handed.close.has(g.key));
+    const ready = [...regular, ...words];
     for (const g of ready) handed.close.add(g.key);
-    if (closing?.date !== date) closing = { date, pool, tags, namingFailed: false };
+    if (closing?.date !== date) closing = { date, pool, tags, newWords, namingFailed: false };
     closeRound({ date, at: isoOf(at), candidates: ready, state: s });
   }
 

@@ -36,7 +36,7 @@ const theme = (id, name, symbols, description = "") => ({
   followers: [], universeNote: "",
 });
 
-async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer = null, answerer = null, slow = false, reasonBook = null, askTimeoutMs, log, now = NOW, session = null, timers = null } = {}) {
+async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer = null, answerer = null, slow = false, reasonBook = null, askTimeoutMs, log, now = NOW, session = null, timers = null, deps = {} } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "line-service-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = createStore({ dir });
@@ -57,6 +57,7 @@ async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer =
     ...(timers ? { setTimer: timers.set, clearTimer: timers.clear } : {}),
     ...(askTimeoutMs === undefined ? {} : { askTimeoutMs }),
     ...(log ? { log } : {}),
+    ...deps,
   });
   const records = () => store.readLines(LEDGER_FILE).records;
   return { store, themes, lines, records, asked, answers };
@@ -1452,4 +1453,59 @@ test("a decision's origin goes on its record; the model binds by the word only f
   assert.deepEqual(result.refused.map((r) => r.reason), ["按词归只由宿主给新词记，或者由你定。"]);
   assert.deepEqual(records().slice(-3).map((r) => [r.kind, r.match ?? null, r.origin?.word ?? null]), [["line.create", null, "JEPA"], ["tag.bind", null, "JEPA"], ["tag.bind", "word", "JEPA"]]);
   assert.equal(records().at(-3).why, "新题材");
+});
+
+// ---- the new words after the close, handed to the closing round ----
+
+const wordRun = (words, id = "w1") => ({ v: 1, kind: "run", id, at: "2026-12-14T12:10:00.000Z", date: DATE, slot: "preclose", kplAt: "2026-12-14T12:10:00.000Z",
+  result: { words: words.map((word) => ({ word, merged: [], kpl: 2, ths: 0, regular: false,
+    holders: [{ code: "600797", name: "浙大网新", bj: false, from: ["kpl"], quote: `x;${word}`, tags: [] }, { code: "000409", name: "云鼎科技", bj: false, from: ["kpl"], quote: null, tags: [] }] })), earlier: [] } });
+
+test("the closing round hands the new words after the regular candidates; with none regular it still goes", async (t) => {
+  const calls = [];
+  const namer = { name: async (input) => { calls.push(input); return { status: "done" }; } };
+  const reasons = new Map([["sh600797", ["量子科技"]], ["sz000409", ["量子科技"]], ["sh600126", ["量子科技"]]]);
+  const asked = [];
+  const { lines } = await setup(t, { namer, reasons, deps: { newWordsOf: (date) => { asked.push(date); return { record: wordRun(["JEPA", "香精"]), earlier: [] }; } } });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  assert.deepEqual(asked, [DATE]);
+  assert.deepEqual(calls[0].candidates.map((c) => [c.tag, Boolean(c.newWord)]), [["量子科技", false], ["JEPA", true], ["香精", true]]);
+  // Only new words: the round still opens.
+  const only = await setup(t, { namer, reasons: new Map(), deps: { newWordsOf: () => ({ record: wordRun(["JEPA"]), earlier: [] }) } });
+  await only.lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await only.lines.settled();
+  assert.deepEqual(calls[1].candidates.map((c) => c.tag), ["JEPA"]);
+  // Handed once a day.
+  await only.lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await only.lines.settled();
+  assert.equal(calls.length, 2);
+});
+
+test("the new words cannot be read: the regular candidates go alone, said once", async (t) => {
+  const calls = [];
+  const logged = [];
+  const namer = { name: async (input) => { calls.push(input); return { status: "done" }; } };
+  const reasons = new Map([["sh600797", ["量子科技"]], ["sz000409", ["量子科技"]], ["sh600126", ["量子科技"]]]);
+  const { lines } = await setup(t, { namer, reasons, log: (line) => logged.push(line), deps: { newWordsOf: () => { throw new Error("读不出"); } } });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  assert.deepEqual(calls[0].candidates.map((c) => c.tag), ["量子科技"]);
+  assert.ok(logged.some((line) => line.includes("盘后新词没交上") && line.includes("读不出")));
+});
+
+test("a naming that failed is tried again with the new words worked out again from the same run, not read again", async (t) => {
+  const timers = manualTimers();
+  const calls = [];
+  const namer = { name: async (input) => { calls.push(input); return { status: calls.length === 1 ? "failed" : "done" }; } };
+  let reads = 0;
+  const { lines } = await setup(t, { namer, timers, reasons: new Map(), now: EVENING, deps: { newWordsOf: () => { reads += 1; return { record: wordRun(["JEPA", "香精"]), earlier: [] }; } } });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  // Meanwhile the owner put JEPA on a line.
+  await lines.decide([line("lj", "JEPA"), bind("JEPA", "lj")], OWNER);
+  timers.fire();
+  await lines.settled();
+  assert.equal(reads, 1);
+  assert.deepEqual(calls.map((c) => c.candidates.map((g) => g.tag)), [["JEPA", "香精"], ["香精"]]);
 });

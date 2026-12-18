@@ -542,6 +542,8 @@ export function createWorkbenchServer({
       store: workbenchStore(), themes: themesService(), reasons: lineReasons(), dayBook: roleDayBook(),
       now, log: (line) => console.log(line), namer, answers: answerBook(),
       answerer: linesModelOn() ? lineAnswerer() : null,
+      // The day's new words after the close, for the closing round (the run before the morning's).
+      newWordsOf: (date) => newWordsService().closeInputOf(date),
     }));
   };
   // The lines as the page shows them: merged-away lines left out, each with
