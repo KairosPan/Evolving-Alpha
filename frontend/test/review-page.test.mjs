@@ -436,8 +436,11 @@ test("a line is shown under its name, a candidate says it waits for the model, n
   assert.doesNotMatch(html, /涨停原因暂时拿不到/, "by reason: no industry note above");
 });
 
+const ROUNDS = { day: "2026-12-14", today: true, tried: 5, ok: 2, failed: 3, naming: { tried: 4, ok: 1 }, answers: { tried: 1, ok: 1 }, reasons: ["步数用完了", "超时了"], lastOk: true };
+const MODEL = { enabled: true, runs: 4, max: 8, answers: 1, maxAnswers: 12, rounds: ROUNDS };
+
 test("what the agent changed is listed with an undo for each; Beijing time whatever the browser's zone", () => {
-  const html = page({ changes: CHANGES, model: { enabled: true, runs: 2, max: 8 } });
+  const html = page({ changes: CHANGES, model: MODEL });
   const section = changesOf(html);
   assert.ok(html.indexOf("名单里的题材") < html.indexOf("agent 改了什么"), "under the list's themes");
   assert.match(section, /09:48/);
@@ -446,7 +449,8 @@ test("what the agent changed is listed with an undo for each; Beijing time whate
   assert.match(section, /<small>规则<\/small>/);
   assert.doesNotMatch(section, /data-change-id="r2"/);
   assert.match(section, /已撤回/);
-  assert.match(text(section), /模型今天跑了 2 轮，最多 8 轮。$/);
+  // Above the changes: how the model's runs went that day.
+  assert.match(text(section), /^agent 改了什么 模型今天跑了 5 轮，成了 2 轮：起名 4 轮成了 1 轮，答案 1 次成了 1 次。没成的原因：步数用完了、超时了。今天起名最多 8 轮，答案最多 12 次。 /);
   assert.match(changesOf(page({ changes: [{ ...CHANGES[0], by: "owner", run: null }] })), /<small>你<\/small>/);
   assert.doesNotMatch(changesOf(page({ changes: [{ ...CHANGES[0], canUndo: false }] })), /<button/);
 });
@@ -466,10 +470,17 @@ test("an armed undo asks for the second click; one being undone is disabled", ()
 });
 
 test("no changes says so; a model switched off says so", () => {
-  assert.match(text(changesOf(page({ changes: [], model: { enabled: true, runs: 0, max: 8 } }))), /这一天 agent 没有改动。 模型今天跑了 0 轮，最多 8 轮。/);
-  assert.match(text(changesOf(page({ model: { enabled: false, runs: 0, max: 8 } }))), /模型关着：只按涨停原因分，不起名。/);
-  assert.doesNotMatch(changesOf(page({ model: { enabled: false, runs: 0, max: 8 } })), /跑了/);
+  const idle = { ...ROUNDS, tried: 0, ok: 0, failed: 0, naming: { tried: 0, ok: 0 }, answers: { tried: 0, ok: 0 }, reasons: [], lastOk: null };
+  assert.match(text(changesOf(page({ changes: [], model: { ...MODEL, rounds: idle } }))), /模型今天还没跑。今天起名最多 8 轮，答案最多 12 次。 这一天 agent 没有改动。/);
+  assert.match(text(changesOf(page({ model: { ...MODEL, enabled: false } }))), /模型关着：只按涨停原因分，不起名。/);
+  assert.doesNotMatch(changesOf(page({ model: { ...MODEL, enabled: false } })), /跑了/);
   assert.doesNotMatch(text(changesOf(page())), /模型/, "no model answer, no word about it");
+  // A past day with no run on record, or a server that could not say: no word about it.
+  assert.doesNotMatch(text(changesOf(page({ changes: [], model: { ...MODEL, rounds: { ...idle, today: false } } }))), /模型/);
+  assert.doesNotMatch(text(changesOf(page({ changes: [], model: { ...MODEL, rounds: null } }))), /模型/);
+  // A past day: 这一天, and the day's caps are not said; all through: no reasons.
+  const past = text(changesOf(page({ changes: [], model: { ...MODEL, rounds: { ...ROUNDS, today: false, tried: 2, ok: 2, failed: 0, naming: { tried: 0, ok: 0 }, answers: { tried: 2, ok: 2 }, reasons: [] } } })));
+  assert.match(past, /模型这一天跑了 2 轮，成了 2 轮：答案 2 次成了 2 次。 这一天 agent 没有改动。/);
 });
 
 test("a review grouped by industry says the list was left alone; the closing words follow the basis", () => {

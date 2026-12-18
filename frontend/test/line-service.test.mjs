@@ -268,6 +268,22 @@ test("a candidate that is a main line at two looks goes to the namer once", asyn
   assert.deepEqual(themes.list(), []);
 });
 
+test("a candidate whose intraday naming did not come through is not counted as handed over: the next look that finds it main again hands it again", async (t) => {
+  for (const [outcome, again] of [["failed", true], ["busy", true], ["skipped", false]]) {
+    const calls = [];
+    const namer = { name: async (input) => { calls.push(input.at); return { status: calls.length === 1 ? outcome : "done" }; } };
+    const { lines } = await setup(t, { namer });
+    await lines.look({ date: DATE, stocks: POOL, at: T1 });
+    await lines.look({ date: DATE, stocks: POOL, at: T2 });
+    await lines.settled();
+    await lines.look({ date: DATE, stocks: POOL, at: T3 });
+    await lines.settled();
+    await lines.look({ date: DATE, stocks: POOL, at: T4 });
+    await lines.settled();
+    assert.deepEqual(calls, again ? [T2, T3] : [T2], outcome);
+  }
+});
+
 test("looks at or after the close never start an intraday naming; closeDay still hands the candidates over", async (t) => {
   const calls = [];
   const namer = { name: async (input) => { calls.push(input); } };
@@ -423,6 +439,164 @@ test("the answer retries once the day lands", async (t) => {
   }
   assert.equal(asked.length, 7);
   assert.ok(logged.some((line) => line.includes("不再试")));
+});
+
+// ---- the close's round tried again when the model did not come through ----
+
+// 20:30 in Beijing, after the close.
+const EVENING = "2026-12-14T12:30:00.000Z";
+const HALF_HOUR = 30 * 60_000;
+const failedAnswer = { lineId: "l1", status: "failed", run: "run-1", reason: "本轮已超过步骤或工具调用预算，未生成有效报告。" };
+
+test("a close whose answer failed is asked again 30 minutes later, twice at most, then left", async (t) => {
+  const timers = manualTimers();
+  const rounds = [];
+  const logged = [];
+  const answerer = { answer: async (input) => { rounds.push(input); return [{ lineId: "l0", status: "done", run: "r0" }, failedAnswer]; } };
+  const { lines } = await setup(t, { answerer, timers, now: EVENING, log: (line) => logged.push(line) });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  assert.equal(rounds.length, 1);
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [HALF_HOUR]);
+  timers.fire();
+  await lines.settled();
+  assert.equal(rounds.length, 2);
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [HALF_HOUR], "once more");
+  timers.fire();
+  await lines.settled();
+  assert.equal(rounds.length, 3);
+  assert.equal(timers.pending.size, 0, "two retries a day at most");
+  assert.deepEqual(rounds.map((round) => round.date), [DATE, DATE, DATE]);
+  assert.ok(logged.some((line) => line.includes("30 分钟后再试（第 1 次）")));
+  assert.ok(logged.some((line) => line.includes("再试了 2 次") && line.includes("不再试")));
+});
+
+test("only a failure of the model's own is tried again: not one the host refused before asking, not a capped round", async (t) => {
+  for (const results of [
+    [{ lineId: "l1", status: "failed", reason: "证据里混进了段落号或链接" }],
+    [{ lineId: "l1", status: "skipped", reason: "今天答案已经跑满 12 次。" }],
+    [{ lineId: "l1", status: "done", run: "r1" }],
+    [],
+  ]) {
+    const timers = manualTimers();
+    const { lines } = await setup(t, { answerer: { answer: async () => results }, timers, now: EVENING });
+    await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+    await lines.settled();
+    assert.equal(timers.pending.size, 0, JSON.stringify(results));
+  }
+});
+
+test("a close whose naming failed hands its candidates again 30 minutes later, then asks the answers again", async (t) => {
+  const timers = manualTimers();
+  const order = [];
+  const namer = { name: async (input) => { order.push(`name:${input.candidates.map((c) => c.tag).join(",")}`); return { status: order.length === 1 ? "failed" : "done" }; } };
+  const answerer = { answer: async () => { order.push("answer"); return []; } };
+  const reasons = new Map([["sh600797", ["量子科技"]], ["sz000409", ["量子科技"]], ["sh600126", ["量子科技"]]]);
+  const { lines } = await setup(t, { namer, answerer, reasons, timers, now: EVENING });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  assert.deepEqual(order, ["name:量子科技", "answer"]);
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [HALF_HOUR]);
+  timers.fire();
+  await lines.settled();
+  assert.deepEqual(order, ["name:量子科技", "answer", "name:量子科技", "answer"]);
+  assert.equal(timers.pending.size, 0, "named: nothing more to try");
+  // The close of the same day handed again by the review is not handed twice.
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  assert.equal(order.filter((x) => x.startsWith("name:")).length, 2);
+});
+
+test("a retry whose candidate was named meanwhile hands nothing to name, and still asks the answers", async (t) => {
+  const timers = manualTimers();
+  const named = [];
+  const namer = { name: async (input) => { named.push(input.candidates.map((c) => c.tag)); return { status: "failed" }; } };
+  const asked = [];
+  const answerer = { answer: async () => { asked.push(1); return []; } };
+  const reasons = new Map([["sh600797", ["量子科技"]], ["sz000409", ["量子科技"]], ["sh600126", ["量子科技"]]]);
+  const { lines } = await setup(t, { namer, answerer, reasons, timers, now: EVENING });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  // The owner names it by hand meanwhile.
+  await lines.decide([line("q1", "量子科技"), bind("量子科技", "q1")], OWNER);
+  timers.fire();
+  await lines.settled();
+  assert.deepEqual(named, [["量子科技"]], "nothing left to name");
+  assert.equal(asked.length, 2);
+});
+
+test("an answer that waited for the day book and then failed is tried again in 30 minutes; waiting does not use the two", async (t) => {
+  const timers = manualTimers();
+  let landed = false;
+  const rounds = [];
+  const answerer = { answer: async () => { rounds.push(1); return landed ? [failedAnswer] : [{ lineId: null, status: "waiting" }]; } };
+  const { lines } = await setup(t, { answerer, timers, now: EVENING });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  timers.fire();
+  await lines.settled();
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [10 * 60_000], "still waiting");
+  landed = true;
+  timers.fire();
+  await lines.settled();
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [HALF_HOUR]);
+  timers.fire(); await lines.settled();
+  timers.fire(); await lines.settled();
+  assert.equal(rounds.length, 5, "two waits, the round that failed, two retries");
+  assert.equal(timers.pending.size, 0);
+});
+
+test("a retry that falls in the session is not made", async (t) => {
+  const timers = manualTimers();
+  let open = false;
+  const asked = [];
+  const logged = [];
+  const answerer = { answer: async () => { asked.push(1); return [failedAnswer]; } };
+  const { lines } = await setup(t, { answerer, timers, now: EVENING, session: () => open, log: (line) => logged.push(line) });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  open = true;
+  timers.fire();
+  await lines.settled();
+  assert.equal(asked.length, 1);
+  assert.equal(timers.pending.size, 0);
+  assert.ok(logged.some((line) => line.includes("落在盘中")));
+});
+
+test("the answer rounds take turns: a second one starts when the first has ended", async (t) => {
+  const first = deferred();
+  const started = [];
+  const answerer = { answer: async (input) => { started.push(input.date); if (started.length === 1) await first.promise; return []; } };
+  const { lines } = await setup(t, { answerer, now: EVENING });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.closeDay({ date: "2026-12-15", stocks: POOL, at: "2026-12-15T12:30:00.000Z" });
+  for (let i = 0; i < 10; i += 1) await tick();
+  assert.deepEqual(started, [DATE]);
+  first.resolve();
+  await lines.settled();
+  assert.deepEqual(started, [DATE, "2026-12-15"]);
+});
+
+test("at start the latest closed trading day's answers are asked once, outside the session", async (t) => {
+  // By the real calendar: Thursday 12-17 after the close; Saturday 12-19; Monday 12-21 before the open; Monday in the session.
+  for (const [at, want] of [
+    ["2026-12-17T08:00:00.000Z", "2026-12-17"],
+    ["2026-12-19T03:00:00.000Z", "2026-12-18"],
+    ["2026-12-21T00:30:00.000Z", "2026-12-18"],
+    ["2026-12-21T02:00:00.000Z", null],
+  ]) {
+    const asked = [];
+    const logged = [];
+    const answerer = { answer: async (input) => { asked.push(input); return []; } };
+    const { lines } = await setup(t, { answerer, now: at, session: "real", log: (line) => logged.push(line) });
+    await lines.catchUp();
+    await lines.settled();
+    assert.deepEqual(asked, want ? [{ date: want, at }] : [], at);
+    if (want) assert.ok(logged.some((line) => line.includes(`启动时补问 ${want}`)), at);
+  }
+  // Without an answerer (the model switched off) nothing is asked.
+  const { lines } = await setup(t, { now: "2026-12-17T08:00:00.000Z", session: "real" });
+  await lines.catchUp();
 });
 
 test("no answer is started during the session", async (t) => {
@@ -607,6 +781,127 @@ test("an agent theme is retired only when five closed days are known and quiet",
   await lines.undo(retired.id);
   assert.equal(themes.list()[0].id, "auto-20261205-01");
   assert.equal(lines.state().themes.get("auto-20261205-01").owner, "owner");
+});
+
+// The day book keeps the whole reason as Tonghuashun writes it ("a+b"), not a list of tags.
+test("an agent theme whose line limited up the day before is not retired by a look without its limit-ups yet", async (t) => {
+  const seed = [theme("auto-20261205-01", "游戏Ⅱ", ["sz000409"], "2026-12-05 收盘后自动加的：游戏Ⅱ")];
+  const days = new Map(CLOSED.map((d, i) => [d, { up: { sz000409: { s: 1, b: 0, f: null, l: null, t: null, r: i === 0 ? "网络游戏+游戏" : "别的" } }, reasons: true }]));
+  const dayBook = { days: () => days, reasonsOf: (date) => (days.has(date) ? new Map([["sz000409", days.get(date).up.sz000409.r.split("+")]]) : null) };
+  const { lines, themes } = await setup(t, { seed, dayBook });
+  await lines.bootstrap();
+  await tagLineOf(lines, "auto-20261205-01", "游戏");
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  assert.deepEqual(themes.list().map((x) => x.id), ["auto-20261205-01"], "it limited up on 12-11: one quiet day is not five");
+  assert.equal(lines.changes(DATE).some((c) => c.text.startsWith("撤掉题材")), false);
+});
+
+test("a full agent theme lets go first the default members the day book never saw limit up", async (t) => {
+  const follower = (i) => ({ symbol: `sh6011${String(i).padStart(2, "0")}`, name: `跟${i}`, role: "同题材观察" });
+  const followers = Array.from({ length: 20 }, (_, i) => follower(i));
+  const cores = [POOL[0], POOL[1], { symbol: "sh601200", name: "甲" }, { symbol: "sh601201", name: "乙" }].map((s) => ({ symbol: s.symbol, name: s.name, role: "领涨" }));
+  const seed = [{ ...theme("auto-20261205-01", "国产算力", [], "2026-12-05 收盘后自动加的：国产算力"), cores, followers }];
+  // On 12-11 every member limited up but 跟0, 跟1, 跟2 (they sit near the top of the followers).
+  const up = Object.fromEntries([...cores, ...followers.slice(3)].map((m) => [m.symbol, { s: 1, r: "DeepSeek概念+华为昇腾" }]));
+  const days = new Map([["2026-12-11", { up, reasons: true }]]);
+  const dayBook = { days: () => days, reasonsOf: (date) => (days.has(date) ? new Map(Object.keys(up).map((s) => [s, ["DeepSeek概念", "华为昇腾"]])) : null) };
+  const { lines, themes } = await setup(t, { seed, dayBook });
+  await lines.bootstrap();
+  await tagLineOf(lines, "auto-20261205-01", "DeepSeek概念");
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  const names = [...themes.list()[0].cores, ...themes.list()[0].followers].map((m) => m.name);
+  assert.equal(names.length, 24);
+  for (const gone of ["跟0", "跟1", "跟2"]) assert.ok(!names.includes(gone), `${gone} goes`);
+  for (const stays of ["跟17", "跟18", "跟19", "杭钢股份", "航锦科技", "恒为科技"]) assert.ok(names.includes(stays), `${stays} stays`);
+});
+
+test("an agent theme is reordered by order alone once a trading day; a change of who is on it is not held back", async (t) => {
+  const { lines, themes } = await setup(t);
+  await namedLine(lines);
+  await lines.look({ date: DATE, stocks: POOL, at: T1 });
+  const first = () => themes.list().find((x) => x.id === "line-l1").cores[0].name;
+  assert.equal(first(), "浙大网新");
+  const lead = (symbol, streak) => POOL.map((s) => (s.symbol === symbol ? { ...s, streak } : s));
+  await lines.look({ date: DATE, stocks: lead("sh603496", 4), at: T2 });
+  assert.equal(first(), "恒为科技", "today's highest board goes first");
+  await lines.look({ date: DATE, stocks: lead("sz000818", 5), at: T3 });
+  assert.equal(first(), "恒为科技", "not twice the same day");
+  const reorders = () => lines.changes(DATE).filter((c) => c.text === "题材“国产算力”换了成员：只调了先后");
+  assert.equal(reorders().length, 1);
+  // A new stock that day: its change is made.
+  await lines.look({ date: DATE, stocks: [...lead("sz000818", 5), { ...stock("sz000628", "高新发展", 1, 93400), reasons: ["DeepSeek概念"] }], at: T4 });
+  assert.equal(first(), "航锦科技");
+  assert.ok(lines.changes(DATE).some((c) => c.text === "题材“国产算力”换了成员：加 高新发展"));
+  // The next trading day it may be reordered again.
+  const next = "2026-12-15";
+  await lines.look({ date: next, stocks: [...lead("sh600126", 6), { ...stock("sz000628", "高新发展", 1, 93400), reasons: ["DeepSeek概念"] }], at: "2026-12-15T02:00:00.000Z" });
+  assert.equal(first(), "杭钢股份");
+  assert.equal(lines.changes(next).filter((c) => c.text === "题材“国产算力”换了成员：只调了先后").length, 1);
+});
+
+// A theme a session put on the list and the owner handed to the agent: its
+// line has no tag yet, only the theme's own words (reasonWords). The rules
+// read the day's limit-ups by those words, as the board and the answers do.
+const CYBER = {
+  id: "auto-20261217-02", name: "网络安全·AI安全", description: "2026-12-17 Claude 收盘后补的：谷歌推出网络安全模型", index: null,
+  cores: [{ symbol: "sz002467", name: "二六三", role: "12-17 8天6板，09:55 封" }],
+  followers: [{ symbol: "sz300369", name: "绿盟科技", role: "12-17 炸板；AI安全，摸过 20cm 没封住" }],
+  universeNote: "核心是板数最多的二六三", reasonWords: ["网络安全", "AI安全", "数据安全"],
+};
+const CYBER_POOL = [
+  stock("sz002467", "二六三", 3, 95500), stock("sh600654", "中安科", 1, 95000), stock("sh600850", "电科数字", 1, 95400),
+  stock("sh600776", "东方通信", 1, 100100), stock("sz002368", "太极股份", 1, 102200),
+];
+const CYBER_REASONS = new Map([
+  ["sz002467", ["网络安全", "云通信"]], ["sh600654", ["网络安全", "安防"]], ["sh600850", ["数据安全", "央企"]],
+  ["sh600776", ["AI安全", "通信"]], ["sz002368", ["数据安全", "国资云"]],
+]);
+const handToAgent = async (lines, themeId) => {
+  const given = await lines.decide([{ kind: "theme.link", themeId, owner: "agent", why: "12-17 所有者让交给 agent" }], OWNER);
+  assert.equal(given.applied, 1, JSON.stringify(given.refused));
+};
+
+test("a theme handed to the agent follows the day's limit-ups by its own words while its line has no tag", async (t) => {
+  const { lines, themes } = await setup(t, { seed: [CYBER], reasons: CYBER_REASONS });
+  await lines.bootstrap();
+  await handToAgent(lines, CYBER.id);
+  await lines.look({ date: DATE, stocks: CYBER_POOL, at: T1 });
+  const now = themes.list()[0];
+  assert.deepEqual(now.cores.map((m) => m.name), ["二六三", "中安科", "电科数字", "东方通信"]);
+  assert.deepEqual(now.followers.map((m) => m.name), ["太极股份", "绿盟科技"]);
+  // The notes the session wrote stay with their stocks.
+  assert.equal(now.cores[0].role, "12-17 8天6板，09:55 封");
+  assert.equal(now.followers[1].role, "12-17 炸板；AI安全，摸过 20cm 没封住");
+  assert.equal(lines.state().themes.get(CYBER.id).owner, "agent");
+  assert.ok(lines.changes(DATE).some((c) => c.text === "题材“网络安全·AI安全”换了成员：加 中安科、电科数字、东方通信、太极股份"));
+});
+
+test("a handed theme whose words found no limit-up for five closed days is retired; one day with one keeps it", async (t) => {
+  const quietDays = (hitOn = null) => {
+    const days = new Map(CLOSED.map((d) => [d, { up: { sz000001: { s: 1, r: d === hitOn ? "数据安全+国资云" : "别的+题材" } }, reasons: true }]));
+    return { days: () => days, reasonsOf: (date) => (days.has(date) ? new Map([["sz000001", days.get(date).up.sz000001.r.split("+")]]) : null) };
+  };
+  {
+    const { lines, themes } = await setup(t, { seed: [CYBER], reasons: new Map(), dayBook: quietDays() });
+    await lines.bootstrap();
+    await handToAgent(lines, CYBER.id);
+    await lines.look({ date: DATE, stocks: POOL.map((s) => ({ ...s, reasons: ["别的"] })), at: T1 });
+    assert.deepEqual(themes.list(), []);
+    assert.ok(lines.changes(DATE).some((c) => c.text === "撤掉题材“网络安全·AI安全”：这条线连续 5 个交易日没有涨停。"));
+  }
+  const { lines, themes } = await setup(t, { seed: [CYBER], reasons: new Map(), dayBook: quietDays("2026-12-09") });
+  await lines.bootstrap();
+  await handToAgent(lines, CYBER.id);
+  await lines.look({ date: DATE, stocks: POOL.map((s) => ({ ...s, reasons: ["别的"] })), at: T1 });
+  assert.deepEqual(themes.list().map((x) => x.id), [CYBER.id]);
+});
+
+test("the owner's own theme is not moved by its words: only lines' tags append to it", async (t) => {
+  const { lines, themes } = await setup(t, { seed: [CYBER], reasons: CYBER_REASONS });
+  await lines.bootstrap();
+  await lines.look({ date: DATE, stocks: CYBER_POOL, at: T1 });
+  assert.deepEqual(themes.list()[0], { ...themes.list()[0], cores: CYBER.cores, followers: CYBER.followers });
+  assert.deepEqual(lines.changes(DATE), []);
 });
 
 test("a line no tag is bound to is never counted quiet: its agent theme stays", async (t) => {

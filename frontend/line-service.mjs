@@ -35,7 +35,7 @@ import { randomUUID } from "node:crypto";
 import { LEDGER_FILE, ROUND_WHY, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
 import { groupByLines, isMainGroup, lineCounts } from "./line-groups.mjs";
 import { QUIET_DAYS, planThemeSync } from "./line-themes.mjs";
-import { getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
+import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { newsLinks } from "./line-naming.mjs";
 
 const NO_ROOM = "theme.noRoom";
@@ -49,6 +49,10 @@ const ASK_TIMEOUT_MS = 5_000;
 // often, this many times at most (same date).
 const ANSWER_RETRY_MS = 10 * 60_000;
 const ANSWER_RETRIES = 6;
+// A close round the model did not come through for (its naming, or a line's
+// answer) is made again this long after, this many times a day at most.
+const CLOSE_RETRY_MS = 30 * 60_000;
+const CLOSE_RETRIES = 2;
 const DECIDE_BY = new Set(["model", "owner", "session"]);
 const AGENT_BY = new Set(["model", "session"]);
 const ROUND_WORDS = new Set(Object.values(ROUND_WHY));
@@ -75,6 +79,13 @@ const isoOf = (at) => new Date(at).toISOString();
 const dayOf = (r) => (typeof r?.day === "string" ? r.day : beijingDate(r?.at));
 // The instant a trading day closes (15:00 Beijing).
 const closeOf = (date) => Date.parse(`${date}T15:00:00+08:00`);
+// The latest trading day closed at `at` (Beijing): today after the close,
+// else the trading day before; null during the session or off the calendar.
+function latestClosedDay(at) {
+  const session = getMarketSession(at);
+  if (session.status === "postmarket") return session.date;
+  return session.expectedQuoteDate && session.expectedQuoteDate !== session.date ? session.expectedQuoteDate : null;
+}
 
 // Key-order-free structural form, so only values (and array order) matter.
 function canon(value) {
@@ -83,6 +94,10 @@ function canon(value) {
   return value;
 }
 const sameTheme = (a, b) => JSON.stringify(canon(a ?? null)) === JSON.stringify(canon(b ?? null));
+// A limit-up's whole reason ("a+b"), as the day book keeps it or from its tags;
+// a word counts when it is found anywhere in it (line-days.mjs belongsTo).
+const reasonText = (reason) => (typeof reason === "string" ? reason : Array.isArray(reason) ? reason.join("+") : "");
+const hasWord = (text, words) => text !== "" && words.some((word) => text.includes(word));
 
 // --- Words for the changes list ---------------------------------------------
 
@@ -182,6 +197,9 @@ export function createLineService({
   inSession = (at) => getWorkbenchPhase(at).phase === "mid",
   answerRetryMs = ANSWER_RETRY_MS,
   answerRetries = ANSWER_RETRIES,
+  closeRetryMs = CLOSE_RETRY_MS,
+  closeRetries = CLOSE_RETRIES,
+  lastClosedDay = latestClosedDay,
   setTimer = (fn, ms) => {
     const timer = setTimeout(fn, ms);
     timer.unref?.();
@@ -235,49 +253,133 @@ export function createLineService({
     return call;
   }
 
-  // Resolves when the naming call ends, named or not (at once when there is nothing to name).
+  // Resolves when the naming call ends, named or not (at once when there is
+  // nothing to name), to how the round went (the namer's { status }; null
+  // without a namer or candidates; "error" when the call itself threw).
   function startNaming(input) {
-    if (!namer || input.candidates.length === 0) return Promise.resolve();
+    if (!namer || input.candidates.length === 0) return Promise.resolve(null);
     return keep(Promise.resolve()
       .then(() => namer.name(input))
-      .catch((error) => log(`起名没成（${input.kind}）：${error?.message ?? error}`)));
+      .catch((error) => {
+        log(`起名没成（${input.kind}）：${error?.message ?? error}`);
+        return { status: "error" };
+      }));
   }
+  // A round the model did not come through, or was turned down only because
+  // another was going: its candidates were not handed over after all.
+  const notThrough = (named) => named?.status === "failed" || named?.status === "busy";
 
-  // The close's "who leads" answers, once its naming call has ended (named
-  // or not). Never during the session; a round that waits for the day book
-  // is tried again later (`tries`: the rounds tried so far for this close).
-  const retries = new Map(); // date -> the timer of its next try
-  function startAnswering(named, { date, at }, tries = 0) {
+  const isOpen = () => {
+    try { return inSession(now()); } catch { return false; /* not known: not open */ }
+  };
+
+  // The "who leads" answers of a closed day, once `before` (its naming call)
+  // has ended, named or not. One round at a time, in the order asked (they
+  // all wait on one queue). Never during the session. A round that waits for
+  // the day book is tried again every answerRetryMs (`waits`: the rounds that
+  // waited so far for this day); one where the model did not come through for
+  // a line is tried again in closeRetryMs (closeAgain).
+  const waitTimers = new Map(); // date -> the timer of its next try while the day book is filling
+  let answering = Promise.resolve();
+  function startAnswering(before, { date, at }, waits = 0) {
     if (!answerer) return;
-    if (retries.has(date)) {
-      clearTimer(retries.get(date));
-      retries.delete(date);
+    if (waitTimers.has(date)) {
+      clearTimer(waitTimers.get(date));
+      waitTimers.delete(date);
     }
-    keep(named
+    const round = answering
+      .then(() => before)
       .then(async () => {
-        let open = false;
-        try { open = inSession(now()); } catch { /* not known: not open */ }
-        if (open) {
+        if (isOpen()) {
           log(`答案这轮没开（${date}）：盘中不为答案调模型`);
           return;
         }
         const results = await answerer.answer({ date, at });
-        if (Array.isArray(results) && results.some((result) => result?.status === "waiting")) retryAnswering(date, tries + 1);
+        const list = Array.isArray(results) ? results : [];
+        if (list.some((result) => result?.status === "waiting")) retryAnswering(date, waits + 1);
+        // A line the model was asked about and did not come through (a host refusal has no run: asking again changes nothing).
+        else if (list.some((result) => result?.status === "failed" && result.run)) closeAgain(date, "答案");
       })
-      .catch((error) => log(`答案这轮没成（${date}）：${error?.message ?? error}`)));
+      .catch((error) => log(`答案这轮没成（${date}）：${error?.message ?? error}`));
+    answering = round;
+    keep(round);
   }
-  function retryAnswering(date, tries) {
-    if (tries > answerRetries) {
+  function retryAnswering(date, waits) {
+    if (waits > answerRetries) {
       log(`答案 ${date} 等日线本，再试了 ${answerRetries} 次还没进来，这一天不再试`);
       return;
     }
-    log(`答案 ${date} 等日线本，${Math.round(answerRetryMs / 60_000)} 分钟后再试（第 ${tries} 次）`);
+    log(`答案 ${date} 等日线本，${Math.round(answerRetryMs / 60_000)} 分钟后再试（第 ${waits} 次）`);
     const timer = setTimer(() => {
-      if (retries.get(date) !== timer) return;
-      retries.delete(date);
-      startAnswering(Promise.resolve(), { date, at: isoOf(now()) }, tries);
+      if (waitTimers.get(date) !== timer) return;
+      waitTimers.delete(date);
+      startAnswering(Promise.resolve(), { date, at: isoOf(now()) }, waits);
     }, answerRetryMs);
-    retries.set(date, timer);
+    waitTimers.set(date, timer);
+  }
+
+  // The close of a day as it was handed over (its pool and tags), kept for a
+  // retry of its naming: { date, pool, tags, namingFailed }.
+  let closing = null;
+  // The close's naming of `candidates`, then the day's answers. A naming the
+  // model did not come through leaves its candidates unhanded and is tried
+  // again in closeRetryMs.
+  function closeRound({ date, at, candidates, state: s }) {
+    const named = startNaming({ kind: "close", date, at, candidates, state: s });
+    keep(named.then((result) => {
+      if (closing?.date !== date) return;
+      if (!notThrough(result)) {
+        if (result !== null) closing.namingFailed = false;
+        return;
+      }
+      closing.namingFailed = true;
+      if (handed.date === date) for (const g of candidates) handed.close.delete(g.key);
+      closeAgain(date, "起名");
+    }));
+    startAnswering(named, { date, at });
+  }
+
+  // A close round the model did not come through for (its naming, or an
+  // answer of a line) is made again closeRetryMs later, closeRetries times a
+  // day at most; one try pending a day at a time. The day's cap still holds.
+  const failTimers = new Map(); // date -> the timer of the close round's next try
+  const failTries = new Map(); // date -> the tries given so far
+  function closeAgain(date, what) {
+    if (failTimers.has(date)) return;
+    const used = failTries.get(date) ?? 0;
+    if (used >= closeRetries) {
+      log(`收盘这一轮 ${date} 的${what}再试了 ${closeRetries} 次还没成，今天不再试`);
+      return;
+    }
+    failTries.set(date, used + 1);
+    log(`收盘这一轮 ${date} 的${what}没成，${Math.round(closeRetryMs / 60_000)} 分钟后再试（第 ${used + 1} 次）`);
+    const timer = setTimer(() => {
+      if (failTimers.get(date) !== timer) return;
+      failTimers.delete(date);
+      keep(serial(() => retryClose(date)).catch((error) => log(`收盘这一轮 ${date} 再试时出错：${error?.message ?? error}`)));
+    }, closeRetryMs);
+    failTimers.set(date, timer);
+  }
+  // The retry itself: the day's candidates still without a line handed again
+  // (when the naming was what failed), then the answers asked again (lines
+  // already answered that day are skipped by the answerer).
+  function retryClose(date) {
+    if (isOpen()) {
+      log(`收盘这一轮 ${date} 的再试落在盘中，不做了`);
+      return;
+    }
+    const at = isoOf(now());
+    if (closing?.date === date && closing.namingFailed) {
+      const s = state();
+      const { basis, groups } = groupByLines(closing.pool, (symbol) => closing.tags.get(symbol) ?? [], s);
+      const ready = basis === "reason" ? groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS) : [];
+      if (handed.date === date) for (const g of ready) handed.close.add(g.key);
+      // Nothing left to name (named meanwhile): the naming is not waited for any more.
+      if (!ready.length) closing.namingFailed = false;
+      closeRound({ date, at, candidates: ready, state: s });
+      return;
+    }
+    startAnswering(Promise.resolve(null), { date, at });
   }
 
   function focusDay(date) {
@@ -342,25 +444,52 @@ export function createLineService({
 
   // Closed trading days before `date` in a row without a limit-up on the line,
   // up to QUIET_DAYS; a day not kept or kept without reasons stops the count.
-  // A line no tag is bound to (itself or through a line merged into it) cannot
-  // be seen limiting up, so it is never counted quiet.
+  // A limit-up is the line's by a bound tag, or by one of `words` (an agent
+  // theme's own) found in its whole reason. A line no tag is bound to (itself
+  // or through a line merged into it), given no words, cannot be seen limiting
+  // up, so it is never counted quiet.
   function quietOf(date, s) {
     const cache = new Map();
     const days = dayBook ? dayBook.days() : new Map();
     const tagged = new Set([...s.tags.values()].map((bound) => lineOf(s, bound.lineId)?.id).filter(Boolean));
-    return (lineId) => {
-      if (cache.has(lineId)) return cache.get(lineId);
+    return (lineId, words = []) => {
+      const key = `${lineId}\u0000${words.join("\u0001")}`;
+      if (cache.has(key)) return cache.get(key);
       let quiet = 0;
-      if (dayBook && tagged.has(lineId)) {
+      if (dayBook && (tagged.has(lineId) || words.length > 0)) {
         for (const day of previousTradingDatesImpl(date, QUIET_DAYS)) {
           if (!dayBook.reasonsOf(day) || !days.get(day)) break;
-          if ((lineCounts(days.get(day).up, s).get(lineId) ?? 0) > 0) break;
+          const up = days.get(day).up;
+          if ((lineCounts(up, s).get(lineId) ?? 0) > 0) break;
+          if (words.length && Object.values(up ?? {}).some((entry) => hasWord(reasonText(entry?.r), words))) break;
           quiet += 1;
         }
       }
-      cache.set(lineId, quiet);
+      cache.set(key, quiet);
       return quiet;
     };
+  }
+
+  // The last closed day on or before `date` each stock limited up, from the
+  // day book: (symbol) => date | null (never seen in the days it keeps).
+  function lastUpOf(date) {
+    const last = new Map();
+    for (const [day, record] of dayBook ? dayBook.days() : new Map()) {
+      if (!(day <= date)) continue;
+      for (const symbol of Object.keys(record?.up ?? {})) if (!(last.get(symbol) >= day)) last.set(symbol, day);
+    }
+    return (symbol) => last.get(symbol) ?? null;
+  }
+
+  // The themes the rules reordered by order alone (the same stocks before and
+  // after) on trading day `day`: once a day is all they get.
+  function reorderedOn(day) {
+    const ids = new Set();
+    const symbolsOf = (theme) => membersOf(theme).map((m) => m.symbol).sort().join(",");
+    for (const r of load())
+      if (r.kind === "theme.change" && r.action === "members" && r.by === "rule" && dayOf(r) === day && symbolsOf(r.before) === symbolsOf(r.after))
+        ids.add(r.themeId);
+    return ids;
   }
 
   const recordedNoRoom = (themeId, day) =>
@@ -485,6 +614,9 @@ export function createLineService({
       const actions = planThemeSync({
         state: s, groups, themes: listed, quiet: quietOf(date, s),
         poolSource: { label: `同花顺涨停池（${date}）`, url: POOL_URL },
+        lastUp: lastUpOf(date),
+        reordered: reorderedOn(date),
+        byWords: (words) => pool.filter((stock) => hasWord(reasonText(tags.get(stock.symbol)), words)),
       });
       results = await applyActions(actions, when, s, date);
       s = state();
@@ -503,7 +635,13 @@ export function createLineService({
       const before = lastMain && lastMain.date === date ? lastMain.keys : new Set();
       const ready = mainCandidates.filter((g) => before.has(g.key) && !handed.intraday.has(g.key));
       for (const g of ready) handed.intraday.add(g.key);
-      startNaming({ kind: "intraday", date, at: when, candidates: ready, state: s });
+      const named = startNaming({ kind: "intraday", date, at: when, candidates: ready, state: s });
+      // Not through: the next look that finds them main again hands them again (the model's day cap still holds).
+      if (ready.length) keep(named.then((result) => {
+        if (!notThrough(result) || handed.date !== date) return;
+        for (const g of ready) handed.intraday.delete(g.key);
+        log(`盘中起名这轮没成（${date}），下次检查还够主线就再交：${ready.map((g) => g.name).join("、")}`);
+      }));
       lastMain = { date, at: when, keys: new Set(mainCandidates.map((g) => g.key)) };
     }
     return { basis, unlabelled, lines: reviewLines(groups, s, listed, results) };
@@ -526,8 +664,8 @@ export function createLineService({
     focusDay(date);
     const ready = groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS && !handed.close.has(g.key));
     for (const g of ready) handed.close.add(g.key);
-    const named = startNaming({ kind: "close", date, at: isoOf(at), candidates: ready, state: s });
-    startAnswering(named, { date, at: isoOf(at) });
+    if (closing?.date !== date) closing = { date, pool, tags, namingFailed: false };
+    closeRound({ date, at: isoOf(at), candidates: ready, state: s });
   }
 
   // The input of a look or a close with its pool and the day's tags, found
@@ -565,6 +703,18 @@ export function createLineService({
 
   function bootstrapNow() {
     linkNewThemes(themes.list(), isoOf(now()));
+  }
+
+  // At start: the latest closed trading day's answers are asked once, when
+  // not in the session (a close round cut short by a restart, or one that
+  // never came through). The answerer leaves out the lines answered that day.
+  function catchUpNow() {
+    if (!answerer || isOpen()) return;
+    let date = null;
+    try { date = lastClosedDay(now()); } catch { /* off the calendar: nothing */ }
+    if (!date) return;
+    log(`启动时补问 ${date} 还没有答案的线`);
+    startAnswering(Promise.resolve(null), { date, at: isoOf(now()) });
   }
 
   // Who keeps a listed theme, as the owner or a session decides it: the
@@ -780,6 +930,8 @@ export function createLineService({
   return {
     state,
     bootstrap: () => serial(bootstrapNow),
+    /** At start, after bootstrap: ask the latest closed trading day's answers still missing (not in the session). */
+    catchUp: () => serial(catchUpNow),
     look: async (input) => {
       const ready = await withTags(input);
       return serial(() => lookNow(ready));

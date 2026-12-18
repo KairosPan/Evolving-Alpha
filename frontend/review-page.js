@@ -306,6 +306,25 @@ function undoControl(change, undo) {
   return `<button type="button" class="wb-pill rv-del" data-review="undo-change" data-change-id="${esc(change.id)}"${undoing ? " disabled" : ""}>` +
     `${undoing ? UNDOING : armed ? UNDO_CONFIRM : UNDO_LABEL}</button>`;
 }
+// How the model's runs about the day went (the server's model.rounds, from
+// line-model.mjs roundsOf): runs and how many came through, by kind, and why
+// the others did not; today also the day's caps. A past day with no run on
+// record says nothing (the record began on 2026-12-17).
+function runsText(model) {
+  if (!model) return "";
+  if (model.enabled === false) return "模型关着：只按涨停原因分，不起名。";
+  const rounds = model.rounds;
+  if (!rounds || !finite(rounds.tried)) return "";
+  const today = rounds.today === true;
+  const caps = today && finite(model.max) && finite(model.maxAnswers) ? `今天起名最多 ${model.max} 轮，答案最多 ${model.maxAnswers} 次。` : "";
+  if (rounds.tried === 0) return today ? `模型今天还没跑。${caps}` : "";
+  const parts = [];
+  if (rounds.naming?.tried > 0) parts.push(`起名 ${rounds.naming.tried} 轮成了 ${rounds.naming.ok} 轮`);
+  if (rounds.answers?.tried > 0) parts.push(`答案 ${rounds.answers.tried} 次成了 ${rounds.answers.ok} 次`);
+  const reasons = list(rounds.reasons).filter(isText);
+  return `模型${today ? "今天" : "这一天"}跑了 ${rounds.tried} 轮，成了 ${rounds.ok} 轮：${parts.join("，")}。` +
+    (rounds.failed > 0 && reasons.length ? `没成的原因：${reasons.join("、")}。` : "") + caps;
+}
 function changesHtml(changes, model, undo) {
   const rows = list(changes).map((change) => {
     const title = change.by === "model" && isText(change.run) ? ` title="${esc(`第 ${change.run} 轮，底稿在 .runtime/lines/${change.run}/`)}"` : "";
@@ -313,10 +332,9 @@ function changesHtml(changes, model, undo) {
     return `<div class="rv-change"><span class="n">${esc(clockOf(change.at))}</span><span class="rv-change-text">${esc(change.text)}${why}</span>` +
       `<small${title}>${esc(BY_WORDS[change.by] ?? "")}</small>${undoControl(change, undo)}</div>`;
   });
-  const runs = !model ? "" : model.enabled === false ? "模型关着：只按涨停原因分，不起名。"
-    : finite(model.runs) && finite(model.max) ? `模型今天跑了 ${model.runs} 轮，最多 ${model.max} 轮。` : "";
-  return `<section class="rv-changes"><h2>agent 改了什么</h2>${rows.join("") || '<p class="wb-empty">这一天 agent 没有改动。</p>'}` +
-    (runs ? `<p class="wb-cap">${esc(runs)}</p>` : "") + "</section>";
+  const runs = runsText(model);
+  return `<section class="rv-changes"><h2>agent 改了什么</h2>${runs ? `<p class="wb-cap">${esc(runs)}</p>` : ""}` +
+    `${rows.join("") || '<p class="wb-empty">这一天 agent 没有改动。</p>'}</section>`;
 }
 
 // A folded part, drawn open when the user left it open (`opened`, the keys of the open ones).

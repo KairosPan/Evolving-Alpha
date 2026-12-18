@@ -44,7 +44,7 @@ const agentTheme = (over = {}) => ({
 });
 const link = (owner, themeId = "line-l1", lineId = "l1") => ({ kind: "theme.link", themeId, lineId, owner });
 const written = (theme, lineId = "l1") => ({ kind: "theme.change", themeId: theme.id, lineId, action: "create", before: null, after: theme });
-const run = (records, groups, themes, quiet = () => 0) => planThemeSync({ state: foldLedger(records), groups, themes, quiet, poolSource: POOL_SOURCE });
+const run = (records, groups, themes, quiet = () => 0, extra = {}) => planThemeSync({ state: foldLedger(records), groups, themes, quiet, poolSource: POOL_SOURCE, ...extra });
 
 test("a named main line without a theme gets one, leaders first", () => {
   const [action] = run(base(), [mainGroup("l1", NAMES5)], []);
@@ -113,17 +113,121 @@ test("an agent theme takes today's leaders and keeps the others behind them", ()
   assert.equal(rename.after.followers.length, 3);
 });
 
+// A full agent theme (4 + 20) that takes new limit-ups must let someone go.
+// The owner's or a session's picks (a note other than the rules' 领涨 and
+// 同题材观察) go last; first the default member longest without a limit-up
+// (never seen is longest), the one further down first on a tie.
+const placed = (name) => member(name, `${name}：所有者放的，12-17 说要跟`);
+const fullTheme = (followers) => agentTheme({ cores: ["甲一", "甲二", "甲三", "甲四"].map((n) => member(n, "领涨")), followers });
+const kanji = (i) => String.fromCodePoint(0x4e00 + i);
+
+test("a full agent theme lets its default members go first, the longest without a limit-up first; placed ones stay", () => {
+  // The placed ones at the end, where cutting the list short would drop them.
+  const followers = [...Array.from({ length: 18 }, (_, i) => member(`跟${kanji(i)}`, "同题材观察")), placed("放一"), placed("放二")];
+  const theme = fullTheme(followers);
+  let r = base();
+  r = apply(r, written(theme));
+  // 跟二、跟三、跟四 never seen limiting up; 跟五 on 12-08; the rest on 12-11.
+  const last = new Map(followers.slice(0, 18).map((m, i) => [m.symbol, [2, 3, 4].includes(i) ? null : i === 5 ? "2026-12-08" : "2026-12-11"]));
+  for (const name of ["甲一", "甲二", "甲三", "甲四"]) last.set(sym(name), "2026-12-11");
+  const lastUp = (symbol) => last.get(symbol) ?? null;
+  const [action] = run(r, [mainGroup("l1", ["新一:3", "新二:2", "新三:1"])], [theme], () => 0, { lastUp });
+  assert.equal(action.kind, "members");
+  const names = [...action.after.cores, ...action.after.followers].map((m) => m.name);
+  assert.equal(names.length, 24);
+  assert.deepEqual(names.slice(0, 7), ["新一", "新二", "新三", "甲一", "甲二", "甲三", "甲四"]);
+  assert.ok(names.includes("放一") && names.includes("放二"), "the placed ones are kept though never seen limiting up");
+  assert.ok(names.includes(`跟${kanji(5)}`), "12-08 is more recent than never");
+  assert.ok(names.includes(`跟${kanji(17)}`), "the last default stays: it limited up on 12-11");
+  for (const i of [2, 3, 4]) assert.ok(!names.includes(`跟${kanji(i)}`), `跟${kanji(i)} goes`);
+  // Their notes stay with them.
+  assert.equal(action.after.followers.find((m) => m.name === "放一").role, "放一：所有者放的，12-17 说要跟");
+});
+
+test("on a full theme of placed ones today's new limit-ups wait outside, said once as no room; nobody placed is let go", () => {
+  const theme = { ...fullTheme(Array.from({ length: 20 }, (_, i) => placed(`放${kanji(i)}`))), cores: ["甲一", "甲二", "甲三", "甲四"].map(placed) };
+  let r = base();
+  r = apply(r, written(theme));
+  // 甲一 is today's highest board: the stocks stay in their places (the order is the next task's).
+  const actions = run(r, [mainGroup("l1", ["甲一:3", "新一:2", "新二:1", "新三:1"])], [theme], () => 0, { lastUp: () => null });
+  assert.deepEqual(actions.map((a) => a.kind), ["noRoom"]);
+  assert.equal(actions[0].why, "已满 24 只，你或会话放的不挤掉，今天有 3 只涨停没放进去。");
+  assert.equal(actions[0].themeId, "line-l1");
+  assert.equal(actions[0].after, null);
+});
+
+test("a full theme with a few default members lets those go for today's limit-ups, the oldest first, the later one first on a tie", () => {
+  const followers = Array.from({ length: 20 }, (_, i) => (i < 17 ? placed(`放${kanji(i)}`) : member(`跟${kanji(i)}`, "同题材观察")));
+  const theme = { ...fullTheme(followers), cores: ["甲一", "甲二", "甲三", "甲四"].map((n, i) => (i === 0 ? member(n, "领涨") : placed(n))) };
+  let r = base();
+  r = apply(r, written(theme));
+  // Four defaults (甲一, 跟十七..跟十九), none ever seen limiting up, three new: the three further down go.
+  const actions = run(r, [mainGroup("l1", ["新一:3", "新二:2", "新三:1"])], [theme], () => 0, { lastUp: () => null });
+  assert.deepEqual(actions.map((a) => a.kind), ["members"]);
+  const names = [...actions[0].after.cores, ...actions[0].after.followers].map((m) => m.name);
+  assert.equal(names.length, 24);
+  for (const i of [17, 18, 19]) assert.ok(!names.includes(`跟${kanji(i)}`), `跟${kanji(i)} goes`);
+  assert.ok(names.includes("甲一"), "the first of the tied defaults stays");
+  assert.deepEqual(names.slice(0, 3), ["新一", "新二", "新三"]);
+  assert.equal(names.filter((n) => n.startsWith("放") || ["甲二", "甲三", "甲四"].includes(n)).length, 20, "all twenty placed ones stay");
+});
+
+test("more limit-ups in a day than a theme holds: the lowest go, and the note does not blame placed stocks there are none of", () => {
+  let r = base();
+  r = apply(r, written(agentTheme()));
+  const names = [...NAMES5, ...Array.from({ length: 21 }, (_, i) => `新${kanji(i)}:1`)];
+  const actions = run(r, [mainGroup("l1", names)], [agentTheme()]);
+  assert.deepEqual(actions.map((a) => a.kind), ["members", "noRoom"]);
+  assert.equal([...actions[0].after.cores, ...actions[0].after.followers].length, 24);
+  assert.equal(actions[1].why, "已满 24 只，今天有 2 只涨停没放进去。");
+});
+
+test("a theme with room loses nobody", () => {
+  let r = base();
+  const theme = agentTheme({ followers: [placed("放一"), member("恒为科技", "同题材观察")] });
+  r = apply(r, written(theme));
+  const [action] = run(r, [mainGroup("l1", ["新一:3", "新二:2", "新三:1"])], [theme], () => 0, { lastUp: () => null });
+  assert.deepEqual([...action.after.cores, ...action.after.followers].map((m) => m.name),
+    ["新一", "新二", "新三", "浙大网新", "云鼎科技", "杭钢股份", "航锦科技", "放一", "恒为科技"]);
+});
+
 test("an agent theme already matching today plans nothing", () => {
   let r = base();
   r = apply(r, written(agentTheme()));
   assert.deepEqual(run(r, [mainGroup("l1", NAMES5)], [agentTheme()]), []);
 });
 
-test("an agent theme with today's stocks in another order is left as it is", () => {
+// Only the order changed, and today's highest board is not first: reordered,
+// once a day (`reordered`: the themes reordered by order alone already that day).
+test("an agent theme whose highest board today is not first is reordered, once a day", () => {
   let r = base();
   r = apply(r, written(agentTheme()));
-  const reordered = mainGroup("l1", ["恒为科技:4", "航锦科技:3", "杭钢股份:2", "云鼎科技:2", "浙大网新:1"]);
-  assert.deepEqual(run(r, [reordered], [agentTheme()]), []);
+  const today = mainGroup("l1", ["恒为科技:4", "航锦科技:3", "杭钢股份:2", "云鼎科技:2", "浙大网新:1"]);
+  const theme = agentTheme();
+  const actions = run(r, [today], [theme]);
+  assert.deepEqual(actions.map((a) => a.kind), ["members"]);
+  assert.equal(actions[0].why, "今天这条线身位最高的恒为科技不在第一位，只调先后（一天一次）。");
+  assert.deepEqual(actions[0].after.cores.map((m) => m.name), ["恒为科技", "航锦科技", "杭钢股份", "云鼎科技"]);
+  assert.deepEqual(actions[0].after.followers.map((m) => [m.name, m.role]), [["浙大网新", "同题材观察"]]);
+  assert.equal(actions[0].before, theme);
+  assert.deepEqual(run(r, [today], [agentTheme()], () => 0, { reordered: new Set(["line-l1"]) }), [], "already reordered today");
+  // The highest board already first, the rest in another order: left as it is.
+  const sameTop = mainGroup("l1", ["浙大网新:4", "恒为科技:3", "航锦科技:2", "杭钢股份:2", "云鼎科技:1"]);
+  assert.deepEqual(run(r, [sameTop], [agentTheme()]), []);
+  // The first leader is as high as any today (an earlier seal alone does not put another one first).
+  const tied = mainGroup("l1", ["恒为科技:3", "浙大网新:3", "航锦科技:2", "杭钢股份:2", "云鼎科技:1"]);
+  assert.deepEqual(run(r, [tied], [agentTheme()]), []);
+  // The first leader did not limit up today: the day's highest goes first.
+  const without = mainGroup("l1", ["恒为科技:1", "航锦科技:1", "杭钢股份:1", "云鼎科技:1", "新一:1"]);
+  assert.equal(run(r, [without], [agentTheme()])[0].after.cores[0].name, "恒为科技");
+});
+
+test("a change of who is on the theme is made whatever was reordered that day", () => {
+  let r = base();
+  r = apply(r, written(agentTheme()));
+  const actions = run(r, [mainGroup("l1", ["新龙:5", ...NAMES5])], [agentTheme()], () => 0, { reordered: new Set(["line-l1"]) });
+  assert.deepEqual(actions.map((a) => a.kind), ["members"]);
+  assert.equal(actions[0].after.cores[0].name, "新龙");
 });
 
 test("a line whose owner's theme the owner deleted gets no theme made again", () => {
