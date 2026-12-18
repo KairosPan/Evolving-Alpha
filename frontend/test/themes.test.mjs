@@ -782,3 +782,16 @@ test("the default sector service reads the theme list when a snapshot is asked f
   assert.equal(res.status, 503);
   assert.equal(listed, 1);
 });
+
+// 2026-12-18: deleting a theme ends its link in the lines ledger.
+test("DELETE /api/themes/:id records in the lines ledger that the theme is gone", async (t) => {
+  const { themes } = await serviceIn(t);
+  const ended = [];
+  const lines = { themeDeleted: async (id, name) => { ended.push([id, name]); }, fillNewWords: async () => {} };
+  const { send } = await start(t, { themes, lines });
+  assert.equal((await send("PUT", "/api/themes/nuclear", nuclear)).status, 200);
+  assert.equal((await send("DELETE", "/api/themes/nuclear", undefined, { "Content-Type": null })).status, 204);
+  assert.deepEqual(ended, [["nuclear", "核电"]]);
+  assert.equal((await send("DELETE", "/api/themes/nuclear")).status, 404);
+  assert.equal(ended.length, 1);
+});

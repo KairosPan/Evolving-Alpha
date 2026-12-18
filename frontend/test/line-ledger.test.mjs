@@ -506,3 +506,29 @@ test("a record keeps where it came from (origin) when the meta has a whole one",
   assert.equal(Object.hasOwn(planDecision(foldLedger([]), line("l1", "甲"), meta(1, { origin: { kind: "newWord", record: "w1" } })).record, "origin"), false);
   assert.equal(Object.hasOwn(planDecision(foldLedger([]), line("l1", "甲"), meta(1)).record, "origin"), false);
 });
+
+// 2026-12-18: a theme deleted from the list (DELETE /api/themes/:id) ends its link on record.
+test("a theme unlinked is no longer linked, is kept as deleted by whom, and cannot be undone", () => {
+  let r = twoLines();
+  r = apply(r, { kind: "theme.link", themeId: "t1", lineId: "l1", owner: "agent", theme: { id: "t1", name: "甲" } }, meta(3));
+  r = apply(r, { kind: "line.merge", from: "l1", into: "l2" }, meta(4));
+  const p = planDecision(foldLedger(r), { kind: "theme.unlink", themeId: "t1", themeName: "甲" }, meta(5, { by: "owner" }));
+  assert.deepEqual(
+    { kind: p.record.kind, themeId: p.record.themeId, themeName: p.record.themeName, lineId: p.record.lineId, lineName: p.record.lineName, before: p.record.before },
+    { kind: "theme.unlink", themeId: "t1", themeName: "甲", lineId: "l2", lineName: "算力租赁", before: { lineId: "l1", lineName: "算力租赁", owner: "agent" } },
+  );
+  r = [...r, p.record];
+  const s = foldLedger(r);
+  assert.equal(s.themes.has("t1"), false);
+  assert.equal(s.last.has("t1"), false);
+  assert.deepEqual(s.removed.get("t1"), { lineId: "l2", owner: "agent", by: "owner" });
+  // Nothing linked: nothing to end.
+  assert.deepEqual(planDecision(s, { kind: "theme.unlink", themeId: "t1" }, meta(6, { by: "owner" })), { noop: true });
+  assert.equal(planUndo(s, r, "r5", meta(7, { by: "owner" })).refused, "删掉的题材要回来，在名单里重新加。");
+  // Nor can an earlier record about the theme be undone once it is gone.
+  assert.ok(planUndo(s, r, "r3", meta(7, { by: "owner" })).refused);
+  // Linked again (put back on the list): no longer deleted.
+  const back = apply(r, { kind: "theme.link", themeId: "t1", lineId: "l2", owner: "owner" }, meta(8, { by: "rule" }));
+  assert.equal(foldLedger(back).removed.has("t1"), false);
+  assert.equal(foldLedger(back).themes.get("t1").owner, "owner");
+});
