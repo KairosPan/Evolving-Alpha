@@ -303,15 +303,58 @@ export function destinationOf(entry, { themes = [], state = null } = {}) {
   return { kind: "waiting" };
 }
 
-const destinationWords = (where) => ({
-  listed: `已在名单（题材 ${where.name}）`,
-  line: `已有线 ${where.name}`,
-  generic: "模型判成泛标签，不成线",
-  fixed: "这个词的归属你撤回过",
-  regular: "已在常规候选里（同花顺标签够 3 家，收盘那一轮照常交模型）",
-  likely: `多半是已有线 ${where.name} 的新说法`,
-  waiting: "还没交模型认（交给模型认是下一段，还没上线）",
-})[where.kind];
+// The closing round hands three new words at most (new-word-candidates.mjs NEW_WORD_MAX).
+const HANDED_MAX = 3;
+const isWaiting = (where) => where.kind === "waiting" || where.kind === "likely";
+// Where a word stands for the model: `rank` its place among the day's words
+// still waiting; `handed` the day's closing round has been made; `due` its
+// time (Beijing HH:MM) or null.
+function waitingWords(rank, { handed = false, due = null } = {}) {
+  if (rank >= HANDED_MAX) return `今天交不下（一天最多交模型 ${HANDED_MAX} 个），之后两个交易日再交`;
+  return handed ? "交给模型了，还没认出去向（那一轮没成的会再试，被上限挡住的之后两个交易日再交）" : (due ? `等 ${due} 定稿那一轮交模型认` : "等定稿那一轮交模型认");
+}
+// `origins`: the words the model placed (line-service wordOrigins: key -> { created }).
+function destinationWords(where, word, rank = 0, context = {}) {
+  const placed = context.origins instanceof Map ? context.origins.get(tagKey(word)) : null;
+  switch (where.kind) {
+    case "listed": return `已在名单（题材 ${where.name}）`;
+    case "line": return placed ? `模型${placed.created ? "认成新线" : "接到线"} ${where.name}` : `已有线 ${where.name}`;
+    case "generic": return "模型判成泛标签，不成线";
+    case "fixed": return "这个词的归属你撤回过";
+    case "regular": return "已在常规候选里（同花顺标签够 3 家，收盘那一轮照常交模型）";
+    case "likely": return `多半是已有线 ${where.name} 的新说法，${waitingWords(rank, context)}`;
+    default: return waitingWords(rank, context);
+  }
+}
+
+/**
+ * The market line's half sentence for a day's run (null without a word):
+ * its first three words and where each stands, e.g. "盘后新词：JEPA（3 家，等
+ * 20:30 模型认）" or "盘后新词：JEPA → 新线 JEPA·世界模型". Context as newWordsView's.
+ */
+export function newWordsLine(record, context = {}) {
+  const words = Array.isArray(record?.result?.words) ? record.result.words.filter((entry) => typeof entry?.word === "string") : [];
+  if (!words.length) return null;
+  let rank = 0;
+  const parts = words.map((entry) => {
+    const where = destinationOf(entry, context);
+    const n = Array.isArray(entry.holders) ? entry.holders.length : 0;
+    const placed = context.origins instanceof Map ? context.origins.get(tagKey(entry.word)) : null;
+    switch (where.kind) {
+      case "listed": return `${entry.word} 已在名单`;
+      case "line": return `${entry.word} → ${placed?.created ? "新线" : "线"} ${where.name}`;
+      case "generic": return `${entry.word} → 泛标签`;
+      case "fixed": return `${entry.word}（你撤回过）`;
+      case "regular": return `${entry.word}（${n} 家，常规候选）`;
+      default: {
+        const at = rank++;
+        if (at >= HANDED_MAX) return `${entry.word}（${n} 家，今天交不下）`;
+        return `${entry.word}（${n} 家，${context.handed ? "模型还没认出去向" : `等 ${context.due ? `${context.due} ` : "定稿"}模型认`}）`;
+      }
+    }
+  });
+  return `盘后新词：${parts.slice(0, HANDED_MAX).join("、")}${words.length > HANDED_MAX ? `等 ${words.length} 个` : ""}`;
+}
 
 const CLOCK = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const clockOf = (iso) => (Number.isFinite(Date.parse(iso)) ? CLOCK.format(new Date(iso)) : null);
@@ -320,8 +363,11 @@ const clockOf = (iso) => (Number.isFinite(Date.parse(iso)) ? CLOCK.format(new Da
  * The 复盘 tab's lines for a kept run (new-words.jsonl): { date, at, header,
  * notes, items: [{ title, lines }], more, empty, earlier }, words read against
  * the list and the ledger as they are now. Plain text; the page escapes it.
+ * `origins` (the words the model placed), `handed` (the day's closing round
+ * was made) and `due` (its time, Beijing HH:MM) word where each one stands.
  */
-export function newWordsView(record, { themes = [], state = null } = {}) {
+export function newWordsView(record, context = {}) {
+  const { themes = [], state = null } = context;
   const result = record?.result ?? {};
   const sources = result.sources ?? {};
   const notes = [];
@@ -345,19 +391,27 @@ export function newWordsView(record, { themes = [], state = null } = {}) {
   else if (!thsUsed) notes.push(`${thsWords}，下面只按开盘啦口径认的。`);
   const taken = clockOf(record?.kplAt);
   const words = Array.isArray(result.words) ? result.words : [];
-  const items = words.slice(0, PAGE_MAX).map((entry) => {
-    const holders = Array.isArray(entry.holders) ? entry.holders : [];
+  let rank = 0;
+  const ranked = words.map((entry) => {
     const where = destinationOf(entry, { themes, state });
+    return { where, rank: isWaiting(where) ? rank++ : 0 };
+  });
+  const items = words.slice(0, PAGE_MAX).map((entry, i) => {
+    const holders = Array.isArray(entry.holders) ? entry.holders : [];
+    const { where } = ranked[i];
+    const place = destinationWords(where, entry.word, ranked[i].rank, context);
     const title = `${entry.word}${entry.merged?.length ? `（也写作 ${entry.merged.join("、")}）` : ""}：${holders.length} 家——${holders.map((h) => h.name).join("、")}`;
-    if (where.kind !== "waiting" && where.kind !== "likely") return { title, lines: [`去向：${destinationWords(where)}`] };
+    if (!isWaiting(where)) return { title, lines: [`去向：${place}`] };
     const lines = [`开盘啦口径 ${entry.kpl} 家、同花顺口径 ${entry.ths} 家${kplUsed && taken ? `（${taken} 取的）` : ""}`];
     const quoted = holders.find((holder) => typeof holder.quote === "string" && holder.quote);
     if (quoted) lines.push(`原因摘一句：${quoted.name}“${quoted.quote}”（别人写的，没核实）`);
-    lines.push(`去向：${destinationWords(where)}`);
+    lines.push(`去向：${place}`);
     return { title, lines };
   });
-  const earlier = (Array.isArray(result.earlier) ? result.earlier : []).map((item) =>
-    `前几天报过：${item.word} 今天开盘啦口径 ${item.kpl} 家、同花顺口径 ${item.ths} 家，${destinationWords(destinationOf(item, { themes, state }))}`);
+  const earlier = (Array.isArray(result.earlier) ? result.earlier : []).map((item) => {
+    const where = destinationOf(item, { themes, state });
+    return `前几天报过：${item.word} 今天开盘啦口径 ${item.kpl} 家、同花顺口径 ${item.ths} 家，${destinationWords(where, item.word, isWaiting(where) ? rank++ : 0, context)}`;
+  });
   const total = record?.total ?? result.total;
   const busy = Number.isSafeInteger(total) && total >= BUSY_DAY;
   return {

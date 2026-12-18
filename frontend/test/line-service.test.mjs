@@ -1509,3 +1509,23 @@ test("a naming that failed is tried again with the new words worked out again fr
   assert.equal(reads, 1);
   assert.deepEqual(calls.map((c) => c.candidates.map((g) => g.tag)), [["JEPA", "香精"], ["香精"]]);
 });
+
+test("the day's changes say which came of a new word; wordOrigins knows what the model made of each word", async (t) => {
+  const { lines } = await setup(t);
+  const origin = (word) => ({ kind: "newWord", word, record: "w1" });
+  await lines.decide([
+    { ...line("lj", "JEPA·世界模型"), origin: origin("JEPA") },
+    { ...bind("JEPA", "lj"), match: "word", origin: origin("JEPA") },
+    { ...line("lx", "消费"), why: "x" },
+    { ...bind("香精", "lx"), origin: origin("香精") },
+    { kind: "tag.generic", tag: "卷烟纸", origin: origin("卷烟纸") },
+  ], { by: "model", run: "run-1", why: "收盘后起名" });
+  const shown = lines.changes(DATE);
+  assert.deepEqual(shown.map((c) => c.origin?.word ?? null), ["JEPA", "JEPA", null, "香精", "卷烟纸"]);
+  assert.deepEqual(shown[0].origin, { kind: "newWord", word: "JEPA" });
+  assert.deepEqual([...lines.wordOrigins()], [["jepa", { created: true }], ["香精", { created: false }], ["卷烟纸", { created: false }]]);
+  // An undone line is no longer made of the word.
+  await lines.undo(shown[1].id);
+  await lines.undo(shown[0].id);
+  assert.equal(lines.wordOrigins().has("jepa"), false);
+});

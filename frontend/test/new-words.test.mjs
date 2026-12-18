@@ -243,3 +243,38 @@ test("a holder known only by code on one side takes its name from the other", ()
   const result = run({ kpl: [kpl("601777", "千里科技", "X;JEPA")], ths: [ths("601777", "601777", "JEPA"), ths("300608", "思特奇", "JEPA")] });
   assert.deepEqual(result.words[0].holders.map((h) => h.name).sort(), ["千里科技", "思特奇"].sort());
 });
+
+// ---- 第二段：去向的说法、行情栏那一行 ----
+import { newWordsLine } from "../new-words.mjs";
+
+const holdersOf = (n) => Array.from({ length: n }, (_, i) => ({ code: `60000${i}`, name: `股${i}`, from: ["kpl"], quote: null }));
+const fiveWords = () => ({ version: "v1", sources: { kpl: { used: true, historyDays: 20 }, ths: { used: true, historyDays: 20 } },
+  words: ["JEPA", "香精", "卷烟纸", "MATCH", "虚拟人"].map((word) => entry(word, { holders: holdersOf(3), kpl: 3 })), earlier: [] });
+const placeOf = (view, i) => view.items[i].lines.at(-1);
+
+test("where a word goes, before and after the closing round, and past the three a day", () => {
+  const before = newWordsView(record(fiveWords()), { themes: [], state: ledger([]), due: "20:30", handed: false });
+  assert.equal(placeOf(before, 0), "去向：等 20:30 定稿那一轮交模型认");
+  assert.equal(placeOf(before, 3), "去向：今天交不下（一天最多交模型 3 个），之后两个交易日再交");
+  const after = newWordsView(record(fiveWords()), { themes: [], state: ledger([]), due: "20:30", handed: true });
+  assert.equal(placeOf(after, 1), "去向：交给模型了，还没认出去向（那一轮没成的会再试，被上限挡住的之后两个交易日再交）");
+  const state = ledger([
+    { kind: "line.create", line: { id: "lj", name: "JEPA·世界模型" }, origin: { kind: "newWord", word: "JEPA", record: "w1" } },
+    { kind: "tag.bind", tag: "JEPA", lineId: "lj", match: "word", origin: { kind: "newWord", word: "JEPA", record: "w1" } },
+    { kind: "line.create", line: { id: "lx", name: "消费" } },
+    { kind: "tag.bind", tag: "香精", lineId: "lx", origin: { kind: "newWord", word: "香精", record: "w1" } },
+    { kind: "tag.generic", tag: "卷烟纸", origin: { kind: "newWord", word: "卷烟纸", record: "w1" } },
+  ]);
+  const origins = new Map([["jepa", { created: true }], ["香精", { created: false }]]);
+  const named = newWordsView(record(fiveWords()), { themes: [], state, origins, due: "20:30", handed: true });
+  assert.deepEqual([0, 1, 2].map((i) => placeOf(named, i)), ["去向：模型认成新线 JEPA·世界模型", "去向：模型接到线 消费", "去向：模型判成泛标签，不成线"]);
+  // The two after the three named ones now fit in the three.
+  assert.equal(placeOf(named, 3), "去向：交给模型了，还没认出去向（那一轮没成的会再试，被上限挡住的之后两个交易日再交）");
+  // The market line's half sentence.
+  assert.equal(newWordsLine(record(fiveWords()), { themes: [], state: ledger([]), due: "20:30", handed: false }),
+    "盘后新词：JEPA（3 家，等 20:30 模型认）、香精（3 家，等 20:30 模型认）、卷烟纸（3 家，等 20:30 模型认）等 5 个");
+  assert.equal(newWordsLine(record(fiveWords()), { themes: [], state, origins, handed: true }), "盘后新词：JEPA → 新线 JEPA·世界模型、香精 → 线 消费、卷烟纸 → 泛标签等 5 个");
+  assert.equal(newWordsLine(record({ ...fiveWords(), words: fiveWords().words.slice(0, 1) }), { themes: [{ id: "j", name: "JEPA", reasonWords: ["JEPA"] }], state: ledger([]) }), "盘后新词：JEPA 已在名单");
+  assert.equal(newWordsLine(record({ ...fiveWords(), words: [] }), {}), null);
+  assert.equal(newWordsLine(null, {}), null);
+});

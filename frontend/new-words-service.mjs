@@ -18,7 +18,7 @@
 import { randomUUID } from "node:crypto";
 import { fetchKplReasons } from "./kpl-reasons.mjs";
 import { getMarketSession, previousTradingDates } from "./market-calendar.mjs";
-import { HISTORY_DAYS, newWordsFor, newWordsView } from "./new-words.mjs";
+import { HISTORY_DAYS, newWordsFor, newWordsLine, newWordsView } from "./new-words.mjs";
 
 const FILE = "new-words.jsonl";
 const BACKFILL_FILE = "kpl-backfill.json";
@@ -223,6 +223,11 @@ export function createNewWordsService({
     viewOf(date, context = {}) {
       const record = latestOf(date);
       return record ? newWordsView(record, context) : null;
+    },
+    /** The market line's half sentence for `date` (newWordsLine), null when the day has no run or no word. */
+    lineOf(date, context = {}) {
+      const record = latestOf(date);
+      return record ? newWordsLine(record, context) : null;
     },
     start() {
       if (timer) return;

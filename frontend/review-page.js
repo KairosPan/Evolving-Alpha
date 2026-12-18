@@ -329,7 +329,9 @@ function changesHtml(changes, model, undo) {
   const rows = list(changes).map((change) => {
     const title = change.by === "model" && isText(change.run) ? ` title="${esc(`第 ${change.run} 轮，底稿在 .runtime/lines/${change.run}/`)}"` : "";
     const why = isText(change.why) ? `<small class="rv-change-why">${esc(`理由：${change.why}`)}</small>` : "";
-    return `<div class="rv-change"><span class="n">${esc(clockOf(change.at))}</span><span class="rv-change-text">${esc(change.text)}${why}</span>` +
+    // A change that came of a new word after the close says which.
+    const origin = change.origin?.kind === "newWord" && isText(change.origin.word) ? `（因为盘后新词 ${change.origin.word}）` : "";
+    return `<div class="rv-change"><span class="n">${esc(clockOf(change.at))}</span><span class="rv-change-text">${esc(change.text + origin)}${why}</span>` +
       `<small${title}>${esc(BY_WORDS[change.by] ?? "")}</small>${undoControl(change, undo)}</div>`;
   });
   const runs = runsText(model);

@@ -125,7 +125,7 @@ test("the words of the two trading days before come back as reported before", as
   await r.at("2026-12-17", "17:30");
   const view = r.service.viewOf("2026-12-17", { themes: [], state: null });
   assert.equal(view.items.length, 0);
-  assert.deepEqual(view.earlier, ["前几天报过：JEPA 今天开盘啦口径 2 家、同花顺口径 0 家，还没交模型认（交给模型认是下一段，还没上线）"]);
+  assert.deepEqual(view.earlier, ["前几天报过：JEPA 今天开盘啦口径 2 家、同花顺口径 0 家，等定稿那一轮交模型认"]);
 });
 
 test("on a Saturday and on Monday before the close, the day is Friday's; its next-morning fetch is Saturday 08:40", async () => {

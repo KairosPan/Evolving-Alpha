@@ -931,8 +931,26 @@ export function createLineService({
         // A model's record made before each decision kept its reason holds
         // only which round it was: no reason.
         const why = AGENT_BY.has(r.by) && typeof r.why === "string" && !ROUND_WORDS.has(r.why) ? r.why : "";
-        return { id: r.id, at: r.at, by: r.by, run: r.run ?? null, text: textOf(r, byId), why, undone, canUndo };
+        // What a change came of: a new word after the close (its word only).
+        const origin = r.origin?.kind === "newWord" && typeof r.origin.word === "string" ? { origin: { kind: "newWord", word: r.origin.word } } : {};
+        return { id: r.id, at: r.at, by: r.by, run: r.run ?? null, text: textOf(r, byId), why, undone, canUndo, ...origin };
       });
+  }
+
+  // The words the model placed after the close (records with a new word's
+  // origin still in effect): Map<tagKey(word), { created }>, `created` when a
+  // new line was made of it.
+  function wordOrigins() {
+    const s = state();
+    const out = new Map();
+    for (const r of load()) {
+      if (r?.origin?.kind !== "newWord" || typeof r.origin.word !== "string" || s.undone.has(r.id)) continue;
+      if (r.kind !== "line.create" && r.kind !== "tag.bind" && r.kind !== "tag.generic") continue;
+      const key = tagKey(r.origin.word);
+      const created = r.kind === "line.create" && Boolean(lineOf(s, r.line?.id));
+      out.set(key, { created: (out.get(key)?.created ?? false) || created });
+    }
+    return out;
   }
 
   // What became of a review's candidates since the review was made, by the
@@ -985,6 +1003,7 @@ export function createLineService({
     adoptIgnition: (input) => serial(() => adoptIgnitionNow(input)),
     undo: (recordId) => serial(() => undoNow(recordId)),
     changes,
+    wordOrigins,
     /** What one record changed, in the words of the changes list. */
     describe: (record) => textOf(record, new Map(load().map((r) => [r.id, r]))),
     recheck,

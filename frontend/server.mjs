@@ -564,6 +564,32 @@ export function createWorkbenchServer({
       model: lineModelService().status(),
     };
   }
+  // What the new words of `date` are read against: the list and the ledger as
+  // they are now, what the model made of each word, whether the day's closing
+  // round was made (its review is saved) and when it is due (Beijing HH:MM).
+  function wordsContext(date, handed) {
+    let due = null;
+    try {
+      const at = reviewService().dueAt?.(date);
+      if (Number.isFinite(at)) due = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(at));
+    } catch { /* no time said */ }
+    const lines = lineService();
+    return { themes: themesService().list(), state: lines.state(), origins: typeof lines.wordOrigins === "function" ? lines.wordOrigins() : new Map(), handed, due };
+  }
+  // The market line's new words: of the day the line shows (the session's
+  // look, else the latest review), { date, line }; null without one.
+  function withNewWords(state) {
+    const date = [state?.live?.date, state?.review?.date].find((d) => typeof d === "string" && isRealDate(d));
+    if (!date) return { ...state, newWords: null };
+    try {
+      const service = newWordsService();
+      const line = typeof service.lineOf === "function" ? service.lineOf(date, wordsContext(date, state?.review?.date === date)) : null;
+      return { ...state, newWords: line ? { date, line } : null };
+    } catch (error) {
+      console.error(`${date} 的盘后新词那半句没读出来：${error?.message ?? error}`);
+      return { ...state, newWords: null };
+    }
+  }
   // How the model's runs about trading day `date` went (line-model.mjs
   // roundsOf), or null when that cannot be said: the reviews answer without it.
   function roundsOn(date) {
@@ -1062,7 +1088,7 @@ export function createWorkbenchServer({
     {
       path: /^\/api\/review$/,
       methods: {
-        GET: async (req, res) => json(res, 200, withModelRounds(reviewService().status())),
+        GET: async (req, res) => json(res, 200, withNewWords(withModelRounds(reviewService().status()))),
       },
     },
     {
@@ -1087,7 +1113,7 @@ export function createWorkbenchServer({
           // The new words of the day are an extra too, read against the list and the ledger as they are now.
           let words = null;
           try {
-            words = newWordsService().viewOf(date, { themes: themesService().list(), state: lineService().state() }) ?? null;
+            words = newWordsService().viewOf(date, wordsContext(date, day.review != null)) ?? null;
           } catch (error) {
             console.error(`${date} 的盘后新词没读出来：${error?.message ?? error}`);
           }
