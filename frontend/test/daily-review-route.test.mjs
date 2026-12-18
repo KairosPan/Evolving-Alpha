@@ -210,3 +210,20 @@ test("GET /api/review carries the market line's new words of the day it shows; t
     assert.ok(context.origins instanceof Map);
   }
 });
+
+test("the new words' context carries the two themes to delete; deleting a theme asks the lines to make a waiting word's theme", async (t) => {
+  const review = { status: () => ({ review: { date: "2026-12-16" }, live: null }), reviewOf: (date) => ({ date, review: { date }, live: null }), start() {}, stop() {} };
+  const contexts = [];
+  const newWords = { viewOf: (date, context) => { contexts.push(context); return { date }; }, lineOf: () => null, start() {}, stop() {} };
+  const store = await tempStore(t);
+  const themes = createThemesService({ store, seed: [{ id: "auto-x", name: "旧", description: "", index: null, cores: [{ symbol: "sh600001", name: "甲", role: "领涨" }], followers: [], universeNote: "" }] });
+  const real = createLineService({ store, themes, reasons: null });
+  let filled = 0;
+  const spare = [{ themeId: "auto-x", name: "旧", last: null }];
+  const lines = { ...real, spareThemes: (date) => (date === "2026-12-16" ? spare : []), fillNewWords: async () => { filled += 1; } };
+  const { call } = await serve(t, { review, newWords, store, themes, lines });
+  await call("GET", "/api/review/2026-12-16");
+  assert.deepEqual(contexts[0].spare, spare);
+  assert.equal((await call("DELETE", "/api/themes/auto-x")).status, 204);
+  assert.equal(filled, 1);
+});
