@@ -385,7 +385,8 @@ function plan(s, d, by) {
       const line = lineOf(s, d.lineId);
       if (!line) return { refused: NO_LINE };
       const now = s.tags.get(key);
-      if (now && lineOf(s, now.lineId)?.id === line.id && (now.match === "word") === byWord) return { noop: true };
+      // The same line: nothing to do, unless a plain bind is made a bind by the word (a plain one never undoes that).
+      if (now && lineOf(s, now.lineId)?.id === line.id && (!byWord || now.match === "word")) return { noop: true };
       const before = { lineId: now ? now.lineId : null, lineName: nameOf(s, now), generic: s.generic.has(key), ...(now?.match === "word" ? { match: "word" } : {}) };
       return { fields: { tag: d.tag.trim(), lineId: line.id, lineName: line.name, ...(byWord ? { match: "word" } : {}), before } };
     }

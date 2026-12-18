@@ -234,7 +234,10 @@ export function validateNaming(raw, evidence) {
     const tags = c.tags ?? [];
     if (!Array.isArray(tags) || !tags.every(isText)) throw schema(`候选线 ${c.id} 的 tags 要是一串标签。`);
     const candidate = candidateOf.get(c.id);
-    const own = new Set([tagKey(candidate.tag), ...candidate.members.flatMap((m) => m.reasons.map(tagKey))]);
+    // A new word's members' tags are mostly other themes': only the word and its other spellings may go with it.
+    const own = isObject(candidate.newWord)
+      ? new Set([tagKey(candidate.tag), ...(candidate.newWord.merged ?? []).map(tagKey)])
+      : new Set([tagKey(candidate.tag), ...candidate.members.flatMap((m) => m.reasons.map(tagKey))]);
     for (const tag of tags) if (!own.has(tagKey(tag))) throw reference(`候选线 ${c.id} 的成员没带过标签“${tag}”。`);
     const out = { id: c.id, decision: c.decision, events: checked, tags, why, evidence: evidenceIds };
     if (c.decision === "continues") {

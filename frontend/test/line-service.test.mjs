@@ -1544,3 +1544,13 @@ test("a look during the session carries the hint of Tonghuashun's new words; one
   const broken = await setup(t, { deps: { hint: () => { throw new Error("x"); } } });
   assert.equal((await broken.lines.look({ date: DATE, stocks: POOL, at: T1 })).newWords, undefined);
 });
+
+test("a new word that is also today's regular candidate (the same tag) is handed once, as the regular one", async (t) => {
+  const calls = [];
+  const namer = { name: async (input) => { calls.push(input); return { status: "done" }; } };
+  const reasons = new Map([["sh600797", ["JEPA"]], ["sz000409", ["JEPA"]], ["sh600126", ["JEPA"]]]);
+  const { lines } = await setup(t, { namer, reasons, deps: { newWordsOf: () => ({ record: wordRun(["JEPA", "香精"]), earlier: [] }) } });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  assert.deepEqual(calls[0].candidates.map((c) => [c.tag, Boolean(c.newWord)]), [["JEPA", false], ["香精", true]]);
+});

@@ -384,7 +384,7 @@ export function createLineService({
       const s = state();
       const { basis, groups } = groupByLines(closing.pool, (symbol) => closing.tags.get(symbol) ?? [], s);
       const regular = basis === "reason" ? groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS) : [];
-      const ready = [...regular, ...wordsFor(closing.newWords, closing.pool, s, regular.length)];
+      const ready = [...regular, ...wordsFor(closing.newWords, closing.pool, s, regular)];
       if (handed.date === date) for (const g of ready) handed.close.add(g.key);
       // Nothing left to name (named meanwhile): the naming is not waited for any more.
       if (!ready.length) closing.namingFailed = false;
@@ -671,11 +671,15 @@ export function createLineService({
 
   // The new words of a run still waiting for the model, as candidates: as
   // many as the round has room for after `regular` (none when it cannot be read).
+  // A word that is a regular candidate's tag today (`regular`, the regular
+  // candidates) goes as that one only: one tag, one answer.
   function wordsFor(input, pool, s, regular) {
     if (!input?.record) return [];
     try {
+      const taken = new Set(regular.map((g) => tagKey(g.tag ?? "")));
       return newWordCandidates({ record: input.record, earlier: input.earlier ?? [], themes: themes.list(), state: s, pool })
-        .slice(0, Math.max(0, MAX_CANDIDATES - regular));
+        .filter((g) => !taken.has(tagKey(g.tag)))
+        .slice(0, Math.max(0, MAX_CANDIDATES - regular.length));
     } catch (error) {
       log(`盘后新词没交上（${input.record.date ?? ""}）：${error?.message ?? error}`);
       return [];
@@ -698,8 +702,9 @@ export function createLineService({
     const s = state();
     const { basis, groups } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
     focusDay(date);
-    const regular = basis === "reason" ? groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS && !handed.close.has(g.key)) : [];
-    const words = wordsFor(newWords, pool, s, regular.length).filter((g) => !handed.close.has(g.key));
+    const regularAll = basis === "reason" ? groups.filter((g) => g.candidate && g.limitUpCount >= CLOSE_MIN_LIMIT_UPS) : [];
+    const regular = regularAll.filter((g) => !handed.close.has(g.key));
+    const words = wordsFor(newWords, pool, s, regularAll).filter((g) => !handed.close.has(g.key));
     // The answers stand on the day book, not on this pool: they come even when it has no reasons (and no new word).
     if (basis !== "reason" && !words.length) {
       startAnswering(Promise.resolve(), { date, at: isoOf(at) });

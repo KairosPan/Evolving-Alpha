@@ -390,3 +390,13 @@ test("a new word's decisions carry their origin; a new line or a continued one b
     { id: "c3", decision: "generic", tags: [], why: "太泛", evidence: [] },
   ], merges: [], renames: [] }, evidence), (e) => e.category === "SCHEMA");
 });
+
+test("a new-word candidate's tags are the word (or its other spellings) only, not its members' Tonghuashun tags", () => {
+  const evidence = wordEvidence([], [wordCandidate("JEPA")]);
+  assert.throws(() => validateNaming({ candidates: [
+    { id: "c1", decision: "new", name: "JEPA", catalyst: "据涨停原因说", events: [], tags: ["JEPA", "算力调度"], why: "新题材", evidence: ["n2"] },
+  ], merges: [], renames: [] }, evidence), (e) => e.category === "REFERENCE");
+  assert.ok(validateNaming({ candidates: [
+    { id: "c1", decision: "new", name: "JEPA", catalyst: "据涨停原因说", events: [], tags: ["JEPA", "LeCun"], why: "新题材", evidence: ["n2"] },
+  ], merges: [], renames: [] }, evidence));
+});

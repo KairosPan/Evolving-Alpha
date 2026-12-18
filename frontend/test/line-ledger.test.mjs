@@ -475,8 +475,8 @@ test("a word bound by the word: folded with match, not a noop over a plain bind,
   r = [...r, p.record];
   assert.equal(foldLedger(r).tags.get("jepa").match, "word");
   assert.deepEqual(planDecision(foldLedger(r), { kind: "tag.bind", tag: "jepa", lineId: "l1", match: "word" }, meta(4)), { noop: true });
-  // A plain bind over a word bind is a change too (back to the tag alone).
-  assert.ok(planDecision(foldLedger(r), { kind: "tag.bind", tag: "JEPA", lineId: "l1" }, meta(4)).record);
+  // A plain bind to the same line leaves the word bind as it is (only an undo takes it back).
+  assert.deepEqual(planDecision(foldLedger(r), { kind: "tag.bind", tag: "JEPA", lineId: "l1" }, meta(4)), { noop: true });
   r = undo(r, "r3", meta(5, { by: "owner" }));
   const s = foldLedger(r);
   assert.equal(s.tags.get("jepa").lineId, "l1");

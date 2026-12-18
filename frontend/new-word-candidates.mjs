@@ -58,11 +58,11 @@ export function newWordCandidates({ record, earlier = [], themes = [], state, po
     const then = list(earlier).find((e) => e?.date === item.date)?.record;
     const original = list(then?.result?.words).find((entry) => entry?.word === item.word);
     if (!original) continue;
-    entries.push({ entry: { ...original, kpl: item.kpl, ths: item.ths, regular: false }, holders: list(item.holders), quotesFrom: list(original.holders), earlierFrom: item.date });
+    entries.push({ entry: { ...original, kpl: item.kpl, ths: item.ths, regular: false }, holders: list(item.holders), quotesFrom: list(original.holders), earlierFrom: item.date, at: then?.kplAt ?? null });
   }
   const out = [];
   const seen = new Set();
-  for (const { entry, holders, quotesFrom, earlierFrom } of entries) {
+  for (const { entry, holders, quotesFrom, earlierFrom, at = record?.kplAt ?? null } of entries) {
     if (out.length >= NEW_WORD_MAX) break;
     const key = tagKey(entry.word);
     if (seen.has(key)) continue;
@@ -92,7 +92,7 @@ export function newWordCandidates({ record, earlier = [], themes = [], state, po
       limitUpCount: holders.length, leader: shown[0], members: shown,
       newWord: {
         word: entry.word, merged: list(entry.merged).filter(isText), kpl: Number(entry.kpl) || 0, ths: Number(entry.ths) || 0,
-        likely: where.kind === "likely" ? where.name : null, earlierFrom, record: recordIdOf(record), at: record?.kplAt ?? null, quotes,
+        likely: where.kind === "likely" ? where.name : null, earlierFrom, record: recordIdOf(record), at, quotes,
       },
     });
   }
