@@ -25,12 +25,19 @@ import { isKnownTradingDate, previousTradingDates } from "./market-calendar.mjs"
  * The rubrics, by version. 走强: the members' average change at least `up`
  * (%) and no fewer limit-ups than the day before. 走弱: the average at most
  * `down`; or fewer limit-ups than `half` of the day before's with the dragon
- * closing down (a line without a dragon: the average alone). The rest 分歧.
+ * closing down (a line without a dragon: the average alone), counted only
+ * while the average is under `thinBelow` (null: always). The rest 分歧.
+ *
+ * v1 (the replay of 10-28..12-17, docs/superpowers/plans/2026-12-17-stage2c-replay-result.md):
+ * the numbers stay; a day whose members rose by 走强's average is not 走弱
+ * for fewer limit-ups alone (12-01, 量子科技: +7.4% on average was 走弱 under v0).
  */
 export const RUBRICS = Object.freeze({
-  v0: Object.freeze({ up: 2, down: -2, half: 0.5, note: "流程设计的起步值，还没重放" }),
+  v0: Object.freeze({ up: 2, down: -2, half: 0.5, thinBelow: null, name: "起步值", note: "流程设计的起步值，还没重放" }),
+  v1: Object.freeze({ up: 2, down: -2, half: 0.5, thinBelow: 2, name: "重放后定",
+    note: "12-18 在 10-28 到 12-17 的逐日记录和日线库上重放后定：数不动；成员平均涨了 2% 及以上的那天，不因为涨停家数减半、总龙收跌就判走弱" }),
 });
-export const CURRENT_RUBRIC = "v0";
+export const CURRENT_RUBRIC = "v1";
 export const MAX_MEMBERS = 30;
 export const MEMBER_DAYS = 3;
 export const MIN_QUOTED_SHARE = 0.5;
@@ -53,9 +60,29 @@ export function belongsOf(frozen) {
   return belongsTo({ tagKeys: new Set(frozen?.tagKeys ?? []), words: frozen?.words ?? [] });
 }
 
+/**
+ * How many boards in a row each limit-up of the day book stands on:
+ * (date, symbol) -> number, or null when it did not seal that day. Counted
+ * day by day over the kept records (a record without reasons still carries
+ * its seals), chained only across a kept trading day before; never less than
+ * the pool's own count. Tonghuashun's own count reads "7天6板" (a break in
+ * the run) as 1, so the count alone understates a run that went on after it.
+ */
+export function runsOf(records) {
+  const runs = new Map();
+  for (const date of [...records.keys()].sort()) {
+    const before = runs.get(previousTradingDates(date, 1)[0]) ?? null;
+    const today = new Map();
+    for (const [symbol, entry] of Object.entries(records.get(date)?.up ?? {}))
+      today.set(symbol, Math.max(before?.has(symbol) ? before.get(symbol) + 1 : 1, boardOf(entry)));
+    runs.set(date, today);
+  }
+  return (date, symbol) => runs.get(date)?.get(symbol) ?? null;
+}
+
 // The line's limit-ups of `dates` (oldest first), folded by stock: its top
-// board, its latest limit-up and that day's first seal, its latest name.
-function foldUps(dates, records, belongs) {
+// board (by `run`), its latest limit-up and that day's first seal, its latest name.
+function foldUps(dates, records, belongs, run) {
   const seen = new Map();
   for (const date of dates) {
     const record = records.get(date);
@@ -63,7 +90,7 @@ function foldUps(dates, records, belongs) {
     for (const [symbol, entry] of Object.entries(record.up ?? {})) {
       if (!belongs(entry)) continue;
       const known = seen.get(symbol) ?? { symbol, name: null, top: 0, lastUp: null, firstSeal: null };
-      known.top = Math.max(known.top, boardOf(entry));
+      known.top = Math.max(known.top, run(date, symbol) ?? boardOf(entry));
       known.lastUp = date;
       known.firstSeal = sealOf(entry);
       known.name = nameOf(entry) ?? known.name;
@@ -75,7 +102,7 @@ function foldUps(dates, records, belongs) {
 
 /**
  * The members a day is scored by: the line's limit-ups of the MEMBER_DAYS
- * trading days before `day`, highest board first, then the latest limit-up,
+ * trading days before `day`, highest board (runsOf) first, then the latest limit-up,
  * then that day's earliest first seal; MAX_MEMBERS at most. `read` and
  * `missing` are those days (oldest first) with and without a record that
  * carries reasons.
@@ -83,7 +110,7 @@ function foldUps(dates, records, belongs) {
 export function membersBefore({ day, records, frozen, previousTradingDatesImpl = previousTradingDates }) {
   const dates = previousTradingDatesImpl(day, MEMBER_DAYS).slice().sort();
   const belongs = belongsOf(frozen);
-  const members = foldUps(dates, records, belongs).slice(0, MAX_MEMBERS);
+  const members = foldUps(dates, records, belongs, runsOf(records)).slice(0, MAX_MEMBERS);
   return {
     members,
     read: dates.filter((date) => read(records.get(date))),
@@ -101,7 +128,7 @@ export function lineUpOn({ date, records, frozen }) {
 
 /**
  * The rules' dragon before `day`: of the line's limit-ups in this round (from
- * roundStart over the kept days before `day`), the highest board; a tie to
+ * roundStart over the kept days before `day`), the highest board (runsOf); a tie to
  * the latest limit-up, then to the earliest first seal there. Null when the
  * round has none.
  */
@@ -110,7 +137,7 @@ export function ruleDragon({ day, records, frozen }) {
   const belongs = belongsOf(frozen);
   const start = roundStart(countsOf({ dates, records, belongs }));
   if (start === null) return null;
-  const best = foldUps(dates.filter((date) => date >= start), records, belongs)[0];
+  const best = foldUps(dates.filter((date) => date >= start), records, belongs, runsOf(records))[0];
   return best ? { symbol: best.symbol, name: best.name } : null;
 }
 
@@ -142,7 +169,8 @@ export function judge({ rubric = CURRENT_RUBRIC, members, closes, lineUp, lineUp
   const dragonChange = dragon ? closes.get(dragon.symbol)?.change ?? null : null;
   const figures = { avg, quoted: changes.length, members: list.length, lineUp, lineUpBefore, dragonChange: finite(dragonChange) ? dragonChange : null };
   if (avg >= rule.up - EPSILON && lineUp >= lineUpBefore) return { actual: "走强", figures };
-  const thinned = lineUp < lineUpBefore * rule.half && figures.dragonChange !== null && figures.dragonChange < 0;
+  const thinned = lineUp < lineUpBefore * rule.half && figures.dragonChange !== null && figures.dragonChange < 0 &&
+    (rule.thinBelow === null || avg < rule.thinBelow - EPSILON);
   if (avg <= rule.down + EPSILON || thinned) return { actual: "走弱", figures };
   return { actual: "分歧", figures };
 }

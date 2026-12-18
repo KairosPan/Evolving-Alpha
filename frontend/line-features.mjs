@@ -10,7 +10,7 @@
 // not said what it is), only how far a stock closed under the round's
 // highest close, when there are daily closes to tell.
 import { countsOf, roundStart } from "./line-days.mjs";
-import { belongsOf } from "./line-score.mjs";
+import { belongsOf, runsOf } from "./line-score.mjs";
 
 export const FEATURE_KINDS = Object.freeze(["identity", "backRow", "height", "counts", "mix", "yesterdayUps", "notices", "catalyst", "market", "others"]);
 export const BACK_ROW_DAYS = 3;
@@ -26,9 +26,10 @@ const abs1 = (value) => Math.abs(value).toFixed(1);
 const signed = (value) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${abs1(value)}%`;
 const closeText = (value) => (value > 0 ? `收涨 ${abs1(value)}%` : value < 0 ? `收跌 ${abs1(value)}%` : `平收 ${abs1(value)}%`);
 const boards = (streak) => (streak === 1 ? "首板" : `${streak} 连板`);
-const boardOf = (entry) => (Number.isSafeInteger(entry?.s) && entry.s > 0 ? entry.s : 1);
 const read = (record) => Boolean(record) && record.reasons === true;
 const text = (value) => (typeof value === "string" ? value.trim() : "");
+// A sentence of someone else's (the ledger's catalyst) without its own last stop, to go on after it.
+const clause = (value) => text(value).replace(/[。；;，,.\s]+$/u, "");
 
 /**
  * The features of one line, numbered f1… in the order of FEATURE_KINDS (one
@@ -61,7 +62,7 @@ export function featuresOf({
   const days = [...new Set(dates)].filter((date) => date <= asOf).sort();
   const recs = new Map([...records].filter(([date]) => date <= asOf));
   const belongs = belongsOf(frozen);
-  const ctx = { asOf, days, recs, belongs, closes, bars, counts: countsOf({ dates: days, records: recs, belongs }) };
+  const ctx = { asOf, days, recs, belongs, closes, bars, run: runsOf(recs), counts: countsOf({ dates: days, records: recs, belongs }) };
   const features = [];
   const add = (kind, made) => features.push({ id: `f${features.length + 1}`, kind, ...made });
 
@@ -114,7 +115,7 @@ function identityOf(person, ctx) {
   const change = changeOf(ctx, person.symbol);
   const data = {
     symbol: person.symbol, identity: person.identity ?? null, by: person.by ?? null, since: person.day ?? null,
-    sealed: Boolean(entry), board: entry ? boards(boardOf(entry)) : null, change,
+    sealed: Boolean(entry), board: entry ? boards(ctx.run(asOf, person.symbol)) : null, change,
     lastSeal: null, lastBoard: null, breakDay: null, breakChange: null, unsealedDays: null, unread: null, drawdown: null, peakDate: null,
   };
   const parts = [];
@@ -132,7 +133,7 @@ function identityOf(person, ctx) {
     const last = sealedDays.at(-1) ?? null;
     if (last === null) parts.push(`近 ${ctx.days.length} 个交易日的逐日记录里没有它的涨停`);
     else {
-      const lastBoard = boardOf(ctx.recs.get(last).up[person.symbol]);
+      const lastBoard = ctx.run(last, person.symbol);
       const breakDay = ctx.days[ctx.days.indexOf(last) + 1];
       const since = ctx.days.slice(ctx.days.indexOf(breakDay));
       const unsealed = since.filter((date) => read(ctx.recs.get(date))).length;
@@ -148,12 +149,15 @@ function identityOf(person, ctx) {
       parts.push(`${broke}${breakClose}`, run);
     }
   }
-  // How far asOf's close stands under the round's highest close.
+  // How far asOf's close stands under the round's highest close: the closes
+  // must reach back to the round's first day and forward to asOf.
   const start = roundStart(ctx.counts);
   if (start !== null) {
-    const round = barsOf(ctx, person.symbol).filter((bar) => bar.date >= start);
+    const all = barsOf(ctx, person.symbol);
+    const round = all.filter((bar) => bar.date >= start);
     const last = round.at(-1);
     if (!last || last.date !== asOf) parts.push("没有日线，算不了离这一轮最高收盘多远");
+    else if (all[0].date > start) parts.push(`日线从 ${md(all[0].date)} 起，没盖住这一轮（${md(start)} 起），算不了离这一轮最高收盘多远`);
     else {
       const peak = round.reduce((top, bar) => (bar.close > top.close ? bar : top), round[0]);
       if (peak.date === asOf || peak.close <= last.close) parts.push("收盘是这一轮的最高收盘");
@@ -194,22 +198,22 @@ function backRowOf(ctx, named) {
   return { text: `后排近 ${BACK_ROW_DAYS} 个交易日（不算带身份的）：${pieces.join("；") || "没有可比的日子"}`, data: { days: out } };
 }
 
-const topOf = (ups) => {
+const topOf = (ctx, date, ups) => {
   if (!ups || ups.length === 0) return null;
-  const top = Math.max(...ups.map(([, entry]) => boardOf(entry)));
-  return { top, stocks: ups.filter(([, entry]) => boardOf(entry) === top).map(([symbol, entry]) => ({ symbol, name: text(entry?.n) || symbol })) };
+  const top = Math.max(...ups.map(([symbol]) => ctx.run(date, symbol)));
+  return { top, stocks: ups.filter(([symbol]) => ctx.run(date, symbol) === top).map(([symbol, entry]) => ({ symbol, name: text(entry?.n) || symbol })) };
 };
 
 function heightOf(ctx) {
   const { asOf } = ctx;
-  const now = topOf(upsOf(ctx, asOf));
+  const now = topOf(ctx, asOf, upsOf(ctx, asOf));
   const data = { date: asOf, top: now?.top ?? null, names: now ? now.stocks.map((s) => s.name).slice(0, MAX_HEIGHT_NAMES) : [], before: null };
   const pieces = [];
   if (!read(ctx.recs.get(asOf))) pieces.push(`${md(asOf)} 没读到`);
   else if (!now) pieces.push(`${md(asOf)} 这条线没有涨停`);
   else pieces.push(`${md(asOf)} 这条线最高 ${now.top} 板（${data.names.join("、")}${now.stocks.length > MAX_HEIGHT_NAMES ? " 等" : ""}）`);
   const from = previousDay(ctx, asOf);
-  const then = from ? topOf(upsOf(ctx, from)) : null;
+  const then = from ? topOf(ctx, from, upsOf(ctx, from)) : null;
   if (then && read(ctx.recs.get(asOf))) {
     const today = ctx.recs.get(asOf);
     const stocks = then.stocks.slice(0, MAX_HEIGHT_NAMES);
@@ -247,7 +251,7 @@ function mixOf(ctx) {
   const { asOf } = ctx;
   const ups = upsOf(ctx, asOf);
   if (ups === null) return { text: `${md(asOf)} 没读到`, data: { date: asOf, total: null, ladder: null, first: null } };
-  const ladder = ups.filter(([, entry]) => boardOf(entry) >= 2).length;
+  const ladder = ups.filter(([symbol]) => ctx.run(asOf, symbol) >= 2).length;
   const first = ups.length - ladder;
   if (ups.length === 0) return { text: `${md(asOf)} 这条线涨停 0 家`, data: { date: asOf, total: 0, ladder: null, first: null } };
   return { text: `${md(asOf)} 这条线涨停 ${ups.length} 家：连板 ${ladder} 家、首板 ${first} 家`, data: { date: asOf, total: ups.length, ladder, first } };
@@ -282,7 +286,7 @@ function noticesOf(notices, memberCount, limit) {
 }
 
 function catalystOf(line, asOf) {
-  const catalyst = text(line?.catalyst);
+  const catalyst = clause(line?.catalyst);
   const events = (Array.isArray(line?.events) ? line.events : []).filter((e) => typeof e?.date === "string" && e.date <= asOf && text(e.what))
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   const latest = events.at(-1) ?? null;

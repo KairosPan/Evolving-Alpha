@@ -182,8 +182,33 @@ test("what is missing is said, not counted", () => {
   assert.equal(textOf(features, "others"), "别的线 12-11：没有别的活着的线；没有新冒出来、还没归线的标签");
 });
 
+test("daily closes that start inside the round do not tell its highest close", () => {
+  const short = new Map([[A, [{ date: "2026-12-10", close: 16.29 }, { date: "2026-12-11", close: 16.8 }]]]);
+  const [dragon] = byKind(featuresOf(input({ bars: short })), "identity");
+  assert.match(dragon.text, /日线从 12-10 起，没盖住这一轮（12-03 起），算不了离这一轮最高收盘多远$/);
+  assert.equal(dragon.data.drawdown, null);
+});
+
+test("boards are counted over the day book, not only by the pool's own count", () => {
+  // The pool reads "N天M板" with a break in it as 1: every seal of A says s=1 here.
+  const recs = records();
+  for (const date of ["2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09"]) recs.get(date).up[A].s = 1;
+  recs.get("2026-12-11").up[D].s = 1;
+  const features = featuresOf(input({ records: recs }));
+  const [dragon] = byKind(features, "identity");
+  assert.match(dragon.text, /12-09 5 连板，12-10 断板/);
+  assert.equal(dragon.data.lastBoard, "5 连板");
+  assert.match(textOf(features, "height"), /^12-11 这条线最高 3 板（东信和平）/);
+  assert.equal(textOf(features, "mix"), "12-11 这条线涨停 2 家：连板 1 家、首板 1 家");
+});
+
+test("a catalyst's own last stop is not doubled", () => {
+  const features = featuresOf(input({ line: { id: "l-q", name: "量子科技", catalyst: "抗量子密码带起的量子科技行情。", events: [] } }));
+  assert.match(textOf(features, "catalyst"), /^账本里的催化：抗量子密码带起的量子科技行情；账本里没记事件；/);
+});
+
 test("no 破位 anywhere", () => {
-  const falls = new Map([[A, [{ date: "2026-12-09", close: 20 }, { date: "2026-12-10", close: 14 }, { date: "2026-12-11", close: 10 }]]]);
+  const falls = new Map([[A, [{ date: "2026-12-03", close: 12 }, { date: "2026-12-09", close: 20 }, { date: "2026-12-10", close: 14 }, { date: "2026-12-11", close: 10 }]]]);
   const features = featuresOf(input({ bars: falls, closes: new Map([[A, { change: -28.6 }]]) }));
   for (const feature of features) assert.equal(feature.text.includes("破位"), false, feature.text);
   assert.match(byKind(features, "identity")[0].text, /比这一轮最高收盘（12-09）低 50\.0%/);

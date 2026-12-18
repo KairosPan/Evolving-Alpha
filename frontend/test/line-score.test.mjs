@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   CURRENT_RUBRIC, MAX_MEMBERS, MEMBER_DAYS, MIN_QUOTED_SHARE, RUBRICS,
-  belongsOf, dragonFor, hitRate, judge, lineUpOn, membersBefore, ruleDragon,
+  belongsOf, dragonFor, hitRate, judge, lineUpOn, membersBefore, ruleDragon, runsOf,
 } from "../line-score.mjs";
 import { tagKey } from "../line-ledger.mjs";
 import { previousTradingDates } from "../market-calendar.mjs";
@@ -44,6 +44,28 @@ test("members are the line's limit-ups of the three trading days before, thirty 
   assert.equal(MAX_MEMBERS, 30);
   assert.equal(capped.length, 30);
   assert.deepEqual(capped.at(-1).symbol, "q29");
+});
+
+test("a run is counted over the day book, not only by the pool's own count", () => {
+  // Tonghuashun says "7天6板" for a stock that sealed 12-03..12-09 after a break: the pool's count reads 1.
+  const records = new Map([
+    ["2026-12-03", day({ a: up("量子科技", 1, 143500, "电科网安") })],
+    ["2026-12-04", day({ a: up("量子科技", 1) })],
+    ["2026-12-07", day({ a: up("量子科技", 1) }, { reasons: false })],
+    ["2026-12-08", day({ a: up("量子科技", 1), b: up("量子科技", 4, 93000, "长虹美菱") })],
+    ["2026-12-09", day({ a: up("量子科技", 1), b: up("量子科技", 1) })],
+    ["2026-12-11", day({ a: up("量子科技", 1), c: up("量子科技", 3) })],
+  ]);
+  const run = runsOf(records);
+  assert.deepEqual(["2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09"].map((d) => run(d, "a")), [1, 2, 3, 4, 5], "a day without reasons still carries its seals");
+  assert.equal(run("2026-12-09", "b"), 5, "the pool's 4 the day before, chained");
+  assert.equal(run("2026-12-11", "a"), 1, "12-10 is not kept: no chaining across it");
+  assert.equal(run("2026-12-11", "c"), 3, "the pool's own count when it says more");
+  assert.equal(run("2026-12-10", "a"), null);
+  assert.equal(run("2026-12-11", "b"), null);
+  const { members } = membersBefore({ day: "2026-12-10", records, frozen });
+  assert.deepEqual(members.map((m) => [m.symbol, m.top]), [["a", 5], ["b", 5]]);
+  assert.deepEqual(ruleDragon({ day: "2026-12-10", records, frozen }), { symbol: "a", name: "电科网安" }, "same height, same day: the earlier first seal");
 });
 
 test("a day not read keeps the members it has and says so", () => {
@@ -102,7 +124,25 @@ test("the rubric starts at v0", () => {
   assert.equal(RUBRICS.v0.up, 2);
   assert.equal(RUBRICS.v0.down, -2);
   assert.equal(RUBRICS.v0.half, 0.5);
+  assert.equal(RUBRICS.v0.thinBelow, null);
   assert.ok(RUBRICS[CURRENT_RUBRIC]);
+});
+
+test("v1 is the replayed rubric", () => {
+  assert.equal(CURRENT_RUBRIC, "v1");
+  const { up, down, half, thinBelow } = RUBRICS.v1;
+  assert.deepEqual({ up, down, half, thinBelow }, { up: 2, down: -2, half: 0.5, thinBelow: 2 });
+  assert.match(RUBRICS.v1.note, /重放/);
+});
+
+test("under v1 fewer limit-ups with the dragon down is not 走弱 when the members rose by the 走强 average", () => {
+  // 12-01, 量子科技: members +7.4% on average, limit-ups 4 -> 1, the dragon -1.3%.
+  const closes = new Map([...closesOf([7.4, 7.4]), ["d", { change: -1.3 }]]);
+  const day = { members: members(2), closes, lineUp: 1, lineUpBefore: 4, dragon: { symbol: "d", name: "总龙", by: "owner" } };
+  assert.equal(judge({ ...day, rubric: "v0" }).actual, "走弱");
+  assert.equal(judge({ ...day, rubric: "v1" }).actual, "分歧");
+  const lower = new Map([...closesOf([1.9, 1.9]), ["d", { change: -1.3 }]]);
+  assert.equal(judge({ ...day, closes: lower, rubric: "v1" }).actual, "走弱", "under +2% the thinning still counts");
 });
 
 test("走强 needs an average of +2% and no fewer limit-ups than the day before", () => {
