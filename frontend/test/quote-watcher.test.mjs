@@ -1,6 +1,6 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTape } from "../quote-tape.mjs";
@@ -11,6 +11,13 @@ import { WATCH_MAX, cadenceAt, createQuoteWatcher, nextTickAt, tapeListOf } from
 import { book, instant, quoteLine } from "./fixtures/paper-books.mjs";
 
 const TODAY = "2026-12-21"; // a Monday
+const temps = [];
+after(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
+const tempDir = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  temps.push(dir);
+  return dir;
+};
 const at = (clock, date = TODAY) => instant(`${date} ${clock}`);
 const bjClock = (when) => new Date(when.getTime() + 8 * 3_600_000).toISOString().slice(11, 19);
 const settle = async () => { for (let i = 0; i < 8; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
@@ -52,7 +59,7 @@ function make({ clock = "09:41:00", date = TODAY, account = stubAccount({ symbol
     advance: (ms) => { now = new Date(now.getTime() + ms); },
     set: (when, day = date) => { now = typeof when === "string" ? at(when, day) : instant(when); },
   };
-  const dir = tapeDir ?? join(mkdtempSync(join(tmpdir(), "wb-watch-")), "tape");
+  const dir = tapeDir ?? join(tempDir("wb-watch-"), "tape");
   const tape = createTape({ dir });
   const pending = [];
   const timers = {
@@ -347,11 +354,42 @@ test("a restart past the close finds the day closed and looks no more", async ()
   await made.watcher.tick();
   assert.equal(existsSync(join(made.dir, `${TODAY}.jsonl.gz`)), true);
   const again = make({ clock: "15:10:00", tapeDir: made.dir, account: stubAccount({ symbols: ["sz000796"], waitingClose: true }) });
-  await again.watcher.tick(); // a start in the retry window looks once
+  assert.equal((await again.watcher.tick()).looked, false, "the closed tape says the day is done");
   again.ctx.set("15:10:15");
-  const result = await again.watcher.tick();
-  assert.equal(result.looked, false, "the closed tape says the day is done");
-  assert.equal(again.ctx.asks.length, 1);
+  assert.equal((await again.watcher.tick()).looked, false);
+  assert.equal(again.ctx.asks.length, 0, "no request");
+  assert.equal(again.account.calls.rebuilt.length, 1, "the day's states are still rebuilt");
+});
+
+test("a day with no tape: the looks are handed over, nothing is logged, 15:05 is handled", async () => {
+  const logs = [];
+  const made = make({ clock: "14:59:57", tape: null, log: (m) => logs.push(m) });
+  made.watcher.start();
+  await settle();
+  while (bjClock(made.ctx.now()) < "15:05:00") await made.fire();
+  assert.deepEqual(made.account.calls.looks.map((look) => [bjClock(look.at), look.ok]), [["14:59:57", true], ["15:00:10", true], ["15:05:00", true]]);
+  assert.deepEqual(logs, []);
+  assert.deepEqual(made.armed(), [60_000], "the day is done");
+  made.watcher.stop();
+});
+
+test("stopped and started while a request is out, one loop runs on", async () => {
+  let release;
+  const fetch = (ctx) => async (symbols) => {
+    ctx.asks.push({ symbols, at: ctx.now() });
+    await new Promise((resolve) => { release = resolve; });
+    return quoteLine(book({ symbol: "sz000796", at: `${TODAY} ${bjClock(ctx.now())}` }));
+  };
+  const made = make({ clock: "10:00:00", fetch });
+  made.watcher.start();
+  await settle();
+  made.watcher.stop();
+  made.watcher.start(); // its first tick is skipped: the request is still out
+  await settle();
+  release();
+  await settle();
+  assert.equal(made.armed().length, 1, "one timer, not two");
+  made.watcher.stop();
 });
 
 // ---- gaps ----
@@ -376,6 +414,19 @@ test("a gap of over 60 s inside the session, or a start in it, is noted from–t
   assert.deepEqual(watcher.status().gaps.map((g) => [bjClock(new Date(g.from)), bjClock(new Date(g.to))]), [
     ["09:15:00", "10:30:00"], ["10:30:50", "10:32:00"], ["10:32:00", "11:29:57"],
   ]);
+});
+
+test("nothing watched before is no gap", async () => {
+  const account = stubAccount({ symbols: [] });
+  const made = make({ clock: "10:30:00", account });
+  await made.watcher.tick();
+  made.ctx.set("10:35:00");
+  account.state.symbols = ["sz000796"];
+  await made.watcher.tick();
+  assert.deepEqual(account.calls.gaps, [], "nothing to ask at the start, nothing asked before the jump");
+  made.ctx.set("10:37:00");
+  await made.watcher.tick();
+  assert.deepEqual(account.calls.gaps, [[at("10:35:00").toISOString(), at("10:37:00").toISOString()]]);
 });
 
 // ---- the tape list ----
@@ -403,6 +454,28 @@ test("the tape list: yesterday's limit-ups by streak then the cores, 30 before t
   await made.watcher.tick();
   assert.deepEqual(made.ctx.asks[0].symbols, [...codes(30), ...codes(10, 900)]);
   assert.equal(made.watcher.status().recordOnly, true);
+});
+
+test("a list source that failed is asked again until it answers, and the list is only added to", async () => {
+  let upFails = true;
+  const made = make({
+    clock: "09:10:00", account: stubAccount({ symbols: [] }), recordOnly: true,
+    previousUp: () => { if (upFails) throw new Error("no file"); return [{ symbol: "sz000001", streak: 2 }]; },
+    cores: () => ["sz300750"],
+  });
+  await made.watcher.tick();
+  assert.deepEqual(made.watcher.status().tapeSymbols, ["sz300750"]);
+  made.ctx.set("09:15:00");
+  await made.watcher.tick();
+  assert.deepEqual(made.watcher.status().tapeSymbols, ["sz300750"]);
+  upFails = false;
+  made.ctx.set("09:15:03");
+  await made.watcher.tick();
+  assert.deepEqual(made.watcher.status().tapeSymbols, ["sz300750", "sz000001"]);
+  upFails = true;
+  made.ctx.set("09:15:06");
+  await made.watcher.tick();
+  assert.deepEqual(made.watcher.status().tapeSymbols, ["sz300750", "sz000001"], "asked no more once it answered");
 });
 
 test("recordOnly off: no tape list", async () => {
@@ -475,7 +548,7 @@ test("past the calendar it does not look and says why", async () => {
 // ---- with the real account ----
 
 test("the paper account takes the watcher's looks", async () => {
-  const store = createStore({ dir: join(mkdtempSync(join(tmpdir(), "wb-watch-acct-")), "data") });
+  const store = createStore({ dir: join(tempDir("wb-watch-acct-"), "data") });
   const date = "2026-12-18";
   const origin = `buy.p-20261218.e-sz000796`;
   const id = orderId(date, origin, 1);
@@ -491,7 +564,7 @@ test("the paper account takes the watcher's looks", async () => {
   const clock = at("10:00:00");
   const account = createPaperAccount({ store, now: () => clock });
   account.start();
-  const tape = createTape({ dir: join(mkdtempSync(join(tmpdir(), "wb-watch-")), "tape") });
+  const tape = createTape({ dir: join(tempDir("wb-watch-"), "tape") });
   const watcher = createQuoteWatcher({
     account, tape, now: () => clock, timers: { setTimeout: () => 0, clearTimeout: () => {} },
     fetchText: async (symbols) => symbols.map((symbol) => quoteLine(book({ symbol, at: `${TODAY} ${bjClock(clock)}`, last: 710, prev: 700 }))).join("\n"),

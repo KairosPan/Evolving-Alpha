@@ -85,6 +85,11 @@ export function createTape({ dir, fs = nodeFs }) {
       fs.appendFileSync(path, text, { mode: FILE_MODE });
     },
 
+    /** Whether the day is already gzipped (closed after its last look). */
+    isClosed(date) {
+      return fs.existsSync(gzOf(date));
+    },
+
     read(date) {
       let text = readOrNull(plainOf(date), "utf8");
       if (text === null) {

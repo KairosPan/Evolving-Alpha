@@ -1,12 +1,18 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { TAPE_DAYS, createTape } from "../quote-tape.mjs";
 
-const freshDir = () => mkdtempSync(join(tmpdir(), "wb-tape-"));
+const made = [];
+after(() => { for (const dir of made) rmSync(dir, { recursive: true, force: true }); });
+const freshDir = () => {
+  const dir = mkdtempSync(join(tmpdir(), "wb-tape-"));
+  made.push(dir);
+  return dir;
+};
 const fresh = () => createTape({ dir: join(freshDir(), "tape") });
 const ok = (n, over = {}) => ({ v: 1, at: `2026-12-21T01:3${n}:00.000Z`, ms: 120 + n, symbols: ["sz000796", "sh600000"], text: `v_sz000796="51~n${n}~000796";\n`, ...over });
 const failed = (n) => ({ v: 1, at: `2026-12-21T01:3${n}:00.000Z`, ms: 6000, symbols: ["sz000796"], error: "timeout" });
@@ -35,9 +41,12 @@ test("close gzips the day, it still reads, and closing twice is harmless", () =>
   const tape = fresh();
   tape.close("2026-12-21"); // nothing to close
   assert.equal(existsSync(tape.dir), false);
+  assert.equal(tape.isClosed("2026-12-21"), false);
   tape.append("2026-12-21", ok(1));
   tape.append("2026-12-21", failed(2));
+  assert.equal(tape.isClosed("2026-12-21"), false);
   tape.close("2026-12-21");
+  assert.equal(tape.isClosed("2026-12-21"), true);
   assert.deepEqual(readdirSync(tape.dir), ["2026-12-21.jsonl.gz"]);
   const raw = gunzipSync(readFileSync(join(tape.dir, "2026-12-21.jsonl.gz"))).toString("utf8");
   assert.equal(raw, `${JSON.stringify(ok(1))}\n${JSON.stringify(failed(2))}\n`);

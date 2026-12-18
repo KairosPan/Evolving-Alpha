@@ -170,13 +170,14 @@ const describe = (error) => String(error?.code ?? error?.message ?? error ?? "er
  * @param {object} options
  *   account: the paper account (symbols, onLook, rebuildDay, noteGap, status);
  *   fetchText(symbols, { timeoutMs }) → the decoded Tencent text (market-provider fetchQuoteText);
- *   tape: quote-tape.mjs createTape; now: the clock; timers: { setTimeout, clearTimeout };
+ *   tape: quote-tape.mjs createTape, or null (no tape: nothing written, nothing rebuilt);
+ *   now: the clock; timers: { setTimeout, clearTimeout };
  *   recordOnly: keep a tape list besides the account's codes;
  *   previousUp(date) → the limit-ups of the trading day before `date` ([{ symbol, streak }]);
  *   cores() → the theme list's core codes; log(message).
  */
 export function createQuoteWatcher({
-  account, fetchText, tape, now = () => new Date(), timers = globalThis,
+  account, fetchText, tape = null, now = () => new Date(), timers = globalThis,
   recordOnly = false, previousUp = () => [], cores = () => [], log = () => {},
 }) {
   let on = false;
@@ -191,6 +192,7 @@ export function createQuoteWatcher({
   let lastSymbols = [];
   let noCalendar = false;
   let current = { state: "idle", since: null };
+  let generation = 0; // bumped by start() and stop(): a run of an older generation stops
 
   const safely = (what, work, fallback) => {
     try {
@@ -205,27 +207,66 @@ export function createQuoteWatcher({
   function ensureDay(date) {
     if (today?.date === date) return;
     if (today && !today.closed) closeDay(today);
-    today = { date, list: null, lastMs: null, gaps: [], retrying: false, closed: false };
+    today = {
+      date, list: null, lastMs: null, lastAsked: null, gaps: [], retrying: false, closed: false,
+      sources: { up: false, cores: false }, // which of the list's sources have answered once
+    };
     level = 0;
     bad = { count: 0, since: null };
     lastFailed = false;
+    if (!tape) return;
+    // A day gzipped before a restart is done: no more looks, no more requests.
+    today.closed = safely("看带子收没收", () => tape.isClosed(date), false);
     const { lines } = safely("读带子", () => tape.read(date), { lines: [] });
     if (!lines.length) return;
     safely("重建当天", () => account.rebuildDay(lines.map(lookOf)));
     const last = lines.at(-1);
     today.lastMs = Date.parse(last.at);
-    if (recordOnly) today.list = last.symbols.filter(valid).slice(0, WATCH_MAX);
+    today.lastAsked = last.symbols;
+    if (recordOnly) {
+      today.list = last.symbols.filter(valid).slice(0, WATCH_MAX);
+      today.sources = { up: true, cores: true };
+    }
   }
 
+  // Builds the list, and fills it from a source that failed before (until each has answered once).
   function ensureList(clock) {
-    if (!recordOnly || today.list !== null || clock < LIST_FROM) return;
-    const up = safely("取上一个交易日的涨停股", () => previousUp(today.date), []);
-    const core = safely("取题材核心", () => cores(), []);
-    today.list = tapeListOf({ previousUp: up, cores: core });
+    if (!recordOnly || clock < LIST_FROM) return;
+    const { sources } = today;
+    if (today.list !== null && sources.up && sources.cores) return;
+    let up = [];
+    let core = [];
+    if (!sources.up) {
+      try {
+        up = previousUp(today.date);
+        sources.up = true;
+      } catch (error) {
+        log(`盯盘：取上一个交易日的涨停股出错：${error?.message ?? error}`);
+      }
+    }
+    if (!sources.cores) {
+      try {
+        core = cores();
+        sources.cores = true;
+      } catch (error) {
+        log(`盯盘：取题材核心出错：${error?.message ?? error}`);
+      }
+    }
+    const built = tapeListOf({ previousUp: up, cores: core });
+    if (today.list === null) {
+      today.list = built;
+      return;
+    }
+    // Only added to, and the pre-open part stays within its 30.
+    for (const symbol of built) {
+      if (today.list.length >= TAPE_LIST) break;
+      if (!today.list.includes(symbol)) today.list.push(symbol);
+    }
   }
 
   function closeDay(day) {
     day.closed = true;
+    if (!tape) return;
     safely("收起带子", () => {
       tape.close(day.date);
       tape.prune(day.date);
@@ -251,8 +292,12 @@ export function createQuoteWatcher({
     return out;
   }
 
-  function noteGap(at) {
+  // `asked`: the codes of this look. Nothing watched before (the last look asked nothing,
+  // or with no trace today, nothing to ask now) is no gap.
+  function noteGap(at, asked) {
     const traced = today.lastMs !== null;
+    const watched = traced ? today.lastAsked?.length > 0 : asked.length > 0;
+    if (!watched) return;
     const fromMs = traced ? today.lastMs : instantOf(today.date, SESSIONS[0][0]).getTime();
     const missed = watchedBetween(today.date, fromMs, at.getTime());
     if (missed <= (traced ? GAP_MS : 0)) return;
@@ -266,8 +311,9 @@ export function createQuoteWatcher({
   async function look(at, cadence) {
     const symbols = toAsk();
     lastSymbols = symbols;
-    if (cadence?.stepMs) noteGap(at);
+    if (cadence?.stepMs) noteGap(at, symbols);
     today.lastMs = at.getTime();
+    today.lastAsked = symbols;
     if (!symbols.length) {
       lastFailed = false;
       hand({ at, fetched: false, ok: false, stale: false, books: new Map() });
@@ -285,7 +331,7 @@ export function createQuoteWatcher({
         line = { v: 1, at: at.toISOString(), ms: now().getTime() - at.getTime(), symbols, error: describe(error) };
       }
       try {
-        tape.append(today.date, line);
+        tape?.append(today.date, line);
       } catch (error) {
         // A day closed before a restart is done; anything else only costs the tape a line.
         if (/already closed/.test(error?.message ?? "")) today.closed = true;
@@ -367,33 +413,34 @@ export function createQuoteWatcher({
 
   const isFixed = (when) => when.getMilliseconds() === 0 && FIXED.includes(beijing(when).clock);
 
-  function arm() {
+  function arm(gen) {
     const delay = Math.max(0, Math.min(due.getTime() - now().getTime(), MAX_SLEEP_MS));
-    timer = timers.setTimeout(wake, delay);
+    timer = timers.setTimeout(() => wake(gen), delay);
   }
 
   // Sleeps a minute at most, then reads the clock again: a sleeping machine or a moved clock is caught up.
-  function wake() {
+  function wake(gen) {
     timer = null;
-    if (!on) return;
-    if (now().getTime() >= due.getTime()) run();
-    else arm();
+    if (!on || gen !== generation) return;
+    if (now().getTime() >= due.getTime()) run(gen);
+    else arm(gen);
   }
 
-  async function run() {
-    if (!on) return;
+  async function run(gen) {
+    if (!on || gen !== generation) return;
     const started = now();
     try {
       await tick();
     } catch (error) {
       log(`盯盘：这一跳出错：${error?.message ?? error}`);
     }
-    if (!on) return;
+    // Stopped, or stopped and started again, while the request was out: this loop ends here.
+    if (!on || gen !== generation) return;
     let next = nextDue(started);
     // Grid ticks passed while the request was out are skipped; the fixed instants are not.
     if (next.getTime() <= now().getTime() && !isFixed(next)) next = nextDue(now());
     due = next;
-    arm();
+    arm(gen);
   }
 
   return {
@@ -401,11 +448,13 @@ export function createQuoteWatcher({
       if (on) return undefined;
       on = true;
       fresh = true;
-      return run();
+      generation += 1;
+      return run(generation);
     },
 
     stop() {
       on = false;
+      generation += 1;
       if (timer !== null) timers.clearTimeout(timer);
       timer = null;
     },
