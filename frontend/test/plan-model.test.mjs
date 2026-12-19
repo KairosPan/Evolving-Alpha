@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, rm, utimes } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStore } from "../workbench-store.mjs";
@@ -55,10 +55,10 @@ async function until(check) {
   assert.ok(check(), "never happened");
 }
 
-async function setup(t, { runPlan, configure = async () => CONFIG, enabled = true, start = beijing("11:40:00") } = {}) {
+async function setup(t, { runPlan, configure = async () => CONFIG, enabled = true, start = beijing("11:40:00"), wrapStore = (s) => s } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "plan-model-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const store = createStore({ dir: join(dir, "data") });
+  const store = wrapStore(createStore({ dir: join(dir, "data") }));
   const directory = join(dir, ".runtime", "plans");
   const time = manualTime(start);
   const lane = createModelLane({ now: time.now, timers: time.timers });
@@ -72,7 +72,8 @@ async function setup(t, { runPlan, configure = async () => CONFIG, enabled = tru
     newId: () => `run-${++n}`,
     log: (line) => logs.push(line),
   });
-  return { model, calls, logs, store, directory, time, lane };
+  const again = () => createPlanModel({ store, directory, lane, enabled, configure, runPlan: async () => ({ output: OUTPUT }), now: time.now, newId: () => `again-${++n}` });
+  return { model, again, calls, logs, store, directory, time, lane, dir };
 }
 
 test("seven runs a day, counted apart from naming and answers", async (t) => {
@@ -103,6 +104,54 @@ test("a new Beijing day starts at zero; a damaged count is a full day", async (t
   assert.deepEqual(await model.request({ ...MIDDAY, evidence: evidenceOf("midday") }), { status: "skipped", reason: "今天预案已经跑满 7 轮。" });
   assert.deepEqual(store.readJson(PLAN_COUNT_FILE), { v: 1, date: "2026-12-21", runs: 7 });
   assert.equal(logs.filter((line) => line.includes("读不懂")).length, 1);
+});
+
+test("an unreadable count file is a full day; a second model on the same store goes on counting", async (t) => {
+  {
+    const { model, dir, calls, logs } = await setup(t);
+    await mkdir(join(dir, "data"), { recursive: true });
+    await writeFile(join(dir, "data", PLAN_COUNT_FILE), "{ not json");
+    assert.deepEqual(await model.request({ ...MIDDAY, evidence: evidenceOf("midday") }), { status: "skipped", reason: "今天预案已经跑满 7 轮。" });
+    assert.equal(calls.length, 0);
+    assert.equal(logs.filter((line) => line.startsWith("预案模型的轮数记录读不懂")).length, 1);
+  }
+  const { model, again, store } = await setup(t);
+  for (let i = 0; i < 4; i += 1) assert.equal((await model.request({ ...MIDDAY, evidence: evidenceOf("midday") })).status, "done");
+  const restarted = again();
+  assert.equal(restarted.status().runs, 4);
+  for (let i = 0; i < 3; i += 1) assert.equal((await restarted.request({ ...MIDDAY, evidence: evidenceOf("midday") })).status, "done");
+  assert.equal((await restarted.request({ ...MIDDAY, evidence: evidenceOf("midday") })).reason, "今天预案已经跑满 7 轮。");
+  assert.deepEqual(store.readJson(PLAN_COUNT_FILE), { v: 1, date: "2026-12-21", runs: 7 });
+  // The runs file of the first is read by the second.
+  assert.equal(restarted.roundsOf("2026-12-21").tried, 7);
+});
+
+test("a count that cannot be written runs nothing and says so", async (t) => {
+  const wrapStore = (store) => ({ ...store, writeJson() { throw new Error("disk full"); } });
+  const { model, calls, logs } = await setup(t, { wrapStore });
+  const answer = await model.request({ ...MIDDAY, evidence: evidenceOf("midday") });
+  assert.deepEqual(answer, { status: "skipped", reason: "预案的轮数记不上，这一轮先不跑。" });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(model.status().last, { at: beijing("11:40:00").toISOString(), round: "midday", status: "skipped", reason: "预案的轮数记不上，这一轮先不跑。" });
+  assert.ok(logs.some((line) => line.includes("disk full")));
+});
+
+test("only a failure of the model run itself is tried again", async (t) => {
+  for (const code of ["INVALID_CONTEXT", "INVALID_TIMEOUT", "RUN_DIRECTORY_EXISTS", "INVALID_MODEL", undefined]) {
+    const { model, calls } = await setup(t, { runPlan: () => { throw code ? failure(code) : new Error("odd"); } });
+    assert.equal((await model.request({ ...MIDDAY, evidence: evidenceOf("midday") })).status, "failed", String(code));
+    assert.equal(calls.length, 1, String(code));
+  }
+  for (const code of ["HARNESS_RATE_LIMITED", "HARNESS_INCOMPLETE", "INVALID_ANALYSIS"]) {
+    const { model, calls } = await setup(t, { runPlan: () => { throw failure(code); } });
+    assert.equal((await model.request({ ...MIDDAY, evidence: evidenceOf("midday") })).status, "failed", code);
+    assert.equal(calls.length, 2, code);
+  }
+  // A run that ends without a plan is the harness's: tried again.
+  const { model, calls } = await setup(t, { runPlan: () => ({}) });
+  assert.deepEqual(await model.request({ ...MIDDAY, evidence: evidenceOf("midday") }),
+    { status: "failed", run: "run-2", reason: "Codex 未完成有效提交，本轮结果未被接受。", code: "HARNESS_INCOMPLETE" });
+  assert.equal(calls.length, 2);
 });
 
 test("a failed run is tried once more when retry is on and the deadline allows; the auction round is not", async (t) => {
@@ -278,6 +327,10 @@ test("evidence over the round's budget is said, and the round still runs", async
   const evidence = evidenceOf("midday", { size: { bytes: 130 * 1024, budget: 120 * 1024, over: true } });
   assert.equal((await model.request({ ...MIDDAY, evidence })).status, "done");
   assert.ok(logs.some((line) => line.includes("130 KB") && line.includes("120 KB")));
+  // A size it cannot read is not said, and the round still runs.
+  const before = logs.length;
+  assert.equal((await model.request({ ...MIDDAY, evidence: evidenceOf("midday", { size: { over: true } }) })).status, "done");
+  assert.equal(logs.length, before);
 });
 
 test("a request names its round, with evidence for it and two Dates", async (t) => {

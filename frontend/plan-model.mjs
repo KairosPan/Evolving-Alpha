@@ -17,14 +17,14 @@
 // line in plan-model-runs.jsonl; directories older than keepDays (by mtime)
 // are removed at each request.
 import { randomUUID } from "node:crypto";
-import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { loadAnalysisConfiguration } from "./analysis-config.mjs";
 import { safeErrors } from "./analysis-service.mjs";
+import { beijing } from "./exchange-rules.mjs";
 import { runHarnessPlan } from "./harness/runner.mjs";
-import { RUN_WORDS } from "./line-model.mjs";
 import { isRealDate } from "./line-naming.mjs";
 import { createModelLane } from "./model-lane.mjs";
+import { configuredOrReason, createRunsLedger, removeOldRuns, runWords } from "./model-runs.mjs";
 import { ROUNDS } from "./plan-contract.mjs";
 
 export const PLAN_COUNT_FILE = "plan-model.json";
@@ -36,16 +36,15 @@ export const PLAN_RUNS_FILE = "plan-model-runs.jsonl";
 export const MAX_PLAN_RUNS = 7;
 const MAX_TIMEOUT_MS = 180_000;
 const MIN_TIMEOUT_MS = 1000;
-const DAY_MS = 86_400_000;
 const OFF = "预案的模型关着。";
-const NO_LOGIN = "本项目的 Codex CLI 尚未登录。";
 const FULL = `今天预案已经跑满 ${MAX_PLAN_RUNS} 轮。`;
 const TAKEN = "模型一直被占着。";
 const TOO_LATE = "来不及了。";
 const NOT_RUN = "模型这一轮没跑成。";
-const RUN_FAILED_WORDS = "运行出错";
-
-const BEIJING_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
+const UNCOUNTED = "预案的轮数记不上，这一轮先不跑。";
+// A failure of the model run itself (the harness, its time, the check of its plan) may be tried again;
+// one turned down before the model was reached (INVALID_CONTEXT, INVALID_TIMEOUT, RUN_DIRECTORY_EXISTS…) gives the same twice.
+const retried = (code) => typeof code === "string" && (code.startsWith("HARNESS_") || code === "INVALID_ANALYSIS");
 
 /** LUNHUI_PLAN_MODEL: unset, "" or "on" → true; "off" → false; anything else is refused. */
 export function parsePlanModelSwitch(value) {
@@ -55,7 +54,7 @@ export function parsePlanModelSwitch(value) {
 }
 
 /** Why a run did not come through, in a few plain words (步数用完了, 超时了…); anything else is 运行出错. */
-export const planRunWords = (code) => RUN_WORDS[code] ?? RUN_FAILED_WORDS;
+export const planRunWords = runWords;
 
 const isDate = (value) => value instanceof Date && !Number.isNaN(value.getTime());
 
@@ -73,7 +72,7 @@ export function createPlanModel({
 }) {
   const modelLane = lane ?? createModelLane({ now });
   let last = null;
-  const today = () => BEIJING_DATE.format(now());
+  const today = () => beijing(now()).date;
 
   // Today's count. A record that cannot be read, or is badly shaped, counts
   // as a full day (written so, which a new day then resets). Said once.
@@ -103,65 +102,21 @@ export function createPlanModel({
   }
   const capReason = () => (count().runs >= MAX_PLAN_RUNS ? FULL : null);
 
-  async function removeOld() {
-    let entries;
-    try {
-      entries = await readdir(directory, { withFileTypes: true });
-    } catch (error) {
-      if (error.code !== "ENOENT") log(`旧的预案运行目录没清：${error?.message ?? error}`);
-      return;
-    }
-    const cutoff = now().getTime() - keepDays * DAY_MS;
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const path = join(directory, entry.name);
-      try {
-        const info = await lstat(path);
-        if (info.isDirectory() && info.mtimeMs < cutoff) await rm(path, { recursive: true, force: true });
-      } catch (error) {
-        log(`旧的预案运行目录 ${entry.name} 没删掉：${error?.message ?? error}`);
-      }
-    }
-  }
+  const removeOld = () => removeOldRuns({ directory, keepDays, now, log, label: "预案运行" });
 
   // The runs file, read once; lines it cannot read are skipped.
-  let runs = null;
   const isRun = (r) => r !== null && typeof r === "object" && r.v === 1 && typeof r.day === "string" && isRealDate(r.day) &&
     ROUNDS.includes(r.round) && typeof r.ok === "boolean";
-  function runRecords() {
-    if (runs) return runs;
-    try {
-      runs = store.readLines(PLAN_RUNS_FILE).records.filter(isRun);
-    } catch (error) {
-      log(`预案模型的流水读不出来：${error?.message ?? error}`);
-      runs = [];
-    }
-    return runs;
-  }
+  const ledger = createRunsLedger({ store, file: PLAN_RUNS_FILE, isRun, log, label: "预案模型" });
+  const runRecords = ledger.records;
   // A run on record; a record that cannot be written is said and the run goes on.
   function note(round, evidence, run, code, timeoutMs) {
     const day = typeof evidence?.date === "string" && isRealDate(evidence.date) ? evidence.date : today();
-    const record = { v: 1, at: now().toISOString(), day, round, run, ok: code === null, code, timeoutMs };
-    try {
-      const kept = runRecords(); // read before the append, so the new line is not counted twice
-      store.appendLine(PLAN_RUNS_FILE, record);
-      kept.push(record);
-    } catch (error) {
-      log(`预案模型这一轮的流水没记上（${run}）：${error?.message ?? error}`);
-    }
+    ledger.append({ v: 1, at: now().toISOString(), day, round, run, ok: code === null, code, timeoutMs });
   }
 
   // The configuration, or why it cannot be used ({ config } | { reason }).
-  async function configured() {
-    let config;
-    try {
-      config = await configure();
-    } catch {
-      config = { configured: false, code: "CONFIG_INVALID" };
-    }
-    if (config?.configured) return { config };
-    return { reason: config?.code === "MISSING_CREDENTIAL" || !safeErrors[config?.code] ? NO_LOGIN : safeErrors[config.code] };
-  }
+  const configured = () => configuredOrReason(configure);
 
   // The time left to the deadline as a budget, at most 180 s; null under 1 s.
   function budgetTo(deadline) {
@@ -169,10 +124,15 @@ export function createPlanModel({
     return left < MIN_TIMEOUT_MS ? null : left;
   }
 
-  // One try: counted first; { run, output } or { run, error }.
+  // One try: counted first; { run, output }, { run, error: { code, retry } }, or { uncounted } when the count cannot be written.
   async function attempt({ round, evidence, auctionOn, bookIds }, config, timeoutMs) {
     const c = count();
-    store.writeJson(PLAN_COUNT_FILE, { ...c, runs: c.runs + 1 });
+    try {
+      store.writeJson(PLAN_COUNT_FILE, { ...c, runs: c.runs + 1 });
+    } catch (error) {
+      log(`预案模型的轮数没记上，这一轮不跑：${error?.message ?? error}`);
+      return { uncounted: true };
+    }
     const run = String(newId());
     try {
       const result = await runPlan({
@@ -185,12 +145,14 @@ export function createPlanModel({
       });
       const ok = result?.output !== undefined;
       note(round, evidence, run, ok ? null : "HARNESS_INCOMPLETE", timeoutMs);
-      return ok ? { run, output: result.output } : { run, error: { code: "HARNESS_INCOMPLETE" } };
+      return ok ? { run, output: result.output } : { run, error: { code: "HARNESS_INCOMPLETE", retry: true } };
     } catch (error) {
-      const code = Object.hasOwn(safeErrors, error?.code) ? error.code : "HARNESS_FAILED";
-      log(`预案的模型这一轮没成（${run}） ${code}`);
+      const raw = typeof error?.code === "string" ? error.code : null;
+      const code = Object.hasOwn(safeErrors, raw) ? raw : "HARNESS_FAILED";
+      log(`预案的模型这一轮没成（${run}） ${raw ?? code}`);
       note(round, evidence, run, code, timeoutMs);
-      return { run, error: { code } };
+      // Only what the model run itself went through is tried again: the harness and the check of its plan.
+      return { run, error: { code, retry: retried(raw) } };
     }
   }
 
@@ -207,12 +169,15 @@ export function createPlanModel({
     const timeoutMs = budgetTo(deadline);
     if (timeoutMs === null) return { status: "skipped", reason: TOO_LATE };
     const first = await attempt(request, config, timeoutMs);
+    if (first.uncounted) return { status: "skipped", reason: UNCOUNTED };
     if (first.output !== undefined) return { status: "done", run: first.run, output: first.output };
-    // Once more, when the round allows it (never the auction round), the cap allows it and a second is left.
-    if (retry !== true || round === "auction" || capReason()) return failed(first);
+    // Once more, when the round allows it (never the auction round), the failure is the run's own,
+    // the cap allows it and a second is left.
+    if (retry !== true || round === "auction" || !first.error.retry || capReason()) return failed(first);
     const again = budgetTo(deadline);
     if (again === null) return failed(first);
     const second = await attempt(request, config, again);
+    if (second.uncounted) return failed(first);
     if (second.output !== undefined) return { status: "done", run: second.run, output: second.output };
     return failed(second);
   }
@@ -225,8 +190,9 @@ export function createPlanModel({
     if (blocked) return { status: "skipped", reason: blocked };
     const { config, reason } = await configured();
     if (reason) return { status: "skipped", reason };
-    if (evidence?.size?.over === true) {
-      log(`预案证据有 ${Math.ceil(evidence.size.bytes / 1024)} KB，超过这一轮（${round}）的 ${Math.round(evidence.size.budget / 1024)} KB`);
+    const size = evidence?.size;
+    if (size?.over === true && Number.isFinite(size.bytes) && Number.isFinite(size.budget)) {
+      log(`预案证据有 ${Math.ceil(size.bytes / 1024)} KB，超过这一轮（${round}）的 ${Math.round(size.budget / 1024)} KB`);
     }
     if (now().getTime() >= startBy.getTime()) return { status: "skipped", reason: TOO_LATE };
     const release = await modelLane.wait(`plan-${round}`, { until: startBy });

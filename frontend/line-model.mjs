@@ -17,7 +17,6 @@
 // builds the evidence, asks the model, and hands the answer to the lines
 // service as decisions by "model" with the run id that produced it.
 import { randomUUID } from "node:crypto";
-import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { loadAnalysisConfiguration } from "./analysis-config.mjs";
 import { safeErrors } from "./analysis-service.mjs";
@@ -27,6 +26,7 @@ import { lineCounts } from "./line-groups.mjs";
 import { ROUND_WHY, lineOf } from "./line-ledger.mjs";
 import { previousTradingDates } from "./market-calendar.mjs";
 import { createModelLane } from "./model-lane.mjs";
+import { configuredOrReason, createRunsLedger, removeOldRuns, runWords } from "./model-runs.mjs";
 
 export const COUNT_FILE = "line-model.json";
 // One line a run the model made (a retry too), append-only:
@@ -35,23 +35,8 @@ export const COUNT_FILE = "line-model.json";
 // Beijing day it ran; `code`: why it did not come through (null when it did).
 // Read by roundsOf(day), for the page to say how the model's day went.
 export const RUNS_FILE = "line-model-runs.jsonl";
-// Why a run did not come through, in a few plain words; anything else is 运行出错.
-export const RUN_WORDS = Object.freeze({
-  HARNESS_BUDGET_EXCEEDED: "步数用完了",
-  HARNESS_TIMEOUT: "超时了",
-  HARNESS_RATE_LIMITED: "被限流或额度不够",
-  HARNESS_AUTH_FAILED: "登录失效了",
-  HARNESS_INCOMPLETE: "没交出答案",
-  HARNESS_OUTPUT_LIMIT: "写得太长",
-  INVALID_ANALYSIS: "没过校验",
-  INVALID_MODEL: "模型设置不对",
-  INVALID_CONTEXT: "证据不对",
-});
-const RUN_FAILED_WORDS = "运行出错";
-const DAY_MS = 86_400_000;
 const RECENT_DAYS = 5;
 const OFF = "模型关着。";
-const NO_LOGIN = "本项目的 Codex CLI 尚未登录。";
 const BUSY = "上一轮还在跑。";
 const AUCTION_KEPT = "09:20–09:30 留给竞价后那一轮。";
 const NOT_RUN = "模型这一轮没跑成。";
@@ -124,26 +109,7 @@ export function createLineModel({
     return null;
   }
 
-  async function removeOld() {
-    let entries;
-    try {
-      entries = await readdir(directory, { withFileTypes: true });
-    } catch (error) {
-      if (error.code !== "ENOENT") log(`旧的模型目录没清：${error?.message ?? error}`);
-      return;
-    }
-    const cutoff = now().getTime() - keepDays * DAY_MS;
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const path = join(directory, entry.name);
-      try {
-        const info = await lstat(path);
-        if (info.isDirectory() && info.mtimeMs < cutoff) await rm(path, { recursive: true, force: true });
-      } catch (error) {
-        log(`旧的模型目录 ${entry.name} 没删掉：${error?.message ?? error}`);
-      }
-    }
-  }
+  const removeOld = () => removeOldRuns({ directory, keepDays, now, log, label: "模型" });
 
   const finish = (kind, answer) => {
     last = { at: now().toISOString(), kind, status: answer.status, reason: answer.reason ?? null };
@@ -151,30 +117,14 @@ export function createLineModel({
   };
 
   // The runs file, read once; lines it cannot read are skipped.
-  let runs = null;
   const isRun = (r) => r !== null && typeof r === "object" && r.v === 1 && typeof r.day === "string" && isRealDate(r.day) &&
     ["intraday", "close", "answer"].includes(r.kind) && typeof r.ok === "boolean";
-  function runRecords() {
-    if (runs) return runs;
-    try {
-      runs = store.readLines(RUNS_FILE).records.filter(isRun);
-    } catch (error) {
-      log(`模型的流水读不出来：${error?.message ?? error}`);
-      runs = [];
-    }
-    return runs;
-  }
+  const ledger = createRunsLedger({ store, file: RUNS_FILE, isRun, log, label: "模型" });
+  const runRecords = ledger.records;
   // A run on record; a record that cannot be written is said and the run goes on.
   function note(kind, evidence, run, code) {
     const day = typeof evidence?.date === "string" && isRealDate(evidence.date) ? evidence.date : today();
-    const record = { v: 1, at: now().toISOString(), day, kind, run, ok: code === null, code };
-    try {
-      const kept = runRecords(); // read before the append, so the new line is not counted twice
-      store.appendLine(RUNS_FILE, record);
-      kept.push(record);
-    } catch (error) {
-      log(`模型这一轮的流水没记上（${run}）：${error?.message ?? error}`);
-    }
+    ledger.append({ v: 1, at: now().toISOString(), day, kind, run, ok: code === null, code });
   }
 
   async function attempt(kind, evidence, config) {
@@ -203,16 +153,7 @@ export function createLineModel({
   }
 
   // The configuration, or why it cannot be used ({ config } | { reason }).
-  async function configured() {
-    let config;
-    try {
-      config = await configure();
-    } catch {
-      config = { configured: false, code: "CONFIG_INVALID" };
-    }
-    if (config?.configured) return { config };
-    return { reason: config?.code === "MISSING_CREDENTIAL" || !safeErrors[config?.code] ? NO_LOGIN : safeErrors[config.code] };
-  }
+  const configured = () => configuredOrReason(configure);
 
   async function requestNow(kind, evidence) {
     await removeOld();
@@ -289,7 +230,7 @@ export function createLineModel({
       const reasons = [];
       for (const r of [...of].reverse()) {
         if (r.ok) continue;
-        const words = RUN_WORDS[r.code] ?? RUN_FAILED_WORDS;
+        const words = runWords(r.code);
         if (!reasons.includes(words)) reasons.push(words);
       }
       const all = tally(of);
