@@ -5,11 +5,13 @@
 // 15:35:00, and when the service stops, it is ended. `-w` also ends it if the
 // service dies without stopping it.
 //
-// The clock is looked at exactly at each day's 09:05:00 and 15:35:00 (and once
-// at start, so a service started mid-session starts it at once); every time is
-// Beijing's (the machine clock is US Eastern) and trading days come from the
-// calendar: on a day it does not cover nothing runs. A caffeinate that exits on
-// its own, or cannot be started, is told once and not tried again that day.
+// The clock is looked at at least every 60 seconds and exactly at each day's
+// 09:05:00 and 15:35:00 (and once at start, so a service started mid-session
+// starts it at once); every time is Beijing's (the machine clock is US Eastern)
+// and trading days come from the calendar: on a day it does not cover nothing
+// runs. A caffeinate that exits on its own is started again 60 seconds later,
+// inside the window, at most 3 times a day; after that, and when it cannot be
+// started at all, it is told once and not tried again that day.
 
 import { spawn as spawnChild } from "node:child_process";
 import { beijing } from "./exchange-rules.mjs";
@@ -17,6 +19,12 @@ import { isKnownTradingDate } from "./market-calendar.mjs";
 
 export const KEEP_AWAKE_FROM = "09:05:00";
 export const KEEP_AWAKE_UNTIL = "15:35:00";
+
+// The longest wait between two looks at the clock.
+const GRID_MS = 60_000;
+// After caffeinate exits on its own: how long before it is started again, and how often a day.
+const RESTART_AFTER_MS = 60_000;
+const RESTARTS_A_DAY = 3;
 
 const instant = (date, clock) => new Date(`${date}T${clock}+08:00`);
 const nextDate = (date) => new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
@@ -39,6 +47,8 @@ export function createKeepAwake({
   let child = null;
   let doneOn = null; // the Beijing date caffeinate exited or failed on: not tried again that day
   let toldUnknown = null; // the date the calendar did not cover, told once
+  let retry = null; // the timer of a restart after an early exit
+  let restarts = { date: null, count: 0 }; // restarts done on a Beijing date
 
   function end() {
     if (child === null) return;
@@ -72,7 +82,21 @@ export function createKeepAwake({
     running.once("exit", (code, signal) => {
       // Ended by us (15:35:00, stop): child was already let go.
       if (child !== running) return;
-      give(`防睡自己退出了（${signal ?? code}），今天不再开`);
+      child = null;
+      const how = signal ?? code;
+      if (restarts.date !== date) restarts = { date, count: 0 };
+      if (restarts.count >= RESTARTS_A_DAY) {
+        doneOn = date;
+        log(`防睡又自己退出了（${how}），今天已重开 ${RESTARTS_A_DAY} 次，今天不再开`);
+        return;
+      }
+      restarts.count += 1;
+      log(`防睡自己退出了（${how}），60 秒后再开（今天第 ${restarts.count} 次）`);
+      retry = timers.setTimeout(() => {
+        retry = null;
+        if (started) look();
+      }, RESTART_AFTER_MS);
+      retry?.unref?.();
     });
   }
 
@@ -87,7 +111,7 @@ export function createKeepAwake({
       end();
       return;
     }
-    if (child === null && doneOn !== date) begin(date);
+    if (child === null && doneOn !== date && retry === null) begin(date);
   }
 
   // The next 09:05:00 or 15:35:00 strictly after now (today's or tomorrow's).
@@ -107,7 +131,7 @@ export function createKeepAwake({
       timer = null;
       look();
       schedule();
-    }, Math.max(0, nextWake(at) - at.getTime()));
+    }, Math.min(GRID_MS, Math.max(0, nextWake(at) - at.getTime())));
     timer?.unref?.();
   }
 
@@ -122,6 +146,8 @@ export function createKeepAwake({
       started = false;
       if (timer !== null) timers.clearTimeout(timer);
       timer = null;
+      if (retry !== null) timers.clearTimeout(retry);
+      retry = null;
       end();
     },
     /** Whether caffeinate is running now. */

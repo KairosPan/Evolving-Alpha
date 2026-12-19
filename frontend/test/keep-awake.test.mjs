@@ -63,7 +63,7 @@ test("keep-awake runs caffeinate on trading days only, from 09:05 to 15:35", asy
   const awake = createKeepAwake({ spawn, now: clock.now, timers: clock.timers, pid: 4242, log: (m) => logs.push(m) });
   awake.start();
   assert.equal(calls.length, 0, "nothing before 09:05");
-  assert.deepEqual(clock.pending(), [at("2026-12-18", "09:05:00")], "wakes exactly at 09:05:00");
+  assert.deepEqual(clock.pending(), [at("2026-12-18", "08:01:00")], "the clock is looked at every 60 s at most");
 
   clock.advance(at("2026-12-18", "09:04:59"));
   assert.equal(calls.length, 0);
@@ -73,7 +73,8 @@ test("keep-awake runs caffeinate on trading days only, from 09:05 to 15:35", asy
   assert.deepEqual(calls[0].args, ["-i", "-w", "4242"]);
   assert.deepEqual(calls[0].at, at("2026-12-18", "09:05:00"));
   assert.equal(awake.running(), true);
-  assert.deepEqual(clock.pending(), [at("2026-12-18", "15:35:00")], "next wake exactly at 15:35:00");
+  clock.advance(at("2026-12-18", "15:34:30"));
+  assert.deepEqual(clock.pending(), [at("2026-12-18", "15:35:00")], "the last wait lands exactly on 15:35:00");
 
   clock.advance(at("2026-12-18", "15:34:59"));
   assert.equal(calls[0].child.killed, false);
@@ -103,7 +104,7 @@ test("keep-awake started inside the window starts at once; outside it, not", () 
   const awake = createKeepAwake({ spawn, now: clock.now, timers: clock.timers, pid: 1, log: () => {} });
   awake.start();
   assert.equal(calls.length, 1, "a service started mid-session keeps the Mac awake at once");
-  assert.deepEqual(clock.pending(), [at("2026-12-21", "15:35:00")]);
+  assert.deepEqual(clock.pending(), [at("2026-12-21", "10:31:00")]);
   awake.stop();
 
   for (const [date, clock2] of [["2026-12-21", "15:35:00"], ["2026-12-21", "09:04:59"], ["2026-12-19", "10:00:00"]]) {
@@ -116,7 +117,7 @@ test("keep-awake started inside the window starts at once; outside it, not", () 
   }
 });
 
-test("keep-awake: a caffeinate that exits early is told once and not restarted that day", async () => {
+test("keep-awake: a caffeinate that exits early is restarted 60 s later, at most 3 times a day", async () => {
   const clock = fakeClock(at("2026-12-21", "09:00:00"));
   const { spawn, calls } = fakeSpawn(clock);
   const logs = [];
@@ -128,12 +129,51 @@ test("keep-awake: a caffeinate that exits early is told once and not restarted t
   calls[0].child.emit("exit", 1, null);
   await settle();
   assert.equal(awake.running(), false);
-  assert.equal(logs.filter((m) => /退出/.test(m)).length, 1);
+  assert.equal(logs.filter((m) => /退出/.test(m)).length, 1, "the restart is told once");
+  clock.advance(at("2026-12-21", "10:00:59"));
+  assert.equal(calls.length, 1, "no restart before 60 s");
+  clock.advance(at("2026-12-21", "10:01:00"));
+  assert.equal(calls.length, 2, "restarted at 10:01:00");
+  assert.deepEqual(calls[1].at, at("2026-12-21", "10:01:00"));
+  // Exits 2 and 3 are restarted too; the 4th gives up for the day.
+  for (const n of [2, 3]) {
+    calls[n - 1].child.emit("exit", 1, null);
+    await settle();
+    clock.advance(new Date(clock.now().getTime() + 60_000));
+    assert.equal(calls.length, n + 1);
+  }
+  calls[3].child.emit("exit", 1, null);
+  await settle();
+  assert.equal(logs.filter((m) => /退出/.test(m)).length, 4, "three restarts and one give-up, each told once");
+  assert.match(logs.at(-1), /今天不再开/);
   clock.advance(at("2026-12-21", "15:40:00"));
-  assert.equal(calls.length, 1, "not restarted the same day");
+  assert.equal(calls.length, 4, "off for the rest of the day");
   clock.advance(at("2026-12-22", "09:05:00"));
-  assert.equal(calls.length, 2, "the next trading day it runs again");
+  assert.equal(calls.length, 5, "the next trading day it runs again");
   awake.stop();
+  assert.deepEqual(clock.pending(), []);
+});
+
+test("keep-awake: a restart pending outside the window does nothing, and stop() clears it", async () => {
+  const clock = fakeClock(at("2026-12-21", "15:34:30"));
+  const { spawn, calls } = fakeSpawn(clock);
+  const awake = createKeepAwake({ spawn, now: clock.now, timers: clock.timers, pid: 1, log: () => {} });
+  awake.start();
+  calls[0].child.emit("exit", 1, null);
+  await settle();
+  clock.advance(at("2026-12-21", "15:36:00"));
+  assert.equal(calls.length, 1, "the restart falls after 15:35:00: none");
+
+  const c2 = fakeClock(at("2026-12-21", "10:00:00"));
+  const s2 = fakeSpawn(c2);
+  const b = createKeepAwake({ spawn: s2.spawn, now: c2.now, timers: c2.timers, pid: 1, log: () => {} });
+  b.start();
+  s2.calls[0].child.emit("exit", 1, null);
+  await settle();
+  b.stop();
+  assert.deepEqual(c2.pending(), [], "stop() clears the restart timer");
+  c2.advance(at("2026-12-21", "10:05:00"));
+  assert.equal(s2.calls.length, 1);
 });
 
 test("keep-awake: a spawn that fails is logged and never throws", async () => {
@@ -193,6 +233,22 @@ test("it is off unless LUNHUI_KEEP_AWAKE=on", async () => {
   assert.deepEqual(calls, ["start"]);
   await close(on);
   assert.deepEqual(calls, ["start", "stop"]);
+
+  // A start that throws is logged, never fatal.
+  const errors = [];
+  const original = console.error;
+  console.error = (m) => errors.push(String(m));
+  try {
+    const throwing = { start: () => { throw new Error("boom"); }, stop: () => calls.push("stop2") };
+    const bad = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, poolFetchers: NO_POOLS, keepAwake: true, keepAwakeService: throwing });
+    await listen(bad);
+    assert.equal(bad.listening, true);
+    await close(bad);
+  } finally {
+    console.error = original;
+  }
+  assert.ok(errors.some((m) => /防睡没起来：boom/.test(m)), "the throw is logged");
+  calls.splice(calls.indexOf("stop2"), 1);
 
   const off = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, poolFetchers: NO_POOLS, keepAwakeService: stub });
   await listen(off);
