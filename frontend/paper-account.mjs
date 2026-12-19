@@ -66,9 +66,16 @@ const quoteOf = (book) => beijing(book.quotedMs); // the quote's own Beijing dat
  *   store: the workbench store of the data directory; now: the clock;
  *   calendar: { isKnownTradingDate, tradingDaysBetween, previousTradingDates };
  *   pool: { facts(symbols) → Promise<Map<symbol, { brokenCount, inUpPool }>> } or null;
- *   triggers: { symbols() → symbol[], intents(ctx) → intent[] } (stage 2; none in stage 1);
- *   entryHolds(ctx) → boolean: a 排板 still wanted at 09:19:45 (stage 2);
+ *   triggers: { symbols() → symbol[], intents(ctx) → intent[], placed?(intent, result) } (stage 2's plan):
+ *     placed hears each submitBuy the intents led to, { order } or { notPlaced };
+ *   entryHolds(ctx) → boolean: a 排板 still wanted at 09:19:45 (ctx also has order, book, auction);
+ *   planCancel(order record, ctx) → null | why: a plan's buy in the market to cancel now;
  *   stageNow(date) → the stage the look log judged, or null; log(message).
+ *
+ * The hooks share one ctx a look (`hooksOf`): { date, clock, phase, look,
+ * account, stage, state(symbol), bookOf(symbol), openOf(symbol),
+ * breakKnown(symbol), fresh(symbol) }. bookOf gives a stock's book only when
+ * it is current in this look (preflight S1), else null.
  */
 export function createPaperAccount({
   store,
@@ -77,6 +84,7 @@ export function createPaperAccount({
   pool = null,
   triggers = {},
   entryHolds = () => true,
+  planCancel = () => null,
   stageNow = (date) => marketOn(store, date)?.stage ?? null,
   log = () => {},
 } = {}) {
@@ -177,6 +185,13 @@ export function createPaperAccount({
     if (day?.date === date) return;
     day = { date, syms: new Map(), gapped: gapOn === date };
     mems.clear();
+    poolCache = { askedMs: -Infinity, facts: new Map() }; // the pool's counts are the day's
+  }
+
+  // Nobody looked for a while: a break in that time could have been missed.
+  function markGap() {
+    day.gapped = true;
+    for (const sd of day.syms.values()) sd.breaksVisible = false;
   }
 
   function symDay(symbol) {
@@ -185,6 +200,8 @@ export function createPaperAccount({
       sd = {
         state: null, lastMs: -Infinity, seenEarly: false, lastBook: null, before: {}, openBook: null, preCloseBook: null, volumeBefore: null,
         lastSeen: null, lastPrice: null, close: null, closeBook: null,
+        // First seen today below its limit up and watched without a gap since: any break would have been seen.
+        breaksVisible: false,
       };
       day.syms.set(symbol, sd);
     }
@@ -225,7 +242,7 @@ export function createPaperAccount({
     for (const b of books.values()) if (Number.isFinite(b?.quotedMs)) newest = Math.max(newest, b.quotedMs);
     ctx = {
       look, at, date, clock, phase: phaseAt(at, cal.isKnownTradingDate), good: Boolean(look.ok) && !look.stale,
-      books, newest, fresh: null, total: null, locks: null,
+      books, newest, fresh: null, total: null, locks: null, hooks: null,
     };
     if (keep) contexts.set(look, ctx);
     return ctx;
@@ -244,7 +261,59 @@ export function createPaperAccount({
     return ctx.fresh;
   }
 
-  // The symbols the account trades or holds on `date`, and the plan's.
+  // What the hooks see of a look, built once (preflight S1, S2).
+  function hooksOf(ctx) {
+    if (ctx.hooks) return ctx.hooks;
+    const sdOf = (symbol) => (day?.date === ctx.date ? day.syms.get(symbol) ?? null : null);
+    // Today's last book of the stock, only while it is current: in this look's
+    // batch (not cut from the watch), quoted today, within 60 s of the batch's
+    // newest in continuous trading and 20 s of the look in the auctions.
+    const bookOf = (symbol) => {
+      const b = ctx.good && ctx.books.has(symbol) ? sdOf(symbol)?.lastSeen ?? null : null;
+      if (!b || !Number.isFinite(b.quotedMs) || quoteOf(b).date !== ctx.date) return null;
+      if (ctx.phase === "continuous" && ctx.newest - b.quotedMs > LAG_MS) return null;
+      if (AUCTION.has(ctx.phase) && ctx.at.getTime() - b.quotedMs > AUCTION_OLD_MS) return null;
+      return b;
+    };
+    const openOf = (symbol) => {
+      const opened = sdOf(symbol)?.openBook;
+      if (opened) return readOpen(opened);
+      return ctx.clock >= "09:25:00" ? readOpen(bookOf(symbol)) : null;
+    };
+    // Whether today's 炸板 can be told (design §7.11): seen before 09:30, the
+    // pool has its count, or first seen below the limit up and watched since.
+    const breakKnown = (symbol) => {
+      const sd = sdOf(symbol);
+      return Boolean(sd?.seenEarly) || brokenCountOf(symbol) !== null || Boolean(sd?.breaksVisible);
+    };
+    let stage = null;
+    try {
+      stage = stageNow(ctx.date);
+    } catch (e) {
+      log(`paper account: the stage could not be read: ${e?.message ?? e}`);
+    }
+    ctx.hooks = {
+      date: ctx.date, clock: ctx.clock, phase: ctx.phase, look: ctx.look, account, stage,
+      state: (symbol) => sdOf(symbol)?.state ?? null,
+      bookOf, openOf, breakKnown,
+      fresh: (symbol) => freshOf(ctx).has(symbol),
+    };
+    return ctx.hooks;
+  }
+
+  // The stocks other than the holding itself that its registered 竞价卖 watch (preflight S3).
+  function watchedBy(position) {
+    const out = [];
+    for (const rule of position.rules?.list ?? []) {
+      if (rule?.kind !== "auction") continue;
+      for (const condition of rule.when ?? []) {
+        if (typeof condition?.symbol === "string" && condition.symbol !== position.symbol) out.push(condition.symbol);
+      }
+    }
+    return out;
+  }
+
+  // The symbols the account trades or holds on `date`, the plan's, and the ones the holdings' 竞价卖 watch.
   function interest(date) {
     const out = new Map();
     for (const id of account.live) {
@@ -253,6 +322,9 @@ export function createPaperAccount({
     }
     for (const symbol of account.positions.keys()) if (!out.has(symbol)) out.set(symbol, "holding");
     for (const symbol of plan.symbols() ?? []) if (!out.has(symbol)) out.set(symbol, "plan");
+    for (const position of account.positions.values()) {
+      for (const symbol of watchedBy(position)) if (!out.has(symbol)) out.set(symbol, "watch");
+    }
     return out;
   }
 
@@ -269,6 +341,10 @@ export function createPaperAccount({
         sd.state = sd.state === null && !sd.seenEarly
           ? seedDayState(b, poolCache.facts.get(symbol) ?? null)
           : nextDayState(sd.state, b, { at: b.quotedMs });
+      }
+      if (sd.lastSeen === null) {
+        const { up } = limitsOf(b);
+        sd.breaksVisible = up !== null && positive(b.high) && b.high < up;
       }
       const q = quoteOf(b);
       if (!sd.openBook && !isEmptyBook(b) && q.date === ctx.date && q.clock >= "09:25:00" && q.clock < "09:30:00") sd.openBook = b;
@@ -296,7 +372,11 @@ export function createPaperAccount({
       for (const release of RELEASES) if (ctx.clock < release) sd.before[release] = b;
       if (ctx.clock < "14:57:00") sd.preCloseBook = b;
     }
-    if (ctx.phase === "continuous") day.gapped = false;
+    if (ctx.phase === "continuous") {
+      day.gapped = false;
+      // A stock out of this look (cut from the 40) could break unseen.
+      for (const [symbol, sd] of day.syms) if (sd.breaksVisible && !ctx.books.has(symbol)) sd.breaksVisible = false;
+    }
   }
 
   function takeNotes(ctx) {
@@ -346,12 +426,15 @@ export function createPaperAccount({
     for (const [symbol, position] of account.positions) {
       if ((position.rules?.list ?? []).some((rule) => rule.kind === "break")) symbols.add(symbol);
     }
+    // The plan's stocks not watched before 09:30: whether they broke is the pool's to tell (preflight S2).
+    for (const symbol of plan.symbols() ?? []) if (!day.syms.get(symbol)?.seenEarly) symbols.add(symbol);
     if (symbols.size === 0) return;
-    poolCache.askedMs = ctx.at.getTime();
+    const cache = poolCache;
+    cache.askedMs = ctx.at.getTime();
     Promise.resolve()
       .then(() => pool.facts([...symbols]))
       .then((facts) => {
-        if (facts instanceof Map) for (const [symbol, fact] of facts) poolCache.facts.set(symbol, fact);
+        if (facts instanceof Map) for (const [symbol, fact] of facts) cache.facts.set(symbol, fact);
       })
       .catch((e) => log(`paper account: the limit-up pool could not be read: ${e?.message ?? e}`));
   }
@@ -467,6 +550,18 @@ export function createPaperAccount({
     if (liveOn(order, day.date)) expire(order, ctx.at);
   }
 
+  // 14:57: the order stops matching until the close. A sell that reprices is
+  // priced off the last book before 14:57 first: after a restart in the close
+  // auction no continuous look priced it (a held one still has its placing price).
+  function freeze(order, mem, preCloseBook) {
+    const { record } = order;
+    if (record.side === "sell" && record.reprice && preCloseBook && !isEmptyBook(preCloseBook)) {
+      const result = releaseHeld({ ...record, priceCents: mem.priceCents }, preCloseBook, null, rulesOn(day.date));
+      if (result.ok) Object.assign(mem, { priceCents: result.priceCents, released: true });
+    }
+    sync(order, mem, freezeForClose(record, mem, preCloseBook, rulesOn(day.date)));
+  }
+
   // Still held back at `clock`: a held order whose release time has not come.
   // One past it has gone out, even when a restart lost the release (lunch, 14:57).
   const heldBackAt = (order, mem, clock) =>
@@ -503,9 +598,7 @@ export function createPaperAccount({
           if (phase === "after") expire(order, ctx.at);
           continue;
         }
-        if (!mem.closeAuction) {
-          sync(order, mem, freezeForClose(record, mem, symDay(record.symbol).preCloseBook, rulesOn(day.date)));
-        }
+        if (!mem.closeAuction) freeze(order, mem, symDay(record.symbol).preCloseBook);
         if (phase === "after") settleClose(order, mem, ctx);
       }
     }
@@ -540,12 +633,26 @@ export function createPaperAccount({
   // The exit the rules call for, spending each 到点卖 that finds the board sealed on the way.
   function exitOf(position, book, ctx) {
     const sd = symDay(position.symbol);
+    // Another stock a 竞价卖 watches: what this look shows of it, null when it cannot be read.
+    const viewOf = (symbol) => {
+      try {
+        const hooks = hooksOf(ctx);
+        const other = hooks.bookOf(symbol);
+        if (!other) return null;
+        return {
+          book: other, auction: AUCTION.has(ctx.phase) ? readAuction(other) : null, open: hooks.openOf(symbol), state: hooks.state(symbol),
+        };
+      } catch (e) {
+        log(`paper account: ${symbol}, watched by a 竞价卖 of ${position.symbol}, could not be read: ${e?.message ?? e}`);
+        return null;
+      }
+    };
     for (let guard = 0; guard <= (position.rules?.list?.length ?? 2); guard += 1) {
       const exit = exitFor(position, {
         date: ctx.date, clock: ctx.clock, phase: ctx.phase, book, state: sd.state,
         auction: AUCTION.has(ctx.phase) ? readAuction(book) : null,
         open: AFTER_0925.has(ctx.phase) ? readOpen(book) : null,
-        spent: account.spent, tradingDaysBetween: cal.tradingDaysBetween,
+        spent: account.spent, tradingDaysBetween: cal.tradingDaysBetween, viewOf,
       });
       if (!exit?.spend) return exit;
       append({
@@ -643,16 +750,23 @@ export function createPaperAccount({
     totalsOf(ctx);
     let intents = [];
     try {
-      intents = plan.intents({ date: ctx.date, clock: ctx.clock, phase: ctx.phase, look: ctx.look, account, state: (symbol) => symDay(symbol).state }) ?? [];
+      intents = plan.intents(hooksOf(ctx)) ?? [];
     } catch (e) {
       log(`paper account: the plan's intents failed: ${e?.message ?? e}`);
     }
     for (const intent of intents) {
+      let result;
       try {
-        submitBuy(intent, ctx.look);
+        result = submitBuy(intent, ctx.look);
       } catch (e) {
         if (!(e instanceof RangeError)) throw e;
         log(`paper account: ${e.message}`);
+        result = { notPlaced: { gate: null, why: e.message } };
+      }
+      try {
+        plan.placed?.(intent, result);
+      } catch (e) {
+        log(`paper account: the plan could not take a buy's result: ${e?.message ?? e}`);
       }
     }
   }
@@ -718,13 +832,24 @@ export function createPaperAccount({
         const minSealWan = record.params?.minSealWan;
         if (!auction?.atLimitUp) why = "竞价价格不在涨停价";
         else if (Number.isFinite(minSealWan) && minSealWan > 0 && auction.sealCents < minSealWan * 1_000_000) why = `竞价封单不到 ${minSealWan} 万`;
-        else if (!entryHolds({ order: record, book, auction, date: ctx.date, clock: ctx.clock })) why = "这一条的条件不再成立";
+        else if (!entryHolds({ ...hooksOf(ctx), order: record, book, auction })) why = "这一条的条件不再成立";
       }
       if (why) cancel(order, why, ctx.at);
     }
   }
 
   const untilOf = (until) => (typeof until === "string" && CLOCK.test(until) ? until : null);
+
+  // The plan's reason to cancel one of its buys now, or null; a plan that fails gives none.
+  function planReason(record, ctx) {
+    try {
+      const why = planCancel(record, hooksOf(ctx));
+      return typeof why === "string" && why ? why : null;
+    } catch (e) {
+      log(`paper account: the plan could not say whether to cancel ${record.id}: ${e?.message ?? e}`);
+      return null;
+    }
+  }
 
   function cancels(ctx) {
     decideBoards(ctx);
@@ -740,8 +865,10 @@ export function createPaperAccount({
       else if (buying && account.controls.stopped) [why, by] = ["停手", "owner"]; // the owner's cancel
       else if (buying && ctx.locks?.dailyLocked) why = "日亏损闸锁了";
       else if (buying && ctx.locks?.drawdownLocked) why = "回撤闸锁了";
-      else if (mem.expire && ctx.clock >= "09:30:00") why = mem.expire;
-      else if (!heldBack && untilOf(record.until) && ctx.clock >= untilOf(record.until)) why = "时间窗到了";
+      // The plan's own reason (an entry paused, voided, dropped) comes before the auction's leftovers and the window.
+      if (!why && buying && record.by === "plan") why = planReason(record, ctx);
+      if (!why && mem.expire && ctx.clock >= "09:30:00") why = mem.expire;
+      if (!why && !heldBack && untilOf(record.until) && ctx.clock >= untilOf(record.until)) why = "时间窗到了";
       if (!why) continue;
       // A held order is taken back at any time. In the opening auction only
       // the owner's cancel goes before 09:20; the system's reasons wait for 09:30.
@@ -822,7 +949,7 @@ export function createPaperAccount({
         notes.push(`${record.name || record.symbol} 没看到收盘，${record.how}的单没按收盘集合竞价撮合，按过期算`);
         continue;
       }
-      if (!mem.closeAuction) sync(order, mem, freezeForClose(record, mem, sd.preCloseBook, rulesOn(ctx.date)));
+      if (!mem.closeAuction) freeze(order, mem, sd.preCloseBook);
       settleClose(order, mem, { ...ctx, books: new Map([[record.symbol, sd.closeBook]]) });
     }
   }
@@ -927,13 +1054,13 @@ export function createPaperAccount({
     lastLookAt = ctx.at;
     catchUp(ctx, { force: ctx.good && ctx.phase !== "pre" });
     if (!ctx.good) {
-      if (look.fetched !== false && ctx.phase === "continuous") day.gapped = true;
+      if (look.fetched !== false && ctx.phase === "continuous") markGap();
       decideBoards(ctx); // a 排板 not seen at its decision is cancelled (design §7.11)
       settleToday(ctx);
       return;
     }
     // Worked out anew: the same look handed in twice finds nothing fresh the second time.
-    Object.assign(ctx, { fresh: null, total: null, locks: null });
+    Object.assign(ctx, { fresh: null, total: null, locks: null, hooks: null });
     freshOf(ctx);
     observe(ctx);
     noteUndecided(ctx);
@@ -1112,7 +1239,7 @@ export function createPaperAccount({
       const to = new Date(toIso);
       const { date } = beijing(to);
       note("gap", fromIso, `这段时间没盯盘：${beijing(fromIso).clock}–${beijing(to).clock}`, to, { from: fromIso, to: toIso });
-      if (day?.date === date) day.gapped = true;
+      if (day?.date === date) markGap();
       else gapOn = date;
     },
 

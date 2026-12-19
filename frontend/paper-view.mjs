@@ -171,7 +171,7 @@ export function paperView(input) {
     if (record.date !== today) continue;
     const cancel = cancels.get(record.id) ?? null;
     orders.push({
-      id: record.id, at: record.at, side: record.side, symbol: record.symbol, name: record.name ?? null, qty: record.qty,
+      id: record.id, at: record.at, side: record.side, symbol: record.symbol, name: record.name ?? null, qty: record.qty, origin: record.origin,
       priceCents: record.priceCents, how: record.how ?? null, by: record.by, status: statusOf(order, clock, cancel),
       why: cancel?.why ?? record.why ?? null, aheadShares: order.queue?.aheadShares ?? null,
       // The owner asked to cancel at a time the exchange takes none (09:20–09:30, lunch): it goes at the first moment it can.
@@ -182,7 +182,7 @@ export function paperView(input) {
   for (const record of account.notPlaced) {
     if (record.date !== today) continue;
     orders.push({
-      id: record.id, at: record.at, side: record.side, symbol: record.symbol, name: record.look?.name ?? null, qty: null, priceCents: null,
+      id: record.id, at: record.at, side: record.side, symbol: record.symbol, name: record.look?.name ?? null, qty: null, priceCents: null, origin: record.origin,
       how: null, by: record.origin.startsWith("buy.") ? "plan" : "rule", status: "没下单", why: record.why, aheadShares: null,
       cancelRequested: false, fills: [],
     });
