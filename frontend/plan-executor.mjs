@@ -18,11 +18,13 @@
 // nothing back and voids nothing: "还要满足" counts as not met, "作废" as not met.
 //
 // How many times an entry went in is counted from the account's orders of its
-// origin, never kept apart. An entry whose order took any fill stays placed.
+// origin and why each was cancelled (only 还要满足 cancels count, plan rule 17),
+// never kept apart. A fill stops new placement; the unfilled rest of a buy still
+// pauses with the mode and goes when the entry is voided (design §7.2).
 
 import { AUCTION_CONDITIONS, CONTINUOUS_CONDITIONS, planIdOf, toIntent, ownConditions } from "./plan-contract.mjs";
 import { inForce } from "./plan-ledger.mjs";
-import { holds, readAuction, readContinuous } from "./paper-book.mjs";
+import { holds, isEmptyBook, limitsOf, readAuction, readContinuous } from "./paper-book.mjs";
 import { liveOn } from "./paper-ledger.mjs";
 import { conditionText } from "./paper-view.mjs";
 import { beijing } from "./exchange-rules.mjs";
@@ -41,6 +43,7 @@ const BID_FROM = "09:20:00";
 const BID_TO = "09:24:50";
 const CLOSE_FROM = "14:57:00";
 const WINDOW_FROM = "09:30:00";
+const REQUIRE_GONE = "还要满足的条件不再成立";
 
 const isoOf = (at) => {
   const { date, clock } = beijing(at);
@@ -67,9 +70,9 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
   let opened = false;
   let lookAt = null; // the time of the look being worked, for the records placed() writes in it
   // In memory only: the day a look was seen in 09:15:00–09:19:44, and the
-  // reason this executor last gave to cancel an order (for the entry's why).
+  // cancel reasons already read from the account (a cancel's why never changes).
   const boardLooks = new Set();
-  const reasons = new Map();
+  const cancelWhys = new Map();
 
   // The ledger, started once; null when it cannot be read (nothing is placed from it).
   function ledger() {
@@ -125,6 +128,7 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
   }
 
   const allTrue = (conditions, buy, ctx) => conditions.every((c) => tell(c, buy.symbol, ctx) === true);
+  const anyFalse = (conditions, buy, ctx) => conditions.some((c) => tell(c, buy.symbol, ctx) === false);
   const firstTrue = (conditions, buy, ctx) => conditions.find((c) => tell(c, buy.symbol, ctx) === true) ?? null;
   // A stock's name for the page: the plan's, else this look's quote.
   const nameOf = (plan, ctx) => (symbol) =>
@@ -161,8 +165,10 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
         return AUCTION_PHASES.has(phase) && current && allTrue(readNow(buy, [...ownConditions(buy), ...buy.require], ctx), buy, ctx);
       case "打板": {
         if (phase !== "continuous" || !current) return false;
-        const c = readContinuous(ctx.bookOf(own));
-        if (!c || !(c.touching || c.sealed)) return false;
+        const quote = ctx.bookOf(own);
+        const c = readContinuous(quote);
+        // "卖一在涨停价或已经封住" (design §7.3): a last trade at the limit alone is not it.
+        if (!c || !(c.sealed || (c.ask1 !== null && c.ask1.price === limitsOf(quote).up))) return false;
         if (!allTrue(readNow(buy, buy.require, ctx), buy, ctx)) return false;
         if (intent.params.firstSealOnly) {
           if ((ctx.state(own)?.breaks ?? 0) > 0) return void move(ctx.date, entryId, "void", "今天炸过板", at);
@@ -170,13 +176,12 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
         }
         const minSealWan = intent.params.minSealWan;
         if (c.sealed && Number.isFinite(minSealWan) && minSealWan > 0) {
-          const up = ctx.bookOf(own).limitUp;
-          if (!(c.sealQty * up >= minSealWan * 1_000_000)) return false;
+          if (!(c.sealQty * limitsOf(quote).up >= minSealWan * 1_000_000)) return false;
         }
         return true;
       }
       case "低吸":
-        return phase === "continuous" && current && allTrue(readNow(buy, buy.require, ctx), buy, ctx);
+        return phase === "continuous" && current && !isEmptyBook(ctx.bookOf(own)) && allTrue(readNow(buy, buy.require, ctx), buy, ctx);
       default:
         return false;
     }
@@ -193,13 +198,13 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
     const stageOk = Boolean(ctx.stage) && buy.modes.includes(ctx.stage);
     const pausedWhy = ctx.stage ? `这条暂停（现在是${ctx.stage}）` : "这条暂停（模式读不出来）";
 
-    if (orders.some((order) => order.filled > 0)) {
-      move(date, entryId, "placed", null, at);
-      return null;
-    }
+    // A buy in the market (partly filled too: the rest is a resting buy, design
+    // §7.2) pauses with the mode and is voided by its 作废; planCancel takes it out.
     const live = orders.filter((order) => liveOn(order, date));
-    if (live.length > 0) {
+    const filled = orders.some((order) => order.filled > 0);
+    if (live.length > 0 || filled) {
       move(date, entryId, stageOk ? "placed" : "paused", stageOk ? null : pausedWhy, at);
+      if (live.length === 0) return null; // bought: nothing new is placed
       const hit = firstTrue(readNow(buy, buy.voidIf, ctx), buy, ctx);
       if (hit) move(date, entryId, "void", `作废条件成立：${conditionText(hit, nameOf(version.plan, ctx))}`, at);
       return null;
@@ -209,10 +214,14 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
     if (orders.length > 0) {
       const last = orders[orders.length - 1];
       if (last.cancelRequested) return void move(date, entryId, "done", "所有者撤了这张单", at);
-      if (orders.length >= MAX_TRIES) return void move(date, entryId, "void", `下了 ${MAX_TRIES} 次都撤了`, at);
+      // Only the cancels for 还要满足 count as tries (plan rule 17), not a pause's, a lock's or 停手's.
+      const tries = orders.filter((order) => cancelWhyOf(order) === REQUIRE_GONE).length;
+      if (tries >= MAX_TRIES) return void move(date, entryId, "void", `下了 ${MAX_TRIES} 次都撤了`, at);
       if (!window || clock >= window[1]) return void move(date, entryId, "done", "下的单没成交，时间过了", at);
       // A paused entry whose order was taken out comes back below, when its mode does.
-      if (entry.state === "placed") move(date, entryId, "waiting", reasons.get(last.record.id) ?? "上一张单撤了，接着等条件", at);
+      if (entry.state === "placed") {
+        move(date, entryId, "waiting", cancelWhyOf(last) === REQUIRE_GONE ? REQUIRE_GONE : "上一张单撤了，接着等条件", at);
+      }
     }
     if (clock >= CLOSE_FROM) return void move(date, entryId, "done", "到收盘条件没到", at);
     if (buy.method === "排板" && clock >= BOARD_DECIDE) {
@@ -284,22 +293,33 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
     if (!ledger() || order?.side !== "buy") return null;
     const date = order.date;
     const day = book.day(date);
-    if (day.drops.has(order.id)) return remember(order.id, day.drops.get(order.id) ?? "换了新一版");
+    if (day.drops.has(order.id)) return day.drops.get(order.id) ?? "换了新一版";
     const entryId = day.owners.get(order.id) ?? order.plan?.entryId;
     const entry = entryId ? day.entries.get(entryId) : null;
     if (!entry) return null;
-    if (entry.state === "void") return remember(order.id, `这条作废了：${entry.why ?? ""}`);
-    if (entry.state === "paused") return remember(order.id, ctx.stage ? `这条暂停（现在是${ctx.stage}）` : "这条暂停（模式读不出来）");
+    if (entry.state === "void") return `这条作废了：${entry.why ?? ""}`;
+    if (entry.state === "paused") return ctx.stage ? `这条暂停（现在是${ctx.stage}）` : "这条暂停（模式读不出来）";
     if (ctx.phase !== "continuous" || (order.how !== "打板" && order.how !== "低吸")) return null;
     const version = day.versions[Number(/^v(\d+)-/.exec(entryId)?.[1]) - 1];
     const buy = version?.plan.buys.find((b) => entryIdOf(version.version, b) === entryId);
     if (!buy) return null;
-    if (!allTrue(readNow(buy, buy.require, ctx), buy, ctx)) return remember(order.id, "还要满足的条件不再成立");
-    return null;
+    // Only a condition seen false takes it out; one that cannot be told this look leaves it resting (S1, §7.11).
+    return anyFalse(readNow(buy, buy.require, ctx), buy, ctx) ? REQUIRE_GONE : null;
   }
 
-  function remember(orderId, why) {
-    reasons.set(orderId, why);
+  // Why the account cancelled an order (its view of today's orders), read once; null when unknown or not cancelled.
+  function cancelWhyOf(order) {
+    if (order.state !== "cancelled") return null;
+    const id = order.record.id;
+    if (cancelWhys.has(id)) return cancelWhys.get(id);
+    let why = null;
+    try {
+      why = account()?.view().orders.find((o) => o.id === id)?.why ?? null;
+    } catch (e) {
+      log(`plan executor: why ${id} was cancelled could not be read: ${e?.message ?? e}`);
+      return null;
+    }
+    if (why !== null) cancelWhys.set(id, why);
     return why;
   }
 

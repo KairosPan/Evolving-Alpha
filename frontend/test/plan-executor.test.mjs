@@ -11,6 +11,7 @@ import { createPlanBook } from "../plan-ledger.mjs";
 import { MAX_TRIES, createPlanExecutor } from "../plan-executor.mjs";
 import { book, instant, look } from "./fixtures/paper-books.mjs";
 import { cleanBuy, cleanPlan, versionRecord } from "./fixtures/plan-fixtures.mjs";
+import { toIntent } from "../plan-contract.mjs";
 
 const TODAY = "2026-12-21"; // the target day, a Monday
 const FRIDAY = "2026-12-18";
@@ -23,7 +24,8 @@ const kaisa = (at, fields = {}) => book({ at, last: 310, bids: [[309, 10_000]], 
 const atLimit = (at, fields = {}) => kaisa(at, { last: 336, bids: [[336, 1_000]], asks: [[338, 50_000]], ...fields });
 const sealed = (at) => kaisa(at, { last: 338, high: 338, bids: [[338, 1_000_000]], asks: [] });
 // The opening auction at `price`: 100,000 matched, 50,000 bids unmatched.
-const auction = (at, price) => kaisa(at, { last: 307, open: 0, volume: 0, bids: [[price, 100_000], [0, 50_000]], asks: [[price, 100_000]] });
+const auction = (at, price, matched = 100_000) =>
+  kaisa(at, { last: 307, open: 0, volume: 0, bids: [[price, matched], [0, 50_000]], asks: [[price, matched]] });
 // 首开股份: previous close 3.72.
 const shoukai = (at, fields = {}) =>
   book({ symbol: "sh600376", name: "首开股份", at, prev: 372, last: 375, bids: [[374, 10_000]], asks: [[375, 10_000]], ...fields });
@@ -314,4 +316,146 @@ test("作废 that holds voids the entry, and its resting order is cancelled sayi
   const why = "作废条件成立：首开股份 涨幅不到 -3%";
   assert.deepEqual([s.entry().state, s.entry().why], ["void", why]);
   assert.deepEqual(cancelsIn(s.fresh()).map((r) => [r.orderId, r.why]), [[order.id, `这条作废了：${why}`]]);
+});
+
+// ---- Fix round 1: what the review asked to pin down ----
+
+const dip = (fields = {}) => cleanBuy({ method: "低吸", params: { prevPct: -3, windowStart: "09:30", windowEnd: "14:00" }, ...fields });
+// 凯撒 traded down to 2.98 with 10,000 offered there: a 低吸 at 2.98 takes part of it.
+const dipped = (at) => kaisa(at, { last: 298, low: 298, bids: [[297, 10_000]], asks: [[298, 10_000]] });
+
+test("a partly filled buy keeps its fill; the rest goes when the mode changes, and the entry pauses", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [dip()] }) });
+  s.look("10:00:00", [kaisa("10:00:00")]);
+  const [order] = ordersIn(s.fresh());
+  s.look("10:00:03", [dipped("10:00:03")]);
+  const fills = s.fresh().filter((r) => r.kind === "fill");
+  assert.ok(fills.length > 0 && fills.reduce((n, f) => n + f.qty, 0) < order.qty, "partly filled");
+  assert.equal(s.entry().state, "placed", "a fill keeps the entry placed");
+  s.stage = "退潮";
+  s.look("10:00:06", [kaisa("10:00:06")]);
+  assert.deepEqual(cancelsIn(s.fresh()).map((r) => [r.orderId, r.why]), [[order.id, "这条暂停（现在是退潮）"]]);
+  assert.equal(s.entry().state, "paused");
+  assert.ok(s.fold().positions.has("sz000796"), "the fill is kept");
+  s.stage = "修复";
+  s.look("10:00:09", [kaisa("10:00:09")]);
+  assert.deepEqual(ordersIn(s.fresh()), [], "bought: nothing new is placed");
+  assert.equal(s.entry().state, "placed");
+});
+
+test("a partly filled buy whose 作废 holds: the rest is cancelled and the entry is void", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [dip({ voidIf: [{ kind: "changeNow", symbol: "sh600376", max: -3 }] })] }) });
+  s.look("10:00:00", [kaisa("10:00:00"), shoukai("10:00:00")]);
+  const [order] = ordersIn(s.fresh());
+  s.look("10:00:03", [dipped("10:00:03"), shoukai("10:00:03")]);
+  assert.ok(s.fresh().some((r) => r.kind === "fill"));
+  s.look("10:00:06", [kaisa("10:00:06"), shoukai("10:00:06", { last: 355, bids: [[354, 10_000]], asks: [[355, 10_000]] })]);
+  assert.equal(s.entry().state, "void");
+  assert.deepEqual(cancelsIn(s.fresh()).map((r) => r.orderId), [order.id]);
+  assert.ok(s.fold().positions.has("sz000796"));
+});
+
+test("打板 does not fire on a last trade at the limit with ask1 below it", (t) => {
+  const s = setup(t);
+  s.look("10:00:00", [kaisa("10:00:00", { last: 338, high: 338, bids: [[336, 1_000]], asks: [[337, 50_000]] })]);
+  assert.deepEqual(ordersIn(s.fresh()), []);
+  assert.equal(s.entry().state, "waiting");
+});
+
+test("a look without the watched stock leaves the resting order alone and burns no try", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [dip({ require: [{ kind: "changeNow", symbol: "sh600376", min: 0 }] })] }) });
+  s.look("10:00:00", [kaisa("10:00:00"), shoukai("10:00:00", { last: 380 })]);
+  assert.equal(ordersIn(s.fresh()).length, 1);
+  s.look("10:00:03", [kaisa("10:00:03")]);
+  s.look("10:00:06", [kaisa("10:00:06")]);
+  assert.deepEqual(cancelsIn(s.fresh()), []);
+  assert.equal(s.entry().state, "placed");
+});
+
+test("pause cancels do not count toward the three tries", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [dip()] }) });
+  const times = ["10:00:00", "10:00:03", "10:00:06", "10:00:09", "10:00:12", "10:00:15"];
+  for (let i = 0; i < 3; i += 1) {
+    s.stage = "修复";
+    s.look(times[2 * i], [kaisa(times[2 * i])]);
+    s.stage = "退潮";
+    s.look(times[2 * i + 1], [kaisa(times[2 * i + 1])]);
+  }
+  s.stage = "修复";
+  s.look("10:00:18", [kaisa("10:00:18")]);
+  assert.deepEqual(ordersIn(s.fresh()).map((o) => o.id.split(":").pop()), ["1", "2", "3", "4"]);
+  assert.equal(s.entry().state, "placed");
+});
+
+test("the owner's cancel of a plan's buy ends the entry: done, not placed again", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [dip()] }) });
+  s.look("10:00:00", [kaisa("10:00:00")]);
+  const [order] = ordersIn(s.fresh());
+  s.account.cancelOrder(order.id, { opId: "own-1" });
+  s.look("10:00:03", [kaisa("10:00:03")]);
+  assert.deepEqual(ordersIn(s.fresh()), []);
+  assert.deepEqual([s.entry().state, s.entry().why], ["done", "所有者撤了这张单"]);
+});
+
+test("打板 with minSealWan: a seal too thin waits, a thick one fires", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [cleanBuy({ params: { minSealWan: 5000 } })] }) });
+  s.look("09:45:00", [kaisa("09:45:00")]);
+  s.look("09:50:00", [kaisa("09:50:00", { last: 338, high: 338, bids: [[338, 1_000_000]], asks: [] })]);
+  assert.deepEqual(ordersIn(s.fresh()), [], "338 万 is under 5,000 万");
+  s.look("09:50:03", [kaisa("09:50:03", { last: 338, high: 338, bids: [[338, 20_000_000]], asks: [] })]);
+  assert.equal(ordersIn(s.fresh()).length, 1, "6,760 万");
+});
+
+test("no 打板 at or after its window's end", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [cleanBuy({ params: { windowEnd: "10:30" } })] }) });
+  s.look("10:30:00", [atLimit("10:30:00")]);
+  s.look("10:45:00", [atLimit("10:45:00")]);
+  assert.deepEqual(ordersIn(s.fresh()), []);
+  assert.equal(s.entry().state, "waiting");
+});
+
+test("an order the window took out ends the entry: done (下的单没成交，时间过了)", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [dip({ params: { prevPct: -3, windowStart: "10:00", windowEnd: "10:30" } })] }) });
+  s.look("10:00:00", [kaisa("10:00:00")]);
+  assert.equal(ordersIn(s.fresh()).length, 1);
+  s.look("10:30:00", [kaisa("10:30:00")]);
+  assert.deepEqual(cancelsIn(s.fresh()).map((r) => r.why), ["时间窗到了"]);
+  s.look("10:30:03", [kaisa("10:30:03")]);
+  assert.deepEqual([s.entry().state, s.entry().why], ["done", "下的单没成交，时间过了"]);
+});
+
+test("placed: a gate-4 refusal pauses the entry, another refusal leaves it waiting with the gate's why", (t) => {
+  const plan = cleanPlan();
+  const s = setup(t, { plan });
+  const intent = toIntent(plan, plan.buys[0], { date: TODAY, version: 1, entryId: "v1-b1" });
+  s.executor.triggers.placed(intent, { notPlaced: { gate: 4, why: "现在是\"退潮\"，不在这条写的模式里", pause: true } });
+  assert.deepEqual([s.entry().state, s.entry().why], ["paused", "现在是\"退潮\"，不在这条写的模式里"]);
+  s.executor.triggers.placed(intent, { notPlaced: { gate: 8, why: "现金不够买 100 股" } });
+  assert.deepEqual([s.entry().state, s.entry().why], ["waiting", "现金不够买 100 股"]);
+});
+
+test("a 排板 the service saw no chance for before 09:19:45 is void (09:19:45 前没下成)", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [cleanBuy({ method: "排板" })] }) });
+  s.look("09:15:00", [shoukai("09:15:00", { open: 0, volume: 0 })]);
+  s.look("09:19:45", [auction("09:19:45", 330)]);
+  assert.deepEqual(ordersIn(s.fresh()), []);
+  assert.deepEqual([s.entry().state, s.entry().why], ["void", "09:19:45 前没下成"]);
+});
+
+test("竞价买 with minAmountWan waits for the auction amount", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [cleanBuy({ method: "竞价买", params: { min: -2, max: 5, minAmountWan: 3000 } })] }) });
+  s.look("09:20:00", [auction("09:20:00", 310)]);
+  assert.deepEqual(ordersIn(s.fresh()), [], "31 万 is under 3,000 万");
+  s.look("09:20:03", [auction("09:20:03", 310, 10_000_000)]);
+  assert.equal(ordersIn(s.fresh()).length, 1, "3,100 万");
+});
+
+test("no trigger on a book that is not fresh in this look", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [cleanBuy({ params: { windowStart: "10:01" } })] }) });
+  const old = atLimit("10:00:00");
+  s.look("10:00:00", [old]);
+  s.look("10:01:00", [old]);
+  assert.deepEqual(ordersIn(s.fresh()), [], "the same quote again is not fresh");
+  s.look("10:01:03", [atLimit("10:01:03")]);
+  assert.equal(ordersIn(s.fresh()).length, 1);
 });
