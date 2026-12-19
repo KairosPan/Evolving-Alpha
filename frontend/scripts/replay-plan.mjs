@@ -21,6 +21,7 @@ import { ROUNDS, validatePlan } from "../plan-contract.mjs";
 import { createPlanExecutor } from "../plan-executor.mjs";
 import { createPlanBook } from "../plan-ledger.mjs";
 import { ROUND_TIMES } from "../plan-rounds.mjs";
+import { STAGE_TO_MODE } from "../mode-words.js";
 import { lookOf } from "../quote-watcher.mjs";
 import { createStore } from "../workbench-store.mjs";
 import { readTapeFile } from "./replay-tape.mjs";
@@ -40,6 +41,9 @@ function checkEntry(entry, i, { bookIds, auctionOn }) {
   const atMs = typeof entry.at === "string" ? Date.parse(entry.at) : NaN;
   if (!Number.isFinite(atMs)) throw refuse(i, `at 要是带时区的时刻：${entry.at}`);
   if (!ROUNDS.includes(entry.round)) throw refuse(i, `round 要是 ${ROUNDS.join("、")} 之一：${entry.round}`);
+  // As the server: a version in at or after its round's deadline (on the day it came in) is not taken.
+  const deadline = ROUND_TIMES[entry.round].deadline;
+  if (atMs >= Date.parse(`${beijing(new Date(atMs)).date}T${deadline}+08:00`)) throw refuse(i, `${beijing(new Date(atMs)).clock} 才交上来，过了 ${entry.round} 那一轮的 ${deadline}，线上不收`);
   const { evidence } = entry;
   // Required (preflight S17): a plan is checked only against the evidence it was written on.
   if (!evidence || typeof evidence !== "object") throw refuse(i, "没带证据（evidence），校验不了");
@@ -171,6 +175,7 @@ function main(argv) {
   const paragraphs = JSON.parse(readFileSync(args.book ?? BOOK_FILE, "utf8"));
   const bookIds = Array.isArray(paragraphs) ? paragraphs.map((p) => p?.id).filter((id) => typeof id === "string") : [];
   const stageName = args.stage ?? "修复";
+  if (!Object.hasOwn(STAGE_TO_MODE, stageName)) throw new Error(`--stage 要是 ${Object.keys(STAGE_TO_MODE).join("、")} 之一：${stageName}`);
   const out = replayPlan(lines, plans, { stage: () => stageName, bookIds, auctionOn: process.env.LUNHUI_PLAN_AUCTION !== "off" });
 
   console.log(`带子 ${lines.length} 行${damaged ? `，坏行 ${damaged}` : ""}；${out.date}，模式一直按“${stageName}”算`);

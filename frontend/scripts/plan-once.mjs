@@ -27,6 +27,7 @@
 //         replay-plan.mjs; a plan in before the deadline is taken in the copy.
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAnalysisConfiguration } from "../analysis-config.mjs";
@@ -133,6 +134,9 @@ function workDirectory(args) {
   for (const source of Object.values(sources)) {
     if (within(root, source) || within(source, root)) throw new RangeError(`--work ${root} 和源目录 ${source} 重叠了（不能在源目录里面，也不能包住源目录）。`);
   }
+  // The live data's home is never written, whatever the sources are.
+  const live = realOf(join(homedir(), ".lunhui"));
+  if (within(root, live) || within(live, root)) throw new RangeError(`--work ${root} 和线上数据目录 ${live} 重叠了，换一个工作目录。`);
   if (existsSync(root) && readdirSync(root).length > 0) {
     let stamp = null;
     try { stamp = JSON.parse(readFileSync(join(root, STAMP), "utf8")); } catch { /* none */ }

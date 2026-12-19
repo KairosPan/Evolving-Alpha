@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { book, instant, quoteLine } from "./fixtures/paper-books.mjs";
 import { estimateTokens, parseArgs, planOnce, roundStart } from "../scripts/plan-once.mjs";
 
@@ -75,8 +75,11 @@ test("plan-once refuses what it cannot run on copies", async (t) => {
   assert.throws(() => parseArgs(["--data", f.data, "--cache", f.cache, "--date", "2026-12-20", "--round", "pre", "--work", f.work]), /交易日/);
   assert.throws(() => parseArgs(["--data", f.data, "--cache", f.cache, "--date", "2026-12-21", "--round", "noon", "--work", f.work]), /--round/);
   await assert.rejects(planOnce(parseArgs(["--data", f.data, "--cache", f.cache, "--date", "2026-12-21", "--round", "pre", "--work", join(f.data, "w"), "--dry"]), { print: () => {} }), /重叠/);
+  const underLive = join(homedir(), ".lunhui", "plan-once-test-never-made", "work");
+  await assert.rejects(planOnce(parseArgs(["--data", f.data, "--cache", f.cache, "--date", "2026-12-21", "--round", "pre", "--work", underLive, "--dry"]), { print: () => {} }), /线上数据目录/);
+  assert.equal(existsSync(dirname(underLive)), false, "nothing made under ~/.lunhui");
   writeFileSync(join(f.root, "other"), "x");
-  await assert.rejects(planOnce(parseArgs(["--data", f.data, "--cache", f.cache, "--date", "2026-12-21", "--round", "pre", "--work", f.root, "--dry"]), { print: () => {} }), /重叠|不是空的/);
+  await assert.rejects(planOnce(parseArgs(["--data", f.data, "--cache", f.cache, "--date", "2026-12-21", "--round", "pre", "--work", f.root, "--dry"]), { print: () => {} }), /重叠/);
 });
 
 test("the close round of Monday's plan starts Friday 20:30; tokens are estimated by script", () => {

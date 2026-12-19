@@ -139,6 +139,13 @@ test("--plans with a plan that fails the checks is refused before replaying", (t
   // The function refuses the same way, before anything is written to its store.
   assert.throws(() => replayPlan([tapeLine("10:00:00", [atLimit("10:00:00")])], [good, bad], { store, bookIds }), /第 2 版.*sz000001/s);
   assert.equal(existsSync(store) ? readdirSync(store).length : 0, 0);
+  // A version in at its round's deadline is not taken, as the server does not.
+  const late = { at: "2026-12-21T09:29:00+08:00", round: "auction", plan: emptyPlan(), evidence: fromFile("auction") };
+  assert.throws(() => replayPlan([], [good, late], { store, bookIds }), /第 2 版.*09:29:00/s);
+  // --stage must be one of the eight stages.
+  const staged = spawnSync(process.execPath, [SCRIPT, "--tape", tape, "--plans", plansFile, "--stage", "牛市"], { encoding: "utf8" });
+  assert.equal(staged.status, 1);
+  assert.match(staged.stderr, /--stage 要是/);
   // Evidence is required (preflight S17), and it must be for the tape's day.
   assert.throws(() => replayPlan([], [{ ...good, evidence: undefined }], { store, bookIds }), /第 1 版.*证据/s);
   assert.throws(() => replayPlan([tapeLine("10:00:00", [atLimit("10:00:00")])], [{ ...good, evidence: fromFile("close", { date: "2026-12-22" }) }], { store, bookIds }), /2026-12-22/);
