@@ -36,7 +36,7 @@ export const COUNT_FILE = "line-model.json";
 // Read by roundsOf(day), for the page to say how the model's day went.
 export const RUNS_FILE = "line-model-runs.jsonl";
 // Why a run did not come through, in a few plain words; anything else is 运行出错.
-const RUN_WORDS = Object.freeze({
+export const RUN_WORDS = Object.freeze({
   HARNESS_BUDGET_EXCEEDED: "步数用完了",
   HARNESS_TIMEOUT: "超时了",
   HARNESS_RATE_LIMITED: "被限流或额度不够",

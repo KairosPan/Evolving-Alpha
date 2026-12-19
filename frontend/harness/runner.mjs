@@ -8,6 +8,8 @@ import { analysisPreset } from "./plugin.mjs";
 import { validateAnswer } from "../line-answer-contract.mjs";
 import { linesPreset } from "./lines-plugin.mjs";
 import { answerPreset } from "./answer-plugin.mjs";
+import { ROUNDS, validatePlan } from "../plan-contract.mjs";
+import { planPreset } from "./plan-plugin.mjs";
 
 const MAX_INPUT_BYTES = 256 * 1024;
 const MAX_OUTPUT_BYTES = 32 * 1024;
@@ -234,6 +236,32 @@ export async function runHarnessAnswer(options, invoke = runCodexTurn) {
     options,
     invoke,
     validate: (raw) => validateAnswer(raw, evidence),
+  });
+  return { ...result, artifacts: { directory } };
+}
+
+export async function runHarnessPlan(options, invoke = runCodexTurn) {
+  checkTurnInputs(options);
+  const { evidence, runDirectory, auctionOn = true, bookIds } = options;
+  if (
+    !evidence ||
+    evidence.v !== 1 ||
+    typeof evidence.date !== "string" ||
+    !ROUNDS.includes(evidence.round) ||
+    evidence.stocks === null ||
+    typeof evidence.stocks !== "object" ||
+    Array.isArray(evidence.stocks)
+  ) throw fail("INVALID_CONTEXT", "Frozen plan evidence is required.");
+  const round = evidence.round;
+  // The whole evidence is kept with the run (rules too); the non-enumerable ids stay with the
+  // caller's object, which both the tool and the host check use.
+  const directory = await createPrivateRun(runDirectory, { "evidence.json": JSON.stringify(evidence) });
+  const result = await runTurn({
+    directory,
+    preset: planPreset(evidence, { round, auctionOn, bookIds }),
+    options,
+    invoke,
+    validate: (raw) => validatePlan(raw, evidence, { round, auctionOn, bookIds }),
   });
   return { ...result, artifacts: { directory } };
 }
