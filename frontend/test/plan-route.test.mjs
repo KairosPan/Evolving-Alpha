@@ -1,0 +1,363 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { createWorkbenchServer, workbenchInternalsForTests } from "../server.mjs";
+import { createStore } from "../workbench-store.mjs";
+import { PLANS_FILE } from "../plan-ledger.mjs";
+import { appendLook } from "../look-log.mjs";
+import { cleanBuy, cleanPlan, versionRecord } from "./fixtures/plan-fixtures.mjs";
+
+// Sunday 2026-12-20 10:00 Beijing: no session; the plan block is the next trading day's (2026-12-21).
+const SUNDAY = new Date("2026-12-20T02:00:00Z");
+// Friday 2026-12-18 21:29:30 Beijing: the close round's forced start has passed (21:29:00), its window is open.
+const FRIDAY_CLOSE = new Date("2026-12-18T13:29:30Z");
+const TARGET = "2026-12-21";
+const PHASE = () => ({ phase: "closed", label: "休市", date: "2026-12-20", session: { label: "休市", nextTradingDate: TARGET } });
+
+function tempDir(t, prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function withEnv(t, name, value) {
+  const before = process.env[name];
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+  t.after(() => {
+    if (before === undefined) delete process.env[name];
+    else process.env[name] = before;
+  });
+}
+
+// Waits for `done` (polled every 10 ms), failing after 5 s.
+async function until(done, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await done())) {
+    if (Date.now() > deadline) throw new Error("timed out waiting");
+    await delay(10);
+  }
+}
+
+function fakeAccount(calls = []) {
+  return {
+    calls,
+    start: () => calls.push(["start"]),
+    view: () => ({ readable: true, cashCents: 10_000_000, positions: [], orders: [] }),
+    status: () => ({ readable: true, waitingClose: false }),
+    symbols: () => [],
+    cancelOrder: (...args) => {
+      calls.push(["cancelOrder", ...args]);
+      return { record: { id: "cancel" }, duplicate: false };
+    },
+  };
+}
+
+// Timers that never fire: what the rounds' schedule asked for is kept.
+function fakeTimers() {
+  const set = [];
+  const cleared = [];
+  return {
+    set, cleared,
+    setTimeout: (fn, ms) => {
+      const handle = { ms, unref() {} };
+      set.push(handle);
+      return handle;
+    },
+    clearTimeout: (handle) => cleared.push(handle),
+  };
+}
+
+// A plan model that only records what it was asked.
+function stubPlanModel(asked = [], answer = { status: "skipped", reason: "测试不跑模型。" }) {
+  return {
+    asked,
+    request: async (args) => {
+      asked.push(args);
+      return answer;
+    },
+    status: () => ({ enabled: true, date: "2026-12-18", runs: 0, max: 7, last: null }),
+    roundsOf: () => null,
+  };
+}
+
+// The board's closed-day facts: one theme on the line "旅游", 凯撒旅业 leading it.
+const board = {
+  factsOf: async () => [{
+    themeId: "t-travel", themeName: "旅游", owner: "agent",
+    line: { id: "lyou", name: "旅游", tags: ["旅游", "免税"] },
+    catalysts: ["旅游消费政策"],
+    members: [
+      { symbol: "sz000796", name: "凯撒旅业", short: "总龙", days: [{ date: "2026-12-18", sealed: true, streak: 3 }] },
+      { symbol: "sz002707", name: "众信旅游", short: null, days: [] },
+    ],
+    counts: [{ date: "2026-12-18", read: true, lineUp: 6, firstBoards: 2, marketUp: 60, marketDown: 4, symbols: ["sz000796"] }],
+    lead: { symbol: "sz000796", name: "凯撒旅业" },
+    leadBy: "rule",
+  }],
+};
+
+// Quotes after Friday's close: 凯撒旅业 closed at 3.72 (3.38 the day before).
+const market = {
+  quotes: async (symbols) => ({
+    quotes: symbols.map((symbol) => ({ symbol, name: symbol, last: 3.72, previousClose: 3.38, quality: "live" })),
+  }),
+};
+
+async function start(t, options = {}) {
+  const server = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, getPhase: PHASE, now: () => SUNDAY, ...options });
+  await new Promise((res, rej) => server.once("error", rej).listen(0, "127.0.0.1", res));
+  let closed = false;
+  const close = () => (closed ? Promise.resolve() : new Promise((res) => { closed = true; server.close(res); }));
+  t.after(close);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const session = await (await fetch(`${base}/api/session`)).json();
+  const post = (path, payload, headers = {}) => fetch(base + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Workbench-Token": session.requestToken, ...headers },
+    body: JSON.stringify(payload),
+  });
+  const get = async (path) => {
+    const res = await fetch(base + path);
+    return { status: res.status, body: await res.json() };
+  };
+  return { server, base, post, get, close };
+}
+
+// A data directory whose plans' ledger holds one version for 2026-12-21: a buy of 凯撒旅业,
+// a hold of 首开股份 and a skip; its run's evidence names L1 "旅游".
+function planned(t) {
+  const dir = tempDir(t, "plan-route-");
+  const runs = tempDir(t, "plan-route-runs-");
+  const plan = cleanPlan({ buys: [cleanBuy()], holds: [{ symbol: "sh600376", exits: "照旧" }], skips: [{ target: "L2", why: "地产线没有接力。" }] });
+  writeFileSync(join(dir, PLANS_FILE), `${JSON.stringify(versionRecord(plan))}\n`);
+  mkdirSync(join(runs, "run-1"));
+  writeFileSync(join(runs, "run-1", "evidence.json"), JSON.stringify({ lines: [{ id: "L1", name: "旅游" }, { id: "L2", name: "地产" }] }));
+  return { dir, runs, store: createStore({ dir }) };
+}
+
+const planRecords = (dir) =>
+  existsSync(join(dir, PLANS_FILE)) ? readFileSync(join(dir, PLANS_FILE), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+
+test("GET /api/plan answers the view", async (t) => {
+  const { store, runs } = planned(t);
+  const { get } = await start(t, { store, paper: fakeAccount(), plansRunDir: runs, planModel: stubPlanModel() });
+  const res = await get("/api/plan");
+  assert.equal(res.status, 200);
+  assert.equal(res.body.simulated, true);
+  assert.equal(res.body.date, TARGET);
+  assert.equal(res.body.forDay, "下一个交易日");
+  assert.equal(res.body.trial, true);
+  assert.deepEqual(res.body.stance, { act: "做", why: "修复期只做最强的一只。" });
+  assert.deepEqual(res.body.rows.map((row) => [row.entryId, row.kind, row.canVoid]), [["v1-b1", "buy", true], ["v1-h1", "hold", false], ["v1-s1", "skip", true]]);
+  // The line names come from the version's own evidence.
+  assert.equal(res.body.rows[0].detail.line, "旅游");
+  assert.equal(res.body.rows[2].head, "地产这条线");
+});
+
+test("both void routes need the token and the same origin", async (t) => {
+  const { dir, store, runs } = planned(t);
+  const { post } = await start(t, { store, paper: fakeAccount(), plansRunDir: runs, planModel: stubPlanModel() });
+  const writes = [
+    ["/api/plan/entries/void", { opId: "w-1", date: TARGET, entryId: "v1-b1" }],
+    ["/api/plan/void", { opId: "w-2", date: TARGET }],
+  ];
+  for (const [path, payload] of writes) {
+    assert.equal((await post(path, payload, { "X-Workbench-Token": "" })).status, 403, `${path} without the token`);
+    assert.equal((await post(path, payload, { "X-Workbench-Token": "wrong" })).status, 403, `${path} with a wrong token`);
+    assert.equal((await post(path, payload, { Origin: "http://evil.example" })).status, 403, `${path} from another origin`);
+    assert.equal((await post(path, payload, { "Sec-Fetch-Site": "cross-site" })).status, 403, `${path} cross-site`);
+  }
+  assert.deepEqual(planRecords(dir).filter((r) => r.kind === "ownerVoid"), [], "a refused write never reaches the plans");
+  const one = await post(...writes[0]);
+  assert.equal(one.status, 201);
+  const body = await one.json();
+  assert.equal(body.duplicate, false);
+  assert.deepEqual([body.record.kind, body.record.entryId, body.record.symbols], ["ownerVoid", "v1-b1", ["sz000796"]]);
+  const all = await post(...writes[1]);
+  assert.equal(all.status, 201);
+  assert.deepEqual((await all.json()).record.entryId, null);
+  assert.deepEqual(planRecords(dir).filter((r) => r.kind === "ownerVoid").map((r) => r.opId), ["w-1", "w-2"]);
+});
+
+test("a body with other keys is a 400, a hold a 422, an opId conflict a 409", async (t) => {
+  const { dir, store, runs } = planned(t);
+  const { post } = await start(t, { store, paper: fakeAccount(), plansRunDir: runs, planModel: stubPlanModel() });
+  const status = async (path, payload) => (await post(path, payload)).status;
+  assert.equal(await status("/api/plan/entries/void", { opId: "a-1", date: TARGET, entryId: "v1-b1", extra: 1 }), 400);
+  assert.equal(await status("/api/plan/void", { opId: "a-1", date: TARGET, entryId: "v1-b1" }), 400, "the whole version's void takes no entryId");
+  assert.equal(await status("/api/plan/entries/void", { opId: "a-1", date: TARGET }), 400, "an entry's void needs its entryId");
+  assert.equal(await status("/api/plan/entries/void", { opId: "a-1", date: "2026-12-2", entryId: "v1-b1" }), 400);
+  assert.equal(await status("/api/plan/entries/void", { opId: "a-1", date: TARGET, entryId: "v1-x1" }), 400);
+  assert.equal(await status("/api/plan/entries/void", { opId: "a-1", date: TARGET, entryId: "v1-b123" }), 400);
+  assert.equal(await status("/api/plan/entries/void", { opId: "a".repeat(41), date: TARGET, entryId: "v1-b1" }), 400, "an opId over 40");
+  assert.equal(await status("/api/plan/entries/void", { opId: "a-1", date: TARGET, entryId: "v1-b1", why: "x".repeat(201) }), 400);
+  assert.deepEqual(planRecords(dir).filter((r) => r.kind === "ownerVoid"), []);
+
+  const hold = await post("/api/plan/entries/void", { opId: "a-2", date: TARGET, entryId: "v1-h1" });
+  assert.equal(hold.status, 422);
+  assert.match((await hold.json()).error.message, /卖掉/);
+
+  assert.equal(await status("/api/plan/entries/void", { opId: "a-3", date: TARGET, entryId: "v1-b1", why: "不想要" }), 201);
+  const again = await post("/api/plan/entries/void", { opId: "a-3", date: TARGET, entryId: "v1-b1", why: "不想要" });
+  assert.equal(again.status, 201);
+  assert.equal((await again.json()).duplicate, true, "the same opId again is a duplicate");
+  const other = await post("/api/plan/entries/void", { opId: "a-3", date: TARGET, entryId: "v1-s1" });
+  assert.equal(other.status, 409);
+  assert.equal((await other.json()).error.code, "OPERATION_CONFLICT");
+  assert.equal(planRecords(dir).filter((r) => r.kind === "ownerVoid").length, 1);
+});
+
+test("the rounds start and stop with the server only with planRounds", async (t) => {
+  const store = createStore({ dir: tempDir(t, "plan-rounds-") });
+  const off = fakeTimers();
+  const quiet = await start(t, { store, paper: fakeAccount(), planModel: stubPlanModel(), planTimers: off });
+  await delay(20);
+  assert.deepEqual(off.set, [], "without planRounds nothing is scheduled");
+  await quiet.close();
+
+  const on = fakeTimers();
+  const running = await start(t, { store, paper: fakeAccount(), planModel: stubPlanModel(), planTimers: on, planRounds: true });
+  await until(() => on.set.length > 0);
+  assert.deepEqual(on.cleared, []);
+  await running.close();
+  assert.equal(on.cleared.at(-1), on.set.at(-1), "closing the server stops the rounds' next look");
+});
+
+test("LUNHUI_PLAN_MODEL=off: no round runs and the view says the model is off", async (t) => {
+  withEnv(t, "LUNHUI_PLAN_MODEL", "off");
+  const dir = tempDir(t, "plan-off-");
+  const timers = fakeTimers();
+  const { get } = await start(t, {
+    store: createStore({ dir }), paper: fakeAccount(), board, now: () => FRIDAY_CLOSE, getPhase: PHASE,
+    planRounds: true, planTimers: timers, plansRunDir: tempDir(t, "plan-off-runs-"),
+  });
+  const res = await get("/api/plan");
+  assert.equal(res.status, 200);
+  assert.equal(res.body.date, TARGET);
+  assert.equal(res.body.none, "下一个交易日没有预案：预案的模型关着");
+  assert.deepEqual(timers.set, [], "the rounds were never started");
+  assert.deepEqual(planRecords(dir), [], "no round on record");
+});
+
+test("LUNHUI_PLAN_AUCTION=off is handed to the checks", async (t) => {
+  for (const [value, auctionOn] of [["off", false], [undefined, true]]) {
+    withEnv(t, "LUNHUI_PLAN_AUCTION", value);
+    const asked = [];
+    const { close } = await start(t, {
+      store: createStore({ dir: tempDir(t, "plan-auction-") }), cache: createStore({ dir: tempDir(t, "plan-auction-cache-") }),
+      paper: fakeAccount(), board, market, now: () => FRIDAY_CLOSE, planRounds: true, planTimers: fakeTimers(),
+      planModel: stubPlanModel(asked),
+    });
+    await until(() => asked.length > 0);
+    const [request] = asked;
+    assert.equal(request.auctionOn, auctionOn, `LUNHUI_PLAN_AUCTION=${value}`);
+    assert.equal(request.round, "close");
+    assert.equal(request.evidence.round, "close");
+    assert.equal(request.evidence.date, TARGET, "Friday evening's round is Monday's plan");
+    assert.ok(request.bookIds.includes("P0452") && request.bookIds.includes("P0001"), "bookIds: every paragraph of the book");
+    await close();
+  }
+});
+
+test("the evidence never reads the owner's holdings or trades.jsonl", async (t) => {
+  const dir = tempDir(t, "plan-evidence-");
+  // The owner's own trades and opening, with codes that appear nowhere else.
+  writeFileSync(join(dir, "trades.jsonl"), `${JSON.stringify({ v: 1, kind: "opening", cashCents: 100, positions: [{ symbol: "sh600999", qty: 100, costCents: 1000 }] })}\n${JSON.stringify({ v: 1, kind: "trade", symbol: "sz002999", side: "buy", qty: 100 })}\n`);
+  const real = createStore({ dir });
+  // Friday's 15:00 look judged 修复.
+  appendLook(real, {
+    v: 1, id: "look-1500", at: "2026-12-18T07:00:20.000Z", date: "2026-12-18", kind: "board", trigger: "key", keyTime: "15:00",
+    complete: true, judged: { mode: "REPAIR", stage: "修复", because: "连板高度回升" },
+    snapshot: { reading: { stage: "修复", height: 4 }, highLow: { high: "旅游", low: null } },
+  });
+  const read = [];
+  const store = new Proxy(real, {
+    get(target, key) {
+      const value = target[key];
+      if (typeof value !== "function") return value;
+      return (...args) => {
+        if (typeof args[0] === "string") read.push(args[0]);
+        if (typeof args[0] === "string" && /trades|holdings/.test(args[0])) throw new Error(`read the owner's ${args[0]}`);
+        return value.apply(target, args);
+      };
+    },
+  });
+  // Touching the holdings service at all throws.
+  const holdings = new Proxy({}, { get(_, key) { throw new Error(`holdings.${String(key)} touched`); } });
+  const { server } = await start(t, {
+    store, holdings, board, market, cache: createStore({ dir: tempDir(t, "plan-evidence-cache-") }), now: () => FRIDAY_CLOSE,
+    planModel: stubPlanModel(),
+  });
+  const { planEvidence } = workbenchInternalsForTests(server);
+  const evidence = await planEvidence("close", TARGET, "2026-12-18T21:29:30+08:00");
+  const text = JSON.stringify(evidence);
+  assert.ok(!text.includes("600999") && !text.includes("002999"), "no code of the owner's trades");
+  assert.ok(!read.some((name) => /trades|holdings/.test(name)), `files read: ${read.join(", ")}`);
+  // The rest is there: the line with its three identities, the paper account, the book.
+  assert.equal(evidence.lines[0].name, "旅游");
+  assert.deepEqual(evidence.lines[0].members[0].identities, { owner: null, model: null, rule: "领涨" });
+  assert.equal(evidence.account.capitalCents, 10_000_000);
+  assert.ok(evidence.rules.book.length > 0 && evidence.rules.book.every((p) => /^P\d{4}$/.test(p.id)));
+  assert.ok(evidence.rules.judgment && Array.isArray(evidence.rules.judgment.groups));
+  // The market: Friday's close with its readings; the cards of 修复 and the stages either side, not yet reviewed.
+  assert.deepEqual(evidence.market.closes.at(-1), {
+    id: "M5", date: "2026-12-18", mode: "REPAIR", stage: "修复", because: "连板高度回升", reading: { stage: "修复", height: 4 }, highLow: { high: "旅游", low: null },
+  });
+  assert.ok(evidence.missing.includes("2026-12-17 的收盘"), "a day that judged nothing is named missing");
+  assert.ok(evidence.rules.cards.length > 0);
+  assert.ok(evidence.rules.cards.every((card) => card.draft === true && card.stages.some((s) => ["退潮", "修复", "混沌"].includes(s))));
+  // The close round's last close is today's close.
+  assert.equal(evidence.stocks.sz000796.prevCloseCents, 372);
+  assert.equal(evidence.stocks.sz000796.limitUpCents, 409);
+});
+
+test("evidence too big even trimmed fails the round on record", async (t) => {
+  const dir = tempDir(t, "plan-big-");
+  const huge = "规".repeat(80_000);
+  const memory = { rules: () => [{ id: "r1", text: huge }], view: () => ({ rules: [] }) };
+  const { server } = await start(t, {
+    store: createStore({ dir }), memory, paper: fakeAccount(), board, now: () => FRIDAY_CLOSE, planModel: stubPlanModel(),
+  });
+  const { planEvidence } = workbenchInternalsForTests(server);
+  await assert.rejects(planEvidence("close", TARGET, "2026-12-18T21:29:30+08:00"), RangeError);
+  const [record] = planRecords(dir);
+  assert.deepEqual([record.kind, record.id, record.round, record.ok, record.code], ["round", `${TARGET}:close:1`, "close", false, "EVIDENCE_TOO_BIG"]);
+});
+
+test("the line model and the plan model share one lane", async (t) => {
+  withEnv(t, "LUNHUI_PLAN_MODEL", "on");
+  withEnv(t, "LUNHUI_LINES_MODEL", "on");
+  const { server } = await start(t, {
+    store: createStore({ dir: tempDir(t, "plan-lane-") }), paper: fakeAccount(),
+    linesRunDir: tempDir(t, "plan-lane-lines-"), plansRunDir: tempDir(t, "plan-lane-plans-"),
+    configureModel: async () => ({ configured: true, runtime: { model: "test-model" } }),
+  });
+  const internals = workbenchInternalsForTests(server);
+  // A plan round holds the lane: the naming is turned down as busy.
+  const release = internals.modelLane().tryHold("plan-close");
+  assert.ok(release);
+  const ready = await internals.lineModel().ready("close");
+  assert.deepEqual([ready.ok, ready.busy], [false, true]);
+  release();
+  // The naming holds it: a plan round waits for it, and gets nothing before its latest start.
+  const held = internals.modelLane().tryHold("lines");
+  assert.ok(held);
+  const answer = await internals.planModel().request({
+    round: "close", evidence: { v: 1, round: "close", date: TARGET, stocks: {} },
+    startBy: new Date(SUNDAY.getTime() + 50), deadline: new Date(SUNDAY.getTime() + 60_000),
+  });
+  assert.deepEqual(answer, { status: "skipped", reason: "模型一直被占着。" });
+  held();
+});
+
+test("the static allowlist is unchanged", async (t) => {
+  const { base } = await start(t, { paper: fakeAccount(), planModel: stubPlanModel() });
+  for (const name of ["plan-view.mjs", "plan-executor.mjs", "plan-evidence.mjs", "plan-rounds.mjs", "server.mjs"])
+    assert.equal((await fetch(`${base}/${name}`)).status, 404, name);
+  for (const name of ["mode-page.js", "mode-words.js", "app.js"])
+    assert.equal((await fetch(`${base}/${name}`)).status, 200, name);
+});
