@@ -2019,3 +2019,45 @@ test("a theme deleted from the list ends its link on record; its line gets no th
   await lines.themeDeleted("never", "没有");
   assert.equal(lines.changes(DATE).length, changes.length);
 });
+
+test("closeSettled is false before the close round, false while answers are pending or waiting for the day book, true after", async (t) => {
+  const timers = manualTimers();
+  const gate = deferred();
+  let landed = false;
+  let failOnce = true;
+  const answerer = {
+    answer: async () => {
+      await gate.promise;
+      if (!landed) return [{ lineId: null, status: "waiting", reason: "还没进日线本" }];
+      if (failOnce) { failOnce = false; return [failedAnswer]; }
+      return [{ lineId: "l1", status: "done", run: "r1" }];
+    },
+  };
+  const { lines } = await setup(t, { answerer, timers, now: EVENING });
+  assert.equal(lines.closeSettled(DATE), false, "no close yet");
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  assert.equal(lines.closeSettled(DATE), false, "the answers are going");
+  gate.resolve();
+  await lines.settled();
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [10 * 60_000]);
+  assert.equal(lines.closeSettled(DATE), false, "waiting for the day book");
+  landed = true;
+  timers.fire();
+  await lines.settled();
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [HALF_HOUR]);
+  assert.equal(lines.closeSettled(DATE), false, "a retry of the close is pending");
+  timers.fire();
+  assert.equal(lines.closeSettled(DATE), false, "the retry is going");
+  await lines.settled();
+  assert.equal(timers.pending.size, 0);
+  assert.equal(lines.closeSettled(DATE), true);
+  assert.equal(lines.closeSettled("2026-12-15"), false, "another day was not closed");
+});
+
+test("closeSettled without an answerer is true once closeDay ran", async (t) => {
+  const { lines } = await setup(t, { now: EVENING });
+  assert.equal(lines.closeSettled(DATE), false);
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  assert.equal(lines.closeSettled(DATE), true);
+});

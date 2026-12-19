@@ -332,12 +332,19 @@ export function createLineService({
   // a line is tried again in closeRetryMs (closeAgain).
   const waitTimers = new Map(); // date -> the timer of its next try while the day book is filling
   let answering = Promise.resolve();
+  const answersPending = new Map(); // date -> the answer rounds queued or going for it (closeSettled)
+  const pend = (date, by) => {
+    const n = (answersPending.get(date) ?? 0) + by;
+    if (n > 0) answersPending.set(date, n);
+    else answersPending.delete(date);
+  };
   function startAnswering(before, { date, at }, waits = 0) {
     if (!answerer) return;
     if (waitTimers.has(date)) {
       clearTimer(waitTimers.get(date));
       waitTimers.delete(date);
     }
+    pend(date, 1);
     const round = answering
       .then(() => before)
       .then(async () => {
@@ -351,7 +358,8 @@ export function createLineService({
         // A line the model was asked about and did not come through (a host refusal has no run: asking again changes nothing).
         else if (list.some((result) => result?.status === "failed" && result.run)) closeAgain(date, "答案");
       })
-      .catch((error) => log(`答案这轮没成（${date}）：${error?.message ?? error}`));
+      .catch((error) => log(`答案这轮没成（${date}）：${error?.message ?? error}`))
+      .finally(() => pend(date, -1));
     answering = round;
     keep(round);
   }
@@ -372,6 +380,7 @@ export function createLineService({
   // The close of a day as it was handed over (its pool and tags, and its new
   // words' run), kept for a retry of its naming: { date, pool, tags, newWords, namingFailed }.
   let closing = null;
+  const closedDays = new Set(); // the dates closeDay ran for (closeSettled)
   // The close's naming of `candidates`, then the day's answers. A naming the
   // model did not come through leaves its candidates unhanded and is tried
   // again in closeRetryMs.
@@ -397,6 +406,7 @@ export function createLineService({
   // day at most; one try pending a day at a time. The day's cap still holds.
   const failTimers = new Map(); // date -> the timer of the close round's next try
   const failTries = new Map(); // date -> the tries given so far
+  const retrying = new Set(); // dates whose close retry has fired and not yet ended
   function closeAgain(date, what) {
     if (failTimers.has(date)) return;
     const used = failTries.get(date) ?? 0;
@@ -409,7 +419,10 @@ export function createLineService({
     const timer = setTimer(() => {
       if (failTimers.get(date) !== timer) return;
       failTimers.delete(date);
-      keep(serial(() => retryClose(date)).catch((error) => log(`收盘这一轮 ${date} 再试时出错：${error?.message ?? error}`)));
+      retrying.add(date);
+      keep(serial(() => retryClose(date))
+        .catch((error) => log(`收盘这一轮 ${date} 再试时出错：${error?.message ?? error}`))
+        .finally(() => retrying.delete(date)));
     }, closeRetryMs);
     failTimers.set(date, timer);
   }
@@ -1332,8 +1345,19 @@ export function createLineService({
     },
     closeDay: async (input) => {
       const ready = await withTags(input);
-      return serial(() => closeNow(ready));
+      return serial(async () => {
+        await closeNow(ready);
+        closedDays.add(ready.date);
+      });
     },
+    /**
+     * Whether the close of `date` is done for the plan's close round: closeDay
+     * ran for it, no answer round of it is queued or going (its naming is what
+     * each waits on), none waits for the day book, and no retry of the close's
+     * naming or answers is pending (preflight S14).
+     */
+    closeSettled: (date) =>
+      closedDays.has(date) && !answersPending.has(date) && !waitTimers.has(date) && !failTimers.has(date) && !retrying.has(date),
     // A merge recorded folds the themes that come to share a line at once (not at the next look).
     decide: (decisions, m) => serial(async () => {
       const result = decideNow(decisions, m);
