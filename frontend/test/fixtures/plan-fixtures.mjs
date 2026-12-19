@@ -73,3 +73,68 @@ export function goodPlan() {
     skips: [{ target: "L2", why: "地产线没有接力。" }],
   };
 }
+
+/**
+ * The input of buildPlanEvidence (plan-evidence, Task 5) that gives an
+ * evidence like evidenceFor's: two lines of three members each (凯撒旅业
+ * leading 旅游, 首开股份 leading 地产), the account holding 首开股份, one news
+ * item, one owner rule, one card, the judgment and two book paragraphs.
+ * `overrides` replace top-level keys.
+ */
+export function planEvidenceInput(overrides = {}) {
+  const member = (symbol, name, boards) => ({
+    symbol, name, boards, firstSeal: "09:42", lastSeal: "09:42", breaks: 0, shape: "换手板", sealWan: 12000, turnover: 8.1, changes: [10, 9.98],
+  });
+  return {
+    date: TARGET_DATE,
+    round: "close",
+    at: "2026-12-18T12:40:00.000Z",
+    market: {
+      closes: [{ date: "2026-12-18", stage: "修复", because: "连板高度回升", reading: null, highLow: null }],
+      today: [],
+    },
+    lines: [
+      {
+        name: "旅游", tags: ["旅游", "免税"], catalysts: ["旅游消费政策"], counts: [{ date: "2026-12-18", limitUps: 6 }],
+        members: [member("sz000796", "凯撒旅业", 3), member("sz002707", "众信旅游", 2), member("sh600138", "中青旅", 1)],
+        answer: { conclusion: "凯撒旅业是龙头", stage: "发酵" },
+        identities: new Map([["sz000796", { owner: "总龙", model: "龙头", rule: "领涨" }]]),
+      },
+      {
+        name: "地产", tags: ["地产"], catalysts: [], counts: [{ date: "2026-12-18", limitUps: 3 }],
+        members: [member("sh600376", "首开股份", 1), member("sz000002", "万科A", 1), member("sh600048", "保利发展", 1)],
+        answer: null,
+        identities: new Map([["sh600376", { owner: null, model: "跟风", rule: "领涨" }]]),
+      },
+    ],
+    forecast: null,
+    auction: null,
+    account: {
+      cashCents: 80_000_00, totalCents: 100_000_00, positionPct: 20, stopped: false,
+      positions: [{ symbol: "sh600376", name: "首开股份", qty: 1000, sellableQty: 1000, costCents: 372, rules: [], from: null }],
+      orders: [],
+    },
+    closed: [],
+    settings: { maxPositions: 5 },
+    locks: { daily: false, drawdown: false },
+    news: [{ time: "2026-12-18 20:10", title: "旅游消费政策出台" }],
+    rules: {
+      owner: ["退潮不接力"],
+      judgment: { groups: [{ title: "看谁", items: [{ id: "role-top", text: "最高的那只" }] }], gaps: [] },
+      cards: [{ stage: "修复", see: ["高度回升"], do: ["打最强的"], dont: ["追跟风"], draft: true }],
+      book: [{ id: "P0480", text: "打板要打最强的。" }, { id: "P0646", text: "竞价看量。" }],
+    },
+    stocks: new Map([
+      ["sz000796", { name: "凯撒旅业", prevCloseCents: 338 }],
+      ["sz002707", { name: "众信旅游", prevCloseCents: 700 }],
+      ["sh600138", { name: "中青旅", prevCloseCents: 1200 }],
+      ["sh600376", { name: "首开股份", prevCloseCents: 372 }],
+      ["sz000002", { name: "万科A", prevCloseCents: 650 }],
+      ["sh600048", { name: "保利发展", prevCloseCents: 900 }],
+      ["sz300750", { name: "宁德时代", prevCloseCents: 25000 }],
+    ]),
+    ownerVoided: [],
+    missing: [],
+    ...overrides,
+  };
+}
