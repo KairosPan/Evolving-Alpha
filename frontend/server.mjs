@@ -46,7 +46,6 @@ import { createNewsService, readSettings, xueqiuUid } from "./news-service.mjs";
 import { createXueqiuChrome } from "./xueqiu-chrome.mjs";
 import { getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { createPaperAccount } from "./paper-account.mjs";
-import { ACCOUNT_FILE, foldAccount } from "./paper-ledger.mjs";
 import { beijing, phaseAt } from "./exchange-rules.mjs";
 import { loadAnalysisConfiguration } from "./analysis-config.mjs";
 import { createModelLane } from "./model-lane.mjs";
@@ -55,9 +54,8 @@ import { createPlanBook, firstPlanDate, inForce } from "./plan-ledger.mjs";
 import { createPlanExecutor } from "./plan-executor.mjs";
 import { createPlanRounds } from "./plan-rounds.mjs";
 import { planDayOf, planView } from "./plan-view.mjs";
-import { MAX_CLOSED, MAX_CLOSES, MAX_LINES, MAX_NEWS, bookParagraphs, buildPlanEvidence } from "./plan-evidence.mjs";
-import { REPO_ROOT, cardStages } from "./memory-book.mjs";
-import { ANY_STAGE, MEMORY_STAGES } from "./mode-words.js";
+import { createPlanEvidenceReader } from "./plan-evidence-input.mjs";
+import { REPO_ROOT } from "./memory-book.mjs";
 import { createQuoteWatcher } from "./quote-watcher.mjs";
 import { createTape } from "./quote-tape.mjs";
 import { LedgerError } from "./trades-ledger.mjs";
@@ -98,10 +96,7 @@ const PLAN_ENTRY_ID_RE = /^v\d+-[bhs]\d{1,2}$/;
 const PLAN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PLAN_OP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,39}$/;
 const PLAN_MAX_WHY = 200;
-// The plan's evidence: at most this many stocks' last closes asked at a time of reading,
-// the news of this many calendar days, and a run's folder name.
-const PLAN_MAX_STOCKS = 80;
-const PLAN_NEWS_DAYS = 3;
+// A plan run's folder name.
 const PLAN_RUN_ID_RE = /^[A-Za-z0-9-]{1,80}$/;
 // Workbench API methods that never write; every other method needs the write guard.
 const READ_METHODS = new Set(["GET", "HEAD"]);
@@ -977,315 +972,57 @@ export function createWorkbenchServer({
       store: workbenchStore(), directory: plansRunDir, lane: modelLane(), enabled: planModelOn(),
       configure: configureModel, now, log: (line) => console.log(line),
     }));
-  // The book's paragraphs (all their ids, for the check of a plan's P-numbers —
-  // preflight S20 — and the ones the evidence carries), read once.
-  let lunhuiBook = null;
-  function lunhuiParagraphs() {
-    if (lunhuiBook) return lunhuiBook;
-    const list = JSON.parse(readFileSync(join(LUNHUI_DIR, "paragraphs.json"), "utf8"));
-    if (!Array.isArray(list)) throw new Error("书的段落文件格式不对");
-    return (lunhuiBook = { ids: list.map((p) => p?.id).filter(isFilledText), paragraphs: bookParagraphs(list) });
-  }
-  function planBookIds() {
-    try {
-      return lunhuiParagraphs().ids;
-    } catch (error) {
-      console.error(`书的段落号没读出来，预案里的段落号只认证据里的：${error?.message ?? error}`);
-      return [];
-    }
-  }
+  // What a plan round reads (plan-evidence-input.mjs), from the services here;
+  // nothing of the holdings service or trades.jsonl is handed to it.
+  let evidenceReader = null;
+  const planEvidenceReader = () =>
+    (evidenceReader ??= createPlanEvidenceReader({
+      store: workbenchStore,
+      board: boardService,
+      themes: themesService,
+      answers: answerBook,
+      account: paperAccount,
+      flashes: flashArchive,
+      memory: memoryService,
+      executor: planExecutor,
+      plans: openPlanBook,
+      market: () => market,
+      lastHooks: () => lastHooks,
+      whoLeads: () => readWhoLeads(),
+      judgmentOf: judgmentForAnswer,
+      lunhuiDir: LUNHUI_DIR,
+      log: (line) => console.error(line),
+    }));
   let rounds = null;
   const planRoundsService = () =>
     (rounds ??= createPlanRounds({
       model: planModelService(),
       book: planBook(),
       executor: planExecutor(),
-      evidence: planEvidence,
+      evidence: (round, date, atIso) => planEvidenceReader().evidence(round, date, atIso),
       closeSettled: (date) => lineService().closeSettled(date),
       reviewed: (date) => planExecutor().state(date).reviewed,
       now,
       timers: planTimers,
       auctionOn: process.env.LUNHUI_PLAN_AUCTION !== "off",
-      bookIds: planBookIds(),
+      bookIds: planEvidenceReader().bookIds(),
       log: (line) => console.log(line),
     }));
 
-  // The cards of the emotion cycle for `stage` and the stages either side of
-  // it (the memory tab's order, round the cycle); a card file not yet
-  // reviewed by the owner marks each card draft.
-  function cardsAround(stage) {
-    const file = JSON.parse(readFileSync(join(LUNHUI_DIR, "cards", "emotion-cycle.json"), "utf8"));
-    const cycle = MEMORY_STAGES.filter((s) => s !== ANY_STAGE);
-    const at = cycle.indexOf(stage);
-    if (at === -1) return [];
-    const near = new Set([cycle[(at + cycle.length - 1) % cycle.length], stage, cycle[(at + 1) % cycle.length]]);
-    const draft = !file?.reviewedOn;
-    return (Array.isArray(file?.cards) ? file.cards : []).flatMap((card) => {
-      const stages = cardStages(card, file.rows);
-      if (!stages.some((s) => near.has(s))) return [];
-      return [{ stages, kind: card.kind ?? null, text: card.text ?? null, sources: card.sources ?? [], ...(draft ? { draft: true } : {}) }];
-    });
-  }
-  // A closed day's judgment and its record's readings; null-filled when the day judged nothing.
-  function closeOf(date) {
-    const { records } = readLooks(workbenchStore(), date);
-    const closing = closingOf(records);
-    if (!closing) return null;
-    const record = records.findLast((r) => r.at === closing.at && r.keyTime === closing.keyTime);
-    return {
-      date, mode: closing.mode, stage: closing.stage, because: closing.because,
-      reading: record?.snapshot?.reading ?? null, highLow: record?.snapshot?.highLow ?? null,
-    };
-  }
-  // The lines of the closed day `date`: its themes with a line, the most
-  // limit-ups that day first, one theme a line, eight at most; each member with
-  // the owner's identity (the theme member's role), the model's (the line's
-  // last answer) and the rules' (the lead is "领涨"). The board's facts read
-  // nothing of the holdings.
-  async function planLinesOf(date) {
-    const facts = await boardService().factsOf({ date });
-    const roles = new Map();
-    for (const theme of await themesService().list())
-      roles.set(theme.id, new Map([...(theme.cores ?? []), ...(theme.followers ?? [])].map((member) => [member.symbol, member.role])));
-    const limitUps = (f) => f?.counts?.at(-1)?.lineUp ?? 0;
-    const taken = new Set();
-    const out = [];
-    for (const f of (Array.isArray(facts) ? facts : []).filter((f) => isFilled(f?.line?.id)).sort((a, b) => limitUps(b) - limitUps(a))) {
-      if (taken.has(f.line.id) || out.length >= MAX_LINES) continue;
-      taken.add(f.line.id);
-      const answer = answerBook().latest(f.line.id);
-      const said = new Map((answer?.answer?.stocks ?? []).map((stock) => [stock.symbol, stock.identity]));
-      const owned = roles.get(f.themeId) ?? new Map();
-      const members = (f.members ?? []).map((member) => ({
-        symbol: member.symbol, name: member.name ?? null, short: member.short ?? null,
-        days: Array.isArray(member.days) ? member.days.slice(-MAX_CLOSES) : [],
-      }));
-      out.push({
-        name: f.line.name || f.themeName || "",
-        tags: f.line.tags ?? [],
-        catalysts: f.catalysts ?? [],
-        counts: (f.counts ?? []).slice(-MAX_CLOSES).map(({ date: day, read, lineUp, firstBoards, marketUp, marketDown }) => ({ date: day, read, lineUp, firstBoards, marketUp, marketDown })),
-        members,
-        answer: answer ? { day: answer.day, conclusion: answer.answer?.conclusion ?? null, stage: answer.answer?.stage ?? null } : null,
-        identities: new Map(members.map((member) => [member.symbol, {
-          owner: owned.get(member.symbol) ?? null,
-          model: said.get(member.symbol) ?? null,
-          rule: f.lead?.symbol === member.symbol ? "领涨" : null,
-        }])),
-      });
-    }
-    return out;
-  }
-  // A stock's open as the auction round reads it, from the account's last look:
-  // price, change, the auction's amount (only from a 09:25–09:30 book), 一字 and its seal.
-  function auctionStockOf(symbol, hooks) {
-    let open = null;
-    let book = null;
-    try {
-      open = hooks?.openOf(symbol) ?? null;
-      book = hooks?.bookOf(symbol) ?? null;
-    } catch { /* not read: left empty */ }
-    const prev = Number.isInteger(book?.prevClose) && book.prevClose > 0 ? book.prevClose : null;
-    if (!open) return { symbol, name: book?.name ?? null, openCents: null };
-    return {
-      symbol, name: book?.name ?? null, openCents: open.open,
-      openChangePct: prev === null ? null : Math.round(((open.open - prev) * 10_000) / prev) / 100,
-      auctionAmountWan: open.fromAuction === true && Number.isFinite(open.volume) ? Math.round((open.volume * open.open) / 1_000_000) : null,
-      oneWord: open.oneWord === true,
-      sealWan: open.oneWord === true ? Math.round((open.sealQty * open.open) / 1_000_000) : 0,
-    };
-  }
-  const calendarDaysTo = (date, n) => Array.from({ length: n }, (_, i) => {
-    const day = new Date(`${date}T12:00:00Z`);
-    day.setUTCDate(day.getUTCDate() - (n - 1 - i));
-    return day.toISOString().slice(0, 10);
-  });
 
-  /**
-   * What a plan round reads (plan-evidence.mjs buildPlanEvidence's input), for
-   * the target trading day `date`, the round started at `atIso`. Each part that
-   * cannot be read is left empty and named in `missing`; the round goes on.
-   * Nothing of the owner's real trading is read: not the holdings service, not
-   * trades.jsonl — the account is the paper account.
-   */
-  async function planEvidenceInput(round, date, atIso) {
-    const at = new Date(atIso);
-    const { date: today } = beijing(at);
-    const missing = [];
-    const log = (what, error) => console.error(`预案证据（${round} ${date}）的${what}没读出来：${error?.message ?? error}`);
-    const read = async (what, fn, fallback) => {
-      try {
-        return await fn();
-      } catch (error) {
-        missing.push(what);
-        log(what, error);
-        return fallback;
-      }
-    };
-    const store = workbenchStore();
-    // The last closed trading day: today in the close round, the one before today in the others.
-    const lastClosed = await read("最近的收盘日", () => (round === "close" ? today : previousTradingDates(today, 1)[0] ?? null), null);
-    if (lastClosed === null && !missing.includes("最近的收盘日")) missing.push("最近的收盘日");
-
-    // The market: the last five closes, and today's looks in the midday round.
-    const closeDates = lastClosed ? await read("最近几天的收盘", () => [lastClosed, ...previousTradingDates(lastClosed, MAX_CLOSES - 1)].reverse(), []) : [];
-    const closes = [];
-    for (const day of closeDates) {
-      const close = await read(`${day} 的收盘`, () => closeOf(day), null);
-      if (close) closes.push(close);
-      else {
-        if (!missing.includes(`${day} 的收盘`)) missing.push(`${day} 的收盘`);
-        closes.push({ date: day, mode: null, stage: null, because: null, reading: null, highLow: null });
-      }
-    }
-    const todayLooks = round === "midday"
-      ? await read("今天的看盘", () => readLooks(store, today).records.map((record) => ({
-        keyTime: record.keyTime ?? null, judged: record.judged ?? null, reading: record.snapshot?.reading ?? null,
-      })), [])
-      : [];
-
-    const lines = lastClosed ? await read("线", () => planLinesOf(lastClosed), []) : [];
-
-    // The paper account: its view (the notices are the only words of its own it keeps), the last ten closed, settings and gates.
-    const account = await read("账户", () => paperAccount().view(), null);
-    const closed = await read("了结", () => foldAccount(store.readLines(ACCOUNT_FILE).records).closed.slice(-MAX_CLOSED), []);
-
-    // News: the kept flashes of the last three days naming a line, a tag, a member or a stock the account holds.
-    const words = new Set();
-    for (const line of lines) {
-      words.add(line.name);
-      for (const tag of line.tags) words.add(tag);
-      for (const member of line.members) words.add(member.name);
-    }
-    for (const position of account?.positions ?? []) words.add(position.name);
-    const news = await read("消息", () => flashArchive().find({
-      dates: calendarDaysTo(today, PLAN_NEWS_DAYS), words: [...words].filter(isFilledText), max: MAX_NEWS, newest: true,
-    }).map(({ time, title }) => ({ time, title })), []);
-
-    // The rules: the owner's in full, the who-leads judgment, the cards of the stage now and either side, the book.
-    const owner = await read("所有者的规矩", () => {
-      const memory = memoryService();
-      const rules = typeof memory.rules === "function" ? memory.rules() : memory.view().rules;
-      return (rules ?? []).map((rule) => rule?.text).filter(isFilledText);
-    }, []);
-    const judgment = await read("判法", () => judgmentForAnswer(readWhoLeads()), null);
-    const stage = todayLooks.findLast((look) => isFilledText(look.judged?.stage))?.judged.stage ?? closes.findLast((close) => close.stage)?.stage ?? null;
-    let cards = [];
-    if (stage) cards = await read("卡片", () => cardsAround(stage), []);
-    else missing.push("卡片（阶段没读出来）");
-    const book = await read("书", () => lunhuiParagraphs().paragraphs, []);
-
-    // The auction round: the 09:25 look, the open of each stock the plan watches, today's orders, the version it revises.
-    const hooks = lastHooks?.date === today ? lastHooks : null;
-    let auction = null;
-    if (round === "auction") {
-      const look = await read("09:25 的竞价看盘", () => {
-        const found = readLooks(store, today).records.findLast((record) => record.kind === "auction" && record.keyTime === "09:25");
-        if (!found) throw new Error("今天没有 09:25 那一眼");
-        return found.auction ?? null;
-      }, null);
-      const watched = await read("预案盯的股票", () => planExecutor().triggers.symbols(), []);
-      const stocks = watched.map((symbol) => auctionStockOf(symbol, hooks));
-      const unread = stocks.filter((stock) => stock.openCents === null).length;
-      if (unread > 0) missing.push(`开盘（${unread} 只没读到）`);
-      const previous = await read("盘前那一版", () => inForce(openPlanBook().day(today), at)?.plan ?? null, null);
-      auction = { look, stocks, orders: account?.orders ?? [], previous };
-    }
-    const ownerVoided = await read("所有者作废过的", () => [...openPlanBook().day(date).voidedSymbols], []);
-
-    // Every stock in the evidence, with its last close before the target day:
-    // today's close in the close round (the quotes after the close), else the
-    // account's book of today or the quote's previous close; 80 at most asked.
-    const named = new Map();
-    const add = (symbol, name) => {
-      if (!isFilledText(symbol)) return;
-      if (!named.get(symbol)) named.set(symbol, isFilledText(name) ? name : null);
-    };
-    for (const line of lines) for (const member of line.members) add(member.symbol, member.name);
-    for (const item of [...(account?.positions ?? []), ...(account?.orders ?? [])]) add(item?.symbol, item?.name);
-    for (const stock of auction?.stocks ?? []) add(stock.symbol, stock.name);
-    for (const item of [...(auction?.previous?.buys ?? []), ...(auction?.previous?.holds ?? [])]) add(item?.symbol, item?.name);
-    for (const symbol of ownerVoided) add(symbol, null);
-    const asked = [...named.keys()].slice(0, PLAN_MAX_STOCKS);
-    if (named.size > asked.length) missing.push(`昨收（只查了前 ${PLAN_MAX_STOCKS} 只）`);
-    const prevClose = new Map();
-    if (round !== "close" && hooks) {
-      for (const symbol of asked) {
-        try {
-          const prev = hooks.bookOf(symbol)?.prevClose;
-          if (Number.isInteger(prev) && prev > 0) prevClose.set(symbol, prev);
-        } catch { /* asked of the quotes below */ }
-      }
-    }
-    const rest = asked.filter((symbol) => !prevClose.has(symbol));
-    for (let start = 0; start < rest.length; start += 20) {
-      try {
-        const { quotes } = await market.quotes(rest.slice(start, start + 20));
-        for (const quote of quotes ?? []) {
-          if (quote?.quality === "missing" || quote?.quality === "invalid") continue;
-          const yuan = round === "close" ? quote.last : quote.previousClose;
-          if (Number.isFinite(yuan) && yuan > 0) prevClose.set(quote.symbol, Math.round(yuan * 100));
-          if (!named.get(quote.symbol) && isFilledText(quote.name) && quote.name !== quote.symbol) named.set(quote.symbol, quote.name);
-        }
-      } catch (error) {
-        log("报价", error);
-      }
-    }
-    const unpriced = asked.filter((symbol) => !prevClose.has(symbol)).length;
-    if (unpriced > 0) missing.push(`昨收（${unpriced} 只没读到）`);
-    const stocks = new Map([...named].map(([symbol, name]) => [symbol, { name, prevCloseCents: prevClose.get(symbol) ?? null }]));
-
-    return {
-      date, round, at: atIso,
-      market: { closes, today: todayLooks },
-      lines,
-      forecast: null,
-      auction,
-      account,
-      closed,
-      settings: account?.settings ?? null,
-      locks: account?.locks ?? null,
-      news,
-      rules: { owner, judgment, cards, book },
-      stocks,
-      ownerVoided,
-      missing,
-    };
-  }
-  // A round's frozen evidence. Too big even trimmed (a RangeError): the round
-  // fails on record, so it is not built again at every look of its window.
-  async function planEvidence(round, date, atIso) {
-    const input = await planEvidenceInput(round, date, atIso);
-    try {
-      return buildPlanEvidence(input);
-    } catch (error) {
-      if (error instanceof RangeError) {
-        try {
-          openPlanBook().append({
-            v: 1, kind: "round", id: `${date}:${round}:1`, date, round, try: 1, run: null, ok: false,
-            code: "EVIDENCE_TOO_BIG", why: "证据裁到底还超过 200 KB，这一轮没跑",
-          });
-        } catch (failed) {
-          console.error(`预案 ${round}（${date}）证据太大，这一轮没记上：${failed?.message ?? failed}`);
-        }
-      }
-      throw error;
-    }
-  }
-
-  // The line names a version's own evidence gave its line ids (L1 → 旅游), read from its run's folder once.
+  // The line names a version's own evidence gave its line ids (L1 → 旅游), read from its run's folder once it can be read.
   const lineNamesByRun = new Map();
   function lineNamesOf(version) {
     const run = version?.run;
     if (!isFilled(run) || !PLAN_RUN_ID_RE.test(run)) return {};
     if (lineNamesByRun.has(run)) return lineNamesByRun.get(run);
-    let names = {};
+    const names = {};
     try {
       const evidence = JSON.parse(readFileSync(join(plansRunDir, run, "evidence.json"), "utf8"));
       for (const line of Array.isArray(evidence?.lines) ? evidence.lines : [])
         if (isFilled(line?.id) && typeof line.name === "string") names[line.id] = line.name;
     } catch {
-      names = {}; // the ids are shown without names
+      return {}; // the ids are shown without names this time; read again next time
     }
     lineNamesByRun.set(run, names);
     return names;
@@ -2332,9 +2069,23 @@ export function createWorkbenchServer({
   // A drill's files and the watch go when the server does; a mode service never used has neither.
   server.once("close", () => mode?.close?.());
   internals.set(server, {
-    modelLane, lineModel: lineModelService, planModel: planModelService, planEvidenceInput, planEvidence,
+    modelLane, lineModel: lineModelService, planModel: planModelService, paperAccount,
+    planEvidenceInput: (...args) => planEvidenceReader().input(...args),
+    planEvidence: (...args) => planEvidenceReader().evidence(...args),
   });
   return server;
+}
+
+/**
+ * The live service's options: every timer of the workbench on. LUNHUI_NEW_WORDS=off
+ * keeps the new words' timer (and its asks to zzshare) off; the four plan rounds
+ * run only with LUNHUI_PLAN_ROUNDS=on (off by default until the owner turns them on).
+ */
+export function liveServerOptions(env = process.env) {
+  return {
+    autoReview: true, autoNewWords: env.LUNHUI_NEW_WORDS !== "off", bootLines: true, watchSignals: true, keyLooks: true,
+    paperWatch: true, xueqiuChrome: true, autoNews: true, planRounds: env.LUNHUI_PLAN_ROUNDS === "on",
+  };
 }
 
 // What the tests look at inside a server: the shared model lane, the models
@@ -2350,8 +2101,7 @@ if (
 ) {
   // A review time that cannot be read stops the start, with its reason.
   parseReviewTime(process.env.LUNHUI_REVIEW_TIME);
-  // LUNHUI_NEW_WORDS=off keeps the new words' timer (and its asks to zzshare) off.
-  createWorkbenchServer({ autoReview: true, autoNewWords: process.env.LUNHUI_NEW_WORDS !== "off", bootLines: true, watchSignals: true, keyLooks: true, paperWatch: true, xueqiuChrome: true, autoNews: true, planRounds: true }).listen(port, "127.0.0.1", () =>
+  createWorkbenchServer(liveServerOptions()).listen(port, "127.0.0.1", () =>
     console.log(`Lunhui workbench: http://127.0.0.1:${port}`),
   );
 }

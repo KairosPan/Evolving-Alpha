@@ -4,7 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { createWorkbenchServer, workbenchInternalsForTests } from "../server.mjs";
+import { createWorkbenchServer, liveServerOptions, workbenchInternalsForTests } from "../server.mjs";
+import { prevCloseOfQuote } from "../plan-evidence-input.mjs";
+import { book as paperBook, look as paperLook } from "./fixtures/paper-books.mjs";
 import { createStore } from "../workbench-store.mjs";
 import { PLANS_FILE } from "../plan-ledger.mjs";
 import { appendLook } from "../look-log.mjs";
@@ -360,4 +362,110 @@ test("the static allowlist is unchanged", async (t) => {
     assert.equal((await fetch(`${base}/${name}`)).status, 404, name);
   for (const name of ["mode-page.js", "mode-words.js", "app.js"])
     assert.equal((await fetch(`${base}/${name}`)).status, 200, name);
+});
+
+test("the live service schedules the plan rounds only with LUNHUI_PLAN_ROUNDS=on", () => {
+  assert.equal(liveServerOptions({}).planRounds, false, "off by default");
+  assert.equal(liveServerOptions({ LUNHUI_PLAN_ROUNDS: "off" }).planRounds, false);
+  assert.equal(liveServerOptions({ LUNHUI_PLAN_ROUNDS: "yes" }).planRounds, false);
+  assert.equal(liveServerOptions({ LUNHUI_PLAN_ROUNDS: "on" }).planRounds, true);
+  // The rest of the live options are as before.
+  assert.deepEqual({ ...liveServerOptions({}), planRounds: undefined }, {
+    autoReview: true, autoNewWords: true, bootLines: true, watchSignals: true, keyLooks: true,
+    paperWatch: true, xueqiuChrome: true, autoNews: true, planRounds: undefined,
+  });
+  assert.equal(liveServerOptions({ LUNHUI_NEW_WORDS: "off" }).autoNewWords, false);
+});
+
+test("before the open, a quote still of the last session gives its last as the close", async (t) => {
+  // Monday 2026-12-21 08:55 Beijing: no look yet today.
+  const MONDAY_PRE = new Date("2026-12-21T00:55:00Z");
+  const twoBoards = {
+    factsOf: async () => [{
+      themeId: "t", themeName: "旅游", line: { id: "lyou", name: "旅游", tags: [] }, catalysts: [],
+      members: [{ symbol: "sz000796", name: "凯撒旅业" }, { symbol: "sz002707", name: "众信旅游" }, { symbol: "sh600138", name: "中青旅" }],
+      counts: [{ date: "2026-12-18", read: true, lineUp: 3 }], lead: null,
+    }],
+  };
+  const quotes = {
+    // Friday's session, still shown before Monday's open: its last is Friday's close.
+    sz000796: { last: 3.72, previousClose: 3.38, quotedAt: "2026-12-18T15:00:03+08:00" },
+    // Already Monday's session: its previous close is Friday's close.
+    sz002707: { last: 7.7, previousClose: 7.0, quotedAt: "2026-12-21T09:15:03+08:00" },
+    // No time on it: it cannot be told which session it is.
+    sh600138: { last: 12.5, previousClose: 12.0, quotedAt: null },
+  };
+  const stub = { quotes: async (symbols) => ({ quotes: symbols.map((symbol) => ({ symbol, name: symbol, quality: "live", ...quotes[symbol] })) }) };
+  const { server } = await start(t, {
+    store: createStore({ dir: tempDir(t, "plan-pre-") }), paper: fakeAccount(), board: twoBoards, market: stub, now: () => MONDAY_PRE, planModel: stubPlanModel(),
+  });
+  const evidence = await workbenchInternalsForTests(server).planEvidence("pre", TARGET, "2026-12-21T08:55:00+08:00");
+  assert.equal(evidence.stocks.sz000796.prevCloseCents, 372);
+  assert.equal(evidence.stocks.sz002707.prevCloseCents, 700);
+  assert.equal(evidence.stocks.sh600138.prevCloseCents, null);
+  assert.ok(evidence.missing.includes("昨收（1 只没读到）"));
+  // The close round always takes the last (today's close).
+  assert.equal(prevCloseOfQuote({ last: 3.72, previousClose: 3.38, quotedAt: null }, "close", "2026-12-18"), 372);
+  assert.equal(prevCloseOfQuote({ last: 3.72, previousClose: 3.38, quotedAt: "2026-12-18T15:00:03+08:00", quality: "missing" }, "pre", TARGET), null);
+});
+
+test("each member carries the owner's, the model's and the rules' identity", async (t) => {
+  const themes = { list: async () => [{ id: "t-travel", name: "旅游", cores: [{ symbol: "sz000796", name: "凯撒旅业", role: "总龙（换手）" }], followers: [{ symbol: "sz002707", name: "众信旅游", role: "跟风" }] }] };
+  const answers = {
+    latest: (lineId) => (lineId === "lyou"
+      ? { day: "2026-12-18", answer: { conclusion: "凯撒旅业是龙头", stage: "发酵", stocks: [{ symbol: "sz000796", identity: "龙头" }, { symbol: "sz002707", identity: "补涨" }] } }
+      : null),
+  };
+  const { server } = await start(t, {
+    store: createStore({ dir: tempDir(t, "plan-identity-") }), paper: fakeAccount(), board, themes, answers, now: () => FRIDAY_CLOSE, planModel: stubPlanModel(),
+  });
+  const evidence = await workbenchInternalsForTests(server).planEvidence("close", TARGET, "2026-12-18T21:29:30+08:00");
+  const [line] = evidence.lines;
+  assert.deepEqual(line.members.map((m) => [m.symbol, m.identities]), [
+    ["sz000796", { owner: "总龙（换手）", model: "龙头", rule: "领涨" }],
+    ["sz002707", { owner: "跟风", model: "补涨", rule: null }],
+  ]);
+  assert.deepEqual(line.answer, { day: "2026-12-18", conclusion: "凯撒旅业是龙头", stage: "发酵" });
+});
+
+test("the auction round reads the opens of the account's 09:25 look, the 09:25 auction look and the version it revises", async (t) => {
+  const dir = tempDir(t, "plan-auction-ev-");
+  const store = createStore({ dir });
+  // The version in force: a 打板 of 凯撒旅业 (in force since Sunday).
+  writeFileSync(join(dir, PLANS_FILE), `${JSON.stringify(versionRecord(cleanPlan(), { at: "2026-12-20T20:40:00+08:00" }))}\n`);
+  appendLook(store, {
+    v: 1, id: "auction-0925", at: "2026-12-21T01:25:05.000Z", date: TARGET, kind: "auction", trigger: "key", keyTime: "09:25",
+    complete: true, auction: { limitUps: 12, oneWords: 3 },
+  });
+  let clock = new Date("2026-12-21T09:25:10+08:00");
+  const strongest = { snapshot: async () => ({ state: "unavailable", groups: [] }) };
+  const { server } = await start(t, { store, strongest, board, now: () => clock, planModel: stubPlanModel() });
+  const internals = workbenchInternalsForTests(server);
+  // One good look at 09:25:10: 凯撒旅业 opens 一字 at its limit up, 2,000,000 shares matched, 500,000 sealed.
+  const opened = paperBook({
+    symbol: "sz000796", name: "凯撒旅业", at: "09:25:10", prev: 338, last: 372, open: 372, volume: 2_000_000,
+    bids: [[372, 500_000]], asks: [],
+  });
+  internals.paperAccount().onLook(paperLook("09:25:10", [opened]));
+  clock = new Date("2026-12-21T09:25:35+08:00");
+  const evidence = await internals.planEvidence("auction", TARGET, "2026-12-21T09:25:35+08:00");
+  assert.deepEqual(evidence.auction.look, { limitUps: 12, oneWords: 3 });
+  assert.deepEqual(evidence.auction.stocks, [{
+    id: "Q1", symbol: "sz000796", name: "凯撒旅业", openCents: 372, openChangePct: 10.06,
+    auctionAmountWan: 744, oneWord: true, sealWan: 186,
+  }]);
+  assert.equal(evidence.auction.previous.buys[0].buyId, "b1");
+  assert.equal(evidence.auction.previous.buys[0].symbol, "sz000796");
+  // The other rounds' last close of today: the account's book.
+  assert.equal(evidence.stocks.sz000796.prevCloseCents, 338);
+  assert.ok(!evidence.missing.some((what) => /开盘|竞价看盘/.test(what)), evidence.missing.join("、"));
+});
+
+test("a line name read fails once and is read again later", async (t) => {
+  const { store, runs } = planned(t);
+  rmSync(join(runs, "run-1", "evidence.json"));
+  const { get } = await start(t, { store, paper: fakeAccount(), plansRunDir: runs, planModel: stubPlanModel() });
+  assert.equal((await get("/api/plan")).body.rows[0].detail.line, "L1", "not readable yet: the id is shown");
+  writeFileSync(join(runs, "run-1", "evidence.json"), JSON.stringify({ lines: [{ id: "L1", name: "旅游" }] }));
+  assert.equal((await get("/api/plan")).body.rows[0].detail.line, "旅游");
 });
