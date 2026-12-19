@@ -50,6 +50,18 @@ const HOW_TO_BUILD =
   "账本要先给尺子签字，再在命令行跑 init，之后每个交易日收盘后跑一次 daily；步骤在 packages/README.md 的 E3 一节和 docs/evolution-runbook.md。" +
   "建好以后，启动工作台时把环境变量 LUNHUI_EVOLUTION_STORE 指到账本所在的目录。";
 const HOLDINGS_NOTE = "系统今天不新开仓。手里的几只照各自的卖出规则走。";
+// 今天的操作 (GET /api/plan, design §7.10): read every 5 s in the session, every 20 s otherwise.
+const PLAN_MS = 5000;
+const PLAN_IDLE_MS = 20000;
+// The line under the block; the server's view says the first sentence too (plan-view.mjs NOTE).
+const OPS_NOTE = "这是系统给自己的模拟账户定的操作，成交是模拟的。";
+const OPS_HOW = '点一条看详细；"作废"要点两次。';
+const OPS_TAGS = { buy: ["买", "is-buy"], hold: ["持", "is-hold"], skip: ["不做", "is-skip"] };
+const OPS_NO_ANSWER = "没收到回音（网络不通或服务太慢）。看看办没办成，没办成就再点一次。";
+const OPS_NOT_DONE = "没办成，稍后再试。";
+const DONE_BEFORE = "这一下之前已经办过了。";
+const CONFIRM_VOID = "确定作废？再点一次";
+const CONFIRM_VOID_ALL = "确定整份作废？再点一次";
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const monthDay = (date) => String(date).slice(5);
@@ -339,14 +351,100 @@ function allowedHtml(view, folds) {
     `${allowed.map((playbook) => ruleHtml(playbook, folds)).join("")}${notes}${caveat}</section>`;
 }
 
+// ---- 今天的操作 ----
+
+// The view's words put two spaces between parts ("凯撒旅业  打板  3 成"); on the page they are one wide space.
+const spaced = (words) => esc(words).replace(/ {2,}/g, "　");
+const isOpsView = (data) => data?.simulated === true && Array.isArray(data.rows) && typeof data.forDay === "string";
+// A row's head: the name in bold, then the way and the size.
+function opsHead(head) {
+  const [name, ...rest] = String(head ?? "").split(/ {2,}/);
+  return `<b>${esc(name)}</b>${rest.length ? `　${esc(rest.join(" "))}` : ""}`;
+}
+// A status's first word in bold when a space, "：" or "（" follows it ("已成交 09:51 …", "作废：…", "暂停（…）").
+function opsStatus(status) {
+  if (typeof status !== "string" || !status) return '<span class="ops-none">—</span>';
+  const lead = /^([^\s：（，；]+)([\s：（])/.exec(status);
+  if (!lead) return spaced(status);
+  const rest = status.slice(lead[1].length);
+  return `<b>${esc(lead[1])}</b>${/^\s/.test(rest) ? `　${spaced(rest.trimStart())}` : spaced(rest)}`;
+}
+// What a row says opened: where it is done, what it waits for, what voids it, how it is sold, why, and as what.
+function opsDetail(row) {
+  const { detail } = row;
+  const name = String(row.head ?? "").split(/ {2,}/)[0];
+  const item = (label, body) => (body ? `<dt>${label}</dt><dd>${body}</dd>` : "");
+  const list = (items) => (Array.isArray(items) && items.length ? items.map(esc).join("；") : "");
+  const why = (Array.isArray(detail.why) ? detail.why : []).map(({ text, refs }) =>
+    esc(text) + (Array.isArray(refs) ? refs.map((ref) => `<span class="ops-ref">${esc(ref)}</span>`).join("") : "")).join("；");
+  let identity = "";
+  if (detail.identity) {
+    identity = `${esc(name)}${detail.line ? `在"${esc(detail.line)}"里` : ""}看成<b>${esc(detail.identity)}</b>`;
+    if (detail.ownerDiffers) identity += `；和你定的不一样：${esc(detail.ownerDiffers)}`;
+  }
+  return '<dl class="ops-detail">' +
+    item("只在这些模式做", Array.isArray(detail.modes) && detail.modes.length ? esc(detail.modes.join("、")) : "") +
+    item("还要满足", list(detail.require)) + item("作废条件", list(detail.voidIf)) +
+    item(row.kind === "hold" ? "怎么卖" : "买到以后怎么卖", list(detail.exits)) + item("为什么", why) + item("身份", identity) + "</dl>";
+}
+
+function opsRow(row, { armed, sending, open }) {
+  const [tag, tone] = OPS_TAGS[row.kind] ?? ["", ""];
+  const entry = esc(row.entryId);
+  const opened = Boolean(row.detail) && open === row.entryId;
+  const head = row.detail
+    ? `<button type="button" class="ops-open" data-op="open" data-entry="${entry}" aria-expanded="${opened}">${opsHead(row.head)}</button>`
+    : `<span class="ops-head">${opsHead(row.head)}</span>`;
+  const sub = row.sub ? `<small>${spaced(row.sub)}</small>` : "";
+  const isArmed = armed === `void:${row.entryId}`;
+  const act = row.canVoid
+    ? `<button type="button" class="pa-act ops-void${isArmed ? " is-armed" : ""}" data-op="void" data-entry="${entry}"${off(sending)}>${isArmed ? CONFIRM_VOID : "作废"}</button>`
+    : "";
+  return `<div class="ops-row${opened ? " is-open" : ""}" role="listitem"><span class="ops-tag ${tone}">${tag}</span>` +
+    `<div class="ops-what">${head}${sub}</div><div class="ops-status">${opsStatus(row.status)}</div><div class="ops-act">${act}</div>` +
+    `${opened ? opsDetail(row) : ""}</div>`;
+}
+
+/**
+ * 今天的操作 (design §7.10) from GET /api/plan: the paper account's plan for
+ * today, after the close the next trading day's. `armed` is the void waiting
+ * for its second click ("void:<entryId>" or "void-all"); `sending` while a
+ * write is out; `failed` when the last read got nothing; `open` the entry
+ * opened. The line under the block is always there.
+ */
+export function planBlockHtml(view, { armed = null, sending = false, failed = false, open = null } = {}) {
+  const note = (how) => `<p class="wb-cap ops-note">${esc(typeof view?.note === "string" && view.note ? view.note : OPS_NOTE)}${how ? esc(OPS_HOW) : ""}</p>`;
+  if (!isOpsView(view)) {
+    const said = failed ? "今天的操作暂时读不出来，稍后再试。" : "正在读取今天的操作。";
+    return `<div class="mode-ops"><section class="ops-box" aria-label="今天的操作"><p class="wb-empty">${said}</p></section>${note(false)}</div>`;
+  }
+  const title = `${view.forDay}的操作`;
+  const made = ["模拟账户", view.made].filter(Boolean).join(" · ");
+  const trial = view.trial ? '<span class="ops-trial" title="头三个交易日是试运行">试运行</span>' : "";
+  const canVoidAll = view.rows.some((row) => row.kind === "buy" && row.canVoid);
+  const voidAll = canVoidAll
+    ? `<button type="button" class="wb-btn plain ops-void-all${armed === "void-all" ? " is-armed" : ""}" data-op="void-all"${off(sending)}>${armed === "void-all" ? CONFIRM_VOID_ALL : "整份作废"}</button>`
+    : "";
+  const stop = `<button type="button" class="pa-act" data-op="stop"${off(sending)}>停手</button>`;
+  const stale = failed ? '<p class="wb-warn"><span>今天的操作这次没读到，下面是上一次读到的。</span></p>' : "";
+  const head = `<header class="ops-top"><div class="ops-title"><h2>${esc(title)}</h2><span class="wb-cap">${esc(made)}</span>${trial}</div>` +
+    `<div class="ops-acts">${voidAll}${stop}</div></header>`;
+  const stance = view.stance ? `<p class="ops-stance"><b>${esc(view.stance.act)}。</b>${esc(view.stance.why)}</p>` : "";
+  const body = view.rows.length
+    ? `<div class="ops-rows" role="list">${view.rows.map((row) => opsRow(row, { armed, sending, open })).join("")}</div>`
+    : `<p class="ops-empty">${esc(view.none ?? `${view.forDay}没有预案`)}</p>`;
+  return `<div class="mode-ops"><section class="ops-box" aria-label="${esc(title)}">${head}${stale}${stance}${body}</section>${note(view.rows.length > 0)}</div>`;
+}
+
 /**
  * The mode page: guidance for the day ahead. `quotes` are the signals'
  * prices from GET /api/mode/signals; `day` is today's looks (GET
  * /api/mode/looks/:date); `sending` fixes everything while a write is on its
  * way; `confirming` is the first click on 放弃计划; `refreshing` while 刷新
- * is on its way.
+ * is on its way; `ops` is 今天的操作 ({ view, armed, sending, failed, open },
+ * planBlockHtml's), drawn under the big card when given.
  */
-export function modePageHtml(view, { quotes = [], sending = false, failed = false, confirming = false, day = null, looksFailed = false, refreshing = false, folds = [] } = {}) {
+export function modePageHtml(view, { quotes = [], sending = false, failed = false, confirming = false, day = null, looksFailed = false, refreshing = false, folds = [], ops = null } = {}) {
   if (!view) return failed ? '<p class="wb-warn"><span>模式暂时读不到，工作台的服务可能没在运行。</span></p>' : '<p class="wb-empty">正在读取模式。</p>';
   const stale = failed ? '<p class="wb-warn"><span>模式这次没读到，下面是上一次读到的。</span></p>' : "";
   const opened = new Set(folds);
@@ -354,10 +452,12 @@ export function modePageHtml(view, { quotes = [], sending = false, failed = fals
   const head = `<div class="mode-top"><p class="mode-for">${esc(guidedDay(view))}</p>${refreshHtml(day, { refreshing })}</div>`;
   // What to watch, above the plan's own parts.
   const guide = watchHtml(view, day, { looksFailed, folds: opened });
+  // 今天的操作, under the big card and before the playbooks the mode allows.
+  const operations = ops ? planBlockHtml(ops.view, ops) : "";
   const { plan } = view;
   if (!plan) {
     const tools = allowedHtml(view, opened) + emptyPage(view, sending, opened);
-    return stale + head + unplannedHero(view, day) +
+    return stale + head + unplannedHero(view, day) + operations +
       `<div class="mode-columns">${guide}<div class="mode-tools">${tools}</div></div>`;
   }
 
@@ -381,7 +481,7 @@ export function modePageHtml(view, { quotes = [], sending = false, failed = fals
   const changes = plan.changes.length
     ? `<ol class="mode-changes">${plan.changes.map((item) => `<li><time class="n">${esc(monthDay(item.date))}</time><div><b>${esc(item.head)}</b>${esc(item.text)}</div></li>`).join("")}</ol>`
     : '<p class="wb-empty">账本里还没有改动。</p>';
-  return `${stale}${head}${hero}${guide}<div class="wb-two"><section><h2>这个模式下做什么</h2>${playbooks}` +
+  return `${stale}${head}${hero}${operations}${guide}<div class="wb-two"><section><h2>这个模式下做什么</h2>${playbooks}` +
     `<h2>${plan.isToday ? "今日信号" : `${esc(monthDay(plan.date))} 的信号`}</h2>${signals}</section>` +
     `<aside><h2>系统最近的变化</h2>${changes}<a class="mode-more" href="#evolution/changes">全部改动和检验<span>在进化页</span></a></aside></div>`;
 }
@@ -398,6 +498,14 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
   const state = { view: null, failed: false, open: false, sending: false, confirming: false, active: false, quotes: [],
     day: null, looksFailed: false, refreshing: false, folds: new Set() };
   let modeTimer, signalsTimer, looksTimer, looksId = 0;
+  // 今天的操作: the last good read, whether the last read failed, the void waiting for its
+  // second click, a write out, the entry opened.
+  const ops = { view: null, failed: false, armed: null, sending: false, open: null };
+  let planTimer, planReadId = 0;
+  // The opId of each write on the block ("stop", "void:<date>:<entryId>", "void-all:<date>") with
+  // the first read that forgets it (`from`): kept for a retry after no answer, until a read made
+  // after that lands. A click after the owner has seen the block again is a new decision.
+  const planOps = new Map();
   // A correction that got no answer keeps its opId, so sending it again cannot record it twice.
   let unanswered = null;
 
@@ -466,6 +574,95 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     redraw();
     looksTimer = timers.setTimeout(readLooks, state.day?.refresh?.running ? RUNNING_MS : LOOKS_MS);
   }
+  // 今天的操作, read while the tab is on screen and the browser tab is visible.
+  function schedulePlan() {
+    timers.clearTimeout(planTimer);
+    if (state.active && !document.hidden) planTimer = timers.setTimeout(readPlan, state.view?.phase === "mid" ? PLAN_MS : PLAN_IDLE_MS);
+  }
+  const opsShown = () => JSON.stringify([ops.failed, ops.view]);
+  async function readPlan() {
+    timers.clearTimeout(planTimer);
+    if (!state.active || document.hidden) return;
+    const id = ++planReadId;
+    const before = opsShown();
+    let data = null;
+    try {
+      data = await readJson("/api/plan");
+      if (!isOpsView(data)) data = null;
+    } catch { /* counted as a failed read below */ }
+    if (id !== planReadId) return;
+    if (data) {
+      ops.view = data;
+      for (const [key, op] of planOps) if (id >= op.from) planOps.delete(key);
+      const row = (entryId) => data.rows.find((item) => item.entryId === entryId);
+      if (ops.open !== null && !row(ops.open)?.detail) ops.open = null;
+      const armedRow = ops.armed?.startsWith("void:") ? row(ops.armed.slice(5)) : null;
+      if ((ops.armed === "void-all" && !data.rows.some((item) => item.kind === "buy" && item.canVoid)) || (armedRow !== null && !armedRow?.canVoid))
+        ops.armed = null;
+    }
+    ops.failed = !data; // what was shown stays
+    if (!state.active) return;
+    if (opsShown() !== before) redraw();
+    schedulePlan();
+  }
+  // A write on the block under its opId. No answer keeps the opId for a retry;
+  // any answer ends it: a refusal is said, a success too (one the server
+  // already had says so instead), and the block is read again.
+  async function writeOp(key, path, extra, confirmation) {
+    const opId = planOps.get(key)?.opId ?? newOpId();
+    planOps.set(key, { opId, from: Infinity }); // no read forgets it while it is out
+    ops.sending = true;
+    onChange();
+    let result = null;
+    try {
+      result = await writeJson("POST", path, { opId, ...extra }, { getToken });
+    } catch {
+      result = null;
+    }
+    ops.sending = false;
+    if (!result) {
+      planOps.set(key, { opId, from: planReadId + 1 });
+      toast(OPS_NO_ANSWER);
+      onChange();
+      return;
+    }
+    planOps.delete(key);
+    if (!result.ok) toast(result.message ?? OPS_NOT_DONE);
+    else toast(result.data?.duplicate === true ? DONE_BEFORE : confirmation);
+    onChange();
+    readPlan();
+  }
+  // A click on the block (its own data-op, apart from the page's data-plan): 作废 and
+  // 整份作废 ask once more, 停手 goes at once, a row opens and closes.
+  function operate(action, entryId, key, detail) {
+    if (action === "open") {
+      if (detail > 1) return;
+      ops.open = ops.open === entryId ? null : entryId;
+      onChange();
+      return;
+    }
+    const view = ops.view;
+    if (ops.sending || !view) return;
+    if (action === "stop") {
+      if (detail === 1) writeOp("stop", "/api/paper/stop", {}, "停手了：不开新仓，手里的照卖法走。");
+      return;
+    }
+    const can = action === "void-all"
+      ? view.rows.some((row) => row.kind === "buy" && row.canVoid)
+      : view.rows.some((row) => row.entryId === entryId && row.canVoid);
+    if (!can || !key) return;
+    if (ops.armed !== key) {
+      ops.armed = key;
+      onChange();
+      return;
+    }
+    // A double-click's second click is not a confirmation.
+    if (detail > 1) return;
+    ops.armed = null;
+    if (action === "void") writeOp(`void:${view.date}:${entryId}`, "/api/plan/entries/void", { date: view.date, entryId }, "作废了这一条。");
+    else writeOp(`void-all:${view.date}`, "/api/plan/void", { date: view.date }, "整份作废了：这一版的买都不做了。");
+  }
+
   // 刷新: a look now. What it got is read with the day; a refusal is said aloud.
   async function refresh() {
     if (state.refreshing || !state.day?.refresh?.can) return;
@@ -545,6 +742,15 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
   }
 
   document.addEventListener("click", (event) => {
+    const opEl = event.target?.closest?.("[data-op]");
+    const opAction = opEl && !opEl.disabled && state.active ? opEl.dataset.op : null;
+    const opKey = opAction === "void" ? `void:${opEl.dataset.entry}` : opAction === "void-all" ? "void-all" : null;
+    // Any click but the confirming one puts a waiting 作废 back.
+    if (ops.armed !== null && opKey !== ops.armed) {
+      ops.armed = null;
+      onChange();
+    }
+    if (opAction) operate(opAction, opEl.dataset.entry ?? null, opKey, event.detail ?? 1);
     const el = event.target?.closest?.("[data-plan]");
     const action = el?.dataset.plan;
     if (!action) {
@@ -580,10 +786,16 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     else state.folds.delete(el.dataset.fold);
   }, true);
 
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) timers.clearTimeout(planTimer);
+    else readPlan();
+  });
+
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !(state.open || state.confirming)) return;
+    if (event.key !== "Escape" || !(state.open || state.confirming || ops.armed !== null)) return;
     state.open = false;
     state.confirming = false;
+    ops.armed = null;
     onChange();
   });
 
@@ -593,18 +805,22 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     stage: () => shownStage(state.view),
     banner: () => drillBannerHtml(state.view),
     holdingsNote: () => holdingsNoteHtml(state.view),
-    render: () => modePageHtml(state.view, { ...state, folds: [...state.folds] }),
+    render: () => modePageHtml(state.view, { ...state, folds: [...state.folds], ops: { ...ops } }),
     setActive(active) {
       if (state.active === active) return;
       state.active = active;
+      ops.armed = null;
       if (active) {
         readSignals();
         readLooks();
+        readPlan();
         return;
       }
       timers.clearTimeout(signalsTimer);
       timers.clearTimeout(looksTimer);
+      timers.clearTimeout(planTimer);
       looksId++;
+      planReadId++;
       state.confirming = false;
     },
   };
