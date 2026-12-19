@@ -138,3 +138,33 @@ export function planEvidenceInput(overrides = {}) {
     ...overrides,
   };
 }
+
+/**
+ * A buy as validatePlan leaves it (the executor's tests write plans straight,
+ * not through the model): 凯撒旅业 打板 at 3 成, only in 修复, with three ways to sell.
+ */
+export function cleanBuy(fields = {}) {
+  return {
+    id: "b1", symbol: "sz000796", name: "凯撒旅业", method: "打板", fraction: 3, modes: ["修复"],
+    params: {}, require: [], voidIf: [],
+    exits: [{ kind: "noSeal" }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }],
+    why: [{ text: "旅游线的总龙，高度最高。", refs: ["L1-1"] }],
+    line: "L1", identity: "总龙", ownerDiffers: null,
+    ...fields,
+  };
+}
+
+/** A checked Plan of the given buys and holds; 空仓 when there is no buy. */
+export function cleanPlan({ buys = [cleanBuy()], holds = [], skips = [] } = {}) {
+  return {
+    stance: buys.length > 0 ? { act: "做", why: "修复期只做最强的一只。" } : { act: "空仓", why: "看不清，先不做。" },
+    buys,
+    holds: holds.map((hold) => ({ name: null, why: "拿着看它自己走。", ...hold })),
+    skips,
+  };
+}
+
+/** A version record of the plans' ledger for TARGET_DATE. */
+export function versionRecord(plan, { version = 1, at = "2026-12-18T20:42:00+08:00", effectiveAt = at, round = "close" } = {}) {
+  return { v: 1, kind: "version", id: `${TARGET_DATE}:v${version}`, at, date: TARGET_DATE, version, round, run: `run-${version}`, effectiveAt, plan };
+}
