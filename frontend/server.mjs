@@ -50,6 +50,7 @@ import { beijing, phaseAt } from "./exchange-rules.mjs";
 import { loadAnalysisConfiguration } from "./analysis-config.mjs";
 import { createModelLane } from "./model-lane.mjs";
 import { createPlanModel, parsePlanModelSwitch } from "./plan-model.mjs";
+import { ownerIdentityOf } from "./plan-contract.mjs";
 import { createPlanBook, firstPlanDate, inForce } from "./plan-ledger.mjs";
 import { createPlanExecutor } from "./plan-executor.mjs";
 import { createPlanRounds } from "./plan-rounds.mjs";
@@ -1010,22 +1011,29 @@ export function createWorkbenchServer({
     }));
 
 
-  // The line names a version's own evidence gave its line ids (L1 → 旅游), read from its run's folder once it can be read.
-  const lineNamesByRun = new Map();
-  function lineNamesOf(version) {
+  // What a version's own evidence says for the block, read from its run's folder once it can be read:
+  // the names it gave its line ids (L1 → 旅游) and the owner's identity of each buy (buy id → word).
+  const evidenceWordsByRun = new Map();
+  function evidenceWordsOf(version) {
+    const none = { lineNames: {}, owners: {} };
     const run = version?.run;
-    if (!isFilled(run) || !PLAN_RUN_ID_RE.test(run)) return {};
-    if (lineNamesByRun.has(run)) return lineNamesByRun.get(run);
-    const names = {};
+    if (!isFilled(run) || !PLAN_RUN_ID_RE.test(run)) return none;
+    if (evidenceWordsByRun.has(run)) return evidenceWordsByRun.get(run);
+    const words = { lineNames: {}, owners: {} };
     try {
       const evidence = JSON.parse(readFileSync(join(plansRunDir, run, "evidence.json"), "utf8"));
-      for (const line of Array.isArray(evidence?.lines) ? evidence.lines : [])
-        if (isFilled(line?.id) && typeof line.name === "string") names[line.id] = line.name;
+      const lines = Array.isArray(evidence?.lines) ? evidence.lines : [];
+      for (const line of lines)
+        if (isFilled(line?.id) && typeof line.name === "string") words.lineNames[line.id] = line.name;
+      for (const buy of Array.isArray(version.plan?.buys) ? version.plan.buys : []) {
+        const owner = ownerIdentityOf({ lines }, buy);
+        if (owner) words.owners[buy.id] = owner;
+      }
     } catch {
-      return {}; // the ids are shown without names this time; read again next time
+      return none; // the ids are shown without names this time; read again next time
     }
-    lineNamesByRun.set(run, names);
-    return names;
+    evidenceWordsByRun.set(run, words);
+    return words;
   }
   // The mode tab's 今天的操作 (plan-view.mjs): the day it is about, that day's
   // plans and the executor's state of it at the same moment, the paper view,
@@ -1053,7 +1061,7 @@ export function createWorkbenchServer({
       rounds: said("预案轮次", () => planRoundsService().status()),
       model: said("预案模型", () => planModelService().status()),
       trial: readable ? firstPlanDate(book.all()) : null,
-      lineNames: lineNamesOf(inForce(plans, new Date(`${today}T${clock}+08:00`))),
+      ...evidenceWordsOf(inForce(plans, new Date(`${today}T${clock}+08:00`))),
     });
   }
   // An owner's void request: the body's keys and their shapes, else a 400.

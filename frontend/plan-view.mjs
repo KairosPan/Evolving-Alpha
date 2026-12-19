@@ -60,6 +60,30 @@ function rangeText(what, { min, max }) {
   return given(min) ? `${what}到 ${pct(min)}% 以上` : `${what}不到 ${pct(max)}%`;
 }
 
+// A condition as the block says it (the canvas): percents signed, amounts with
+// thousands separators, minimums as "不少于". Stage 1's conditionText stays as it is
+// for the kinds that carry no number.
+function blockRange(what, { min, max }) {
+  if (given(min) && given(max)) return `${what}在 ${signed(min)}% 到 ${signed(max)}% 之间`;
+  return given(min) ? `${what}不少于 ${signed(min)}%` : `${what}不到 ${signed(max)}%`;
+}
+function blockCondition(condition, nameOf) {
+  let text;
+  switch (condition.kind) {
+    case "openChange": text = blockRange("竞价涨幅", condition); break;
+    case "changeNow": text = blockRange("涨幅", condition); break;
+    case "auctionAmount": text = `竞价金额不少于 ${count(condition.minWan)} 万`; break;
+    case "auctionSeal": text = `竞价封单不少于 ${count(condition.minWan)} 万`; break;
+    default: return minus(conditionText(condition, nameOf));
+  }
+  return given(condition.symbol) ? `${nameOf(condition.symbol) || condition.symbol} ${text}` : text;
+}
+// A sell rule as the block says it: an auction sell's conditions in the block's words.
+function blockRule(rule, position, nameOf) {
+  if (rule.kind === "auction") return `竞价卖：${rule.when.map((condition) => blockCondition(condition, nameOf)).join("，且")}`;
+  return minus(ruleText(rule, position, nameOf));
+}
+
 // What a buy's way of buying does, from its own params (design §7.3).
 function buySub(buy) {
   const p = buy.params ?? {};
@@ -194,10 +218,14 @@ function noneText({ forToday, day, rounds, model, today }) {
   return modelWhy ? `下一个交易日没有预案：${modelWhy}` : "下一个交易日还没有预案";
 }
 
-function isTrial(first, date) {
-  if (!first || date <= first) return true;
+// Which day of the trial the target day is (1–3), or null when it is past the trial or
+// the calendar cannot count; `first` null (no plan yet) is the trial without a day.
+function trialOf(first, date) {
+  if (!first) return { trial: true, day: null };
+  if (date <= first) return { trial: true, day: 1 };
   const between = tradingDaysBetween(first, date);
-  return between !== null && between < TRIAL_DAYS; // a calendar that cannot answer does not make it a trial
+  // A calendar that cannot answer does not make it a trial.
+  return between !== null && between < TRIAL_DAYS ? { trial: true, day: between + 1 } : { trial: false, day: null };
 }
 
 /**
@@ -208,20 +236,26 @@ function isTrial(first, date) {
  *   state: the executor's state(date); paper: the PaperView (today's orders, the positions);
  *   rounds: plan-rounds status(); model: plan-model status();
  *   trial: the first target day that had a version (plan-ledger firstPlanDate), null when none yet;
- *   lineNames: the version in force's evidence, line id → name (optional; ids are shown without it).
- * → { simulated, trial, forDay, date, made, stance, none, rows, note }; each row
- *   { entryId, kind, head, sub, status, detail, canVoid } (detail null for a skip).
+ *   lineNames: the version in force's evidence, line id → name (optional; ids are shown without it);
+ *   owners: the same evidence's owner identity of each buy, buy id → one of the 12 words (optional).
+ * → { simulated, trial, trialDay, stopped, forDay, date, made, stance, none, rows, note }; each row
+ *   { entryId, kind, head, sub, status, detail, canVoid } (detail null for a skip). `stopped` is the
+ *   paper account's 停手 (null when the account was not read); a buy's detail carries
+ *   ownerIdentity (null when the owner set none) and ownerSame (null then too).
  */
 export function planView({
   today, clock, phase, date = undefined, plans = null, state = null, paper = null, rounds = null, model = null, trial = null,
-  lineNames = {}, calendar = { isKnownTradingDate },
+  lineNames = {}, owners = {}, calendar = { isKnownTradingDate },
 }) {
   const day = date ?? planDayOf({ today, phase, calendar });
   const at = instant(today, clock);
   const version = inForce(plans, at);
+  const trialNow = trialOf(trial, day);
   const head = {
     simulated: true,
-    trial: isTrial(trial, day),
+    trial: trialNow.trial,
+    trialDay: trialNow.day,
+    stopped: typeof paper?.stopped === "boolean" ? paper.stopped : null,
     forDay: day === today ? "今天" : "下一个交易日",
     date: day,
     made: madeText(plans, at),
@@ -256,20 +290,25 @@ export function planView({
   for (const buy of plan.buys ?? []) {
     const entryId = `v${v}-${buy.id}`;
     const entry = entries.get(entryId);
+    const own = ordersOf(entryId);
+    // Bought and nothing left in the market: there is nothing a void could stop.
+    const spent = filledText(own) !== null && !own.some((order) => LIVE.has(order.status));
+    const ownerIdentity = typeof owners?.[buy.id] === "string" && owners[buy.id] ? owners[buy.id] : null;
     rows.push({
       entryId, kind: "buy",
       head: `${buy.name || buy.symbol}  ${METHOD_WORDS[buy.method] ?? buy.method}  ${buy.fraction} 成`,
       sub: buySub(buy),
-      status: buyStatus(buy, entry, ordersOf(entryId)),
+      status: buyStatus(buy, entry, own),
       detail: {
         modes: [...buy.modes],
-        require: buy.require.map((condition) => minus(conditionText(condition, nameOf))),
-        voidIf: buy.voidIf.map((condition) => minus(conditionText(condition, nameOf))),
-        exits: buy.exits.map((rule) => minus(ruleText(rule, null, nameOf))),
+        require: buy.require.map((condition) => blockCondition(condition, nameOf)),
+        voidIf: buy.voidIf.map((condition) => blockCondition(condition, nameOf)),
+        exits: buy.exits.map((rule) => blockRule(rule, null, nameOf)),
         why: buy.why.map(({ text, refs }) => ({ text, refs: [...refs] })),
         line: lineOf(buy.line), identity: buy.identity, ownerDiffers: buy.ownerDiffers ?? null,
+        ownerIdentity, ownerSame: ownerIdentity === null ? null : ownerIdentity === buy.identity,
       },
-      canVoid: !FINAL.has(entry?.state),
+      canVoid: !FINAL.has(entry?.state) && !spent,
     });
   }
   (plan.holds ?? []).forEach((hold, i) => {
@@ -278,13 +317,16 @@ export function planView({
     const same = !Array.isArray(hold.exits);
     const exits = same
       ? (position?.rules ?? []).map((rule) => minus(rule.text))
-      : hold.exits.map((rule) => minus(ruleText(rule, position, nameOf)));
+      : hold.exits.map((rule) => blockRule(rule, position, nameOf));
     rows.push({
       entryId, kind: "hold",
       head: hold.name || nameOf(hold.symbol) || hold.symbol,
       sub: same ? (exits.length ? `照旧：${exits.join("；")}` : "照旧") : exits.join("；"),
       status: holdStatus(hold, entries.get(entryId), position, orders),
-      detail: { modes: [], require: [], voidIf: [], exits, why: hold.why ? [{ text: hold.why, refs: [] }] : [], line: null, identity: null, ownerDiffers: null },
+      detail: {
+        modes: [], require: [], voidIf: [], exits, why: hold.why ? [{ text: hold.why, refs: [] }] : [], line: null, identity: null, ownerDiffers: null,
+        ownerIdentity: null, ownerSame: null,
+      },
       canVoid: false,
     });
   });

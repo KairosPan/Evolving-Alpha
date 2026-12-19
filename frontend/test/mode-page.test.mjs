@@ -907,12 +907,12 @@ function opsView(fields = {}) {
     today: PLAN_DAY, clock: "10:42:00", phase: "continuous", date: PLAN_DAY,
     plans: foldPlans([versionRecord(plan), versionRecord(plan, { version: 2, at: "2026-12-21T08:56:00+08:00", round: "pre" })]).get(PLAN_DAY),
     state: { version: 2, entries, reviews: [], reviewed: false },
-    paper: { simulated: true, today: PLAN_DAY, positions: [{ symbol: "sh600376", name: "首开股份", qty: 1_000, board: "封着", rules: [] }], orders: [
+    paper: { simulated: true, today: PLAN_DAY, stopped: false, positions: [{ symbol: "sh600376", name: "首开股份", qty: 1_000, board: "封着", rules: [] }], orders: [
       order({ id: "o1", symbol: "sz000796", name: "凯撒旅业", origin: "buy.p-20261221.v2-b1", how: "打板", status: "已成交", fills: [{ at: `${PLAN_DAY}T09:51:03+08:00`, priceCents: 675, qty: 4_500 }] }),
       order({ id: "o2", symbol: "sh600138", name: "中青旅", origin: "buy.p-20261221.v2-b2", how: "排板", status: "排队中", aheadShares: 28_000_000 }),
     ] },
     rounds: { date: PLAN_DAY, note: null, running: [], none: null }, model: { enabled: true, date: PLAN_DAY, runs: 2, max: 7 },
-    trial: "2026-12-18", lineNames: { L1: "旅游", L2: "地产" },
+    trial: "2026-12-18", lineNames: { L1: "旅游", L2: "地产" }, owners: { b2: "补涨", b3: "龙头" },
     ...fields,
   });
 }
@@ -921,10 +921,10 @@ const rowsOf = (html) => [...html.matchAll(/<div class="ops-row[^"]*" role="list
 test("the block shows today's operations with each status", () => {
   const html = planBlockHtml(opsView());
   const words = text(html);
-  assert.match(words, /^今天的操作 模拟账户 · 预案 20:42 定，08:56 改过 试运行 整份作废 停手 做。 修复期只做最强的一只。/);
+  assert.match(words, /^今天的操作 模拟账户 · 预案 20:42 定，08:56 改过 试运行 第 2 天 整份作废 停手 做。 修复期只做最强的一只。/);
   assert.match(html, /<p class="ops-stance"><b>做。<\/b>修复期只做最强的一只。<\/p>/);
   assert.deepEqual(rowsOf(html), [
-    "买 凯撒旅业 打板 3 成 10:30 前首封才买 已成交 09:51 4,500 股 @6.75 作废",
+    "买 凯撒旅业 打板 3 成 10:30 前首封才买 已成交 09:51 4,500 股 @6.75", // bought, nothing left to void
     "买 中青旅 竞价排板 2 成 09:15 挂涨停价排队；09:19:45 竞价不在涨停就撤；开盘一字没排到的，在板上排到 14:50 开盘一字没排到，还在板上排，前面 28 万手 作废",
     "买 众信旅游 低吸 1 成 13:00–14:30 挂昨收 −3% 等回落 暂停 （现在是修复，这条只在发酵做） 作废",
     "持 首开股份 竞价卖：竞价涨幅不到 −3%；09:35 没封板就卖 拿着 1,000 股（封着）",
@@ -962,7 +962,7 @@ test("after the close it says 下一个交易日的操作", () => {
 test("no plan: 今天没有预案 and why", () => {
   const none = planView({ today: PLAN_DAY, clock: "09:10:00", phase: "pre", rounds: { date: PLAN_DAY, note: null, running: [], none: "今天没有预案：模型这一轮没成（超时）" }, model: null, trial: null });
   const html = planBlockHtml(none);
-  assert.match(text(html), /^今天的操作 模拟账户 试运行 停手 今天没有预案：模型这一轮没成（超时）/);
+  assert.match(text(html), /^今天的操作 模拟账户 试运行 今天没有预案：模型这一轮没成（超时）/, "no account read: neither 停手 nor 恢复");
   assert.doesNotMatch(html, /整份作废|ops-row/, "nothing to void without a plan");
   const after = planView({ today: "2026-12-18", clock: "21:40:00", phase: "after", rounds: { date: "2026-12-18", note: null, running: [], none: null }, model: null, trial: null });
   assert.match(text(planBlockHtml(after)), /^下一个交易日的操作 .*下一个交易日还没有预案/);
@@ -973,8 +973,9 @@ test("no plan: 今天没有预案 and why", () => {
 });
 
 test("试运行 is said for the first three days", () => {
-  assert.match(planBlockHtml(opsView({ trial: PLAN_DAY })), /<span class="ops-trial"[^>]*>试运行<\/span>/);
-  assert.match(planBlockHtml(opsView({ trial: "2026-12-17" })), /试运行/); // Thu, Fri, Mon
+  assert.match(planBlockHtml(opsView({ trial: PLAN_DAY })), /<span class="ops-trial"[^>]*>试运行 第 1 天<\/span>/);
+  assert.match(planBlockHtml(opsView({ trial: "2026-12-17" })), />试运行 第 3 天</); // Thu, Fri, Mon
+  assert.match(planBlockHtml(planView({ today: PLAN_DAY, clock: "08:00:00", phase: "pre", trial: null })), />试运行</, "before the first plan: no day yet");
   assert.doesNotMatch(planBlockHtml(opsView({ trial: "2026-12-16" })), /试运行/); // Wed, Thu, Fri were the three
 });
 
@@ -985,12 +986,15 @@ test("opening a row shows modes, conditions, exits, reasons and the identity not
   assert.match(b2, /<div class="ops-row is-open" role="listitem">/);
   assert.match(b2, /data-entry="v2-b2" aria-expanded="true"/);
   const detail = text(part(b2, /<dl class="ops-detail">[\s\S]*?<\/dl>/));
-  assert.equal(detail, "只在这些模式做 修复、发酵 还要满足 中青旅 竞价金额到 5000 万 作废条件 中青旅 竞价涨幅不到 5% " +
-    "买到以后怎么卖 收盘没板明天卖；跌到成本 −5% 就卖；最多拿 3 天 为什么 隔夜有新消息 N1 身份 中青旅在\"旅游\"里看成 补涨");
+  assert.equal(detail, "只在这些模式做 修复、发酵 还要满足 中青旅 竞价金额不少于 5,000 万 作废条件 中青旅 竞价涨幅不到 +5% " +
+    "买到以后怎么卖 收盘没板明天卖；跌到成本 −5% 就卖；最多拿 3 天 为什么 隔夜有新消息 N1 身份 中青旅在\"旅游\"里看成 补涨 ，和你定的一样");
   assert.match(b2, /隔夜有新消息<span class="ops-ref">N1<\/span>/);
   // The owner's identity differs: the sentence that says why.
   const b3 = text(part(planBlockHtml(opsView(), { open: "v2-b3" }), /<dl class="ops-detail">[\s\S]*?<\/dl>/));
   assert.match(b3, /身份 众信旅游在"旅游"里看成 跟风 ；和你定的不一样：所有者看成龙头，但昨天没封住$/);
+  // The owner set none: nothing is said about it.
+  const b1 = text(part(planBlockHtml(opsView(), { open: "v2-b1" }), /<dl class="ops-detail">[\s\S]*?<\/dl>/));
+  assert.match(b1, /身份 凯撒旅业在"旅游"里看成 总龙$/);
   // A hold says how it is sold; a skip cannot be opened.
   const h1 = text(part(planBlockHtml(opsView(), { open: "v2-h1" }), /<dl class="ops-detail">[\s\S]*?<\/dl>/));
   assert.equal(h1, "怎么卖 竞价卖：竞价涨幅不到 −3%；09:35 没封板就卖 为什么 拿着看它自己走。");
@@ -1034,7 +1038,7 @@ test("void asks twice and goes out with the token and one opId; a hold has no vo
   assert.deepEqual(f.toasts, ["作废了这一条。"]);
   assert.equal(f.calls.at(-1).url, "/api/plan", "the block is read again");
   // A click elsewhere puts a waiting 作废 back.
-  await f.op({ op: "void", entry: "v2-b1" });
+  await f.op({ op: "void", entry: "v2-b3" });
   await f.fire("click", { target: { closest: () => null }, detail: 1 });
   assert.doesNotMatch(f.ui.render(), /确定作废/);
   // 整份作废 asks twice too.
@@ -1065,12 +1069,15 @@ test("void asks twice and goes out with the token and one opId; a hold has no vo
   assert.deepEqual(f.posts().slice(-2).map(([, body]) => body.opId), ["op-4", "op-5"]);
   // A refusal is said aloud; a hold's entry is never sent.
   answer = { status: 422, body: { error: { code: "PLAN_REFUSED", message: "持的卖法不能作废：要卖就点'卖掉'" } } };
-  await f.op({ op: "void", entry: "v2-b1" });
-  await f.op({ op: "void", entry: "v2-b1" });
+  await f.op({ op: "void", entry: "v2-b3" });
+  await f.op({ op: "void", entry: "v2-b3" });
   assert.equal(f.toasts.at(-1), "持的卖法不能作废：要卖就点'卖掉'");
+  // A hold's entry and a buy bought with nothing left are never sent.
   const before = f.posts().length;
-  await f.op({ op: "void", entry: "v2-h1" });
-  await f.op({ op: "void", entry: "v2-h1" });
+  for (const entry of ["v2-h1", "v2-b1"]) {
+    await f.op({ op: "void", entry });
+    await f.op({ op: "void", entry });
+  }
   assert.equal(f.posts().length, before);
 });
 
@@ -1079,7 +1086,9 @@ test("停手 goes to /api/paper/stop", async (t) => {
   const f = opsFixture(t, { write: () => answer });
   await onScreen(f);
   assert.match(f.ui.render(), /<button type="button" class="pa-act" data-op="stop">停手<\/button>/);
-  await f.op({ op: "stop" });
+  await f.op({ op: "stop" }, 2);
+  assert.deepEqual(f.posts(), [], "a double-click's second click is not a second operation");
+  await f.op({ op: "stop" }, 0); // Enter or Space on the button
   assert.deepEqual(f.posts(), [["/api/paper/stop", { opId: "op-1" }, "tok"]]);
   assert.deepEqual(f.toasts, ["停手了：不开新仓，手里的照卖法走。"]);
   answer = { status: 201, body: { record: {}, duplicate: true } };
@@ -1095,6 +1104,41 @@ test("停手 goes to /api/paper/stop", async (t) => {
   assert.equal(f.posts().length, 3);
   release();
   await out;
+});
+
+test("while stopped the block offers 恢复, which goes to /api/paper/resume", async (t) => {
+  const stopped = () => { const view = opsView(); view.stopped = true; return view; };
+  assert.match(planBlockHtml(stopped()), /<button type="button" class="pa-act" data-op="resume">恢复<\/button>/);
+  assert.doesNotMatch(planBlockHtml(stopped()), /停手/);
+  const f = opsFixture(t, { plan: stopped });
+  await onScreen(f);
+  await f.op({ op: "resume" });
+  assert.deepEqual(f.posts(), [["/api/paper/resume", { opId: "op-1" }, "tok"]]);
+  assert.deepEqual(f.toasts, ["恢复了。"]);
+});
+
+test("a read of the block replaces the one still out, and leaving the tab aborts it", async (t) => {
+  const signals = [];
+  let hold = true;
+  const f = opsFixture(t, {});
+  // Re-route /api/plan: a read that waits until it is aborted, while `hold`.
+  const original = globalThis.fetch;
+  globalThis.fetch = (url, o) => {
+    if (url !== "/api/plan" || !hold) return original(url, o);
+    signals.push(o.signal);
+    return new Promise((resolve, reject) => o.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+  };
+  f.ui.start();
+  await settle();
+  f.ui.setActive(true);
+  await settle();
+  await f.fire("visibilitychange", {}); // shown again while the first read is out
+  assert.equal(signals.length, 2);
+  assert.equal(signals[0].aborted, true, "the first read is aborted");
+  assert.equal(signals[1].aborted, false);
+  f.ui.setActive(false);
+  assert.equal(signals[1].aborted, true, "leaving the tab aborts the read still out");
+  hold = false;
 });
 
 test("opening a row on the page: one at a time, closed again by its head", async (t) => {
@@ -1131,8 +1175,16 @@ test("the block reads /api/plan every 5 s in the session, 20 s otherwise, and st
   assert.equal(f.calls.filter((call) => call.url === "/api/plan").length, 2, "another tab: not read");
 
   const idle = opsFixture(t, { phase: "post" });
-  await onScreen(idle);
-  assert.deepEqual([...idle.pending.values()].filter((timer) => timer.ms === 5000), [], "outside the session: every 20 s");
+  idle.ui.start();
+  await settle();
+  const before = [...idle.pending.values()].filter((timer) => timer.ms === 20000).length;
+  idle.ui.setActive(true);
+  await settle();
+  // The mode's and the looks' 20 s were there or come with the tab; the plan's is one more.
+  assert.deepEqual([...idle.pending.values()].filter((timer) => timer.ms === 5000), [], "outside the session: not every 5 s");
+  assert.equal([...idle.pending.values()].filter((timer) => timer.ms === 20000).length, before + 2, "the looks' 20 s and the plan's 20 s");
+  idle.ui.setActive(false);
+  assert.equal([...idle.pending.values()].filter((timer) => timer.ms === 20000).length, before, "leaving the tab drops both");
 });
 
 test("the note line is always under the block", async () => {

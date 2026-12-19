@@ -318,3 +318,43 @@ test("the note is always there", () => {
   assert.equal(viewOf().note, NOTE);
   assert.equal(planView({ today: TODAY, clock: "08:00:00", phase: "pre", rounds: rounds("今天还没有预案"), model, trial: null }).note, NOTE);
 });
+
+test("trialDay counts the trial's days; stopped is the account's 停手", () => {
+  assert.equal(viewOf({ trial: TODAY }).trialDay, 1);
+  assert.equal(viewOf({ trial: "2026-12-18" }).trialDay, 2); // Fri, Mon
+  assert.equal(viewOf({ trial: "2026-12-17" }).trialDay, 3); // Thu, Fri, Mon
+  assert.equal(viewOf({ trial: "2026-12-16" }).trialDay, null);
+  assert.equal(viewOf({ trial: null }).trialDay, null, "no plan yet: a trial without a day");
+  assert.equal(viewOf().stopped, null, "an account view without the switch says nothing");
+  assert.equal(viewOf({ paper: { ...paperOf(), stopped: true } }).stopped, true);
+  assert.equal(viewOf({ paper: { ...paperOf(), stopped: false } }).stopped, false);
+  assert.equal(viewOf({ paper: null }).stopped, null);
+});
+
+test("a buy bought with nothing left in the market cannot be voided", () => {
+  const plan = examplePlan();
+  const fill = { at: `${TODAY}T09:51:03+08:00`, priceCents: 675, qty: 4_500 };
+  const at = (orders) => viewOf({ clock: "10:05:00", phase: "continuous", state: stateOf(plan, 2, { "v2-b1": { state: "placed", orderIds: ["o1"] } }), paper: paperOf({ orders }) }).rows[0].canVoid;
+  assert.equal(at([order({ id: "o1", status: "已成交", fills: [fill] })]), false);
+  assert.equal(at([order({ id: "o1", status: "部分成交", fills: [{ ...fill, qty: 1_000 }] })]), true, "part of it is still in the market");
+  assert.equal(at([order({ id: "o1", status: "挂着" })]), true);
+});
+
+test("the owner's identity: the same, different, or none set", () => {
+  const rows = viewOf({ owners: { b1: "总龙", b3: "龙头" } }).rows;
+  assert.deepEqual([rows[0].detail.ownerIdentity, rows[0].detail.ownerSame], ["总龙", true]);
+  assert.deepEqual([rows[1].detail.ownerIdentity, rows[1].detail.ownerSame], [null, null]);
+  assert.deepEqual([rows[2].detail.ownerIdentity, rows[2].detail.ownerSame, rows[2].detail.ownerDiffers], ["龙头", false, "所有者看成龙头，但昨天没封住"]);
+  assert.deepEqual([rows[3].detail.ownerIdentity, rows[3].detail.ownerSame], [null, null], "a hold has none");
+});
+
+test("conditions in the block's words: signed percents, separated amounts, 不少于 for minimums", () => {
+  const plan = examplePlan();
+  plan.buys[1].require = [{ kind: "auctionAmount", symbol: "sh600138", minWan: 5000 }, { kind: "auctionSeal", minWan: 12000 }];
+  plan.buys[1].voidIf = [{ kind: "openChange", symbol: "sh600138", max: 5 }, { kind: "changeNow", min: 2 }, { kind: "openChange", min: -2, max: 3 }];
+  plan.buys[1].exits = [{ kind: "auction", when: [{ kind: "openChange", max: -3 }] }, { kind: "stop", pct: 5 }];
+  const b2 = viewOf({ plans: dayOf([v1(plan), v2(plan)]) }).rows[1].detail;
+  assert.deepEqual(b2.require, ["中青旅 竞价金额不少于 5,000 万", "竞价封单不少于 12,000 万"]);
+  assert.deepEqual(b2.voidIf, ["中青旅 竞价涨幅不到 +5%", "涨幅不少于 +2%", "竞价涨幅在 −2% 到 +3% 之间"]);
+  assert.deepEqual(b2.exits, ["竞价卖：竞价涨幅不到 −3%", "跌到成本 −5% 就卖"]);
+});

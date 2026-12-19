@@ -380,7 +380,9 @@ function opsDetail(row) {
   let identity = "";
   if (detail.identity) {
     identity = `${esc(name)}${detail.line ? `在"${esc(detail.line)}"里` : ""}看成<b>${esc(detail.identity)}</b>`;
+    // Said only when the owner set one: the same, or why not.
     if (detail.ownerDiffers) identity += `；和你定的不一样：${esc(detail.ownerDiffers)}`;
+    else if (detail.ownerSame === true) identity += "，和你定的一样";
   }
   return '<dl class="ops-detail">' +
     item("只在这些模式做", Array.isArray(detail.modes) && detail.modes.length ? esc(detail.modes.join("、")) : "") +
@@ -389,7 +391,7 @@ function opsDetail(row) {
 }
 
 function opsRow(row, { armed, sending, open }) {
-  const [tag, tone] = OPS_TAGS[row.kind] ?? ["", ""];
+  const [tag, tone] = Object.hasOwn(OPS_TAGS, row.kind) ? OPS_TAGS[row.kind] : ["", ""];
   const entry = esc(row.entryId);
   const opened = Boolean(row.detail) && open === row.entryId;
   const head = row.detail
@@ -420,12 +422,15 @@ export function planBlockHtml(view, { armed = null, sending = false, failed = fa
   }
   const title = `${view.forDay}的操作`;
   const made = ["模拟账户", view.made].filter(Boolean).join(" · ");
-  const trial = view.trial ? '<span class="ops-trial" title="头三个交易日是试运行">试运行</span>' : "";
+  const trialDay = Number.isInteger(view.trialDay) ? ` 第 ${view.trialDay} 天` : "";
+  const trial = view.trial ? `<span class="ops-trial" title="头三个交易日是试运行">试运行${trialDay}</span>` : "";
   const canVoidAll = view.rows.some((row) => row.kind === "buy" && row.canVoid);
   const voidAll = canVoidAll
     ? `<button type="button" class="wb-btn plain ops-void-all${armed === "void-all" ? " is-armed" : ""}" data-op="void-all"${off(sending)}>${armed === "void-all" ? CONFIRM_VOID_ALL : "整份作废"}</button>`
     : "";
-  const stop = `<button type="button" class="pa-act" data-op="stop"${off(sending)}>停手</button>`;
+  // 停手, or 恢复 while stopped; neither when the account could not be read.
+  const stop = view.stopped === true ? `<button type="button" class="pa-act" data-op="resume"${off(sending)}>恢复</button>`
+    : view.stopped === false ? `<button type="button" class="pa-act" data-op="stop"${off(sending)}>停手</button>` : "";
   const stale = failed ? '<p class="wb-warn"><span>今天的操作这次没读到，下面是上一次读到的。</span></p>' : "";
   const head = `<header class="ops-top"><div class="ops-title"><h2>${esc(title)}</h2><span class="wb-cap">${esc(made)}</span>${trial}</div>` +
     `<div class="ops-acts">${voidAll}${stop}</div></header>`;
@@ -501,7 +506,7 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
   // 今天的操作: the last good read, whether the last read failed, the void waiting for its
   // second click, a write out, the entry opened.
   const ops = { view: null, failed: false, armed: null, sending: false, open: null };
-  let planTimer, planReadId = 0;
+  let planTimer, planReadId = 0, planReading = null;
   // The opId of each write on the block ("stop", "void:<date>:<entryId>", "void-all:<date>") with
   // the first read that forgets it (`from`): kept for a retry after no answer, until a read made
   // after that lands. A click after the owner has seen the block again is a new decision.
@@ -583,14 +588,19 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
   async function readPlan() {
     timers.clearTimeout(planTimer);
     if (!state.active || document.hidden) return;
+    // A new read aborts the one it replaces (a poll still out when a write's follow-up or
+    // showing the page again starts one); leaving the tab aborts it too.
     const id = ++planReadId;
+    planReading?.abort();
+    const controller = (planReading = new AbortController());
     const before = opsShown();
     let data = null;
     try {
-      data = await readJson("/api/plan");
+      data = await readJson("/api/plan", { signal: controller.signal });
       if (!isOpsView(data)) data = null;
     } catch { /* counted as a failed read below */ }
     if (id !== planReadId) return;
+    planReading = null;
     if (data) {
       ops.view = data;
       for (const [key, op] of planOps) if (id >= op.from) planOps.delete(key);
@@ -643,8 +653,11 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
     }
     const view = ops.view;
     if (ops.sending || !view) return;
-    if (action === "stop") {
-      if (detail === 1) writeOp("stop", "/api/paper/stop", {}, "停手了：不开新仓，手里的照卖法走。");
+    // A double-click's second click is not a second operation; a key press (detail 0) is one.
+    if (action === "stop" || action === "resume") {
+      if (detail > 1) return;
+      if (action === "stop") writeOp("stop", "/api/paper/stop", {}, "停手了：不开新仓，手里的照卖法走。");
+      else writeOp("resume", "/api/paper/resume", {}, "恢复了。");
       return;
     }
     const can = action === "void-all"
@@ -821,6 +834,8 @@ export function createModeUI({ onChange, toast, getToken, onCorrected = () => {}
       timers.clearTimeout(planTimer);
       looksId++;
       planReadId++;
+      planReading?.abort();
+      planReading = null;
       state.confirming = false;
     },
   };

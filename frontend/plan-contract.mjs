@@ -444,6 +444,11 @@ function checkReferences(plan, evidence, ids, paragraphs) {
 
 // ---------- rules ----------
 
+/** The owner's identity of a buy's stock in the evidence: one of the 12 words, or null when the owner set none (S9). */
+export function ownerIdentityOf(evidence, buy) {
+  return ownerRoleOf(evidence ?? {}, buy)?.identity ?? null;
+}
+
 /** The owner's identity text for a stock: its line's member first, else any line's; null when none is the owner's. */
 function ownerRoleOf(evidence, buy) {
   const lines = evidence.lines ?? [];

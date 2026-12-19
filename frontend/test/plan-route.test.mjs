@@ -149,7 +149,9 @@ function planned(t) {
   const plan = cleanPlan({ buys: [cleanBuy()], holds: [{ symbol: "sh600376", exits: "照旧" }], skips: [{ target: "L2", why: "地产线没有接力。" }] });
   writeFileSync(join(dir, PLANS_FILE), `${JSON.stringify(versionRecord(plan))}\n`);
   mkdirSync(join(runs, "run-1"));
-  writeFileSync(join(runs, "run-1", "evidence.json"), JSON.stringify({ lines: [{ id: "L1", name: "旅游" }, { id: "L2", name: "地产" }] }));
+  writeFileSync(join(runs, "run-1", "evidence.json"), JSON.stringify({ lines: [
+    { id: "L1", name: "旅游", members: [{ id: "L1-1", symbol: "sz000796", identities: { owner: "总龙", model: null, rule: "领涨" } }] }, { id: "L2", name: "地产" },
+  ] }));
   return { dir, runs, store: createStore({ dir }) };
 }
 
@@ -169,6 +171,8 @@ test("GET /api/plan answers the view", async (t) => {
   assert.deepEqual(res.body.rows.map((row) => [row.entryId, row.kind, row.canVoid]), [["v1-b1", "buy", true], ["v1-h1", "hold", false], ["v1-s1", "skip", true]]);
   // The line names come from the version's own evidence.
   assert.equal(res.body.rows[0].detail.line, "旅游");
+  // The owner's identity too: the buy calls 凯撒旅业 总龙 as the owner does.
+  assert.deepEqual([res.body.rows[0].detail.ownerIdentity, res.body.rows[0].detail.ownerSame], ["总龙", true]);
   assert.equal(res.body.rows[2].head, "地产这条线");
 });
 
