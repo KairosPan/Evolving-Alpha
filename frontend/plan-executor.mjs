@@ -282,7 +282,11 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
           // The pool's count when it has one: a break in a gap is not in the day state.
           const breaks = Math.max(ctx.state(own)?.breaks ?? 0, ctx.brokenCount?.(own) ?? 0);
           if (breaks > 0) return void move(ctx.date, entryId, "void", "今天炸过板", at);
-          if (!ctx.breakKnown(own)) return void move(ctx.date, entryId, "void", "看不清今天炸没炸过，按炸过算", at);
+          if (!ctx.breakKnown(own)) {
+            // Unknown only because sight was lost (a gap, a lag): the pool's answer is awaited a while first.
+            if (ctx.breakWait?.(own) === "wait") return false;
+            return void move(ctx.date, entryId, "void", "看不清今天炸没炸过，按炸过算", at);
+          }
         }
         const minSealWan = intent.params.minSealWan;
         if (c.sealed && Number.isFinite(minSealWan) && minSealWan > 0) {

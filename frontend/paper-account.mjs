@@ -43,6 +43,11 @@ export const CAPITAL_CENTS = 10_000_000;
 const LAG_MS = 60_000; // a stock this far behind the batch's newest quote is taken as not quoted
 const AUCTION_OLD_MS = 20_000; // the 09:19:45 decision needs a quote at most this old
 const POOL_EVERY_MS = 180_000;
+// A stock lost sight of: how long a 首封才买 waits for the pool's answer before a break counts as unknowable.
+const BREAK_WAIT_MS = 60_000;
+// More continuous trading than this between two looks in today's tape: a break could have been missed (the watch's GAP_MS).
+const REBUILD_GAP_MS = 60_000;
+const CONTINUOUS = Object.freeze([["09:30:00", "11:30:00"], ["13:00:00", "14:57:00"]]);
 const RELEASES = ["09:30:00", "13:00:00"];
 const AUCTION = new Set(["open-auction", "open-auction-locked"]);
 const AFTER_0925 = new Set(["no-orders", "continuous", "lunch", "close-auction", "after"]);
@@ -75,7 +80,8 @@ const quoteOf = (book) => beijing(book.quotedMs); // the quote's own Beijing dat
  * The hooks share one ctx a look (`hooksOf`): { date, clock, phase, look,
  * account, stage, state(symbol), bookOf(symbol), openOf(symbol) (readOpen's,
  * with fromAuction), breakKnown(symbol), brokenCount(symbol) (the pool's, or null),
- * fresh(symbol), openCurrent(symbol) (09:25–09:30: its quote is the open, moved or not) }.
+ * fresh(symbol), openCurrent(symbol) (09:25–09:30: its quote is the open, moved or not),
+ * breakWait(symbol) (sight lost: "wait" for the pool's answer, "lost" past BREAK_WAIT_MS, else null) }.
  * bookOf gives a stock's book only when it is current in this look (preflight S1), else null.
  */
 export function createPaperAccount({
@@ -190,9 +196,20 @@ export function createPaperAccount({
   }
 
   // Nobody looked for a while: a break in that time could have been missed.
-  function markGap() {
+  function markGap(atMs) {
     day.gapped = true;
-    for (const sd of day.syms.values()) sd.breaksVisible = false;
+    loseAll(atMs);
+  }
+
+  // Every stock watched loses sight at `atMs` (lostMs: a pool answer counts only when asked from then on).
+  function loseAll(atMs) {
+    for (const sd of day.syms.values()) loseOne(sd, atMs);
+  }
+
+  function loseOne(sd, atMs) {
+    if (!sd.breaksVisible && sd.lostMs === null) return; // never in sight: nothing lost
+    sd.breaksVisible = false;
+    sd.lostMs = Math.max(sd.lostMs ?? -Infinity, atMs);
   }
 
   function symDay(symbol) {
@@ -203,6 +220,8 @@ export function createPaperAccount({
         lastSeen: null, lastPrice: null, close: null, closeBook: null,
         // First seen today below its limit up and watched without a gap since: any break would have been seen.
         breaksVisible: false,
+        // When sight was last lost (a gap, a lag), null when never; the latest pool ask that covered it; a wait for it.
+        lostMs: null, askMs: null, waitFor: null, waitFromMs: null,
       };
       day.syms.set(symbol, sd);
     }
@@ -301,7 +320,7 @@ export function createPaperAccount({
     // Whether today's 炸板 can be told (design §7.11): the pool has its count,
     // or the stock was watched without a gap or a lag since before 09:30 or
     // since it was first seen below the limit up.
-    const breakKnown = (symbol) => brokenCountOf(symbol) !== null || Boolean(sdOf(symbol)?.breaksVisible);
+    const breakKnown = (symbol) => freshBrokenCountOf(symbol) !== null || Boolean(sdOf(symbol)?.breaksVisible);
     let stage = null;
     try {
       stage = stageNow(ctx.date);
@@ -314,6 +333,7 @@ export function createPaperAccount({
       bookOf, openOf, breakKnown, brokenCount: brokenCountOf,
       fresh: (symbol) => freshOf(ctx).has(symbol),
       openCurrent: (symbol) => openCurrent(ctx, symbol),
+      breakWait: (symbol) => breakWait(ctx, symbol),
     };
     return ctx.hooks;
   }
@@ -395,9 +415,9 @@ export function createPaperAccount({
   function loseSight(ctx) {
     if (ctx.phase !== "continuous") return;
     for (const [symbol, sd] of day.syms) {
-      if (!sd.breaksVisible) continue;
+      if (!sd.breaksVisible && sd.lostMs === null) continue;
       const b = ctx.books.get(symbol);
-      if (!b || !Number.isFinite(b.quotedMs) || ctx.newest - b.quotedMs > LAG_MS) sd.breaksVisible = false;
+      if (!b || !Number.isFinite(b.quotedMs) || ctx.newest - b.quotedMs > LAG_MS) loseOne(sd, ctx.at.getTime());
     }
   }
 
@@ -467,12 +487,22 @@ export function createPaperAccount({
     // The plan's stocks not watched without a gap since before 09:30 or below the limit: whether they broke is the pool's to tell (preflight S2).
     for (const symbol of planSymbols()) if (!day.syms.get(symbol)?.breaksVisible) symbols.add(symbol);
     if (symbols.size === 0) return;
+    poolCache.askedMs = ctx.at.getTime();
+    askPoolFor(ctx, symbols);
+  }
+
+  // One request to the pool for `symbols`; each answer keeps when it was asked.
+  function askPoolFor(ctx, symbols) {
     const cache = poolCache;
-    cache.askedMs = ctx.at.getTime();
+    const askedMs = ctx.at.getTime();
+    for (const symbol of symbols) {
+      const sd = day.syms.get(symbol);
+      if (sd) sd.askMs = askedMs;
+    }
     Promise.resolve()
       .then(() => pool.facts([...symbols]))
       .then((facts) => {
-        if (facts instanceof Map) for (const [symbol, fact] of facts) cache.facts.set(symbol, fact);
+        if (facts instanceof Map) for (const [symbol, fact] of facts) cache.facts.set(symbol, { ...fact, askedMs });
       })
       .catch((e) => log(`paper account: the limit-up pool could not be read: ${e?.message ?? e}`));
   }
@@ -481,6 +511,28 @@ export function createPaperAccount({
     const count = poolCache.facts.get(symbol)?.brokenCount;
     return Number.isInteger(count) ? count : null;
   };
+
+  // The pool's count only when asked since the stock was last lost sight of (an older one may miss a break in the gap).
+  const freshBrokenCountOf = (symbol) => {
+    const count = brokenCountOf(symbol);
+    const lostMs = day?.syms.get(symbol)?.lostMs ?? null;
+    if (count === null || lostMs === null) return count;
+    return poolCache.facts.get(symbol).askedMs >= lostMs ? count : null;
+  };
+
+  // A stock whose breaks are unknown only because sight of it was lost: the
+  // pool is asked for it (once a loss) and its answer awaited up to
+  // BREAK_WAIT_MS from the first time asked about. → null when not that
+  // case, "wait" while waiting, "lost" when no answer came in time (or no pool).
+  function breakWait(ctx, symbol) {
+    const sd = day?.date === ctx.date ? day.syms.get(symbol) ?? null : null;
+    if (!sd || sd.lostMs === null || freshBrokenCountOf(symbol) !== null) return null;
+    if (!pool) return "lost";
+    const nowMs = ctx.at.getTime();
+    if (sd.waitFor !== sd.lostMs) [sd.waitFor, sd.waitFromMs] = [sd.lostMs, nowMs];
+    if (!(sd.askMs >= sd.lostMs)) askPoolFor(ctx, [symbol]);
+    return nowMs - sd.waitFromMs < BREAK_WAIT_MS ? "wait" : "lost";
+  }
 
   // ---- 2. Matching ----
 
@@ -1103,7 +1155,7 @@ export function createPaperAccount({
     lastLookAt = ctx.at;
     catchUp(ctx, { force: ctx.good && ctx.phase !== "pre" });
     if (!ctx.good) {
-      if (look.fetched !== false && ctx.phase === "continuous") markGap();
+      if (look.fetched !== false && ctx.phase === "continuous") markGap(ctx.at.getTime());
       if (look.fetched === false && ctx.phase === "no-orders") idleForPlan(ctx);
       decideBoards(ctx); // a 排板 not seen at its decision is cancelled (design §7.11)
       settleToday(ctx);
@@ -1125,6 +1177,17 @@ export function createPaperAccount({
     settleToday(ctx);
   }
 
+  // How much continuous trading lies between two instants of `date`.
+  function continuousBetween(date, fromMs, toMs) {
+    let total = 0;
+    for (const [from, to] of CONTINUOUS) {
+      const start = Math.max(fromMs, Date.parse(`${date}T${from}+08:00`));
+      const end = Math.min(toMs, Date.parse(`${date}T${to}+08:00`));
+      if (end > start) total += end - start;
+    }
+    return total;
+  }
+
   // Nothing to watch 09:25–09:30 (no look was fetched): the plan still hears
   // the time, so its 09:25:30 review marks the day reviewed (S13). Nothing it
   // names can be placed without a quote.
@@ -1142,10 +1205,18 @@ export function createPaperAccount({
   function rebuildDay(looks) {
     requireStarted();
     if (!account) return;
+    let prevMs = null;
     for (const look of looks ?? []) {
       const ctx = contextOf(look, { keep: false });
       if (ctx.phase === "unknown" || ctx.phase === "closed") continue;
+      if (day?.date !== ctx.date) prevMs = null;
       rollDay(ctx.date);
+      // The gaps of the tape (a failed look, a long stretch of trading between
+      // two looks) are lost sight again; the day is not marked gapped by them.
+      const atMs = ctx.at.getTime();
+      if (prevMs !== null && continuousBetween(ctx.date, prevMs, atMs) > REBUILD_GAP_MS) loseAll(atMs);
+      if (!ctx.good && look.fetched !== false && ctx.phase === "continuous") loseAll(atMs);
+      prevMs = Math.max(prevMs ?? -Infinity, atMs);
       if (ctx.phase === "open-auction") {
         for (const order of liveOrders()) {
           if (isBoard(order) && ctx.clock >= order.record.checkAt && Date.parse(order.record.at) <= ctx.at.getTime()) memOf(order).decided = true;
@@ -1302,7 +1373,7 @@ export function createPaperAccount({
       const to = new Date(toIso);
       const { date } = beijing(to);
       note("gap", fromIso, `这段时间没盯盘：${beijing(fromIso).clock}–${beijing(to).clock}`, to, { from: fromIso, to: toIso });
-      if (day?.date === date) markGap();
+      if (day?.date === date) markGap(to.getTime());
       else gapOn = date;
     },
 

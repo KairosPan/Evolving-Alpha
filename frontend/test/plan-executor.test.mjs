@@ -990,3 +990,88 @@ test("from 09:30 a queue is not adopted by an entry still waiting for its auctio
   assert.deepEqual(s.plans().filter((r) => r.kind === "adopt"), [], "not adopted before its review");
   assert.deepEqual(cancelsIn(s.fresh()).map((r) => [r.orderId, r.why]), [[kaisaId(1), "换了新一版"]]);
 });
+
+// ---- Follow-up round: gaps across a restart, waiting for the pool ----
+
+const firstSeal = () => cleanPlan({ buys: [cleanBuy({ params: { windowStart: "09:30", firstSealOnly: true } })] });
+const auctionBook = (at) => kaisa(at, { open: 0, volume: 0, bids: [[315, 1_000], [0, 0]], asks: [[315, 1_000]] });
+const failedLook = (at) => ({ at: instant(at), fetched: instant(at), ok: false, stale: false, books: new Map() });
+// Looks every 3 s from 09:30:00 to `to` (exclusive), the stock below the limit.
+function denseLooks(to) {
+  const out = [];
+  for (let ms = instant("09:30:00").getTime(); ms < instant(to).getTime(); ms += 3_000) {
+    const { clock } = beijingClock(ms);
+    out.push(look(clock, [kaisa(clock, { last: 320, high: 325 })]));
+  }
+  return out;
+}
+const beijingClock = (ms) => ({ clock: new Date(ms + 8 * 3_600_000).toISOString().slice(11, 19) });
+const iso = (clock) => `${TODAY}T${clock}+08:00`;
+
+test("a restart replays the tape's gaps: a long stretch between looks keeps a break unknowable", (t) => {
+  const s = setup(t, { plan: firstSeal() });
+  const tape = [look("09:20:00", [auctionBook("09:20:00")]), look("09:40:00", [kaisa("09:40:00", { last: 320, high: 325 })])];
+  for (const l of tape) { s.at(beijingClock(l.at.getTime()).clock); s.account.onLook(l); }
+  s.account.noteGap(iso("09:40:00"), iso("09:43:00"));
+  s.restart("09:43:30");
+  s.account.rebuildDay(tape);
+  s.look("09:44:00", [sealed("09:44:00")]);
+  assert.deepEqual(ordersIn(s.fresh()), []);
+  assert.deepEqual([s.entry().state, s.entry().why], ["void", "看不清今天炸没炸过，按炸过算"]);
+});
+
+test("a restart replays the tape's gaps: a failed look keeps a break unknowable", (t) => {
+  const s = setup(t, { plan: firstSeal() });
+  const tape = [look("09:29:58", [kaisa("09:29:58", { last: 320, high: 325 })]), ...denseLooks("09:31:00"), failedLook("09:31:00"),
+    look("09:31:03", [kaisa("09:31:03", { last: 320, high: 325 })])];
+  for (const l of tape) { s.at(beijingClock(l.at.getTime()).clock); s.account.onLook(l); }
+  s.restart("09:31:05");
+  s.account.rebuildDay(tape);
+  s.look("09:31:06", [sealed("09:31:06")]);
+  assert.deepEqual(ordersIn(s.fresh()), []);
+  assert.deepEqual([s.entry().state, s.entry().why], ["void", "看不清今天炸没炸过，按炸过算"]);
+});
+
+// Watched from 09:29:58 on, one failed look at 09:30:30, sealed from 09:30:33.
+function afterOneFailedLook(t, pool) {
+  const s = setup(t, { plan: firstSeal(), pool });
+  s.look("09:29:58", [kaisa("09:29:58", { last: 320, high: 325 })]);
+  for (const l of denseLooks("09:30:30")) { s.at(beijingClock(l.at.getTime()).clock); s.account.onLook(l); }
+  s.bad("09:30:30");
+  s.look("09:30:33", [sealed("09:30:33")]);
+  return s;
+}
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+test("one failed look: the pool says 0 breaks, so 首封才买 fires", async (t) => {
+  const asked = [];
+  const s = afterOneFailedLook(t, { facts: async (symbols) => { asked.push(symbols); return new Map(symbols.map((x) => [x, { brokenCount: 0, inUpPool: true }])); } });
+  assert.deepEqual(ordersIn(s.fresh()), [], "the first sealed look waits for the pool");
+  assert.equal(s.entry().state, "waiting");
+  await settled();
+  assert.deepEqual(asked, [["sz000796"]], "asked once, after the gap");
+  s.look("09:30:36", [sealed("09:30:36")]);
+  assert.equal(ordersIn(s.fresh()).length, 1);
+  assert.equal(s.entry().state, "placed");
+});
+
+test("one failed look: the pool says it broke, so 首封才买 is void", async (t) => {
+  const s = afterOneFailedLook(t, { facts: async (symbols) => new Map(symbols.map((x) => [x, { brokenCount: 1, inUpPool: true }])) });
+  await settled();
+  s.look("09:30:36", [sealed("09:30:36")]);
+  assert.deepEqual(ordersIn(s.fresh()), []);
+  assert.deepEqual([s.entry().state, s.entry().why], ["void", "今天炸过板"]);
+});
+
+test("one failed look: no pool answer within 60 s, so a break counts as unknowable", async (t) => {
+  let calls = 0;
+  const s = afterOneFailedLook(t, { facts: () => { calls += 1; return new Promise(() => {}); } });
+  await settled();
+  s.look("09:31:00", [sealed("09:31:00")]);
+  s.look("09:31:32", [sealed("09:31:32")]);
+  assert.deepEqual(ordersIn(s.fresh()), []);
+  assert.equal(s.entry().state, "waiting", "59 s after it was first asked about");
+  s.look("09:31:33", [sealed("09:31:33")]);
+  assert.deepEqual([s.entry().state, s.entry().why], ["void", "看不清今天炸没炸过，按炸过算"]);
+  assert.equal(calls, 1, "asked once for the loss");
+});
