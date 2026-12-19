@@ -73,8 +73,8 @@ const quoteOf = (book) => beijing(book.quotedMs); // the quote's own Beijing dat
  *   stageNow(date) → the stage the look log judged, or null; log(message).
  *
  * The hooks share one ctx a look (`hooksOf`): { date, clock, phase, look,
- * account, stage, state(symbol), bookOf(symbol), openOf(symbol),
- * breakKnown(symbol), fresh(symbol) }. bookOf gives a stock's book only when
+ * account, stage, state(symbol), bookOf(symbol), openOf(symbol) (readOpen's,
+ * with fromAuction), breakKnown(symbol), fresh(symbol) }. bookOf gives a stock's book only when
  * it is current in this look (preflight S1), else null.
  */
 export function createPaperAccount({
@@ -275,10 +275,15 @@ export function createPaperAccount({
       if (AUCTION.has(ctx.phase) && ctx.at.getTime() - b.quotedMs > AUCTION_OLD_MS) return null;
       return b;
     };
+    // fromAuction: the open read from a book quoted 09:25–09:30, whose volume
+    // is the auction's (a later book's is the day's, preflight S6).
     const openOf = (symbol) => {
       const opened = sdOf(symbol)?.openBook;
-      if (opened) return readOpen(opened);
-      return ctx.clock >= "09:25:00" ? readOpen(bookOf(symbol)) : null;
+      const b = opened ?? (ctx.clock >= "09:25:00" ? bookOf(symbol) : null);
+      const open = readOpen(b);
+      if (!open) return null;
+      const quoted = quoteOf(b).clock;
+      return { ...open, fromAuction: quoted >= "09:25:00" && quoted < "09:30:00" };
     };
     // Whether today's 炸板 can be told (design §7.11): seen before 09:30, the
     // pool has its count, or first seen below the limit up and watched since.
