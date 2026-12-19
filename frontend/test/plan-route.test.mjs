@@ -388,7 +388,7 @@ test("the live service schedules the plan rounds only with LUNHUI_PLAN_ROUNDS=on
   // The rest of the live options are as before.
   assert.deepEqual({ ...liveServerOptions({}), planRounds: undefined }, {
     autoReview: true, autoNewWords: true, bootLines: true, watchSignals: true, keyLooks: true,
-    paperWatch: true, xueqiuChrome: true, autoNews: true, planRounds: undefined,
+    paperWatch: true, xueqiuChrome: true, autoNews: true, planRounds: undefined, keepAwake: false,
   });
   assert.equal(liveServerOptions({ LUNHUI_NEW_WORDS: "off" }).autoNewWords, false);
 });

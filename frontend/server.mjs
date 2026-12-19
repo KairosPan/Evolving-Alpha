@@ -54,6 +54,7 @@ import { ownerIdentityOf } from "./plan-contract.mjs";
 import { createPlanBook, firstPlanDate, inForce } from "./plan-ledger.mjs";
 import { createPlanExecutor } from "./plan-executor.mjs";
 import { createPlanRounds } from "./plan-rounds.mjs";
+import { createKeepAwake } from "./keep-awake.mjs";
 import { planDayOf, planView } from "./plan-view.mjs";
 import { createPlanEvidenceReader } from "./plan-evidence-input.mjs";
 import { REPO_ROOT } from "./memory-book.mjs";
@@ -336,6 +337,12 @@ export function createWorkbenchServer({
   plansRunDir = PLANS_RUN_DIR,
   // The timers the rounds' schedule uses ({ setTimeout, clearTimeout }); a test hands in its own.
   planTimers = globalThis,
+  // Whether the Mac is kept awake on trading days 09:05:00–15:35:00 (keep-awake.mjs,
+  // `caffeinate -i -w <pid>`), started when the server listens and ended when it
+  // closes. Off unless asked for, so a server built in a test never runs caffeinate;
+  // keepAwakeService stands in for the real one in a test.
+  keepAwake = false,
+  keepAwakeService,
   // How the models (naming, answers, plan) find the Codex configuration; a test hands in its own.
   configureModel = loadAnalysisConfiguration,
   getPhase = getWorkbenchPhase,
@@ -2079,6 +2086,17 @@ export function createWorkbenchServer({
     });
     server.once("close", () => rounds?.stop());
   }
+  if (keepAwake) {
+    const awake = keepAwakeService ?? createKeepAwake({ log: (message) => console.log(message) });
+    server.once("listening", () => {
+      try {
+        awake.start();
+      } catch (error) {
+        console.error(`防睡没起来：${error?.message ?? error}`);
+      }
+    });
+    server.once("close", () => awake.stop());
+  }
   // A drill's files and the watch go when the server does; a mode service never used has neither.
   server.once("close", () => mode?.close?.());
   internals.set(server, {
@@ -2092,12 +2110,14 @@ export function createWorkbenchServer({
 /**
  * The live service's options: every timer of the workbench on. LUNHUI_NEW_WORDS=off
  * keeps the new words' timer (and its asks to zzshare) off; the four plan rounds
- * run only with LUNHUI_PLAN_ROUNDS=on (off by default until the owner turns them on).
+ * run only with LUNHUI_PLAN_ROUNDS=on (off by default until the owner turns them on),
+ * and the Mac is kept awake in trading hours only with LUNHUI_KEEP_AWAKE=on.
  */
 export function liveServerOptions(env = process.env) {
   return {
     autoReview: true, autoNewWords: env.LUNHUI_NEW_WORDS !== "off", bootLines: true, watchSignals: true, keyLooks: true,
     paperWatch: true, xueqiuChrome: true, autoNews: true, planRounds: env.LUNHUI_PLAN_ROUNDS === "on",
+    keepAwake: env.LUNHUI_KEEP_AWAKE === "on",
   };
 }
 
