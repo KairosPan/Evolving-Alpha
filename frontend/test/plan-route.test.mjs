@@ -109,8 +109,20 @@ const market = {
   }),
 };
 
+// Everything that could reach the network, failing fast unless a test hands in its own.
+const offline = () => {
+  throw new Error("network in a test");
+};
+const NO_NETWORK = Object.freeze({
+  board: { factsOf: offline, lineFactsOf: offline, snapshot: offline },
+  strongest: { snapshot: offline },
+  poolFetchers: { up: offline, market: offline },
+  backupPoolFetchers: { up: offline, market: offline },
+  readDailyBars: offline,
+});
+
 async function start(t, options = {}) {
-  const server = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, getPhase: PHASE, now: () => SUNDAY, ...options });
+  const server = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, getPhase: PHASE, now: () => SUNDAY, ...NO_NETWORK, ...options });
   await new Promise((res, rej) => server.once("error", rej).listen(0, "127.0.0.1", res));
   let closed = false;
   const close = () => (closed ? Promise.resolve() : new Promise((res) => { closed = true; server.close(res); }));
