@@ -73,7 +73,7 @@ const NEW_VERSION = "换了新一版";
 const OWNER_VOIDED = "所有者今天作废过这只";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const ENTRY_ID = /^v([1-9]\d*)-([bhs])(\d+)$/;
+const ENTRY_ID = /^v([1-9]\d*)-([bhs])([1-9]\d*)$/;
 // An owner's opId here leaves room for ":" + an order id within paper-owner's 80 (preflight S16).
 const OWNER_OP = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,39}$/;
 
@@ -109,10 +109,12 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
   let lastFold = null; // the account's fold as the hooks last showed it (folded in place as records come)
   // In memory only: the day a look was seen in 09:15:00–09:19:44, the cancel
   // reasons already read from the account (a cancel's why never changes), and
-  // the versions taken over with the account in view ("date:v<n>").
+  // the versions taken over with the account in view ("date:v<n>") and those
+  // whose opening-auction orders were followed from 09:30.
   const boardLooks = new Set();
   const cancelWhys = new Map();
   const switched = new Set();
+  const opened930 = new Set(); // versions in force from before 09:30 whose auction orders were followed at 09:30
 
   // The ledger, started once; null when it cannot be read (nothing is placed from it).
   function ledger() {
@@ -352,7 +354,8 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
       const entry = day.entries.get(entryId);
       if (!entry || (entry.state !== "waitingAuction" && entry.state !== "paused") || day.reviews.has(entryId)) continue;
       let why;
-      if (buy.method === "开盘买" && clock >= WINDOW_FROM) why = "服务 09:30 以后才起来";
+      // Past 09:30: the service was down, or this version came too late to be reviewed before the open.
+      if (buy.method === "开盘买" && clock >= WINDOW_FROM) why = reviewedOn(day) ? "这一版 09:30 前没来得及复核" : "服务 09:30 以后才起来";
       else {
         const read = (condition) => tellAtOpen(condition, buy.symbol, ctx);
         const own = ownConditions(buy);
@@ -385,71 +388,90 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
     }
   }
 
-  // A version taking over (plan rule 20). With the account's fold: each live
-  // buy of an earlier version's entry goes on under a new entry of the same
-  // stock, way of buying and price (adopt, its exits registered under the
-  // order's own origin, S15), or is taken back (held: recall; else drop, and
-  // planCancel takes it out when it can). Orders in the opening auction stay
-  // with their entry while a version comes before 09:30; after 09:30 a buy
-  // queuing on from the auction counts as 打板. Then the earlier entries left
-  // end (void, or done when they bought), the new buys wait, and the holds that
-  // say how to sell register it. Without the fold the orders wait for a look.
+  // The live buys of earlier versions' entries, followed under version
+  // `record` (plan rule 20): one that matches a new buy of the same stock, way
+  // of buying and price goes on under it (adopt, its exits registered under
+  // the order's own origin, S15); else a held one is recalled and any other
+  // dropped (planCancel takes it out when it can). A buy in the opening auction
+  // counts as 打板. `auction`: "stay" leaves the auction's orders alone, "only"
+  // follows nothing else. → the entries whose orders were followed.
+  function follow(record, at, fold, out, { auction }) {
+    const { date, version: v, plan } = record;
+    const planId = planIdOf(date);
+    const day = () => book.day(date);
+    const followed = new Set();
+    const taken = new Set();
+    for (const { order, entryId } of planOrders(fold, day(), date)) {
+      const r = order.record;
+      if (!liveOn(order, date) || versionOfEntry(entryId) >= v || day().drops.has(r.id)) continue;
+      if (auction === "stay" ? r.venue === "auction" : auction === "only" && r.venue !== "auction") continue;
+      followed.add(entryId);
+      const way = r.venue === "auction" ? "打板" : r.how;
+      const match = (plan.buys ?? []).find((buy) => {
+        const id = entryIdOf(v, buy);
+        const entry = day().entries.get(id);
+        return !taken.has(id) && buy.symbol === r.symbol && buy.method === way && !day().voidedSymbols.has(buy.symbol)
+          && !FINAL.has(entry?.state) && (entry?.orderIds.length ?? 0) === 0 && r.look && priceFor(record, buy, r.look) === r.priceCents;
+      });
+      if (match) {
+        const id = entryIdOf(v, match);
+        taken.add(id);
+        book.append({ v: 1, kind: "adopt", id: `${date}:adopt:${r.id}:v${v}`, at: isoOf(at), date, orderId: r.id, entryId: id, version: v, origin: r.origin });
+        move(date, id, "placed", null, at);
+        try {
+          account()?.registerSellRules(r.symbol, match.exits, { planId, version: v }, { origin: r.origin });
+        } catch (e) {
+          log(`plan executor: the exits of ${id} could not be registered: ${e?.message ?? e}`);
+        }
+        out.kept.push(r.id);
+        continue;
+      }
+      if (order.state === "held") {
+        try {
+          account().recall(r.id, { why: NEW_VERSION });
+          out.recalled.push(r.id);
+          continue;
+        } catch (e) {
+          log(`plan executor: ${r.id} could not be recalled, dropped instead: ${e?.message ?? e}`);
+        }
+      }
+      book.append({ v: 1, kind: "drop", id: `${date}:drop:${r.id}`, at: isoOf(at), date, orderId: r.id, why: NEW_VERSION });
+      out.dropped.push(r.id);
+    }
+    return followed;
+  }
+
+  // The earlier versions' buy entries left: void, or done when they bought.
+  function endEarlier(record, at, fold, skip) {
+    const { date, version: v } = record;
+    const day = () => book.day(date);
+    for (const [entryId, entry] of day().entries) {
+      const parts = ENTRY_ID.exec(entryId);
+      if (!parts || parts[2] !== "b" || Number(parts[1]) >= v || entry.state === null || FINAL.has(entry.state) || skip(entryId)) continue;
+      if (!fold && entry.orderIds.length > 0) continue; // its orders are seen to at the next look
+      const bought = Boolean(fold) && ordersOf(fold, day(), entryId, date).some((order) => order.filled > 0);
+      move(date, entryId, bought ? "done" : "void", NEW_VERSION, at);
+    }
+  }
+
+  // A version taking over (plan rule 20): the earlier versions' orders
+  // followed (with the account's fold; without it they wait for a look), the
+  // earlier entries left end, the new buys wait, and the holds that say how
+  // to sell register it. A version in force before 09:30 leaves the opening
+  // auction's orders with their entries (and those entries as they are) until
+  // its first look from 09:30 (afterOpen).
   function takeOver(record, at, fold) {
     const out = { kept: [], dropped: [], recalled: [] };
     const { date, version: v, plan } = record;
     const planId = planIdOf(date);
     const day = () => book.day(date);
-    const kept = new Set(); // earlier entries whose auction orders stay
-    if (fold) {
-      const auctionStays = beijing(record.effectiveAt).clock < WINDOW_FROM;
-      const taken = new Set();
-      for (const { order, entryId } of planOrders(fold, day(), date)) {
-        const r = order.record;
-        if (!liveOn(order, date) || versionOfEntry(entryId) >= v || day().drops.has(r.id)) continue;
-        if (r.venue === "auction" && auctionStays) {
-          kept.add(entryId);
-          continue;
-        }
-        const way = r.venue === "auction" ? "打板" : r.how;
-        const match = (plan.buys ?? []).find((buy) => {
-          const id = entryIdOf(v, buy);
-          const entry = day().entries.get(id);
-          return !taken.has(id) && buy.symbol === r.symbol && buy.method === way && !day().voidedSymbols.has(buy.symbol)
-            && !FINAL.has(entry?.state) && (entry?.orderIds.length ?? 0) === 0 && r.look && priceFor(record, buy, r.look) === r.priceCents;
-        });
-        if (match) {
-          const id = entryIdOf(v, match);
-          taken.add(id);
-          book.append({ v: 1, kind: "adopt", id: `${date}:adopt:${r.id}:v${v}`, at: isoOf(at), date, orderId: r.id, entryId: id, version: v, origin: r.origin });
-          move(date, id, "placed", null, at);
-          try {
-            account()?.registerSellRules(r.symbol, match.exits, { planId, version: v }, { origin: r.origin });
-          } catch (e) {
-            log(`plan executor: the exits of ${id} could not be registered: ${e?.message ?? e}`);
-          }
-          out.kept.push(r.id);
-          continue;
-        }
-        if (order.state === "held") {
-          try {
-            account().recall(r.id, { why: NEW_VERSION });
-            out.recalled.push(r.id);
-            continue;
-          } catch (e) {
-            log(`plan executor: ${r.id} could not be recalled, dropped instead: ${e?.message ?? e}`);
-          }
-        }
-        book.append({ v: 1, kind: "drop", id: `${date}:drop:${r.id}`, at: isoOf(at), date, orderId: r.id, why: NEW_VERSION });
-        out.dropped.push(r.id);
-      }
-    }
-    for (const [entryId, entry] of day().entries) {
-      const parts = ENTRY_ID.exec(entryId);
-      if (!parts || parts[2] !== "b" || Number(parts[1]) >= v || entry.state === null || FINAL.has(entry.state) || kept.has(entryId)) continue;
-      if (!fold && entry.orderIds.length > 0) continue; // its orders are seen to at the next look
-      const bought = Boolean(fold) && ordersOf(fold, day(), entryId, date).some((order) => order.filled > 0);
-      move(date, entryId, bought ? "done" : "void", NEW_VERSION, at);
-    }
+    const auctionStays = beijing(record.effectiveAt).clock < WINDOW_FROM;
+    // Entries owning an opening-auction order (live or not) stay as they are until afterOpen.
+    const inAuction = new Set(
+      auctionStays && fold ? planOrders(fold, day(), date).filter((x) => x.order.record.venue === "auction").map((x) => x.entryId) : [],
+    );
+    if (fold) follow(record, at, fold, out, { auction: auctionStays ? "stay" : "all" });
+    endEarlier(record, at, fold, (entryId) => inAuction.has(entryId));
     for (const buy of plan.buys ?? []) {
       const entryId = entryIdOf(v, buy);
       if (day().entries.get(entryId)?.state) continue; // taken over before (a restart), or given an order above
@@ -481,6 +503,18 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
     return out;
   }
 
+  // A version in force from before 09:30, at its first look from 09:30: the
+  // opening auction's orders still queuing count as 打板 now (design §7.2,
+  // plan rule 20) — adopted under its 打板 of the stock, else dropped; their
+  // entries end. Once a process; again after a restart it finds nothing new.
+  function afterOpen(version, at, fold, clock) {
+    const key = `${version.date}:v${version.version}`;
+    if (!fold || clock < WINDOW_FROM || beijing(version.effectiveAt).clock >= WINDOW_FROM || opened930.has(key)) return;
+    const followed = follow(version, at, fold, { kept: [], dropped: [], recalled: [] }, { auction: "only" });
+    endEarlier(version, at, fold, (entryId) => !followed.has(entryId));
+    opened930.add(key);
+  }
+
   function intents(ctx) {
     if (!ledger()) return [];
     lastFold = ctx.account ?? lastFold;
@@ -489,7 +523,10 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
     if (ctx.clock >= BOARD_FROM && ctx.clock < BOARD_DECIDE) boardLooks.add(ctx.date);
     const version = inForce(book.day(ctx.date), at);
     try {
-      if (version) takeOverInForce(version, at, ctx.account);
+      if (version) {
+        takeOverInForce(version, at, ctx.account);
+        afterOpen(version, at, ctx.account, ctx.clock);
+      }
       review(ctx, version, at);
     } catch (e) {
       log(`plan executor: ${ctx.date} v${version?.version}: ${e?.message ?? e}`);
@@ -629,8 +666,17 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
     if (why !== null && (typeof why !== "string" || why.length > 200)) throw refused("why 要是 200 字以内的一句话");
     if (!ledger()) throw refused(book.error() ?? "预案账本读不出来");
     const day = book.day(date);
+    // A retry is the void on record (its version too, whatever is in force now); another use of its opId is a conflict.
+    let prior = null;
+    for (const [d, other] of book.all()) {
+      const found = other.ownerVoids.find((o) => o.opId === opId);
+      if (!found) continue;
+      if (d !== date || found.entryId !== entryId) throw conflict(opId);
+      prior = found;
+    }
     let version;
-    if (entryId === null) {
+    if (prior) version = prior.version;
+    else if (entryId === null) {
       version = inForce(day, now())?.version ?? null;
       if (version === null) throw refused(`${date} 还没有生效的预案`);
     } else {
@@ -645,15 +691,13 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
       if (!known) throw refused(`没有这一条：${entryId}`);
     }
 
-    let record = null;
-    let duplicate = false;
-    for (const [d, other] of book.all()) {
-      const prior = other.ownerVoids.find((o) => o.opId === opId);
-      if (!prior) continue;
-      if (d !== date || prior.entryId !== entryId || (entryId === null && prior.version !== version)) throw conflict(opId);
-      record = { ...prior, date: d };
-      duplicate = true;
-    }
+    const duplicate = prior !== null;
+    let record = duplicate
+      ? {
+        v: 1, kind: "ownerVoid", id: `owner:${opId}`, at: prior.at, date, opId, entryId: prior.entryId, version: prior.version,
+        symbols: [...prior.symbols], why: prior.why,
+      }
+      : null;
     const plan = day.versions[version - 1].plan;
     const buys = entryId === null ? plan.buys ?? [] : (plan.buys ?? []).filter((buy) => entryIdOf(version, buy) === entryId);
     if (!duplicate) {
@@ -693,6 +737,12 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
     return [...out];
   }
 
+  // Whether a good look in 09:25:30–09:29:59 was worked that day (S13).
+  function reviewedOn(day) {
+    const clock = day.reviewedAt === null ? null : beijing(day.reviewedAt).clock;
+    return clock !== null && clock >= REVIEW_FROM && clock < WINDOW_FROM;
+  }
+
   // reviewed: a good look in 09:25:30–09:29:59 was worked that day (S13).
   function state(date) {
     if (!ledger()) return { version: null, entries: [], reviews: [], reviewed: false };
@@ -709,11 +759,7 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
       (version.plan.skips ?? []).forEach((skip, i) => row(`v${version.version}-s${i + 1}`, "skip", null));
     }
     const reviews = [...day.reviews].map(([entryId, review]) => ({ entryId, ...review }));
-    const reviewedClock = day.reviewedAt === null ? null : beijing(day.reviewedAt).clock;
-    return {
-      version: version?.version ?? null, entries, reviews,
-      reviewed: reviewedClock !== null && reviewedClock >= REVIEW_FROM && reviewedClock < WINDOW_FROM,
-    };
+    return { version: version?.version ?? null, entries, reviews, reviewed: reviewedOn(day) };
   }
 
   return {

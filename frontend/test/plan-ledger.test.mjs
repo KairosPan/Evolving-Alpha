@@ -105,7 +105,7 @@ test("an owner's void marks the entry and the symbol", () => {
   assert.equal(day.entries.get("v1-b1").why, "所有者作废");
   assert.deepEqual(day.entries.get("v1-b1").orderIds, [ORDER]);
   assert.deepEqual([...day.voidedSymbols], ["sz000796"]);
-  assert.deepEqual(day.ownerVoids, [{ opId: "op-1", entryId: "v1-b1", version: 1, why: "所有者作废" }]);
+  assert.deepEqual(day.ownerVoids, [{ opId: "op-1", entryId: "v1-b1", version: 1, why: "所有者作废", at: one.at, symbols: ["sz000796"] }]);
 });
 
 test("void and done are final for the day; a buy whose condition lapsed may wait and go again", () => {

@@ -775,3 +775,99 @@ test("after a restart the entries, the adopted orders and the drops come back fr
   s.look("10:20:03", [kaisa("10:20:03"), shoukai("10:20:03")]);
   assert.deepEqual(ordersIn(s.fresh()), []);
 });
+
+// ---- Task 8 fix round 1 ----
+
+const yiZiOpen = (at) => kaisa(at, { last: 338, open: 338, high: 338, low: 338, volume: 110_200, bids: [[338, 27_527_000]], asks: [] });
+
+test("from 09:30 a 一字 排板 left by the auction version counts as 打板: dropped without the stock, adopted with it", (t) => {
+  const throughAuction = (s, plan2) => {
+    s.look("09:15:00", [kaisaSealed("09:15:00")]);
+    s.look("09:19:45", [kaisaSealed("09:19:45")]);
+    s.look("09:25:03", [yiZiOpen("09:25:03")]);
+    assert.deepEqual(s.version(plan2, 2, "09:27:00"), { kept: [], dropped: [], recalled: [] }, "before 09:30 it stays");
+    s.look("09:27:10", [yiZiOpen("09:27:10")]);
+    s.fresh();
+  };
+  const without = setup(t, { plan: cleanPlan({ buys: [board()] }) });
+  throughAuction(without, cleanPlan({ buys: [] }));
+  without.look("09:30:03", [yiZiOpen("09:30:03")]);
+  assert.deepEqual(cancelsIn(without.fresh()).map((r) => [r.orderId, r.why]), [[kaisaId(1), "换了新一版"]]);
+  const ended = without.planBook.day(TODAY).entries.get("v1-b1");
+  assert.deepEqual([ended.state, ended.why], ["void", "换了新一版"]);
+
+  const withIt = setup(t, { plan: cleanPlan({ buys: [board()] }) });
+  throughAuction(withIt, cleanPlan({ buys: [cleanBuy()] }));
+  assert.equal(withIt.entry("v2-b1").state, "waiting");
+  withIt.look("09:30:03", [yiZiOpen("09:30:03")]);
+  const fresh = withIt.fresh();
+  assert.deepEqual([cancelsIn(fresh), ordersIn(fresh)], [[], []]);
+  assert.deepEqual(withIt.plans().filter((r) => r.kind === "adopt").map((r) => [r.orderId, r.entryId, r.origin]), [[kaisaId(1), "v2-b1", ORIGIN]]);
+  assert.deepEqual([withIt.entry("v2-b1").state, withIt.entry("v2-b1").orderIds], ["placed", [kaisaId(1)]]);
+  assert.deepEqual(withIt.fold().waitingRules.get(ORIGIN).from, { planId: "p-20261221", version: 2 });
+  // Again after a restart: nothing new.
+  const n = withIt.plans().length;
+  withIt.restart("09:40:00");
+  withIt.look("09:40:00", [yiZiOpen("09:40:00")]);
+  assert.equal(withIt.plans().length, n);
+  assert.deepEqual(cancelsIn(withIt.fresh()), []);
+});
+
+test("an auction order filled at the open stays with its entry, and a restart writes nothing for it", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [board()] }) });
+  s.look("09:15:00", [kaisaSealed("09:15:00")]);
+  s.look("09:19:45", [kaisaSealed("09:19:45")]);
+  s.look("09:25:03", [kaisaOpen("09:25:03", 330)]);
+  assert.ok(s.fresh().some((r) => r.kind === "fill"), "bought at the open");
+  s.version(cleanPlan({ buys: [] }), 2, "09:27:00");
+  s.look("09:30:03", [kaisaOpen("09:30:03", 330)]);
+  const n = s.plans().length;
+  const entry = s.planBook.day(TODAY).entries.get("v1-b1");
+  assert.deepEqual([entry.state, entry.why], ["placed", null], "it bought under its own entry");
+  s.restart("09:40:00");
+  s.look("09:40:00", [kaisaOpen("09:40:00", 330)]);
+  assert.equal(s.plans().length, n, "no 换了新一版 for it");
+  assert.equal(s.planBook.day(TODAY).entries.get("v1-b1").state, entry.state);
+});
+
+test("the auction version's 开盘买 first seen from 09:30 is void: too late to be reviewed", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [] }) });
+  s.look("09:25:30", [kaisaOpen("09:25:30", 330)]);
+  s.version(cleanPlan({ buys: [openBuy()] }), 2, "09:28:55");
+  s.look("09:30:00", [kaisaOpen("09:30:00", 330)]);
+  assert.deepEqual(ordersIn(s.fresh()), []);
+  assert.deepEqual([s.entry("v2-b1").state, s.entry("v2-b1").why], ["void", "这一版 09:30 前没来得及复核"]);
+});
+
+test("nothing of the plan's is cancelled 09:20–09:25", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [board()] }) });
+  s.look("09:15:00", [kaisaSealed("09:15:00")]);
+  s.look("09:19:45", [kaisaSealed("09:19:45")]);
+  s.fresh();
+  s.stage = "退潮";
+  s.look("09:22:00", [kaisaSealed("09:22:00")]);
+  s.look("09:24:50", [kaisaSealed("09:24:50")]);
+  assert.deepEqual(cancelsIn(s.fresh()), []);
+  assert.equal(s.entry().state, "paused");
+});
+
+test("the owner's void of a held 开盘买 in 09:25–09:30 takes it back: it does not go out at 09:30", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [openBuy()] }) });
+  s.look("09:25:30", [kaisaOpen("09:25:30", 330)]);
+  const [order] = ordersIn(s.fresh());
+  s.at("09:26:00");
+  const first = s.executor.ownerVoid({ opId: "op-9", date: TODAY, entryId: "v1-b1", why: "不想追" });
+  assert.deepEqual(cancelsIn(s.fresh()).map((r) => [r.orderId, r.by]), [[order.id, "owner"]]);
+  assert.equal(first.record.why, "所有者作废：不想追");
+  const again = s.executor.ownerVoid({ opId: "op-9", date: TODAY, entryId: "v1-b1", why: "不想追" });
+  assert.deepEqual(again, { record: first.record, duplicate: true }, "a retry gives the same record");
+  s.look("09:30:00", [kaisaOpen("09:30:00", 330)]);
+  assert.equal(s.fold().orders.get(order.id).state, "cancelled");
+  assert.deepEqual(s.fresh().filter((r) => r.kind === "fill"), []);
+});
+
+test("an owner's void of a skip numbered 0 is refused", (t) => {
+  const s = setup(t, { plan: cleanPlan({ skips: [{ target: "L2", why: "地产线没有接力。" }] }) });
+  assert.throws(() => s.executor.ownerVoid({ opId: "op-0", date: TODAY, entryId: "v1-s0" }), (e) => e.httpStatus === 422);
+  assert.equal(s.executor.ownerVoid({ opId: "op-1", date: TODAY, entryId: "v1-s1" }).duplicate, false);
+});

@@ -18,6 +18,7 @@
 //             (origin: the order's own, under which its exits are registered — preflight S15)
 //   drop      orderId, why                                          id `${date}:drop:${orderId}`
 //   ownerVoid opId, entryId|null, version, symbols, why             id `owner:${opId}`
+//             (the fold keeps { opId, entryId, version, why, at, symbols } of each)
 //             (entryId null: the whole version; symbols: the voided buys' codes, taken from
 //             that version's plan — the book fills them in, a record whose symbols differ is
 //             refused; off for the rest of that day whatever version comes later — plan
@@ -32,7 +33,7 @@ export const PLANS_FILE = "paper-plans.jsonl";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 // v<version>-b<n> a buy, -h<n> a hold, -s<n> a skip.
-const ENTRY_ID = /^v([1-9]\d*)-([bhs])(\d+)$/;
+const ENTRY_ID = /^v([1-9]\d*)-([bhs])([1-9]\d*)$/;
 const FINAL = new Set(["void", "done"]);
 const KINDS = new Set(["version", "round", "entry", "review", "adopt", "drop", "ownerVoid"]);
 const STATES = new Set(["waitingAuction", "waiting", "paused", "placed", "void", "done"]);
@@ -238,8 +239,8 @@ function apply(fold, record) {
       break;
     case "ownerVoid": {
       const { opId, entryId, version, why } = record;
-      day.ownerVoids.push({ opId, entryId, version, why });
       const buys = buysVoidedBy(day, record);
+      day.ownerVoids.push({ opId, entryId, version, why, at: record.at, symbols: [...new Set(buys.map((buy) => buy.symbol))] });
       for (const buy of buys) day.voidedSymbols.add(buy.symbol);
       if (entryId !== null) voidEntry(day, entryId, why, record.at);
       else for (const buy of buys) voidEntry(day, `v${version}-${buy.id}`, why, record.at);
