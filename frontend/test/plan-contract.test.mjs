@@ -159,23 +159,31 @@ test("the rounds: no auction methods after the auction, no 开盘买 and no 到�
   const at = (time) => [{ kind: "at", time }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }];
   const auction = { round: "auction", bookIds };
   const midday = { round: "midday", bookIds };
+  // at midday the good plan's 10:30 window is over: these holds go with an afternoon 打板
+  const afternoon = (plan) => { plan.buys[0].params = {}; return plan; };
   refused(() => passes(withBuy({ method: "排板", params: {} }), evidenceFor(), auction), "RULE", /竞价后/, /排板/);
   refused(() => passes(withBuy({ method: "竞价买", params: { max: 5 } }), evidenceFor(), auction), "RULE", /竞价买/);
   assert.equal(passes(withBuy({ method: "开盘买", params: { max: 8 } }), evidenceFor(), auction).buys[0].method, "开盘买");
   refused(() => passes(withBuy({ method: "开盘买", params: { max: 8 } }), evidenceFor(), midday), "RULE", /午间/, /开盘买/);
   refused(() => passes(withBuy({ method: "排板", params: {} }), evidenceFor(), midday), "RULE", /排板/);
-  refused(() => passes(withHold({ exits: at("11:00") }), evidenceFor(), midday), "RULE", /13:00/);
-  assert.deepEqual(passes(withHold({ exits: at("13:30") }), evidenceFor(), midday).holds[0].exits[0], { kind: "at", time: "13:30" });
+  refused(() => passes(afternoon(withHold({ exits: at("11:00") })), evidenceFor(), midday), "RULE", /13:00/);
+  assert.deepEqual(passes(afternoon(withHold({ exits: at("13:30") })), evidenceFor(), midday).holds[0].exits[0], { kind: "at", time: "13:30" });
   assert.equal(passes(withHold({ exits: at("09:30") }), evidenceFor(), { round: "pre", bookIds }).holds.length, 1);
   const open = [{ kind: "open" }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }];
   const sellInAuction = [{ kind: "auction", when: [{ kind: "openChange", max: -3 }] }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }];
   refused(() => passes(withHold({ exits: open }), evidenceFor(), auction), "RULE", /开盘卖/);
-  refused(() => passes(withHold({ exits: sellInAuction }), evidenceFor(), midday), "RULE", /竞价卖/);
+  refused(() => passes(afternoon(withHold({ exits: sellInAuction })), evidenceFor(), midday), "RULE", /竞价卖/);
   // a buy's exits start the next trading day: any round may write them
   const tomorrow = [{ kind: "open" }, { kind: "at", time: "10:00" }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }];
-  assert.equal(passes(withBuy({ exits: tomorrow }), evidenceFor(), midday).buys[0].exits.length, 4);
+  assert.equal(passes(withBuy({ exits: tomorrow, params: {} }), evidenceFor(), midday).buys[0].exits.length, 4);
   assert.equal(passes(withBuy({ exits: sellInAuction }), evidenceFor(), auction).buys[0].exits.length, 3);
   assert.throws(() => passes(goodPlan(), evidenceFor(), { round: "night", bookIds }), TypeError);
+  // the midday version takes effect at 13:00: a window over by then is refused
+  refused(() => passes(goodPlan(), evidenceFor(), midday), "RULE", /13:00/, /10:30/);
+  refused(() => passes(withBuy({ method: "低吸", params: { prevPct: -3, windowStart: "10:00", windowEnd: "13:00" } }), evidenceFor(), midday), "RULE", /13:00/);
+  assert.equal(passes(withBuy({ params: {} }), evidenceFor(), midday).buys.length, 1);
+  assert.equal(passes(withBuy({ params: { windowEnd: "13:30" } }), evidenceFor(), midday).buys.length, 1);
+  assert.equal(passes(withBuy({ method: "低吸", params: { prevPct: -3, windowStart: "10:00", windowEnd: "13:01" } }), evidenceFor(), midday).buys.length, 1);
 });
 
 test("auctionOn false refuses the four auction ways", () => {
@@ -263,6 +271,12 @@ test("the owner's identity is used or the difference is said", () => {
   });
   assert.equal(passes(withBuy({ identity: "前龙头" }), owned("前龙头，被卡位")).buys.length, 1);
   refused(() => passes(withBuy({ identity: "龙头" }), owned("前龙头，被卡位")), "RULE", /前龙头，被卡位/);
+  // the identity word may sit anywhere in the owner's text; the first one counts
+  refused(() => passes(withBuy({ identity: "跟风" }), owned("12-16 起总龙")), "RULE", /12-16 起总龙/);
+  assert.equal(passes(withBuy({ identity: "总龙" }), owned("12-16 起总龙")).buys.length, 1);
+  assert.equal(passes(withBuy({ identity: "卡位" }), owned("今天卡位，原来的总龙断了")).buys.length, 1);
+  refused(() => passes(withBuy({ identity: "总龙" }), owned("今天卡位，原来的总龙断了")), "RULE", /卡位/);
+  // defaults and text with no identity word are not the owner's
   for (const free of ["同题材观察", "同题材 / 行业观察", "领涨", "龙头", "12-15 首板，09:42 封", "中军", "", null]) {
     assert.equal(passes(withBuy({ identity: "跟风" }), owned(free)).buys.length, 1, String(free));
   }
@@ -314,6 +328,11 @@ test("the format example is refused when copied as it is", () => {
   // the example is otherwise a good plan: with its own words it passes
   const own = JSON.parse(JSON.stringify(example).replaceAll(EXAMPLE_TEXT, "我自己的话。"));
   assert.equal(passes(own, evidence).buys[0].name, "凯撒旅业");
+  // the midday example's window is after 13:00, and it is otherwise good at midday
+  const middayExample = buildPlanExample(evidence, "midday");
+  assert.ok(middayExample.buys[0].params.windowEnd > "13:00");
+  const ownMidday = JSON.parse(JSON.stringify(middayExample).replaceAll(EXAMPLE_TEXT, "我自己的话。"));
+  assert.equal(passes(ownMidday, evidence, { round: "midday", bookIds }).buys.length, 1);
   // nothing to buy: the example says 空仓
   const none = buildPlanExample(evidenceFor({ ownerVoided: ["sz000796"] }), "midday");
   assert.equal(none.stance.act, "空仓");
@@ -328,6 +347,9 @@ test("toIntent turns a buy into stage 1's intent", () => {
     symbol: "sz000796", name: "凯撒旅业", method: "打板", fraction: 3, modes: ["修复"],
     params: { windowEnd: "10:30:00", firstSealOnly: true },
   });
+  assert.throws(() => toIntent(plan, plan.buys[0], { date: "2026-12-21", version: 2, entryId: "v1-b1" }), TypeError);
+  assert.throws(() => toIntent(plan, plan.buys[0], { date: "2026-12-21", version: 2, entryId: "b1" }), TypeError);
+  assert.throws(() => toIntent({ buys: [] }, plan.buys[0], { date: "2026-12-21", version: 2, entryId: "v2-b1" }), TypeError);
   const ids = { date: "2026-12-21", version: 1, entryId: "v1-b1" };
   const intentOf = (patch) => {
     const checked = passes(withBuy(patch));
@@ -359,4 +381,29 @@ test("ownConditions: the entry's own auction range and amount", () => {
   ]);
   assert.deepEqual(ownConditions(buyOf({ method: "打板", params: {} })), []);
   assert.deepEqual(ownConditions(buyOf({ method: "排板", params: {} })), []);
+});
+
+test("exits say what is wrong in plain words before stage 1's check", () => {
+  const exitsWith = (rule) => withHold({ exits: [rule, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }] });
+  refused(() => passes(exitsWith({ kind: "auction", when: [{ kind: "sealedNow" }] })), "SCHEMA", /竞价卖只能用竞价条件/, /sealedNow/);
+  refused(() => passes(exitsWith({ kind: "auction", when: [{ kind: "oneWord", symbol: "首开股份", is: true }] })), "SCHEMA", /要写代码/, /首开股份/);
+  refused(() => passes(exitsWith({ kind: "auction", when: [] })), "SCHEMA", /when/);
+  refused(() => passes(exitsWith({ kind: "at", time: "11:45" })), "SCHEMA", /到点卖/, /连续竞价/);
+  refused(() => passes(exitsWith({ kind: "take", priceCents: 4.1 })), "SCHEMA", /priceCents/, /正整数/);
+  refused(() => passes(exitsWith({ kind: "take", pct: 8, priceCents: 410 })), "SCHEMA", /只写一个/);
+  refused(() => passes(withHold({ exits: [{ kind: "stop", pct: 100 }, { kind: "days", n: 3 }] })), "SCHEMA", /pct/);
+  refused(() => passes(withHold({ exits: [{ kind: "stop", pct: 5 }, { kind: "days", n: 0 }] })), "SCHEMA", /n/);
+  refused(() => passes(exitsWith({ kind: "break", waitMin: -1 })), "SCHEMA", /waitMin/);
+});
+
+test("a list left out is empty; a list written as null is refused", () => {
+  const plan = goodPlan();
+  delete plan.skips;
+  delete plan.buys[0].require;
+  const checked = passes(plan);
+  assert.deepEqual(checked.skips, []);
+  assert.deepEqual(checked.buys[0].require, []);
+  for (const key of ["buys", "holds", "skips"]) refused(() => passes({ ...goodPlan(), [key]: null }), "SCHEMA", new RegExp(key));
+  refused(() => passes(withBuy({ require: null })), "SCHEMA", /require/);
+  refused(() => passes(withBuy({ voidIf: null })), "SCHEMA", /voidIf/);
 });

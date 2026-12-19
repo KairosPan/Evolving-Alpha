@@ -8,7 +8,7 @@
 // voided) — and throws the first failure as a RangeError carrying `category`
 // SCHEMA | REFERENCE | TEXT | RULE, whose message says what to change.
 import { checkPlain, onlyKeys, parseModelJson, refuse, textIn } from "./line-naming.mjs";
-import { IDENTITIES } from "./line-answer-contract.mjs";
+import { EXAMPLE_TEXT, IDENTITIES } from "./line-answer-contract.mjs";
 import { checkRules } from "./paper-exits.mjs";
 import { inScope, limitPrices } from "./exchange-rules.mjs";
 import { STAGE_TO_MODE } from "./mode-words.js";
@@ -22,8 +22,8 @@ export const MAX_BUYS = 5;
 export const MAX_SKIPS = 8;
 export const MAX_CONDITIONS = 3;
 export const MAX_WHY = 3;
-/** The placeholder sentence of the format example; a text equal to it is refused (TEXT). */
-export const EXAMPLE_TEXT = "格式示例：这里写你自己的话。";
+/** The placeholder sentence of the format example (shared with the answers); a text equal to it is refused (TEXT). */
+export { EXAMPLE_TEXT };
 
 const ROUND_NAMES = Object.freeze({ close: "盘后", pre: "盘前", auction: "竞价后", midday: "午间" });
 const STANCE_ACTS = new Set(["做", "空仓"]);
@@ -184,8 +184,42 @@ function conditionOf(value, where) {
 }
 
 function conditionsOf(value, where) {
-  if (!given(value)) return [];
+  if (value === undefined) return [];
   return listOf(value, MAX_CONDITIONS, where).map((condition, i) => conditionOf(condition, `${where}第 ${i + 1} 条`));
+}
+
+// One way to sell with each number said plainly when wrong, before stage 1's own check.
+function exitShape(rule, at) {
+  switch (rule.kind) {
+    case "auction": {
+      const when = listOf(rule.when, MAX_CONDITIONS, `${at}（竞价卖）的 when`, { min: 1 }).map((condition, j) => {
+        const where = `${at}（竞价卖）的第 ${j + 1} 个条件`;
+        const cleaned = conditionOf(condition, where);
+        if (!AUCTION_CONDITIONS.includes(cleaned.kind)) throw schema(`${where}：竞价卖只能用竞价条件（${AUCTION_CONDITIONS.join("、")}），不能用 ${cleaned.kind}。`);
+        if (given(cleaned.symbol) && !SYMBOL.test(cleaned.symbol)) throw schema(`${where}：symbol 要写代码（如 sz000796），不是名字或别的字：“${cleaned.symbol}”。`);
+        return cleaned;
+      });
+      return { kind: "auction", when };
+    }
+    case "at":
+      clockOf(rule.time, "time（到点卖）", at);
+      if (given(rule.onlyUnsealed) && typeof rule.onlyUnsealed !== "boolean") throw schema(`${at}的 onlyUnsealed 要是 true 或 false。`);
+      return { ...rule };
+    case "stop":
+    case "take":
+      if (given(rule.priceCents) === given(rule.pct)) throw schema(`${at}的 priceCents（价，分）和 pct（成本的 %）只写一个。`);
+      if (given(rule.priceCents) && (!Number.isInteger(rule.priceCents) || rule.priceCents <= 0)) throw schema(`${at}的 priceCents 要是正整数（分），如 3.38 元写 338。`);
+      if (given(rule.pct) && (!finite(rule.pct) || rule.pct <= 0 || (rule.kind === "stop" && rule.pct >= 100))) throw schema(`${at}的 pct 要是大于 0 的数${rule.kind === "stop" ? "，小于 100" : ""}。`);
+      return { ...rule };
+    case "days":
+      if (!Number.isInteger(rule.n) || rule.n <= 0) throw schema(`${at}的 n 要是正整数（交易日，买的那天算第 0 天）。`);
+      return { ...rule };
+    case "break":
+      if (given(rule.waitMin) && (!Number.isInteger(rule.waitMin) || rule.waitMin < 0)) throw schema(`${at}的 waitMin 要是不小于 0 的整数（分钟）。`);
+      return { ...rule };
+    default:
+      return { ...rule };
+  }
 }
 
 /** A list of ways to sell: known keys, then stage 1's own check (a 跌到就卖 and a 最多拿几天 included). */
@@ -197,9 +231,7 @@ function exitsOf(value, where) {
       throw schema(`${at}的 kind 要是这八种之一：${Object.keys(EXIT_PARAMS).join("、")}。`);
     }
     onlyKeys(rule, new Set(["kind", ...EXIT_PARAMS[rule.kind]]), at);
-    if (rule.kind !== "auction") return { ...rule };
-    if (Array.isArray(rule.when)) rule.when.forEach((condition, j) => onlyKeys(condition, new Set(["kind", "symbol", ...(CONDITION_PARAMS[condition?.kind] ?? [])]), `${at}第 ${j + 1} 个条件`));
-    return { ...rule, when: Array.isArray(rule.when) ? rule.when.map((condition) => ({ ...condition })) : rule.when };
+    return exitShape(rule, at);
   });
   try {
     checkRules(rules, null);
@@ -327,12 +359,14 @@ function shapeOf(value) {
   onlyKeys(value.stance, STANCE_KEYS, "stance");
   if (!STANCE_ACTS.has(value.stance.act)) throw schema("stance.act 要是“做”或“空仓”。");
   const stance = { act: value.stance.act, why: say(value.stance.why, MAX_STANCE_WHY, "stance.why") };
-  const buys = listOf(value.buys ?? [], MAX_BUYS, "buys（买）").map(buyShape);
+  // a key left out is an empty list; a null one is a mistake to be told
+  const buys = listOf(value.buys === undefined ? [] : value.buys, MAX_BUYS, "buys（买）").map(buyShape);
   const ids = buys.map((buy) => buy.id);
   const twice = ids.find((id, i) => ids.indexOf(id) !== i);
   if (twice) throw schema(`买的 id “${twice}”用了两次。`);
-  const holds = listOf(value.holds ?? [], MAX_BUYS + 5, "holds（持）").map(holdShape);
-  const skips = listOf(value.skips ?? [], MAX_SKIPS, "skips（不做）").map(skipShape);
+  // no cap on holds: one a held stock (checked in the rules) bounds them
+  const holds = listOf(value.holds === undefined ? [] : value.holds, Infinity, "holds（持）").map(holdShape);
+  const skips = listOf(value.skips === undefined ? [] : value.skips, MAX_SKIPS, "skips（不做）").map(skipShape);
   return { stance, buys, holds, skips };
 }
 
@@ -422,12 +456,20 @@ function ownerRoleOf(evidence, buy) {
   }
   return null;
 }
-// An owner's role counts when it is not a theme's default and starts with one of the 12 identities (preflight S9).
+// An owner's role counts when it is not a theme's default and contains one of
+// the 12 identity words; the first word in the text is the identity (at one
+// place, the longest: "前龙头" before "龙头"). → { text, identity } | null (S9).
 function ownerRole(text) {
   if (!isText(text)) return null;
   const role = text.trim();
   if (!role || DEFAULT_ROLES.has(role)) return null;
-  return IDENTITIES.some((identity) => role.startsWith(identity)) ? role : null;
+  let best = null;
+  for (const word of IDENTITIES) {
+    const at = role.indexOf(word);
+    if (at < 0) continue;
+    if (!best || at < best.at || (at === best.at && word.length > best.identity.length)) best = { at, identity: word };
+  }
+  return best ? { text: role, identity: best.identity } : null;
 }
 
 function scopeOf(stock, symbol) {
@@ -472,6 +514,10 @@ function checkRulesOf(plan, evidence, { round, auctionOn }) {
       throw ruleBroken(`${ROUND_NAMES[round]}那一版不能写${buy.method}（${where}）。`);
     }
     if (round === "midday" && buy.method === "开盘买") throw ruleBroken(`午间那一版不能写开盘买（${where}）。`);
+    // the midday version takes effect at 13:00: a window over by then can never fire (spec §7.4)
+    if (round === "midday" && given(buy.params.windowEnd) && buy.params.windowEnd <= "13:00") {
+      throw ruleBroken(`午间那一版 13:00 才生效，${where}的时间窗到 ${buy.params.windowEnd} 就完了，那时已经过了，windowEnd 要晚于 13:00。`);
+    }
     if (!auctionOn && SWITCHED_METHODS.has(buy.method)) throw ruleBroken(`竞价里的买卖现在关着，不能写${buy.method}（${where}）。`);
     if (AUCTION_METHODS.has(buy.method)) {
       const continuous = [...buy.require, ...buy.voidIf].find((condition) => CONTINUOUS_CONDITIONS.includes(condition.kind));
@@ -492,8 +538,8 @@ function checkRulesOf(plan, evidence, { round, auctionOn }) {
       }
     }
     const owner = ownerRoleOf(evidence, buy);
-    if (owner && !owner.startsWith(buy.identity) && !buy.ownerDiffers) {
-      throw ruleBroken(`${where}所有者定的身份是“${owner}”，你写的是“${buy.identity}”：照着用，或在 ownerDiffers 里说为什么不同。`);
+    if (owner && owner.identity !== buy.identity && !buy.ownerDiffers) {
+      throw ruleBroken(`${where}所有者定的身份是“${owner.text}”，你写的是“${buy.identity}”：照着用，或在 ownerDiffers 里说为什么不同。`);
     }
   });
   const holding = new Set();
@@ -585,13 +631,14 @@ export function buildPlanExample(evidence, round) {
   const pick = firstBuyable(evidence);
   if (!pick) return { stance: { act: "空仓", why: EXAMPLE_TEXT }, buys: [], holds: [], skips: [] };
   const owner = pick.member ? ownerRole(pick.member.identities?.owner) : null;
-  const identity = (owner && IDENTITIES.filter((word) => owner.startsWith(word)).sort((a, b) => b.length - a.length)[0]) || "还看不出";
+  const identity = owner?.identity ?? "还看不出";
   const ref = pick.member?.id ?? pick.line?.id ?? [...(evidence.ids ?? evidenceIds(evidence))][0];
   return {
     stance: { act: "做", why: EXAMPLE_TEXT },
     buys: [{
       id: "b1", symbol: pick.symbol, method: "打板", fraction: 3, modes: ["修复"],
-      params: { windowEnd: "10:30" }, require: [], voidIf: [],
+      // the midday version takes effect at 13:00: its example window is in the afternoon
+      params: { windowEnd: round === "midday" ? "14:30" : "10:30" }, require: [], voidIf: [],
       exits: [{ kind: "noSeal" }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }],
       why: [{ text: EXAMPLE_TEXT, refs: [ref] }],
       line: pick.line?.id ?? null, identity,
@@ -631,8 +678,14 @@ function intentParams(buy) {
 /**
  * A checked buy as stage 1's submitBuy intent. `plan` is the checked Plan the
  * buy belongs to; the ids come from the target day, the version and the entry.
+ * TypeError when the buy is not in the plan or entryId is not v<version>-b<n>.
  */
 export function toIntent(plan, buy, { date, version, entryId }) {
+  if (!plan?.buys?.some((entry) => entry.id === buy.id && entry.symbol === buy.symbol)) throw new TypeError(`buy ${buy?.id} is not in this plan`);
+  const match = /^v(\d+)-b\d+$/.exec(entryId ?? "");
+  if (!Number.isInteger(version) || version < 1 || !match || Number(match[1]) !== version) {
+    throw new TypeError(`entryId ${entryId} is not v${version}-b<n>`);
+  }
   const planId = planIdOf(date);
   return {
     origin: `buy.${planId}.${entryId}`,
