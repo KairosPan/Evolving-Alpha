@@ -6,7 +6,8 @@
 //
 // Rule shapes (kind, then its parameters):
 //   open     开盘卖
-//   auction  竞价卖            when: 1–3 auction conditions (paper-book `holds`)
+//   auction  竞价卖            when: 1–3 auction conditions (paper-book `holds`); a
+//                              condition may name another stock by `symbol`, read through ctx.viewOf
 //   at       到点卖            time: "HH:MM" in continuous trading, onlyUnsealed?: boolean
 //   break    炸板卖            waitMin?: whole minutes, default 0
 //   stop     跌到就卖          priceCents | pct (of the cost with the fees)
@@ -28,6 +29,7 @@ export const FALLBACK_RULES = Object.freeze([Object.freeze({ kind: "stop", pct: 
 const AUCTION_CONDITIONS = new Set(["openChange", "oneWord", "auctionAmount", "auctionSeal"]);
 const OPENING_PHASES = new Set(["open-auction", "open-auction-locked", "no-orders"]);
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
+const SYMBOL = /^(sh|sz)\d{6}$/;
 
 const positiveInt = (x) => Number.isInteger(x) && x > 0;
 const finite = (x) => typeof x === "number" && Number.isFinite(x);
@@ -35,10 +37,11 @@ const finite = (x) => typeof x === "number" && Number.isFinite(x);
 // A 到点卖 time is a minute of continuous trading.
 const inContinuous = (time) => (time >= "09:30" && time < "11:30") || (time >= "13:00" && time < "14:57");
 
-// Conditions on another stock are not read yet: a condition names no stock or the holding's own.
-function checkCondition(condition, symbol) {
+// A condition names no stock (the holding's own) or any well-formed code; whether
+// that stock is in the evidence is the plan contract's to check.
+function checkCondition(condition) {
   if (!condition || !AUCTION_CONDITIONS.has(condition.kind)) return false;
-  if (condition.symbol !== undefined && condition.symbol !== symbol) return false;
+  if (condition.symbol !== undefined && !(typeof condition.symbol === "string" && SYMBOL.test(condition.symbol))) return false;
   switch (condition.kind) {
     case "openChange": {
       const { min, max } = condition;
@@ -61,14 +64,14 @@ function checkLine(rule) {
   return finite(rule.pct) && rule.pct > 0 && (rule.kind === "take" || rule.pct < 100);
 }
 
-function ruleIsGood(rule, symbol) {
+function ruleIsGood(rule) {
   if (!rule || typeof rule !== "object") return false;
   switch (rule.kind) {
     case "open":
     case "noSeal":
       return true;
     case "auction":
-      return Array.isArray(rule.when) && rule.when.length >= 1 && rule.when.length <= 3 && rule.when.every((condition) => checkCondition(condition, symbol));
+      return Array.isArray(rule.when) && rule.when.length >= 1 && rule.when.length <= 3 && rule.when.every(checkCondition);
     case "at":
       return typeof rule.time === "string" && CLOCK.test(rule.time) && inContinuous(rule.time)
         && (rule.onlyUnsealed === undefined || typeof rule.onlyUnsealed === "boolean");
@@ -86,13 +89,14 @@ function ruleIsGood(rule, symbol) {
 
 /**
  * The list as given when every rule is known and its numbers are good and it
- * has a 跌到就卖 and a 最多拿几天; RangeError otherwise. `symbol` is the
- * holding's: a 竞价卖 condition naming any other stock is refused.
+ * has a 跌到就卖 and a 最多拿几天; RangeError otherwise. A 竞价卖 condition may
+ * name any stock by a code /^(sh|sz)\d{6}$/; `symbol` (the holding's) is kept
+ * for the callers and is not needed to judge the list.
  */
 export function checkRules(rules, symbol) {
   if (!Array.isArray(rules) || rules.length === 0) throw new RangeError("卖法的列表是空的");
   rules.forEach((rule, i) => {
-    if (!ruleIsGood(rule, symbol)) throw new RangeError(`第 ${i + 1} 条卖法不认识或数不对: ${JSON.stringify(rule)}`);
+    if (!ruleIsGood(rule)) throw new RangeError(`第 ${i + 1} 条卖法不认识或数不对: ${JSON.stringify(rule)}`);
   });
   if (!rules.some((rule) => rule.kind === "stop")) throw new RangeError("卖法里要有一条“跌到就卖”");
   if (!rules.some((rule) => rule.kind === "days")) throw new RangeError("卖法里要有一条“最多拿几天”");
@@ -133,6 +137,18 @@ function sealedNow(ctx) {
   return c ? c.sealed : Boolean(ctx.state?.sealedNow);
 }
 
+// What a condition reads: the look's own book for the holding, ctx.viewOf for
+// another stock. No viewOf, or none for that stock: null — the condition cannot be told.
+function viewFor(condition, holding, ctx) {
+  const symbol = condition.symbol ?? holding.symbol;
+  if (symbol === holding.symbol) {
+    return { phase: ctx.phase, book: ctx.book, auction: ctx.auction, open: ctx.open ?? null, state: ctx.state };
+  }
+  const view = typeof ctx.viewOf === "function" ? ctx.viewOf(symbol) : null;
+  if (!view) return null;
+  return { phase: ctx.phase, book: view.book ?? null, auction: view.auction ?? null, open: view.open ?? null, state: view.state ?? null };
+}
+
 // What one rule says at this look: null (it does not hold) or the exit.
 function ruleAt(rule, holding, ctx, opening) {
   const { clock } = ctx;
@@ -141,8 +157,11 @@ function ruleAt(rule, holding, ctx, opening) {
       return { why: "开盘卖", venue: openingVenue(clock) };
     case "auction": {
       if (clock < "09:20:00" || clock > "09:24:50") return null;
-      const cond = { phase: ctx.phase, book: ctx.book, auction: ctx.auction, open: ctx.open ?? null, state: ctx.state };
-      if (!rule.when.every((condition) => holds(condition, cond) === true)) return null;
+      const told = (condition) => {
+        const view = viewFor(condition, holding, ctx);
+        return view !== null && holds(condition, view) === true;
+      };
+      if (!rule.when.every(told)) return null;
       return { why: "竞价卖：竞价条件成立", venue: "auction" };
     }
     case "at": {
@@ -193,7 +212,10 @@ function ruleAt(rule, holding, ctx, opening) {
  * The sell a holding's rules call for at this look, or null.
  * ctx: { date, clock (Beijing "HH:MM:SS"), phase (phaseAt's), book, state
  * (DayState), auction (readAuction's), open? (readOpen's), spent (Set of
- * spentKey(date, symbol, "HH:MM:SS") — the spent 到点卖s), tradingDaysBetween? }.
+ * spentKey(date, symbol, "HH:MM:SS") — the spent 到点卖s), tradingDaysBetween?,
+ * viewOf?(symbol) → { book, auction, open, state } | null — another stock's
+ * view at this look, for a 竞价卖 condition naming it; none: that condition is
+ * null and the 竞价卖 does not hold }.
  * Nothing before 09:15, at lunch, or from 14:57; nothing for shares bought
  * today. From 09:15 to 09:30 only 开盘卖, 竞价卖 and 到点卖 09:30 are read.
  * → { kind, why, rule (its index), fallback, venue: "auction"|"held"|"immediate"|"take", lineCents?, time? }

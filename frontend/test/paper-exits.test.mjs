@@ -300,13 +300,64 @@ test("checkRules refuses an unknown kind, bad numbers, and a list without 跌到
     [...base, { kind: "auction", when: [{ kind: "auctionSeal" }] }],
     [...base, { kind: "auction", when: [{ kind: "openChange", min: 2, max: -3 }] }],
     [...base, { kind: "auction", when: [{ kind: "openChange" }] }],
-    [...base, { kind: "auction", when: [{ kind: "oneWord", is: false, symbol: "sz000001" }] }],
+    [...base, { kind: "auction", when: [{ kind: "oneWord", is: false, symbol: "000001" }] }],
   ];
   for (const rules of bad) assert.throws(() => checkRules(rules, "sz000796"), RangeError, JSON.stringify(rules));
-  // A condition naming the holding itself is taken; naming it with no holding given is not.
+  // A condition naming the holding itself is taken, with or without the holding given.
   const own = [...base, { kind: "auction", when: [{ kind: "auctionAmount", minWan: 3000, symbol: "sz000796" }] }];
   assert.equal(checkRules(own, "sz000796"), own);
-  assert.throws(() => checkRules(own), RangeError);
+  assert.equal(checkRules(own), own);
+});
+
+test("checkRules takes another stock in a 竞价卖 but not a malformed code", () => {
+  const base = [{ kind: "stop", pct: 5 }, { kind: "days", n: 3 }];
+  const other = [...base, { kind: "auction", when: [{ kind: "auctionSeal", minWan: 10000, symbol: "sz300750" }] }];
+  assert.equal(checkRules(other, "sz000796"), other);
+  for (const symbol of ["宁德时代", "300750", "SZ300750", "sz30075", "bj830000", "sz3007500", 300750, null]) {
+    const rules = [...base, { kind: "auction", when: [{ kind: "openChange", max: -3, symbol }] }];
+    assert.throws(() => checkRules(rules, "sz000796"), RangeError, String(symbol));
+  }
+});
+
+test("a 竞价卖 may watch another stock, read through viewOf", () => {
+  const h = holding([
+    { kind: "auction", when: [{ kind: "openChange", symbol: "sh600376", max: -3 }] },
+    { kind: "stop", pct: 10 }, { kind: "days", n: 3 },
+  ]);
+  // 首开股份 closed at 3.72 yesterday; its auction at `price`.
+  const otherAt = (clock, price) => {
+    const b = book({ symbol: "sh600376", name: "首开股份", at: at(clock), prev: 372, last: 372,
+      bids: [[price, 50_000], [0, 8_000]], asks: [[price, 50_000]] });
+    return { book: b, auction: readAuction(b), open: null, state: null };
+  };
+  // The holding's own auction is flat: only the other stock can fire it.
+  const ownAt = (clock) => {
+    const b = quote(clock, { last: 675, bids: [[675, 20_000]], asks: [[675, 20_000]] });
+    return ctxAt(clock, { b, auction: readAuction(b) });
+  };
+  const asked = [];
+  const withView = (clock, price) => ({
+    ...ownAt(clock),
+    viewOf: (symbol) => { asked.push(symbol); return symbol === "sh600376" && price !== null ? otherAt(clock, price) : null; },
+  });
+  // 3.60 is −3.23% from 3.72: sold into the auction.
+  const fired = exitFor(h, withView("09:20:03", 360));
+  assert.equal(fired.kind, "auction");
+  assert.equal(fired.venue, "auction");
+  assert.deepEqual(asked, ["sh600376"]);
+  // 3.65 is −1.88%: nothing.
+  assert.equal(exitFor(h, withView("09:20:03", 365)), null);
+  // The other stock has no view this look (or no viewOf at all): cannot be told, nothing.
+  assert.equal(exitFor(h, withView("09:20:03", null)), null);
+  assert.equal(exitFor(h, ownAt("09:20:03")), null);
+  // A condition on the holding itself still reads the look's own book, not viewOf.
+  const own = holding([
+    { kind: "auction", when: [{ kind: "openChange", symbol: "sz000796", min: 0 }] },
+    { kind: "stop", pct: 10 }, { kind: "days", n: 3 },
+  ]);
+  asked.length = 0;
+  assert.equal(exitFor(own, withView("09:20:03", 360)).kind, "auction");
+  assert.deepEqual(asked, []);
 });
 
 test("closeDecisions: a 收盘没板明天卖 holding not sealed at the close is owed; sealed is not; an expired sell is owed", () => {
