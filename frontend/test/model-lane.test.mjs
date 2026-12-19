@@ -37,8 +37,8 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 // 2026-12-15 (a Tuesday), Beijing times.
 const beijing = (time) => new Date(`2026-12-15T${time}+08:00`);
 
-test("the auction-only window is 09:20:00 to 09:30:00, the end left out", () => {
-  assert.deepEqual(AUCTION_ONLY, ["09:20:00", "09:30:00"]);
+test("the auction-only window is 09:17:00 to 09:30:00, the end left out", () => {
+  assert.deepEqual(AUCTION_ONLY, ["09:17:00", "09:30:00"]);
   assert.ok(Object.isFrozen(AUCTION_ONLY));
 });
 
@@ -114,12 +114,12 @@ test("a waiter gives up at until", async () => {
   assert.throws(() => lane.wait("plan-close", { until: new Date("x") }), TypeError);
 });
 
-test("from 09:20 to 09:30 only the auction round may start; a naming run that started at 09:19 keeps the lane", async () => {
-  const time = manualTime("2026-12-15T09:19:50+08:00");
+test("from 09:17 to 09:30 only the auction round may start; a naming run that started at 09:16 keeps the lane", async () => {
+  const time = manualTime("2026-12-15T09:16:50+08:00");
   const lane = createModelLane(time);
   const naming = lane.tryHold("lines");
   assert.equal(typeof naming, "function");
-  time.advance(70_000); // 09:21:00
+  time.advance(250_000); // 09:21:00
   assert.equal(lane.holder().kind, "lines", "nothing is taken from a run already going");
   assert.equal(lane.tryHold("plan-auction"), null);
   const pre = lane.wait("plan-pre", { until: beijing("10:00:00") });
@@ -156,7 +156,36 @@ test("in the auction window a free lane goes to the auction round only", () => {
   assert.equal(typeof release, "function");
   assert.equal(lane.refusal("lines"), "busy", "held: busy is said before the window");
   release();
-  // 09:19:59 is before the window.
-  const early = createModelLane(manualTime("2026-12-15T09:19:59+08:00"));
+  // 09:16:59 is before the window.
+  const early = createModelLane(manualTime("2026-12-15T09:16:59+08:00"));
   assert.equal(typeof early.tryHold("answer"), "function");
+});
+
+test("no new naming or answer from 09:17:00: one allowed 180 s could still hold the lane at 09:20", () => {
+  const lane = createModelLane(manualTime("2026-12-15T09:17:00+08:00"));
+  for (const kind of ["lines", "answer", "plan-pre"]) {
+    assert.equal(lane.tryHold(kind), null, kind);
+    assert.equal(lane.refusal(kind), "auction-only", kind);
+  }
+});
+
+test("the window holds only on a day the server reserves (plan rounds on, a trading day)", async () => {
+  const asked = [];
+  const time = manualTime("2026-12-15T09:21:00+08:00");
+  const off = createModelLane({ ...time, reserved: (at) => { asked.push(at.toISOString()); return false; } });
+  const release = off.tryHold("answer");
+  assert.equal(typeof release, "function", "not reserved: an owner-asked answer is not refused");
+  assert.deepEqual(asked, [beijing("09:21:00").toISOString()]);
+  release();
+  const waited = await off.wait("lines", { until: beijing("09:28:00") });
+  assert.equal(typeof waited, "function", "a queued naming gets the lane at once");
+  waited();
+  // Reserved, or a predicate that throws: kept back.
+  assert.equal(createModelLane({ ...time, reserved: () => true }).refusal("answer"), "auction-only");
+  assert.equal(createModelLane({ ...time, reserved: () => { throw new Error("no calendar"); } }).refusal("answer"), "auction-only");
+  // Outside the window the predicate is not asked.
+  const late = [];
+  const after = createModelLane({ ...manualTime("2026-12-15T09:30:00+08:00"), reserved: () => { late.push(1); return true; } });
+  assert.equal(typeof after.tryHold("lines"), "function");
+  assert.deepEqual(late, []);
 });

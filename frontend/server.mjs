@@ -44,7 +44,7 @@ import { createEvolutionLedger } from "./evolution-ledger.mjs";
 import { createEvolutionService } from "./evolution-service.mjs";
 import { createNewsService, readSettings, xueqiuUid } from "./news-service.mjs";
 import { createXueqiuChrome } from "./xueqiu-chrome.mjs";
-import { getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
+import { getWorkbenchPhase, isKnownTradingDate, previousTradingDates } from "./market-calendar.mjs";
 import { createPaperAccount } from "./paper-account.mjs";
 import { beijing, phaseAt } from "./exchange-rules.mjs";
 import { loadAnalysisConfiguration } from "./analysis-config.mjs";
@@ -587,9 +587,11 @@ export function createWorkbenchServer({
     return neighborsOn;
   };
   // One model run at a time, whoever asks: the naming, the answers and the
-  // plan rounds share this lane (model-lane.mjs).
+  // plan rounds share this lane (model-lane.mjs). 09:17–09:30 is kept for the
+  // auction round only on a trading day with the plan rounds on.
   let lane;
-  const modelLane = () => (lane ??= createModelLane({ now }));
+  const modelLane = () =>
+    (lane ??= createModelLane({ now, reserved: (at) => planRounds === true && isKnownTradingDate(beijing(at).date) === true }));
   const lineModelService = () =>
     (lineModel ??= createLineModel({
       store: workbenchStore(), directory: linesRunDir, enabled: linesModelOn(), now, log: (line) => console.log(line),

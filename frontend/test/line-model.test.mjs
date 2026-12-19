@@ -191,11 +191,11 @@ test("naming at 09:21 Beijing is turned down for the auction round", async (t) =
   // 2026-12-15 09:21 Beijing.
   const clock = { now: new Date("2026-12-15T01:21:00.000Z") };
   const { model, calls, answerCalls } = await setup(t, { clock });
-  const kept = { status: "skipped", reason: "09:20–09:30 留给竞价后那一轮。", busy: true };
-  assert.deepEqual(await model.ready("intraday"), { ok: false, reason: "09:20–09:30 留给竞价后那一轮。", busy: true });
+  const kept = { status: "skipped", reason: "09:17–09:30 留给竞价后那一轮。", busy: true };
+  assert.deepEqual(await model.ready("intraday"), { ok: false, reason: "09:17–09:30 留给竞价后那一轮。", busy: true });
   assert.deepEqual(await model.request({ kind: "intraday", evidence }), kept);
   assert.deepEqual(await model.request({ kind: "answer", evidence }), kept);
-  assert.deepEqual(model.status().last, { at: "2026-12-15T01:21:00.000Z", kind: "answer", status: "skipped", reason: "09:20–09:30 留给竞价后那一轮。" });
+  assert.deepEqual(model.status().last, { at: "2026-12-15T01:21:00.000Z", kind: "answer", status: "skipped", reason: "09:17–09:30 留给竞价后那一轮。" });
   assert.equal(calls.length + answerCalls.length, 0);
   // From 09:30:00 it runs.
   clock.now = new Date("2026-12-15T01:30:00.000Z");
