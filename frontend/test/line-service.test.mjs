@@ -2061,3 +2061,31 @@ test("closeSettled without an answerer is true once closeDay ran", async (t) => 
   await lines.settled();
   assert.equal(lines.closeSettled(DATE), true);
 });
+
+test("after a restart in the evening catchUp takes up the day's close: settled once its answers end", async (t) => {
+  const gate = deferred();
+  const answerer = { answer: async () => { await gate.promise; return [{ lineId: "l1", status: "done", run: "r1" }]; } };
+  const { lines } = await setup(t, { answerer, now: EVENING, session: "real" });
+  assert.equal(lines.closeSettled(DATE), false);
+  await lines.catchUp();
+  assert.equal(lines.closeSettled(DATE), false, "the answers asked at start are going");
+  gate.resolve();
+  await lines.settled();
+  assert.equal(lines.closeSettled(DATE), true);
+  // Without an answerer the day is settled once catchUp took it up.
+  const { lines: quiet } = await setup(t, { now: EVENING, session: "real" });
+  await quiet.catchUp();
+  assert.equal(quiet.closeSettled(DATE), true);
+});
+
+test("closeSettled without an answerer waits for the close's naming", async (t) => {
+  const gate = deferred();
+  const namer = { name: async () => { await gate.promise; return { status: "done" }; } };
+  const reasons = new Map([["sh600797", ["量子科技"]], ["sz000409", ["量子科技"]], ["sh600126", ["量子科技"]]]);
+  const { lines } = await setup(t, { namer, reasons, now: EVENING });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  assert.equal(lines.closeSettled(DATE), false, "the naming is going");
+  gate.resolve();
+  await lines.settled();
+  assert.equal(lines.closeSettled(DATE), true);
+});

@@ -79,6 +79,7 @@ test("Friday evening's close round makes Monday's plan", async (t) => {
   assert.equal(requests[0].deadline.getTime(), at(FRIDAY, "21:58:00").getTime());
   assert.deepEqual(requests[0].bookIds, ["P0480"]);
   assert.equal(built[0].date, MONDAY);
+  assert.equal(built[0].when, "2026-12-18T20:40:00+08:00", "the evidence's time in Beijing");
   const [version] = book.day(MONDAY).versions;
   assert.equal(version.date, "2026-12-21");
   assert.equal(version.version, 1);
@@ -93,19 +94,20 @@ test("Friday evening's close round makes Monday's plan", async (t) => {
 test("the close round waits for naming and answers, but not past 21:30", async (t) => {
   const { rounds, clock, requests, timers } = setup(t, { start: at(FRIDAY, "20:40:00"), settled: () => false });
   await rounds.tick();
-  clock.set(at(FRIDAY, "21:29:30"));
+  clock.set(at(FRIDAY, "21:28:59"));
   await rounds.tick();
   assert.equal(requests.length, 0, "the naming and answers are not done");
-  // The clock is looked at in the last second before 21:30, not only on the 30-second grid.
-  clock.set(at(FRIDAY, "21:29:45"));
+  // The forced start is looked at exactly, a minute before 21:30, leaving time for the evidence and the lane.
+  clock.set(at(FRIDAY, "21:28:50"));
   rounds.start();
-  assert.deepEqual(timers.pending.map((x) => x.ms), [14_000], "21:29:59, before the 21:30:00 grid point");
+  assert.deepEqual(timers.pending.map((x) => x.ms), [10_000], "21:29:00");
   rounds.stop();
   assert.equal(timers.pending.length, 0, "stopped: no timer left");
-  clock.set(at(FRIDAY, "21:29:59"));
+  clock.set(at(FRIDAY, "21:29:00"));
   await rounds.tick();
-  assert.equal(requests.length, 1, "at 21:29:59 it goes without them");
+  assert.equal(requests.length, 1, "from 21:29:00 it goes without them");
   assert.equal(requests[0].round, "close");
+  assert.equal(requests[0].startBy.getTime(), at(FRIDAY, "21:30:00").getTime());
 });
 
 test("the close round goes as soon as the close is settled, and not after 21:30", async (t) => {
@@ -245,22 +247,47 @@ test("a failed round leaves the version before it; with none, the day says why",
   assert.equal(lone.rounds.status().none, "今天没有预案：模型这一轮没成（步数用完了）");
 });
 
-test("a skipped round says the model's reason; evidence that cannot be made is a round that did not run", async (t) => {
+test("a skipped round says the model's reason; a skip that says nothing of the round is asked again", async (t) => {
   const s = setup(t, { start: at(MONDAY, "08:50:00"), answers: { pre: async () => ({ status: "skipped", reason: "预案的模型关着。" }) } });
   await s.rounds.tick();
   assert.equal(s.rounds.status().none, "今天没有预案：预案的模型关着。");
+  s.clock.set(at(MONDAY, "08:50:30"));
+  await s.rounds.tick();
+  assert.equal(s.requests.length, 1, "switched off is on record: not asked again");
 
+  for (const reason of ["模型一直被占着。", "预案的轮数记不上，这一轮先不跑。"]) {
+    let n = 0;
+    const p = setup(t, { start: at(MONDAY, "08:50:00"), answers: { pre: async () => (++n === 1 ? { status: "skipped", reason } : { status: "done", run: "r2", output: goodPlan() }) } });
+    await p.rounds.tick();
+    assert.equal(p.book.day(MONDAY).rounds.length, 0, reason);
+    p.clock.set(at(MONDAY, "08:50:30"));
+    await p.rounds.tick();
+    assert.equal(p.requests.length, 2, reason);
+    assert.equal(p.book.day(MONDAY).versions.length, 1, reason);
+  }
+});
+
+test("evidence that cannot be made is no record: the next look builds it again, said once", async (t) => {
   const big = setup(t, { start: at(MONDAY, "11:35:00") });
+  let builds = 0;
   const rounds = createPlanRounds({
-    model: { request: async () => assert.fail("not asked") }, book: big.book, executor: { adopt() {} },
-    evidence: async () => { throw new RangeError("证据裁到底还有 210 KB，超过 200 KB 的上限"); },
+    model: { request: async () => ({ status: "done", run: "r", output: goodPlan() }) }, book: big.book, executor: { adopt() {} },
+    evidence: async (round, date) => {
+      builds += 1;
+      if (builds < 3) throw new RangeError("证据裁到底还有 210 KB，超过 200 KB 的上限");
+      return { v: 1, round, date };
+    },
     now: big.clock.now, timers: fakeTimers(), log: (line) => big.logged.push(line),
   });
   await rounds.tick();
-  const [record] = big.book.day(MONDAY).rounds;
-  assert.equal(record.ok, false);
-  assert.equal(record.code, "EVIDENCE");
-  assert.ok(big.logged.some((line) => line.includes("210 KB")));
+  big.clock.set(at(MONDAY, "11:35:30"));
+  await rounds.tick();
+  assert.equal(big.book.day(MONDAY).rounds.length, 0);
+  assert.equal(big.logged.filter((line) => line.includes("210 KB")).length, 1);
+  big.clock.set(at(MONDAY, "11:36:00"));
+  await rounds.tick();
+  assert.equal(builds, 3);
+  assert.equal(big.book.day(MONDAY).versions.length, 1);
 });
 
 test("a round on record is not run again after a restart", async (t) => {
@@ -279,6 +306,18 @@ test("a round on record is not run again after a restart", async (t) => {
   await again.rounds.tick();
   assert.equal(again.requests.length, 0);
   assert.equal(again.book.day(MONDAY).versions.length, 1);
+});
+
+test("a version on record without its round record (a crash between the two) is not run again", async (t) => {
+  const first = setup(t, { start: at(MONDAY, "08:50:00") });
+  first.book.append({
+    v: 1, kind: "version", id: `${MONDAY}:v1`, at: "2026-12-21T08:52:00+08:00", date: MONDAY, version: 1, round: "pre",
+    run: "r1", effectiveAt: "2026-12-21T08:52:00+08:00", plan: goodPlan(),
+  });
+  const again = setup(t, { start: at(MONDAY, "08:55:00"), dir: first.home });
+  await again.rounds.tick();
+  assert.equal(again.requests.length, 0);
+  assert.equal(again.book.day(MONDAY).rounds.length, 0);
 });
 
 test("a round going is not started twice by the next look", async (t) => {

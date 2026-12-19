@@ -4,7 +4,7 @@
 // A round starts only in its window [from, startBy) on a trading day, once
 // for its target day: the close round makes the next trading day's plan, the
 // other three today's. The close round waits for the day's naming and answers
-// (closeSettled), but not past its latest start: in its last second it goes
+// (closeSettled), but not past its latest start: a minute before it, it goes
 // anyway. The auction round runs only after the 09:25:30 review (reviewed);
 // without one (the service was down 09:25–09:30) there is no auction round and
 // the version before it stands. A round with a round record in the plans'
@@ -16,11 +16,14 @@
 // (midday: from 13:00:00), and the executor takes it over at once (a midday
 // version waits in the executor for 13:00:00). One received at or after the
 // deadline is dropped: a round record ok:false "交晚了". A round that did not
-// come through leaves the version before it in force.
+// come through leaves the version before it in force. Evidence that could not
+// be built, or a skip that says nothing about the round (the lane held, the
+// count not written), is not a record: the next look in the window tries again
+// (the model's own daily count bounds it).
 //
 // The clock is looked at on the wall-clock grid every 30 seconds and also at
 // each window's opening and at the close round's forced start exactly, so the
-// auction round starts at 09:25:35 and the close round at 21:29:59 at the
+// auction round starts at 09:25:35 and the close round at 21:29:00 at the
 // latest. Every time is Beijing's (the machine clock is US Eastern); trading
 // days come from the calendar, and past its end nothing runs.
 
@@ -28,7 +31,7 @@ import { beijing } from "./exchange-rules.mjs";
 import { isKnownTradingDate } from "./market-calendar.mjs";
 import { ROUNDS } from "./plan-contract.mjs";
 import { inForce, nextVersion } from "./plan-ledger.mjs";
-import { planRunWords } from "./plan-model.mjs";
+import { PASSING_SKIPS, planRunWords } from "./plan-model.mjs";
 
 export const ROUND_TIMES = Object.freeze({
   close: Object.freeze({ from: "20:30:00", startBy: "21:30:00", deadline: "21:58:00", retry: true }),
@@ -38,13 +41,13 @@ export const ROUND_TIMES = Object.freeze({
 });
 
 const GRID_MS = 30_000;
-// The close round goes without waiting for the naming and answers any more in the last second before its startBy.
-const FORCE_LEAD_MS = 1000;
+// The close round goes without waiting for the naming and answers any more a minute before its startBy
+// (21:29:00), leaving time for its evidence and the lane before 21:30:00.
+const FORCE_LEAD_MS = 60_000;
 // How far ahead the next trading day is looked for (the longest holiday is well within it).
 const LOOK_AHEAD_DAYS = 20;
 const NO_CALENDAR = "交易日历缺失，预案停了";
 const LATE = "交晚了";
-const NO_EVIDENCE = "证据没做出来，这一轮没跑";
 
 const instant = (date, clock) => new Date(`${date}T${clock}+08:00`);
 const isoOf = (at) => {
@@ -103,6 +106,12 @@ export function createPlanRounds({
   let note = null; // why nothing runs (the calendar, the ledger), as last seen
   let toldNote = null;
   const running = new Map(); // `${target}:${round}` → its promise
+  const told = new Set();
+  const tellOnce = (key, line) => {
+    if (told.has(key)) return;
+    told.add(key);
+    log(line);
+  };
 
   // The ledger, started at first use; null when it cannot be read.
   function ledger() {
@@ -175,10 +184,10 @@ export function createPlanRounds({
     const deadline = instant(date, times.deadline);
     let frozen;
     try {
-      frozen = await evidence(round, target, startAt.toISOString());
+      frozen = await evidence(round, target, isoOf(startAt));
     } catch (error) {
-      log(`预案证据没做出来（${round} ${target}）：${error?.message ?? error}`);
-      book.append(roundRecord(target, round, { run: null, ok: false, code: "EVIDENCE", why: NO_EVIDENCE }));
+      // Not a record: the next look in the window builds it again (said once a round and day).
+      tellOnce(`${target}:${round}:evidence:${error?.message ?? error}`, `预案证据没做出来（${round} ${target}）：${error?.message ?? error}`);
       return;
     }
     const answer = await model.request({ round, evidence: frozen, startBy, deadline, retry: times.retry, auctionOn, bookIds });
@@ -204,6 +213,11 @@ export function createPlanRounds({
       } catch (error) {
         log(`预案 ${target} 第 ${version} 版换版出错：${error?.message ?? error}`);
       }
+      return;
+    }
+    // The lane held to the end of the window, or the count not written: nothing on record, the next look may ask again.
+    if (answer?.status === "skipped" && PASSING_SKIPS.includes(answer.reason)) {
+      tellOnce(`${target}:${round}:skip:${answer.reason}`, `预案 ${round}（${target}）这一眼没跑：${answer.reason}`);
       return;
     }
     const why = answer?.status === "failed" ? `模型这一轮没成（${planRunWords(answer.code)}）` : answer?.reason ?? "模型这一轮没跑成。";

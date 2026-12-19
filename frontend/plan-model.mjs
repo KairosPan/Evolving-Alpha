@@ -42,6 +42,8 @@ const TAKEN = "模型一直被占着。";
 const TOO_LATE = "来不及了。";
 const NOT_RUN = "模型这一轮没跑成。";
 const UNCOUNTED = "预案的轮数记不上，这一轮先不跑。";
+/** Skips that say nothing about the round itself (the lane was held, the count could not be written): it may be asked again. */
+export const PASSING_SKIPS = Object.freeze([TAKEN, UNCOUNTED]);
 // A failure of the model run itself (the harness, its time, the check of its plan) may be tried again;
 // one turned down before the model was reached (INVALID_CONTEXT, INVALID_TIMEOUT, RUN_DIRECTORY_EXISTS…) gives the same twice.
 const retried = (code) => typeof code === "string" && (code.startsWith("HARNESS_") || code === "INVALID_ANALYSIS");
