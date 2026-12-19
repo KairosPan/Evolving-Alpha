@@ -229,6 +229,9 @@ export function createLineService({
   },
   clearTimer = (timer) => clearTimeout(timer),
   newWordsOf = null,
+  // (date) => whether that day's review was already saved, so its closeDay ran
+  // before this start (closeSettled after a restart); not known: not saved.
+  reviewSaved = () => false,
   // During the session: ({ date, pool, tags, themes, state }) => [{ word, count }],
   // Tonghuashun's new words of the pool, only shown (new-words-service.mjs intradayOf).
   hint = null,
@@ -1037,8 +1040,11 @@ export function createLineService({
     let date = null;
     try { date = lastClosedDay(now()); } catch { /* off the calendar: nothing */ }
     if (!date) return;
-    // After a restart the close is not handed again: the answers asked here are what it waits for.
-    closedDays.add(date);
+    // After a restart a day whose review was saved before it is not handed again: the
+    // answers asked here are what its close waits for. A day not yet reviewed waits for its closeDay.
+    let saved = false;
+    try { saved = reviewSaved(date) === true; } catch { /* not known: left for closeDay */ }
+    if (saved) closedDays.add(date);
     if (!answerer) return;
     log(`启动时补问 ${date} 还没有答案的线`);
     startAnswering(Promise.resolve(null), { date, at: isoOf(now()) });

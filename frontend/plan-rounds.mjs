@@ -18,8 +18,9 @@
 // deadline is dropped: a round record ok:false "交晚了". A round that did not
 // come through leaves the version before it in force. Evidence that could not
 // be built, or a skip that says nothing about the round (the lane held, the
-// count not written), is not a record: the next look in the window tries again
-// (the model's own daily count bounds it).
+// count not written), is not a record: the next look in the window tries again,
+// bounded only by the window (neither reaches the model nor counts a run).
+// status() still says why from memory, and each is logged once a day.
 //
 // The clock is looked at on the wall-clock grid every 30 seconds and also at
 // each window's opening and at the close round's forced start exactly, so the
@@ -48,6 +49,7 @@ const FORCE_LEAD_MS = 60_000;
 const LOOK_AHEAD_DAYS = 20;
 const NO_CALENDAR = "交易日历缺失，预案停了";
 const LATE = "交晚了";
+const NO_EVIDENCE = "证据没做出来，这一轮还没跑。";
 
 const instant = (date, clock) => new Date(`${date}T${clock}+08:00`);
 const isoOf = (at) => {
@@ -106,12 +108,22 @@ export function createPlanRounds({
   let note = null; // why nothing runs (the calendar, the ledger), as last seen
   let toldNote = null;
   const running = new Map(); // `${target}:${round}` → its promise
-  const told = new Set();
-  const tellOnce = (key, line) => {
-    if (told.has(key)) return;
-    told.add(key);
+  // Passing troubles of a round (no record): said once a day per round and kind, kept for status().
+  let toldDay = null;
+  const told = new Set(); // `${round}:${code}` said on toldDay
+  const passing = new Map(); // target → { at, why } of its latest passing trouble
+  function passingTrouble(target, round, code, why, line) {
+    const { date } = beijing(now());
+    if (toldDay !== date) {
+      toldDay = date;
+      told.clear();
+      for (const day of passing.keys()) if (day < date) passing.delete(day);
+    }
+    passing.set(target, { at: now(), why });
+    if (told.has(`${round}:${code}`)) return;
+    told.add(`${round}:${code}`);
     log(line);
-  };
+  }
 
   // The ledger, started at first use; null when it cannot be read.
   function ledger() {
@@ -186,8 +198,8 @@ export function createPlanRounds({
     try {
       frozen = await evidence(round, target, isoOf(startAt));
     } catch (error) {
-      // Not a record: the next look in the window builds it again (said once a round and day).
-      tellOnce(`${target}:${round}:evidence:${error?.message ?? error}`, `预案证据没做出来（${round} ${target}）：${error?.message ?? error}`);
+      // Not a record: the next look in the window builds it again.
+      passingTrouble(target, round, "EVIDENCE", NO_EVIDENCE, `预案证据没做出来（${round} ${target}）：${error?.message ?? error}`);
       return;
     }
     const answer = await model.request({ round, evidence: frozen, startBy, deadline, retry: times.retry, auctionOn, bookIds });
@@ -217,7 +229,7 @@ export function createPlanRounds({
     }
     // The lane held to the end of the window, or the count not written: nothing on record, the next look may ask again.
     if (answer?.status === "skipped" && PASSING_SKIPS.includes(answer.reason)) {
-      tellOnce(`${target}:${round}:skip:${answer.reason}`, `预案 ${round}（${target}）这一眼没跑：${answer.reason}`);
+      passingTrouble(target, round, `SKIP${PASSING_SKIPS.indexOf(answer.reason)}`, answer.reason, `预案 ${round}（${target}）这一眼没跑：${answer.reason}`);
       return;
     }
     const why = answer?.status === "failed" ? `模型这一轮没成（${planRunWords(answer.code)}）` : answer?.reason ?? "模型这一轮没跑成。";
@@ -308,8 +320,11 @@ export function createPlanRounds({
       if (!plans) return { date, note: book.error() ?? note, running: rounds, none: `今天没有预案：${book.error() ?? "预案账本读不出来"}` };
       let none = null;
       if (trading && !inForce(plans.day(date), at)) {
+        // The latest of: a round on record that did not come through, a passing trouble kept in memory.
         const failed = plans.day(date).rounds.filter((r) => !r.ok).at(-1);
-        none = failed ? `今天没有预案：${failed.why}` : "今天还没有预案";
+        const trouble = passing.get(date);
+        const why = trouble && (!failed || trouble.at.getTime() >= Date.parse(failed.at)) ? trouble.why : failed?.why;
+        none = why ? `今天没有预案：${why}` : "今天还没有预案";
       }
       return { date, note, running: rounds, none };
     },

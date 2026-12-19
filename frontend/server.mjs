@@ -649,6 +649,8 @@ export function createWorkbenchServer({
       newWordsOf: (date) => newWordsService().closeInputOf(date),
       // During the session, Tonghuashun's new words of each look's pool: only shown.
       hint: (input) => newWordsService().intradayOf(input),
+      // Whether a day's close was already handed over before this start (the plan's close round).
+      reviewSaved: (date) => reviewService().reviewOf(date).review !== null,
     }));
   };
   // The lines as the page shows them: merged-away lines left out, each with

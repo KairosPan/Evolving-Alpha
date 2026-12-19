@@ -79,6 +79,7 @@ export function createPlanModel({
   // Today's count. A record that cannot be read, or is badly shaped, counts
   // as a full day (written so, which a new day then resets). Said once.
   let toldUnreadable = false;
+  let toldUncounted = null; // the day the count could not be written was said
   function count() {
     const date = today();
     const full = (why) => {
@@ -132,7 +133,11 @@ export function createPlanModel({
     try {
       store.writeJson(PLAN_COUNT_FILE, { ...c, runs: c.runs + 1 });
     } catch (error) {
-      log(`预案模型的轮数没记上，这一轮不跑：${error?.message ?? error}`);
+      // Said once a day: the plan rounds may ask again at every look of the window.
+      if (toldUncounted !== c.date) {
+        toldUncounted = c.date;
+        log(`预案模型的轮数没记上，这一轮不跑：${error?.message ?? error}`);
+      }
       return { uncounted: true };
     }
     const run = String(newId());

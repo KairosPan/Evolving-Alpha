@@ -134,6 +134,8 @@ test("a count that cannot be written runs nothing and says so", async (t) => {
   assert.equal(calls.length, 0);
   assert.deepEqual(model.status().last, { at: beijing("11:40:00").toISOString(), round: "midday", status: "skipped", reason: "预案的轮数记不上，这一轮先不跑。" });
   assert.ok(logs.some((line) => line.includes("disk full")));
+  await model.request({ ...MIDDAY, evidence: evidenceOf("midday") });
+  assert.equal(logs.filter((line) => line.includes("disk full")).length, 1, "said once a day");
 });
 
 test("only a failure of the model run itself is tried again", async (t) => {

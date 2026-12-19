@@ -260,6 +260,7 @@ test("a skipped round says the model's reason; a skip that says nothing of the r
     const p = setup(t, { start: at(MONDAY, "08:50:00"), answers: { pre: async () => (++n === 1 ? { status: "skipped", reason } : { status: "done", run: "r2", output: goodPlan() }) } });
     await p.rounds.tick();
     assert.equal(p.book.day(MONDAY).rounds.length, 0, reason);
+    assert.equal(p.rounds.status().none, `今天没有预案：${reason}`, "still said, from memory");
     p.clock.set(at(MONDAY, "08:50:30"));
     await p.rounds.tick();
     assert.equal(p.requests.length, 2, reason);
@@ -274,7 +275,7 @@ test("evidence that cannot be made is no record: the next look builds it again, 
     model: { request: async () => ({ status: "done", run: "r", output: goodPlan() }) }, book: big.book, executor: { adopt() {} },
     evidence: async (round, date) => {
       builds += 1;
-      if (builds < 3) throw new RangeError("证据裁到底还有 210 KB，超过 200 KB 的上限");
+      if (builds < 3) throw new RangeError(`证据裁到底还有 ${209 + builds} KB，超过 200 KB 的上限`);
       return { v: 1, round, date };
     },
     now: big.clock.now, timers: fakeTimers(), log: (line) => big.logged.push(line),
@@ -283,7 +284,8 @@ test("evidence that cannot be made is no record: the next look builds it again, 
   big.clock.set(at(MONDAY, "11:35:30"));
   await rounds.tick();
   assert.equal(big.book.day(MONDAY).rounds.length, 0);
-  assert.equal(big.logged.filter((line) => line.includes("210 KB")).length, 1);
+  assert.equal(big.logged.filter((line) => line.includes("KB")).length, 1, "said once, whatever its message");
+  assert.equal(rounds.status().none, "今天没有预案：证据没做出来，这一轮还没跑。");
   big.clock.set(at(MONDAY, "11:36:00"));
   await rounds.tick();
   assert.equal(builds, 3);
