@@ -1075,3 +1075,21 @@ test("one failed look: no pool answer within 60 s, so a break counts as unknowab
   assert.deepEqual([s.entry().state, s.entry().why], ["void", "看不清今天炸没炸过，按炸过算"]);
   assert.equal(calls, 1, "asked once for the loss");
 });
+
+test("one failed look: a pool answer received before the loss of sight does not count", async (t) => {
+  const pool = (receivedAt) => ({ facts: async (symbols) => new Map(symbols.map((x) => [x, { brokenCount: 0, inUpPool: true, receivedAt }])) });
+  // Lost sight at 09:30:30; the pool shown was fetched at 09:29:00: a break in the gap is not in it.
+  const stale = afterOneFailedLook(t, pool(iso("09:29:00")));
+  await settled();
+  stale.look("09:30:36", [sealed("09:30:36")]);
+  assert.deepEqual(ordersIn(stale.fresh()), []);
+  assert.equal(stale.entry().state, "waiting", "still waiting within the 60 s");
+  stale.look("09:31:33", [sealed("09:31:33")]);
+  assert.deepEqual([stale.entry().state, stale.entry().why], ["void", "看不清今天炸没炸过，按炸过算"]);
+
+  // Fetched after the loss of sight: 0 breaks fires.
+  const fresh = afterOneFailedLook(t, pool(iso("09:30:32")));
+  await settled();
+  fresh.look("09:30:36", [sealed("09:30:36")]);
+  assert.equal(ordersIn(fresh.fresh()).length, 1);
+});

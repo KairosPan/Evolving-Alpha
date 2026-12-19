@@ -70,7 +70,7 @@ const quoteOf = (book) => beijing(book.quotedMs); // the quote's own Beijing dat
  * @param {object} options
  *   store: the workbench store of the data directory; now: the clock;
  *   calendar: { isKnownTradingDate, tradingDaysBetween, previousTradingDates };
- *   pool: { facts(symbols) → Promise<Map<symbol, { brokenCount, inUpPool }>> } or null;
+ *   pool: { facts(symbols) → Promise<Map<symbol, { brokenCount, inUpPool, receivedAt? (ISO, when the pool data was fetched) }>> } or null;
  *   triggers: { symbols() → symbol[], intents(ctx) → intent[], placed?(intent, result) } (stage 2's plan):
  *     placed hears each submitBuy the intents led to, { order } or { notPlaced };
  *   entryHolds(ctx) → boolean: a 排板 still wanted at 09:19:45 (ctx also has order, book, auction);
@@ -512,12 +512,17 @@ export function createPaperAccount({
     return Number.isInteger(count) ? count : null;
   };
 
-  // The pool's count only when asked since the stock was last lost sight of (an older one may miss a break in the gap).
+  // The pool's count only when the pool data was received since the stock was
+  // last lost sight of (an older one may miss a break in the gap). When the
+  // data was received is its receivedAt (the pool may serve one a few minutes
+  // old); a pool that does not say is taken as of the ask.
   const freshBrokenCountOf = (symbol) => {
     const count = brokenCountOf(symbol);
     const lostMs = day?.syms.get(symbol)?.lostMs ?? null;
     if (count === null || lostMs === null) return count;
-    return poolCache.facts.get(symbol).askedMs >= lostMs ? count : null;
+    const fact = poolCache.facts.get(symbol);
+    const received = fact.receivedAt == null ? fact.askedMs : Date.parse(fact.receivedAt);
+    return received >= lostMs ? count : null;
   };
 
   // A stock whose breaks are unknown only because sight of it was lost: the

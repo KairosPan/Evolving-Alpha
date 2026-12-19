@@ -511,3 +511,20 @@ test("GET /api/plan says when the plans' ledger cannot be read", async (t) => {
   assert.equal(res.body.none, res.body.ledgerError);
   assert.deepEqual(res.body.rows, []);
 });
+
+test("the account's pool facts carry when the pool shown was received", async (t) => {
+  const receivedAt = "2026-12-21T01:29:00.000Z";
+  const strongest = {
+    snapshot: async (options) => {
+      assert.deepEqual(options, { maxAgeMs: 180_000 }, "no extra upstream request is forced");
+      return { state: "ok", truncated: false, receivedAt, groups: [{ members: [{ symbol: "sz000796", brokenCount: 2 }] }] };
+    },
+  };
+  const server = createWorkbenchServer({
+    market: {}, coreSectors: {}, analysis: {}, getPhase: PHASE, now: () => SUNDAY, ...NO_NETWORK, strongest,
+    store: createStore({ dir: tempDir(t, "plan-pool-") }), paper: fakeAccount(),
+  });
+  const facts = await workbenchInternalsForTests(server).paperPoolFacts(["sz000796", "sh600376"]);
+  assert.deepEqual(facts.get("sz000796"), { brokenCount: 2, inUpPool: true, receivedAt });
+  assert.deepEqual(facts.get("sh600376"), { brokenCount: null, inUpPool: false, receivedAt });
+});

@@ -484,8 +484,8 @@ export function createWorkbenchServer({
     }
     return paper;
   };
-  // For each code: its 炸板 count and whether it is in today's limit-up pool;
-  // nothing when the pool shown is not today's fresh, whole one.
+  // For each code: its 炸板 count, whether it is in today's limit-up pool and
+  // when that pool was received; nothing when the pool shown is not today's fresh, whole one.
   async function paperPoolFacts(symbols) {
     const facts = new Map();
     const pool = await strongestService().snapshot({ maxAgeMs: PAPER_POOL_MAX_AGE_MS });
@@ -494,7 +494,9 @@ export function createWorkbenchServer({
     const members = new Map(pool.groups.flatMap((group) => group.members).map((member) => [member.symbol, member]));
     for (const symbol of symbols) {
       const member = members.get(symbol);
-      facts.set(symbol, member ? { brokenCount: member.brokenCount, inUpPool: true } : { brokenCount: null, inUpPool: false });
+      // receivedAt: when the pool shown was fetched (it may be up to PAPER_POOL_MAX_AGE_MS old).
+      const fact = member ? { brokenCount: member.brokenCount, inUpPool: true } : { brokenCount: null, inUpPool: false };
+      facts.set(symbol, { ...fact, receivedAt: pool.receivedAt ?? null });
     }
     return facts;
   }
@@ -2080,7 +2082,7 @@ export function createWorkbenchServer({
   // A drill's files and the watch go when the server does; a mode service never used has neither.
   server.once("close", () => mode?.close?.());
   internals.set(server, {
-    modelLane, lineModel: lineModelService, planModel: planModelService, paperAccount,
+    modelLane, lineModel: lineModelService, planModel: planModelService, paperAccount, paperPoolFacts,
     planEvidenceInput: (...args) => planEvidenceReader().input(...args),
     planEvidence: (...args) => planEvidenceReader().evidence(...args),
   });
@@ -2102,7 +2104,7 @@ export function liveServerOptions(env = process.env) {
 // What the tests look at inside a server: the shared model lane, the models
 // built on it, and the plan's evidence as a round would read it.
 const internals = new WeakMap();
-/** Tests only: the server's model lane, models and plan evidence readers. */
+/** Tests only: the server's model lane, models, the account's pool facts and plan evidence readers. */
 export function workbenchInternalsForTests(server) {
   return internals.get(server);
 }
