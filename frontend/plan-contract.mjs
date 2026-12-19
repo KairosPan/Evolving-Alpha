@@ -464,8 +464,8 @@ function ownerRoleOf(evidence, buy) {
 // An owner's role counts when it is not a theme's default and contains one of
 // the 12 identity words; the first word in the text is the identity (at one
 // place, the longest: "前龙头" before "龙头"). A word said not to be it (非、
-// 不是、不、原 before it: "非龙头") is no identity. → { text, identity } | null (S9).
-const NEGATED_BEFORE = ["不是", "非", "不", "原"];
+// 不是、不 before it: "非龙头") is no identity; "原龙头" (a former leader) is. → { text, identity } | null (S9).
+const NEGATED_BEFORE = ["不是", "非", "不"];
 function ownerRole(text) {
   if (!isText(text)) return null;
   const role = text.trim();

@@ -7,7 +7,7 @@
 // request starts nothing and counts nothing. One model run at a time: a
 // request holds the model lane (model-lane.mjs, shared with the plan rounds)
 // for its whole run; one that cannot take it at once (another run going or
-// waiting, or 09:17–09:30 kept for the post-auction round) is skipped as
+// waiting, or 09:20–09:30 kept for the post-auction round) is skipped as
 // busy, to be asked again later. Each try gets its own
 // run id and directory (directory/<run>/, made by the runner, which writes
 // evidence.json and output.json there);
@@ -38,7 +38,7 @@ export const RUNS_FILE = "line-model-runs.jsonl";
 const RECENT_DAYS = 5;
 const OFF = "模型关着。";
 const BUSY = "上一轮还在跑。";
-const AUCTION_KEPT = "09:17–09:30 留给竞价后那一轮。";
+const AUCTION_KEPT = "09:20–09:30 留给竞价后那一轮。";
 const NOT_RUN = "模型这一轮没跑成。";
 
 const BEIJING_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });

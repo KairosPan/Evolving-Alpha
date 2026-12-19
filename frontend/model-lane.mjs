@@ -8,14 +8,13 @@
 // its `until` gets null. Nothing is ever taken from a run already going.
 //
 // On a day the plan rounds run (`reserved`, from the server: rounds on and a
-// trading day), from 09:17:00 to 09:29:59 Beijing only the post-auction plan
+// trading day), from 09:20:00 to 09:29:59 Beijing only the post-auction plan
 // round ("plan-auction") may start; the others keep their place in the queue
-// and get their turn from 09:30:00. 09:17, not 09:20: a run allowed 180 s that
-// starts before the window ends before 09:20. A run started before 09:17 keeps
-// the lane. On any other day the window keeps nothing back.
+// and get their turn from 09:30:00. A run started before 09:20 keeps the lane.
+// On any other day the window keeps nothing back.
 // The machine clock is US Eastern: every time here is read in Beijing.
 
-export const AUCTION_ONLY = Object.freeze(["09:17:00", "09:30:00"]); // [from, to)
+export const AUCTION_ONLY = Object.freeze(["09:20:00", "09:30:00"]); // [from, to)
 
 const KINDS = new Set(["lines", "answer", "plan-close", "plan-pre", "plan-auction", "plan-midday"]);
 const BEIJING_OFFSET_MS = 8 * 3_600_000;
@@ -102,7 +101,7 @@ export function createModelLane({ now = () => new Date(), timers = globalThis, r
     /** The run holding the lane, { kind, since }, or null. */
     holder: () => (held === null ? null : { ...held }),
     refusal,
-    /** The lane at once: a release function, or null (held, someone waiting, or 09:17–09:30 on a reserved day). */
+    /** The lane at once: a release function, or null (held, someone waiting, or 09:20–09:30 on a reserved day). */
     tryHold(kind) {
       return refusal(kind) === null ? take(kind) : null;
     },

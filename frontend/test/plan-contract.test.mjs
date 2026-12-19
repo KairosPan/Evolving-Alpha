@@ -414,7 +414,8 @@ test("the rules text tells a midday version its windowEnd must be after 13:00", 
 
 test("an owner's identity said not to be it is no identity", () => {
   const owned = (owner) => ownerIdentityOf({ lines: [{ id: "L1", members: [{ symbol: "sz000796", identities: { owner } }] }] }, { symbol: "sz000796", line: "L1" });
-  for (const text of ["非龙头", "不是总龙", "不是龙头", "原龙头", "不卡位", "非前龙头"]) assert.equal(owned(text), null, text);
+  for (const text of ["非龙头", "不是总龙", "不是龙头", "不卡位", "非前龙头"]) assert.equal(owned(text), null, text);
+  assert.equal(owned("原龙头"), "龙头", "a former leader keeps the word");
   assert.equal(owned("不是龙头，是跟风"), "跟风");
   assert.equal(owned("前龙头"), "前龙头");
   assert.equal(owned("卡位"), "卡位");

@@ -587,7 +587,7 @@ export function createWorkbenchServer({
     return neighborsOn;
   };
   // One model run at a time, whoever asks: the naming, the answers and the
-  // plan rounds share this lane (model-lane.mjs). 09:17–09:30 is kept for the
+  // plan rounds share this lane (model-lane.mjs). 09:20–09:30 is kept for the
   // auction round only on a trading day with the plan rounds on.
   let lane;
   const modelLane = () =>

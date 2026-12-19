@@ -486,7 +486,7 @@ test("a line name read fails once and is read again later", async (t) => {
   assert.equal((await get("/api/plan")).body.rows[0].detail.line, "旅游");
 });
 
-test("09:17–09:30 is kept for the auction round only on a trading day with the plan rounds on", (t) => {
+test("09:20–09:30 is kept for the auction round only on a trading day with the plan rounds on", (t) => {
   const laneAt = (now, planRounds) => {
     const server = createWorkbenchServer({
       market: {}, coreSectors: {}, analysis: {}, getPhase: PHASE, now: () => now, ...NO_NETWORK,
