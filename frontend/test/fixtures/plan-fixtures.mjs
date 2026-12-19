@@ -1,0 +1,75 @@
+// Fixtures for the plan: a minimal frozen evidence for the target day
+// 2026-12-21 and a plan that passes the host's checks. Shapes follow
+// plan-evidence (Task 5): ids on the items, the full id set non-enumerable.
+
+const TARGET_DATE = "2026-12-21";
+
+/** The paragraph ids of the book the tests know (all of the book in production). */
+export const bookIds = Object.freeze(["P0452", "P0480", "P0646", "P0700"]);
+
+const IDS = ["M1", "L1", "L1-1", "L2", "L2-1", "A", "A-1", "N1", "R1", "P0480"];
+
+/**
+ * A minimal evidence: three stocks (凯撒旅业 and 首开股份 in scope, 宁德时代
+ * not), two lines, the account holding 首开股份, one news item, one owner
+ * rule and one book paragraph. `overrides` replace top-level keys.
+ */
+export function evidenceFor(overrides = {}) {
+  const evidence = {
+    v: 1,
+    date: TARGET_DATE,
+    round: "close",
+    at: "2026-12-18T12:40:00.000Z",
+    market: { closes: [{ id: "M1", date: "2026-12-18", stage: "修复", because: "连板高度回升", reading: null, highLow: null }], today: [] },
+    lines: [
+      {
+        id: "L1", name: "旅游", members: [
+          { id: "L1-1", symbol: "sz000796", name: "凯撒旅业", boards: 3, identities: { owner: "总龙", model: "龙头", rule: "领涨" } },
+        ],
+      },
+      {
+        id: "L2", name: "地产", members: [
+          { id: "L2-1", symbol: "sh600376", name: "首开股份", boards: 1, identities: { owner: null, model: "跟风", rule: "领涨" } },
+        ],
+      },
+    ],
+    forecast: null,
+    auction: null,
+    account: {
+      positions: [{ id: "A-1", symbol: "sh600376", name: "首开股份", qty: 1000, sellableQty: 1000 }],
+      orders: [],
+      closed: [],
+    },
+    news: [{ id: "N1", time: "2026-12-18 20:10", title: "旅游消费政策出台" }],
+    rules: { owner: [{ id: "R1", text: "退潮不接力" }], judgment: null, cards: [], book: [{ id: "P0480", text: "打板要打最强的。" }] },
+    stocks: {
+      sz000796: { name: "凯撒旅业", prevCloseCents: 338, limitUpCents: 372, limitDownCents: 304, inScope: true },
+      sh600376: { name: "首开股份", prevCloseCents: 372, limitUpCents: 409, limitDownCents: 335, inScope: true },
+      sz300750: { name: "宁德时代", prevCloseCents: 25000, limitUpCents: 30000, limitDownCents: 20000, inScope: false },
+    },
+    ownerVoided: [],
+    missing: [],
+    trimmed: {},
+    ...overrides,
+  };
+  Object.defineProperty(evidence, "ids", { value: new Set(IDS), enumerable: false });
+  return evidence;
+}
+
+/** One 打板 of 凯撒旅业 at 3 成, only in 修复; hold 首开股份 as it is; not 地产. */
+export function goodPlan() {
+  return {
+    stance: { act: "做", why: "修复期只做最强的一只。" },
+    buys: [
+      {
+        id: "b1", symbol: "sz000796", method: "打板", fraction: 3, modes: ["修复"],
+        params: { windowEnd: "10:30" }, require: [], voidIf: [],
+        exits: [{ kind: "noSeal" }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }],
+        why: [{ text: "旅游线的总龙，高度最高。", refs: ["L1-1"] }],
+        line: "L1", identity: "总龙",
+      },
+    ],
+    holds: [{ symbol: "sh600376", exits: "照旧", why: "拿着看它自己走。" }],
+    skips: [{ target: "L2", why: "地产线没有接力。" }],
+  };
+}
