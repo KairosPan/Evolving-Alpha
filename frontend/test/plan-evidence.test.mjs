@@ -199,3 +199,58 @@ test("missing and ownerVoided pass through; market keeps the last 5 closes", () 
   assert.deepEqual(e.market.closes.map((c) => c.date), ["2026-12-12", "2026-12-13", "2026-12-14", "2026-12-15", "2026-12-16"]);
   assert.equal(e.market.closes[0].id, "M1");
 });
+
+test("what cannot be trimmed to the round's budget is said: looks go first, then the last plan's reasons, then size.over", () => {
+  // Owner rules are never trimmed: 150 KB of them puts the close round over its 120 KB budget but under 200 KB.
+  const owner = Array.from({ length: 125 }, () => "规矩".repeat(200));
+  const today = Array.from({ length: 5 }, (_, i) => ({ kind: "board", at: `2026-12-18T0${i + 1}:00:00.000Z`, note: "看盘".repeat(300) }));
+  const e = buildPlanEvidence(planEvidenceInput({ rules: { ...planEvidenceInput().rules, owner }, market: { closes: [{ date: "2026-12-18", stage: "修复" }], today } }));
+  assert.equal(e.market.today.length, 0);
+  assert.equal(e.trimmed.looks, 5);
+  assert.equal(e.size.over, true);
+  assert.equal(e.size.budget, ROUND_BUDGET_BYTES.close);
+  assert.ok(Math.abs(e.size.bytes - bytesOf(e)) < 16, `${e.size.bytes} vs ${bytesOf(e)}`);
+  assert.ok(e.size.bytes > ROUND_BUDGET_BYTES.close && e.size.bytes <= MAX_EVIDENCE_BYTES);
+
+  const small = buildPlanEvidence(planEvidenceInput());
+  assert.equal(small.size.over, false);
+  assert.equal(small.trimmed.looks, undefined);
+
+  // In the auction round the last plan's reasons go after the looks.
+  const previous = { stance: { act: "做", why: "理由".repeat(200) }, buys: [{ id: "b1", symbol: "sz000796", why: [{ text: "x", refs: ["L1-1"] }] }], holds: [], skips: [] };
+  const auction = { look: { kind: "auction" }, stocks: [], orders: [], previous };
+  const a = buildPlanEvidence(planEvidenceInput({ round: "auction", auction, rules: { ...planEvidenceInput().rules, owner: owner.slice(0, 50) } }));
+  assert.equal(a.trimmed.previousWhy, 1);
+  assert.equal("why" in a.auction.previous.stance, false);
+  assert.equal(a.size.over, true);
+});
+
+test("the last plan's citations are not carried into the auction round", () => {
+  const previous = {
+    stance: { act: "做", why: "修复" },
+    buys: [{ id: "b1", symbol: "sz000796", line: "L3", why: [{ text: "旅游线的龙头", refs: ["L3-1", "N7"] }] }],
+    holds: [], skips: [{ target: "L2", why: "没接力" }, { target: "sz000002", why: "太弱" }],
+  };
+  const e = buildPlanEvidence(planEvidenceInput({ round: "auction", auction: { look: null, stocks: [], orders: [], previous } }));
+  assert.deepEqual(e.auction.previous.buys[0], { buyId: "b1", symbol: "sz000796", why: [{ text: "旅游线的龙头" }] });
+  assert.deepEqual(e.auction.previous.skips, [{ why: "没接力" }, { target: "sz000002", why: "太弱" }]);
+  assert.equal(JSON.stringify(e.auction.previous).includes("L3"), false);
+});
+
+test("a stock out of scope has no limits; the book is deduped; at and news times are checked", () => {
+  const e = buildPlanEvidence(planEvidenceInput({
+    news: [
+      { time: "2026-12-18T12:10:00.000Z", title: "后来的" },
+      { time: "2026-12-18 19:30", title: "先来的" },
+      { time: "2026-12-18", title: "只有日期" },
+      { time: "昨天", title: "读不出时间" },
+    ],
+    rules: { ...planEvidenceInput().rules, book: [{ id: "P0480", text: "打板" }, { id: "P0480", text: "又一遍" }] },
+  }));
+  assert.deepEqual(e.stocks.sz300750, { name: "宁德时代", prevCloseCents: 25000, limitUpCents: null, limitDownCents: null, inScope: false });
+  assert.deepEqual(e.rules.book, [{ id: "P0480", text: "打板" }]);
+  assert.deepEqual(e.news.map((n) => [n.time, n.title]), [["2026-12-18", "只有日期"], ["2026-12-18 19:30", "先来的"], ["2026-12-18 20:10", "后来的"]]);
+  assert.equal(e.trimmed.news, 1);
+  for (const at of [undefined, "", "2026-12-18", "not a time"])
+    assert.throws(() => buildPlanEvidence(planEvidenceInput({ at })), TypeError);
+});

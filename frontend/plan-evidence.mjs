@@ -14,11 +14,13 @@
 // Size (preflight S18): 200 KB is the ceiling; each round trims to its budget —
 // close/pre/midday 120 KB, auction 60 KB — dropping the oldest news first, then
 // the book from its end, then members from the end of the longest line (each
-// line keeps its first). `trimmed` counts everything left out, caps included.
+// line keeps its first), then today's oldest looks, then the last plan's
+// reasons. `trimmed` counts everything left out, caps included; `size` says
+// whether the evidence is still over the round's budget.
 //
 // The owner's real trades (trades.jsonl) never get in: only the keys named
 // here are read, and the account is the paper account's view.
-import { inScope, limitPrices } from "./exchange-rules.mjs";
+import { beijing, inScope, limitPrices, rulesOn } from "./exchange-rules.mjs";
 import { ROUNDS, evidenceIds } from "./plan-contract.mjs";
 
 export { evidenceIds };
@@ -87,14 +89,18 @@ function identitiesOf(identities, symbol) {
   return { owner: one(found?.owner), model: one(found?.model), rule: one(found?.rule) };
 }
 
-function stocksOf(stocks) {
+// The target day's limits from the last close before it; none for a stock outside the
+// account's scope (its board may have other limits, and it is never bought).
+function stocksOf(stocks, date) {
+  const rules = rulesOn(date);
   const entries = stocks instanceof Map ? [...stocks] : isObject(stocks) ? Object.entries(stocks) : [];
   const out = {};
   for (const [symbol, stock] of entries) {
     const name = isText(stock?.name) ? stock.name : null;
     const prev = Number.isInteger(stock?.prevCloseCents) && stock.prevCloseCents > 0 ? stock.prevCloseCents : null;
-    const limits = prev === null ? null : limitPrices(prev);
-    out[symbol] = { name, prevCloseCents: prev, limitUpCents: limits?.up ?? null, limitDownCents: limits?.down ?? null, inScope: inScope({ symbol, name }).ok };
+    const scoped = inScope({ symbol, name }).ok;
+    const limits = prev === null || !scoped ? null : limitPrices(prev, rules);
+    out[symbol] = { name, prevCloseCents: prev, limitUpCents: limits?.up ?? null, limitDownCents: limits?.down ?? null, inScope: scoped };
   }
   return out;
 }
@@ -114,12 +120,53 @@ function accountOf(account, input) {
   return out;
 }
 
-// The last plan (the pre-open version) the auction round revises; its buys' ids kept as buyId.
+// The last plan (the pre-open version) the auction round revises; its buys' ids kept as
+// buyId. What it cited were the ids of its own evidence, which mean other things here: its
+// refs, its buys' lines and its skips' line targets are left out, so none can be copied.
+const LINE_ID = /^L\d+$/;
 function previousOf(previous) {
   if (!isObject(previous)) return null;
   const out = copyOf(previous);
-  if (Array.isArray(previous.buys)) out.buys = previous.buys.map((buy, i) => ({ ...(isText(buy?.id) ? { buyId: buy.id } : {}), ...out.buys[i] }));
+  if (Array.isArray(previous.buys)) out.buys = previous.buys.map((buy, i) => {
+    const { line: _, ...rest } = out.buys[i] ?? {};
+    if (Array.isArray(rest.why)) rest.why = rest.why.map((why) => (isObject(why) ? { text: why.text ?? null } : why));
+    return { ...(isText(buy?.id) ? { buyId: buy.id } : {}), ...rest };
+  });
+  if (Array.isArray(out.skips)) out.skips = out.skips.map((skip) => {
+    if (!isObject(skip) || !(isText(skip.target) && LINE_ID.test(skip.target))) return skip;
+    const { target: _, ...rest } = skip;
+    return rest;
+  });
   return out;
+}
+
+// The last plan's reasons, for when the evidence is too big: each part keeps what it does.
+function dropReasons(previous) {
+  if (!isObject(previous)) return false;
+  let dropped = false;
+  const strip = (item) => {
+    if (isObject(item) && "why" in item) {
+      delete item.why;
+      dropped = true;
+    }
+  };
+  strip(previous.stance);
+  for (const part of ["buys", "holds", "skips"]) list(previous[part]).forEach(strip);
+  return dropped;
+}
+
+// A news time as "YYYY-MM-DD HH:MM" (Beijing) or "YYYY-MM-DD"; null when it cannot be read.
+function newsTime(time) {
+  if (!isText(time)) return null;
+  const local = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?)?$/.exec(time.trim());
+  if (local) return local[2] === undefined ? local[1] : `${local[1]} ${local[2]}:${local[3]}`;
+  if (!/^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:?\d{2})$/.test(time.trim())) return null;
+  try {
+    const { date, clock } = beijing(time.trim());
+    return `${date} ${clock.slice(0, 5)}`;
+  } catch {
+    return null;
+  }
 }
 
 // Puts the ids on, from position: called again after every trim so they stay 1, 2, 3….
@@ -144,7 +191,8 @@ function number(e) {
 }
 
 // Trims e (numbered) to `budget` bytes: news (oldest first), then the book (from its end), then
-// members (the longest line's last, each line keeping its first). Returns the bytes left.
+// members (the longest line's last, each line keeping its first), then today's looks (oldest
+// first), then the last plan's reasons. Returns the bytes left.
 function trim(e, budget, trimmed) {
   const count = (key) => { trimmed[key] = (trimmed[key] ?? 0) + 1; };
   let total = bytesOf(e);
@@ -167,6 +215,15 @@ function trim(e, budget, trimmed) {
       count("members");
       cut = true;
     }
+    while (total > budget && e.market.today.length > 0) {
+      total -= bytesOf(e.market.today.shift()) + 1;
+      count("looks");
+      cut = true;
+    }
+    if (total > budget && dropReasons(e.auction?.previous)) {
+      trimmed.previousWhy = 1;
+      cut = true;
+    }
     number(e);
     total = bytesOf(e);
     if (!cut) break;
@@ -181,15 +238,19 @@ function trim(e, budget, trimmed) {
  * rule }> }], forecast, auction: { look, stocks, orders, previous } (read only
  * in the auction round), account (the paper account's view), closed, settings,
  * locks, news: [{ time, title }], rules: { owner: [text], judgment, cards,
- * book: [{ id, text }] }, stocks: Map<symbol, { name, prevCloseCents }>,
- * ownerVoided: [symbol], missing: [what could not be read] }.
- * → the evidence, with the full id set as a non-enumerable `ids`. Throws a
- * RangeError when it cannot be trimmed under MAX_EVIDENCE_BYTES.
+ * book: [{ id, text }] }, stocks: Map<symbol, { name, prevCloseCents }> with
+ * prevCloseCents the last close before `date` (in the close round, today's
+ * close), ownerVoided: [symbol], missing: [what could not be read] }.
+ * → the evidence, with the full id set as a non-enumerable `ids`, and `size`:
+ * { bytes, budget, over } — over when even trimmed it is above the round's
+ * budget (the caller logs it). Throws a RangeError when it cannot be trimmed
+ * under MAX_EVIDENCE_BYTES.
  */
 export function buildPlanEvidence(input) {
   const { date, round, at } = input ?? {};
   if (!ROUNDS.includes(round)) throw new TypeError(`unknown round: ${round}`);
   if (!isText(date) || !DATE.test(date)) throw new TypeError(`not a date: ${date}`);
+  if (!isText(at) || !/^\d{4}-\d{2}-\d{2}T/.test(at) || !Number.isFinite(Date.parse(at))) throw new TypeError(`not an ISO time: ${at}`);
   const auctionRound = round === "auction";
   const trimmed = {};
   const leaveOut = (key, n) => { if (n > 0) trimmed[key] = (trimmed[key] ?? 0) + n; };
@@ -212,11 +273,15 @@ export function buildPlanEvidence(input) {
   const account = accountOf(input.account, input);
   if (account) account.closed = capped(account.closed, MAX_CLOSED, "closed", { newest: true });
 
-  const news = list(input.news).filter((item) => isText(item?.title))
-    .map((item) => ({ time: isText(item.time) ? item.time : "", title: item.title }))
+  // News with a time that cannot be read is left out (counted); the rest by time, oldest first.
+  const titled = list(input.news).filter((item) => isText(item?.title));
+  const news = titled.map((item) => ({ time: newsTime(item.time), title: item.title })).filter((item) => item.time !== null)
     .sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+  leaveOut("news", titled.length - news.length);
 
-  const book = list(input.rules?.book).filter((p) => isText(p?.id) && PARAGRAPH_ID.test(p.id) && isText(p.text)).map((p) => ({ id: p.id, text: p.text }));
+  const seen = new Set();
+  const book = list(input.rules?.book).filter((p) => isText(p?.id) && PARAGRAPH_ID.test(p.id) && isText(p.text) && !seen.has(p.id) && seen.add(p.id))
+    .map((p) => ({ id: p.id, text: p.text }));
   const auction = auctionRound && isObject(input.auction)
     ? {
       look: copyOf(input.auction.look),
@@ -230,7 +295,7 @@ export function buildPlanEvidence(input) {
     v: 1,
     date,
     round,
-    at: isText(at) ? at : null,
+    at,
     market: { closes: capped(closes, MAX_CLOSES, "closes", { newest: true }).map((c) => copyOf(c)), today: list(input.market?.today).map((look) => copyOf(look)) },
     lines,
     forecast: copyOf(input.forecast),
@@ -243,13 +308,18 @@ export function buildPlanEvidence(input) {
       cards: list(input.rules?.cards).map((card) => copyOf(card)),
       book: capped(book, auctionRound ? AUCTION_MAX_BOOK : MAX_BOOK, "book"),
     },
-    stocks: stocksOf(input.stocks),
+    stocks: stocksOf(input.stocks, date),
     ownerVoided: list(input.ownerVoided).filter(isText),
     missing: list(input.missing).filter(isText),
     trimmed,
+    size: null,
   };
   number(evidence);
-  const bytes = trim(evidence, ROUND_BUDGET_BYTES[round], trimmed);
+  const budget = ROUND_BUDGET_BYTES[round];
+  trim(evidence, budget, trimmed);
+  evidence.size = { bytes: 0, budget, over: false };
+  const bytes = bytesOf(evidence);
+  evidence.size = { bytes, budget, over: bytes > budget };
   if (bytes > MAX_EVIDENCE_BYTES)
     throw new RangeError(`证据裁到底还有 ${Math.ceil(bytes / 1024)} KB，超过 200 KB 的上限`);
   Object.defineProperty(evidence, "ids", { value: evidenceIds(evidence), enumerable: false });
