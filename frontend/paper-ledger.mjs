@@ -106,6 +106,8 @@ function emptyAccount() {
     // that origin opens takes them; a buy of another origin never does. Those
     // of a buy whose orders all died unfilled go at the next day's first record.
     waitingRules: new Map(),
+    // The latest date of a record folded so far.
+    lastDate: null,
     // Every record that carried an opId, by that opId: the owner's operations
     // are found here to tell a retry from a conflict.
     ops: new Map(),
@@ -373,9 +375,6 @@ function lapseBefore(account, date) {
   }
 }
 
-// The latest date folded so far, per account: a record of a later date drops dead waiting rules once.
-const foldedDate = new WeakMap();
-
 // Rules waiting for a buy whose orders all ended before `date` with nothing
 // filled are dropped: that buy will never open the holding. Rules registered
 // before any order of their origin (the evening before) are kept for it.
@@ -396,11 +395,9 @@ function dropDeadWaiting(account, date) {
 /** Folds `record` into `account` in place. Call `checkAppend` first. */
 export function applyRecord(account, record) {
   lapseBefore(account, record.date);
-  const before = foldedDate.get(account);
-  if (before === undefined || record.date > before) {
-    if (before !== undefined) dropDeadWaiting(account, record.date);
-    foldedDate.set(account, record.date);
-  }
+  // A record of a later date than any folded so far drops dead waiting rules, once a day.
+  if (account.lastDate !== null && record.date > account.lastDate) dropDeadWaiting(account, record.date);
+  if (account.lastDate === null || record.date > account.lastDate) account.lastDate = record.date;
   account.ids.add(record.id);
   if (nonEmpty(record.opId)) account.ops.set(record.opId, record);
   switch (record.kind) {

@@ -1866,3 +1866,73 @@ test("a held sell released before a restart at 14:58 is priced again from the la
   // At 6.86 it would not fill at a 6.60 close; at 6.47 it fills in full.
   assert.deepEqual(fills.map((r) => [r.orderId, r.qty, r.priceCents, r.how]), [[id, 4_500, 660, "竞价成交"]]);
 });
+
+// ---- Task 3 fix round 1 ----
+
+test("a plan whose symbols throw does not stop the look: a holding's 跌到就卖 still goes out", (t) => {
+  const logged = [];
+  const pool = { facts: async () => new Map() };
+  const s = setup(t, { seed: [opened(), ...holding()], pool });
+  const account = s.make({
+    log: (m) => logged.push(m),
+    triggers: { symbols: () => { throw new Error("plan down"); }, intents: () => [] },
+  });
+  s.setNow("10:00:00");
+  assert.deepEqual(account.symbols(), [{ symbol: "sz000796", why: "holding" }]);
+  account.onLook(look("10:00:00", [kaisa("10:00:00", { last: 630, bids: [[629, 100_000]], asks: [[631, 100_000]] })]));
+  const orders = s.fresh().filter((r) => r.kind === "order");
+  assert.deepEqual(orders.map((r) => [r.side, r.how]), [["sell", "跌到就卖"]]);
+  assert.ok(logged.some((m) => /plan down/.test(m)));
+});
+
+test("an entryHolds that throws at 09:19:45 cannot tell, and the 排板 is cancelled", (t) => {
+  const { order, records } = boardAt0919(t, look("09:19:45", [auctionYi("09:19:45")]), { entryHolds: () => { throw new Error("executor down"); } });
+  assert.deepEqual(records.map((r) => [r.kind, r.orderId, r.why]), [["cancel", order.id, "这一条的条件看不清，按撤算"]]);
+});
+
+test("breakKnown: a stock quoted more than 60 s behind the batch may have broken unseen", (t) => {
+  let known = null;
+  const s = setup(t);
+  const account = s.make({ triggers: { symbols: () => ["sz000301", "sh600100"], intents: (ctx) => { known = ctx.breakKnown("sz000301"); return []; } } });
+  account.onLook(look("10:00:03", [bing("10:00:03"), jia("10:00:03")]));
+  assert.equal(known, true);
+  // Unchanged since the last look: it traded nothing in between.
+  account.onLook(look("10:00:06", [bing("10:00:03"), jia("10:00:06")]));
+  assert.equal(known, true);
+  account.onLook(look("10:02:00", [bing("10:00:30"), jia("10:02:00")]));
+  assert.equal(known, false);
+});
+
+test("a plan's reason given in 09:20–09:30 is carried out at the first look from 09:30; one given from 14:57 never is", (t) => {
+  const why = "这条作废了：换了新一版";
+  // A 排板 kept at 09:19:45, queued at the open behind 3,000,000.
+  const s = setup(t);
+  let reason = null;
+  const account = s.make({ planCancel: () => reason });
+  const l1 = look("09:15:03", [auctionYi("09:15:03")]);
+  account.onLook(l1);
+  const board = account.submitBuy(intent("sz000200", "排板"), l1).order;
+  account.onLook(look("09:19:45", [auctionYi("09:19:45")]));
+  reason = why;
+  account.onLook(look("09:21:00", [auctionYi("09:21:00")]));
+  const sealedOpen = (at) => yi(at, { last: 550, open: 550, volume: 200_000, bids: [[550, 3_000_000]], asks: [] });
+  account.onLook(look("09:25:03", [sealedOpen("09:25:03")]));
+  assert.deepEqual(s.fresh().filter((r) => r.kind === "cancel"), []);
+  account.onLook(look("09:30:00", [sealedOpen("09:30:00")]));
+  assert.deepEqual(s.fresh().filter((r) => r.kind === "cancel").map((r) => [r.orderId, r.why, r.by]), [[board.id, why, "system"]]);
+
+  // A resting 低吸 the plan turns against at 14:58: the close auction keeps it, and it expires.
+  const c = setup(t);
+  let late = null;
+  const closing2 = c.make({ planCancel: () => late });
+  const l2 = look("14:56:00", [jia("14:56:00")]);
+  closing2.onLook(l2);
+  const dip = closing2.submitBuy(intent("sh600100", "低吸", { fraction: 1, params: { priceCents: 1000 } }), l2).order;
+  c.fresh();
+  late = why;
+  closing2.onLook(look("14:58:00", [jia("14:58:00")]));
+  closing2.onLook(look("14:59:30", [jia("14:59:30")]));
+  assert.deepEqual(c.fresh().filter((r) => r.kind === "cancel"), []);
+  closing2.onLook(look("15:00:05", [closing(jia, "15:00:02", 1005)]));
+  assert.deepEqual(c.fresh().filter((r) => r.kind === "cancel").map((r) => [r.orderId, r.why]), [[dip.id, "过期"]]);
+});

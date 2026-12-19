@@ -313,6 +313,17 @@ export function createPaperAccount({
     return out;
   }
 
+  // The plan's stocks; a plan that fails names none, and the look goes on.
+  function planSymbols() {
+    try {
+      const symbols = plan.symbols() ?? [];
+      return Array.isArray(symbols) ? symbols : [];
+    } catch (e) {
+      log(`paper account: the plan's symbols failed: ${e?.message ?? e}`);
+      return [];
+    }
+  }
+
   // The symbols the account trades or holds on `date`, the plan's, and the ones the holdings' 竞价卖 watch.
   function interest(date) {
     const out = new Map();
@@ -321,7 +332,7 @@ export function createPaperAccount({
       if (liveOn(order, date) && !out.has(order.record.symbol)) out.set(order.record.symbol, "order");
     }
     for (const symbol of account.positions.keys()) if (!out.has(symbol)) out.set(symbol, "holding");
-    for (const symbol of plan.symbols() ?? []) if (!out.has(symbol)) out.set(symbol, "plan");
+    for (const symbol of planSymbols()) if (!out.has(symbol)) out.set(symbol, "plan");
     for (const position of account.positions.values()) {
       for (const symbol of watchedBy(position)) if (!out.has(symbol)) out.set(symbol, "watch");
     }
@@ -359,6 +370,18 @@ export function createPaperAccount({
     }
   }
 
+  // In continuous trading, a stock out of this look (cut from the 40) or quoted
+  // more than 60 s behind the batch could break unseen. One whose quote did not
+  // move since the last look traded nothing in between and stays visible.
+  function loseSight(ctx) {
+    if (ctx.phase !== "continuous") return;
+    for (const [symbol, sd] of day.syms) {
+      if (!sd.breaksVisible) continue;
+      const b = ctx.books.get(symbol);
+      if (!b || !Number.isFinite(b.quotedMs) || ctx.newest - b.quotedMs > LAG_MS) sd.breaksVisible = false;
+    }
+  }
+
   // After a good look: the last quote processed, and the books later steps are priced against.
   function remember(ctx) {
     for (const symbol of ctx.fresh) {
@@ -372,11 +395,7 @@ export function createPaperAccount({
       for (const release of RELEASES) if (ctx.clock < release) sd.before[release] = b;
       if (ctx.clock < "14:57:00") sd.preCloseBook = b;
     }
-    if (ctx.phase === "continuous") {
-      day.gapped = false;
-      // A stock out of this look (cut from the 40) could break unseen.
-      for (const [symbol, sd] of day.syms) if (sd.breaksVisible && !ctx.books.has(symbol)) sd.breaksVisible = false;
-    }
+    if (ctx.phase === "continuous") day.gapped = false;
   }
 
   function takeNotes(ctx) {
@@ -427,7 +446,7 @@ export function createPaperAccount({
       if ((position.rules?.list ?? []).some((rule) => rule.kind === "break")) symbols.add(symbol);
     }
     // The plan's stocks not watched before 09:30: whether they broke is the pool's to tell (preflight S2).
-    for (const symbol of plan.symbols() ?? []) if (!day.syms.get(symbol)?.seenEarly) symbols.add(symbol);
+    for (const symbol of planSymbols()) if (!day.syms.get(symbol)?.seenEarly) symbols.add(symbol);
     if (symbols.size === 0) return;
     const cache = poolCache;
     cache.askedMs = ctx.at.getTime();
@@ -832,9 +851,19 @@ export function createPaperAccount({
         const minSealWan = record.params?.minSealWan;
         if (!auction?.atLimitUp) why = "竞价价格不在涨停价";
         else if (Number.isFinite(minSealWan) && minSealWan > 0 && auction.sealCents < minSealWan * 1_000_000) why = `竞价封单不到 ${minSealWan} 万`;
-        else if (!entryHolds({ ...hooksOf(ctx), order: record, book, auction })) why = "这一条的条件不再成立";
+        else why = boardReason(record, book, auction, ctx);
       }
       if (why) cancel(order, why, ctx.at);
+    }
+  }
+
+  // A 排板's own conditions at 09:19:45: a plan that cannot tell cancels it (design §7.11).
+  function boardReason(record, book, auction, ctx) {
+    try {
+      return entryHolds({ ...hooksOf(ctx), order: record, book, auction }) ? null : "这一条的条件不再成立";
+    } catch (e) {
+      log(`paper account: the plan could not say whether to keep ${record.id}: ${e?.message ?? e}`);
+      return "这一条的条件看不清，按撤算";
     }
   }
 
@@ -1063,6 +1092,7 @@ export function createPaperAccount({
     Object.assign(ctx, { fresh: null, total: null, locks: null, hooks: null });
     freshOf(ctx);
     observe(ctx);
+    loseSight(ctx);
     noteUndecided(ctx);
     match(ctx);
     askPool(ctx);
@@ -1092,6 +1122,7 @@ export function createPaperAccount({
       if (!ctx.good) continue;
       freshOf(ctx);
       observe(ctx);
+      loseSight(ctx);
       if (AUCTION.has(ctx.phase)) {
         for (const order of liveOrders()) {
           const { record } = order;
