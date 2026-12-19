@@ -4,8 +4,11 @@
 // (line-model.json, { v: 1, date, runs, intraday, answers }, date = Beijing date, reset
 // on a new day; a damaged record counts as a full day). Every call of
 // runLines is a run and is counted before it starts, a retry too; a skipped
-// request starts nothing and counts nothing. One request at a time per
-// model: a second one while a run is going is skipped. Each try gets its own
+// request starts nothing and counts nothing. One model run at a time: a
+// request holds the model lane (model-lane.mjs, shared with the plan rounds)
+// for its whole run; one that cannot take it at once (another run going or
+// waiting, or 09:20–09:30 kept for the post-auction round) is skipped as
+// busy, to be asked again later. Each try gets its own
 // run id and directory (directory/<run>/, made by the runner, which writes
 // evidence.json and output.json there);
 // directories older than keepDays (by mtime) are removed at each request.
@@ -23,6 +26,7 @@ import { buildNamingEvidence, decisionsOf, isRealDate } from "./line-naming.mjs"
 import { lineCounts } from "./line-groups.mjs";
 import { ROUND_WHY, lineOf } from "./line-ledger.mjs";
 import { previousTradingDates } from "./market-calendar.mjs";
+import { createModelLane } from "./model-lane.mjs";
 
 export const COUNT_FILE = "line-model.json";
 // One line a run the model made (a retry too), append-only:
@@ -49,6 +53,7 @@ const RECENT_DAYS = 5;
 const OFF = "模型关着。";
 const NO_LOGIN = "本项目的 Codex CLI 尚未登录。";
 const BUSY = "上一轮还在跑。";
+const AUCTION_KEPT = "09:20–09:30 留给竞价后那一轮。";
 const NOT_RUN = "模型这一轮没跑成。";
 
 const BEIJING_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
@@ -74,8 +79,8 @@ export function createLineModel({
   maxAnswersPerDay = 12,
   keepDays = 45,
   log = () => {},
+  lane = createModelLane({ now }),
 }) {
-  let busy = false;
   let last = null;
   const today = () => BEIJING_DATE.format(now());
 
@@ -228,6 +233,12 @@ export function createLineModel({
   const checkKind = (kind) => {
     if (kind !== "intraday" && kind !== "close" && kind !== "answer") throw new TypeError("line model request kind must be intraday, close or answer");
   };
+  const laneKind = (kind) => (kind === "answer" ? "answer" : "lines");
+  // Why the lane turns this kind down now, in words, or null.
+  const laneWords = (kind) => {
+    const why = lane.refusal(laneKind(kind));
+    return why === null ? null : why === "auction-only" ? AUCTION_KEPT : BUSY;
+  };
 
   return {
     /**
@@ -238,10 +249,12 @@ export function createLineModel({
      */
     async ready(kind) {
       checkKind(kind);
-      // Busy is said apart: a round turned down only because another was going may be asked again soon.
-      if (busy) {
-        finish(kind, { status: "skipped", reason: BUSY });
-        return { ok: false, reason: BUSY, busy: true };
+      // Busy is said apart: a round turned down only because the lane was taken (or kept for
+      // the auction round) may be asked again soon.
+      const taken = laneWords(kind);
+      if (taken) {
+        finish(kind, { status: "skipped", reason: taken });
+        return { ok: false, reason: taken, busy: true };
       }
       let reason = !enabled ? OFF : capReason(kind, count());
       if (!reason) reason = (await configured()).reason ?? null;
@@ -251,12 +264,12 @@ export function createLineModel({
     },
     async request({ kind, evidence }) {
       checkKind(kind);
-      if (busy) return finish(kind, { status: "skipped", reason: BUSY, busy: true });
-      busy = true;
+      const release = lane.tryHold(laneKind(kind));
+      if (!release) return finish(kind, { status: "skipped", reason: laneWords(kind) ?? BUSY, busy: true });
       try {
         return finish(kind, await requestNow(kind, evidence));
       } finally {
-        busy = false;
+        release();
       }
     },
     status() {
