@@ -1343,9 +1343,12 @@ export function createPaperAccount({
         if (sd.lastSeen) books.set(symbol, sd.lastSeen);
         if (sd.state) states.set(symbol, sd.state);
       }
+      // What is ahead of each order at its limit in the opening auction, as tracked today (before the match).
+      const auctionAhead = new Map();
+      for (const [id, mem] of mems) if (!mem.openSettled && Number.isFinite(mem.auction?.aheadShares)) auctionAhead.set(id, mem.auction.aheadShares);
       return paperView({
         today: date, clock, phase: phaseAt(at, cal.isKnownTradingDate), account, error, settings, books, states,
-        cancels: cancelsById, fills: fillsById, lastLookAt, damaged,
+        cancels: cancelsById, fills: fillsById, lastLookAt, damaged, auctionAhead,
       });
     },
   };

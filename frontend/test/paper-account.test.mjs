@@ -308,6 +308,34 @@ test("from 09:20 to 09:30 nothing is cancelled; a cancel asked then goes at 09:3
 // 乙 after the auction: open 5.05, ask 5.06.
 const afterOpenYi = (at, fields = {}) => yi(at, { last: 505, open: 505, volume: 1_000_000, bids: [[505, 10_000]], asks: [[506, 10_000]], ...fields });
 
+test("the view's orders carry a held order's release time and what is ahead of a 排板 in the opening auction", (t) => {
+  const s = setup(t);
+  const account = s.make();
+  const l1 = look("09:15:03", [auctionYi("09:15:03")]);
+  account.onLook(l1);
+  const board = account.submitBuy(intent("sz000200", "排板"), l1).order;
+  account.onLook(look("09:15:06", [auctionYi("09:15:06")]));
+  s.setNow("09:15:07");
+  const before = account.view().orders.find((o) => o.id === board.id);
+  // Everything at the limit the first time it is seen there: 200,000 matched + 3,000,000 unmatched bids.
+  assert.equal(before.auctionAheadShares, 3_200_000);
+  assert.equal(before.releaseAt, null);
+
+  // After the open's match the opening-auction count is gone (the queue says what is ahead).
+  s.setNow("09:26:00");
+  account.onLook(look("09:26:00", [yi("09:25:03", { last: 550, open: 550, volume: 200_000, bids: [[550, 3_000_000]], asks: [] })]));
+  assert.equal(account.view().orders.find((o) => o.id === board.id).auctionAheadShares, null);
+
+  // A 开盘买 is held until 09:30:00.
+  const other = setup(t);
+  const second = other.make();
+  const l = look("09:26:00", [afterOpenYi("09:25:03")]);
+  other.setNow("09:26:00");
+  second.onLook(l);
+  const held = second.submitBuy(intent("sz000200", "开盘买"), l).order;
+  assert.equal(second.view().orders.find((o) => o.id === held.id).releaseAt, "09:30:00");
+});
+
 test("a held order recalled before 09:30:00 never goes out", (t) => {
   const s = setup(t);
   const account = s.make();

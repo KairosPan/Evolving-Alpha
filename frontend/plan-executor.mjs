@@ -52,6 +52,8 @@ import { conditionText } from "./paper-view.mjs";
 import { beijing, rulesOn } from "./exchange-rules.mjs";
 
 export const MAX_TRIES = 3;
+// The why of a hold's entry record once its exits are registered: the hold goes on, it is not over.
+export const EXITS_REGISTERED = "卖法登记好了";
 
 const FINAL = new Set(["void", "done"]);
 const AUCTION_PHASES = new Set(["open-auction", "open-auction-locked"]);
@@ -482,7 +484,7 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
     (plan.holds ?? []).forEach((hold, i) => {
       const entryId = `v${v}-h${i + 1}`;
       if (!Array.isArray(hold.exits) || day().entries.get(entryId)?.state) return; // 照旧: what is registered stays
-      let why = "卖法登记好了";
+      let why = EXITS_REGISTERED;
       try {
         account()?.registerSellRules(hold.symbol, hold.exits, { planId, version: v });
       } catch (e) {

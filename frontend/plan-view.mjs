@@ -8,6 +8,7 @@
 
 import { beijing } from "./exchange-rules.mjs";
 import { isKnownTradingDate, tradingDaysBetween } from "./market-calendar.mjs";
+import { EXITS_REGISTERED } from "./plan-executor.mjs";
 import { inForce } from "./plan-ledger.mjs";
 import { targetOf } from "./plan-rounds.mjs";
 import { conditionText, ruleText } from "./paper-view.mjs";
@@ -30,6 +31,9 @@ const count = (n) => n.toLocaleString("en-US");
 const hhmm = (at) => beijing(new Date(at)).clock.slice(0, 5);
 const instant = (date, clock) => new Date(`${date}T${clock}+08:00`);
 const signed = (pct) => (pct < 0 ? `−${-pct}` : `+${pct}`);
+const pct = (n) => (n < 0 ? `−${-n}` : `${n}`);
+// Stage 1's words write a negative percent with "-"; the block says "−" throughout.
+const minus = (text) => text.replace(/(^|[^\w.])-(?=\d)/g, "$1−");
 
 // "前面 28 万手" / "前面 3,500 手" of the shares ahead in a queue.
 function aheadText(shares) {
@@ -52,8 +56,8 @@ export function planDayOf({ today, phase, calendar = { isKnownTradingDate } }) {
 
 // "a% 到 b% 之间" / "a% 以上" / "不到 b%" after `what`.
 function rangeText(what, { min, max }) {
-  if (given(min) && given(max)) return `${what}在 ${min}% 到 ${max}% 之间`;
-  return given(min) ? `${what}到 ${min}% 以上` : `${what}不到 ${max}%`;
+  if (given(min) && given(max)) return `${what}在 ${pct(min)}% 到 ${pct(max)}% 之间`;
+  return given(min) ? `${what}到 ${pct(min)}% 以上` : `${what}不到 ${pct(max)}%`;
 }
 
 // What a buy's way of buying does, from its own params (design §7.3).
@@ -99,17 +103,18 @@ function filledText(orders) {
 }
 
 // A live order of the plan's in words; null when it is not live.
-function liveText(order, method, clock) {
+function liveText(order, method) {
   switch (order.status) {
     case "压着":
       return order.releaseAt ? `压着，${order.releaseAt.slice(0, 5)} 报出` : "压着";
     case "在竞价里":
-      return `在竞价里排着${aheadText(order.aheadShares)}`;
+      // Before the open's match: what was at the limit ahead of it, when the account tracked it.
+      return `在竞价里排着${Number.isFinite(order.auctionAheadShares) ? aheadText(order.auctionAheadShares).replace("前面", "前面还有") : ""}`;
     case "排队中":
-      if (!AUCTION_WAYS.has(method)) return `在板上排着${aheadText(order.aheadShares)}`;
-      return clock < "09:30:00"
-        ? `在竞价里排着${aheadText(order.aheadShares)}`
-        : `开盘一字没排到，还在板上排${aheadText(order.aheadShares)}`;
+      // A queue on an auction buy means the open was 一字 and it did not fill (design §7.10).
+      return AUCTION_WAYS.has(method)
+        ? `开盘一字没排到，还在板上排${aheadText(order.aheadShares)}`
+        : `在板上排着${aheadText(order.aheadShares)}`;
     case "挂着":
     case "部分成交":
       return "已挂单";
@@ -124,7 +129,7 @@ function pausedText(why) {
   return `暂停（${why}）`;
 }
 
-function buyStatus(buy, entry, orders, clock) {
+function buyStatus(buy, entry, orders) {
   const live = orders.filter((order) => LIVE.has(order.status));
   const filled = filledText(orders);
   if (filled) {
@@ -136,15 +141,15 @@ function buyStatus(buy, entry, orders, clock) {
   if (state === "done") return `没成交：${entry.why ?? "没说原因"}`;
   if (state === "paused") return pausedText(entry.why);
   for (const order of live) {
-    const text = liveText(order, buy.method, clock);
+    const text = liveText(order, buy.method);
     if (text) return order.cancelRequested ? `${text}，撤单等能撤的时候撤` : text;
   }
-  if (state === "waitingAuction" || AUCTION_WAYS.has(buy.method)) return "等竞价";
-  return entry?.why ? `等条件（${entry.why}）` : "等条件";
+  const waitingFor = state === "waitingAuction" || AUCTION_WAYS.has(buy.method) ? "等竞价" : "等条件";
+  return entry?.why ? `${waitingFor}（${entry.why}）` : waitingFor;
 }
 
 // A hold by its position and today's sells (its ledger record only says the exits were registered).
-function holdStatus(hold, entry, position, orders, clock) {
+function holdStatus(hold, entry, position, orders) {
   const sells = orders.filter((order) => order.side === "sell" && order.symbol === hold.symbol);
   const sold = filledText(sells);
   const parts = [];
@@ -152,12 +157,12 @@ function holdStatus(hold, entry, position, orders, clock) {
   if (sold) parts.push(`卖了 ${sold.text}`);
   for (const order of sells) {
     if (!LIVE.has(order.status)) continue;
-    const text = liveText(order, null, clock);
+    const text = liveText(order, null);
     if (text) parts.push(text === "已挂单" ? "卖单挂着" : `卖单${text.replace(/^在板上排着/, "排着")}`);
     break;
   }
   if (parts.length === 0) parts.push("不在手里了");
-  if (entry?.why && entry.why !== "卖法登记好了") parts.push(entry.why);
+  if (entry?.why && entry.why !== EXITS_REGISTERED) parts.push(entry.why);
   return parts.join("；");
 }
 
@@ -172,8 +177,9 @@ function madeText(day, at) {
   return text;
 }
 
-function noneText({ forToday, day, rounds, model }) {
-  const modelWhy = model?.enabled === false
+function noneText({ forToday, day, rounds, model, today }) {
+  // The model's status is of its own day; yesterday's count says nothing about today.
+  const modelWhy = model?.date !== today ? null : model?.enabled === false
     ? "预案的模型关着"
     : Number.isInteger(model?.runs) && Number.isInteger(model?.max) && model.runs >= model.max ? "今天的模型轮数用完了" : null;
   if (forToday) {
@@ -191,7 +197,7 @@ function noneText({ forToday, day, rounds, model }) {
 function isTrial(first, date) {
   if (!first || date <= first) return true;
   const between = tradingDaysBetween(first, date);
-  return between === null || between < TRIAL_DAYS;
+  return between !== null && between < TRIAL_DAYS; // a calendar that cannot answer does not make it a trial
 }
 
 /**
@@ -221,7 +227,7 @@ export function planView({
     made: madeText(plans, at),
   };
   if (!version) {
-    return { ...head, stance: null, none: noneText({ forToday: day === today, day: plans, rounds, model }), rows: [], note: NOTE };
+    return { ...head, stance: null, none: noneText({ forToday: day === today, day: plans, rounds, model, today }), rows: [], note: NOTE };
   }
 
   const { plan } = version;
@@ -254,12 +260,12 @@ export function planView({
       entryId, kind: "buy",
       head: `${buy.name || buy.symbol}  ${METHOD_WORDS[buy.method] ?? buy.method}  ${buy.fraction} 成`,
       sub: buySub(buy),
-      status: buyStatus(buy, entry, ordersOf(entryId), clock),
+      status: buyStatus(buy, entry, ordersOf(entryId)),
       detail: {
         modes: [...buy.modes],
-        require: buy.require.map((condition) => conditionText(condition, nameOf)),
-        voidIf: buy.voidIf.map((condition) => conditionText(condition, nameOf)),
-        exits: buy.exits.map((rule) => ruleText(rule, null, nameOf)),
+        require: buy.require.map((condition) => minus(conditionText(condition, nameOf))),
+        voidIf: buy.voidIf.map((condition) => minus(conditionText(condition, nameOf))),
+        exits: buy.exits.map((rule) => minus(ruleText(rule, null, nameOf))),
         why: buy.why.map(({ text, refs }) => ({ text, refs: [...refs] })),
         line: lineOf(buy.line), identity: buy.identity, ownerDiffers: buy.ownerDiffers ?? null,
       },
@@ -271,13 +277,13 @@ export function planView({
     const position = positions.get(hold.symbol) ?? null;
     const same = !Array.isArray(hold.exits);
     const exits = same
-      ? (position?.rules ?? []).map((rule) => rule.text)
-      : hold.exits.map((rule) => ruleText(rule, position, nameOf));
+      ? (position?.rules ?? []).map((rule) => minus(rule.text))
+      : hold.exits.map((rule) => minus(ruleText(rule, position, nameOf)));
     rows.push({
       entryId, kind: "hold",
       head: hold.name || nameOf(hold.symbol) || hold.symbol,
       sub: same ? (exits.length ? `照旧：${exits.join("；")}` : "照旧") : exits.join("；"),
-      status: holdStatus(hold, entries.get(entryId), position, orders, clock),
+      status: holdStatus(hold, entries.get(entryId), position, orders),
       detail: { modes: [], require: [], voidIf: [], exits, why: hold.why ? [{ text: hold.why, refs: [] }] : [], line: null, identity: null, ownerDiffers: null },
       canVoid: false,
     });

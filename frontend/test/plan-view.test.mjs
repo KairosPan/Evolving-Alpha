@@ -56,7 +56,7 @@ function stateOf(plan, version, states = {}) {
 function order(fields) {
   return {
     id: "o1", at: `${TODAY}T09:47:12+08:00`, side: "buy", symbol: "sz000796", name: "凯撒旅业", qty: 4_500, origin: "buy.p-20261221.v2-b1",
-    priceCents: 675, how: "打板", by: "plan", status: "挂着", why: null, aheadShares: null, releaseAt: null, cancelRequested: false, fills: [],
+    priceCents: 675, how: "打板", by: "plan", status: "挂着", why: null, aheadShares: null, auctionAheadShares: null, releaseAt: null, cancelRequested: false, fills: [],
     ...fields,
   };
 }
@@ -102,7 +102,7 @@ test("the rows read as the design's example", () => {
   assert.match(b2.sub, /开盘一字没排到的，在板上排到 10:30/);
   assert.equal(b3.sub, "09:35–11:00 挂昨收 −3% 等回落");
   assert.deepEqual(b1.detail.modes, ["修复", "启动", "发酵"]);
-  assert.deepEqual(b1.detail.voidIf, ["凯撒旅业 竞价涨幅不到 -2%", "首开股份 今天炸过板"]);
+  assert.deepEqual(b1.detail.voidIf, ["凯撒旅业 竞价涨幅不到 −2%", "首开股份 今天炸过板"]);
   assert.deepEqual(b1.detail.require, []);
   assert.deepEqual(b1.detail.exits, ["收盘没板明天卖", "跌到成本 −5% 就卖", "最多拿 3 天"]);
   assert.deepEqual(b1.detail.why, [{ text: "新线里身位最高", refs: ["L1-1"] }, { text: "昨天首封最早", refs: ["L1-2"] }]);
@@ -110,7 +110,7 @@ test("the rows read as the design's example", () => {
   assert.equal(b1.detail.identity, "总龙");
   assert.equal(b3.detail.ownerDiffers, "所有者看成龙头，但昨天没封住");
   assert.equal(h1.head, "首开股份");
-  assert.equal(h1.sub, "竞价卖：竞价涨幅不到 -3%；09:35 没封板就卖；跌到 6.20 就卖；最多拿 2 天");
+  assert.equal(h1.sub, "竞价卖：竞价涨幅不到 −3%；09:35 没封板就卖；跌到 6.20 就卖；最多拿 2 天");
   assert.equal(s1.head, "地产这条线");
   assert.equal(s1.sub, "还在震荡，等总龙表态");
 });
@@ -135,7 +135,8 @@ test("each status from the ledgers", () => {
   });
   const [b1, b2, b3, h1, s1] = view.rows;
   assert.equal(b1.status, "已成交 09:51  4,500 股 @6.75");
-  assert.equal(b2.status, "在竞价里排着，前面 28 万手");
+  // A queue on a 排板 means the open was 一字 and it did not fill.
+  assert.equal(b2.status, "开盘一字没排到，还在板上排，前面 28 万手");
   assert.equal(b3.status, "暂停（现在是退潮）");
   assert.equal(h1.status, "拿着 1,000 股（封着）");
   assert.equal(s1.status, null);
@@ -166,19 +167,27 @@ test("each status from the ledgers", () => {
   assert.equal(early[0].status, "等竞价");
   assert.equal(early[1].status, "等竞价");
   assert.equal(early[2].status, "等条件");
+  const told = viewOf({ clock: "09:00:00", phase: "pre", state: stateOf(plan, 2, { "v2-b2": { state: "waiting", why: "现金不够" } }) }).rows;
+  assert.equal(told[1].status, "等竞价（现金不够）");
 
   // In the auction before the match; a 开盘买 held until 09:30; a part filled.
   const inAuction = later(
     { "v2-b1": { state: "placed", orderIds: ["o1"] }, "v2-b2": { state: "placed", orderIds: ["o2"] }, "v2-b3": { state: "placed", orderIds: ["o3"] } },
     [
       order({ id: "o1", status: "压着", releaseAt: "09:30:00", how: "开盘买" }),
-      order({ id: "o2", symbol: "sh600138", origin: "buy.p-20261221.v2-b2", how: "排板", status: "在竞价里" }),
+      order({ id: "o2", symbol: "sh600138", origin: "buy.p-20261221.v2-b2", how: "排板", status: "在竞价里", auctionAheadShares: 28_000_000 }),
       order({ id: "o3", symbol: "sz002707", origin: "buy.p-20261221.v2-b3", how: "低吸", status: "部分成交", qty: 3_000, fills: [{ ...fill, qty: 1_000, priceCents: 1_120 }] }),
     ],
     "09:26:00",
   ).rows;
   assert.equal(inAuction[0].status, "压着，09:30 报出");
-  assert.equal(inAuction[1].status, "在竞价里排着");
+  assert.equal(inAuction[1].status, "在竞价里排着，前面还有 28 万手");
+  const uncounted = later(
+    { "v2-b2": { state: "placed", orderIds: ["o2"] } },
+    [order({ id: "o2", symbol: "sh600138", origin: "buy.p-20261221.v2-b2", how: "排板", status: "在竞价里" })],
+    "09:16:00",
+  ).rows;
+  assert.equal(uncounted[1].status, "在竞价里排着");
   assert.equal(inAuction[2].status, "已成交 09:51  1,000 股 @11.20，还有 2,000 股挂着");
 
   // After the open a 排板 still queuing is on the board.
@@ -241,6 +250,11 @@ test("no plan: none says why", () => {
   assert.equal(notYet.none, "今天还没有预案");
   const off = planView({ today: TODAY, clock: "08:00:00", phase: "pre", rounds: rounds("今天还没有预案"), model: { ...model, enabled: false }, trial: null });
   assert.equal(off.none, "今天没有预案：预案的模型关着");
+  // The model's status of another day says nothing about today.
+  const stale = planView({ today: TODAY, clock: "08:00:00", phase: "pre", rounds: rounds("今天还没有预案"), model: { ...model, date: "2026-12-18", runs: 7 }, trial: null });
+  assert.equal(stale.none, "今天还没有预案");
+  const spent = planView({ today: TODAY, clock: "10:00:00", phase: "continuous", rounds: rounds("今天还没有预案"), model: { ...model, runs: 7 }, trial: null });
+  assert.equal(spent.none, "今天没有预案：今天的模型轮数用完了");
 
   // The next trading day's: the latest round on record that did not come through, or the close round running.
   const failed = { v: 1, kind: "round", id: `${TODAY}:close:1`, at: "2026-12-18T21:31:00+08:00", date: TODAY, round: "close", try: 1, run: null, ok: false, code: "LATE", why: "交晚了" };
@@ -265,6 +279,7 @@ test("trial for the first three trading days", () => {
   assert.equal(viewOf({ trial: "2026-12-17" }).trial, true); // Thu, Fri, Mon
   assert.equal(viewOf({ trial: "2026-12-16" }).trial, false); // Wed, Thu, Fri done
   assert.equal(viewOf({ trial: null }).trial, true); // the first plan is still to come
+  assert.equal(viewOf({ trial: "2025-12-01" }).trial, false); // the calendar cannot count from there
 });
 
 test("holds cannot be voided, buys and skips can", () => {

@@ -115,10 +115,11 @@ function statusOf(order, clock, cancel) {
  * account (the fold, or null when the ledger cannot be read), error, settings,
  * books: Map<symbol, Book> (the last seen today), states: Map<symbol, DayState>,
  * cancels: Map<orderId, cancel record>, fills: Map<orderId, fill records>,
- * lastLookAt: Date | null, damaged: { ledger, settings } }.
+ * lastLookAt: Date | null, damaged: { ledger, settings },
+ * auctionAhead: Map<orderId, shares ahead at its limit in the opening auction> (optional) }.
  */
 export function paperView(input) {
-  const { today, clock, phase, account, error, settings, books, states, cancels, fills, lastLookAt, damaged } = input;
+  const { today, clock, phase, account, error, settings, books, states, cancels, fills, lastLookAt, damaged, auctionAhead } = input;
   const damagedLines = { ledger: damaged?.ledger ?? 0, settings: damaged?.settings ?? 0 };
   const notices = [];
   if (error) notices.push(error);
@@ -173,7 +174,8 @@ export function paperView(input) {
     orders.push({
       id: record.id, at: record.at, side: record.side, symbol: record.symbol, name: record.name ?? null, qty: record.qty, origin: record.origin,
       priceCents: record.priceCents, how: record.how ?? null, by: record.by, status: statusOf(order, clock, cancel),
-      why: cancel?.why ?? record.why ?? null, aheadShares: order.queue?.aheadShares ?? null, releaseAt: record.releaseAt ?? null,
+      why: cancel?.why ?? record.why ?? null, aheadShares: order.queue?.aheadShares ?? null,
+      auctionAheadShares: auctionAhead?.get(record.id) ?? null, releaseAt: record.releaseAt ?? null,
       // The owner asked to cancel at a time the exchange takes none (09:20–09:30, lunch): it goes at the first moment it can.
       cancelRequested: order.cancelRequested === true,
       fills: (fills.get(record.id) ?? []).map((f) => ({ at: f.at, priceCents: f.priceCents, qty: f.qty, how: f.how, feesCents: f.feesCents })),
@@ -183,7 +185,7 @@ export function paperView(input) {
     if (record.date !== today) continue;
     orders.push({
       id: record.id, at: record.at, side: record.side, symbol: record.symbol, name: record.look?.name ?? null, qty: null, priceCents: null, origin: record.origin,
-      how: null, by: record.origin.startsWith("buy.") ? "plan" : "rule", status: "没下单", why: record.why, aheadShares: null, releaseAt: null,
+      how: null, by: record.origin.startsWith("buy.") ? "plan" : "rule", status: "没下单", why: record.why, aheadShares: null, auctionAheadShares: null, releaseAt: null,
       cancelRequested: false, fills: [],
     });
   }
