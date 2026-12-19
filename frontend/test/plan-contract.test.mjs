@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   ROUNDS, BUY_METHODS, AUCTION_CONDITIONS, CONTINUOUS_CONDITIONS, MAX_BUYS, MAX_SKIPS, MAX_CONDITIONS, MAX_WHY,
-  PLAN_HINT, EXAMPLE_TEXT, planIdOf, validatePlan, buildPlanExample, toIntent, ownConditions, evidenceIds,
+  PLAN_HINT, EXAMPLE_TEXT, planIdOf, validatePlan, buildPlanExample, toIntent, ownConditions, evidenceIds, ownerIdentityOf,
 } from "../plan-contract.mjs";
 import { bookIds, evidenceFor, goodPlan } from "./fixtures/plan-fixtures.mjs";
 
@@ -406,4 +406,16 @@ test("a list left out is empty; a list written as null is refused", () => {
   for (const key of ["buys", "holds", "skips"]) refused(() => passes({ ...goodPlan(), [key]: null }), "SCHEMA", new RegExp(key));
   refused(() => passes(withBuy({ require: null })), "SCHEMA", /require/);
   refused(() => passes(withBuy({ voidIf: null })), "SCHEMA", /voidIf/);
+});
+
+test("the rules text tells a midday version its windowEnd must be after 13:00", () => {
+  assert.match(PLAN_HINT, /午间那一版 13:00 才生效，打板、低吸写了 windowEnd 就要晚于 13:00/);
+});
+
+test("an owner's identity said not to be it is no identity", () => {
+  const owned = (owner) => ownerIdentityOf({ lines: [{ id: "L1", members: [{ symbol: "sz000796", identities: { owner } }] }] }, { symbol: "sz000796", line: "L1" });
+  for (const text of ["非龙头", "不是总龙", "不是龙头", "原龙头", "不卡位", "非前龙头"]) assert.equal(owned(text), null, text);
+  assert.equal(owned("不是龙头，是跟风"), "跟风");
+  assert.equal(owned("前龙头"), "前龙头");
+  assert.equal(owned("卡位"), "卡位");
 });

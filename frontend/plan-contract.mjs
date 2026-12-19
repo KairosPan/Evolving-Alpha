@@ -463,16 +463,23 @@ function ownerRoleOf(evidence, buy) {
 }
 // An owner's role counts when it is not a theme's default and contains one of
 // the 12 identity words; the first word in the text is the identity (at one
-// place, the longest: "前龙头" before "龙头"). → { text, identity } | null (S9).
+// place, the longest: "前龙头" before "龙头"). A word said not to be it (非、
+// 不是、不、原 before it: "非龙头") is no identity. → { text, identity } | null (S9).
+const NEGATED_BEFORE = ["不是", "非", "不", "原"];
 function ownerRole(text) {
   if (!isText(text)) return null;
   const role = text.trim();
   if (!role || DEFAULT_ROLES.has(role)) return null;
-  let best = null;
+  const found = [];
   for (const word of IDENTITIES) {
-    const at = role.indexOf(word);
-    if (at < 0) continue;
-    if (!best || at < best.at || (at === best.at && word.length > best.identity.length)) best = { at, identity: word };
+    for (let at = role.indexOf(word); at >= 0; at = role.indexOf(word, at + 1)) found.push({ at, end: at + word.length, identity: word });
+  }
+  // A negated word takes the words inside it along ("非前龙头": not 龙头 either).
+  const negated = found.filter(({ at }) => NEGATED_BEFORE.some((word) => role.slice(Math.max(0, at - word.length), at) === word));
+  let best = null;
+  for (const hit of found) {
+    if (negated.some((n) => hit.at >= n.at && hit.end <= n.end)) continue;
+    if (!best || hit.at < best.at || (hit.at === best.at && hit.identity.length > best.identity.length)) best = hit;
   }
   return best ? { text: role, identity: best.identity } : null;
 }
@@ -605,7 +612,8 @@ export const PLAN_HINT = [
   "  ownerDiffers：证据里所有者定过身份、你写的不一样时，必须写为什么不同（60 字以内）。",
   "holds（持）：每只现在拿着的股票最多一条 { symbol, exits: 卖法列表 或 \"照旧\", why（60 字以内）}。",
   `skips（不做，最多 ${MAX_SKIPS} 条）：{ target: 线的编号（L3）或代码, why（60 字以内）}。`,
-  "轮次：竞价后、午间那一版不能写排板、竞价买，持的卖法不能写开盘卖、竞价卖；午间那一版也不能写开盘买和持的卖法里 13:00 以前的到点卖。",
+  "轮次：竞价后、午间那一版不能写排板、竞价买，持的卖法不能写开盘卖、竞价卖；午间那一版也不能写开盘买和持的卖法里 13:00 以前的到点卖，",
+  "    午间那一版 13:00 才生效，打板、低吸写了 windowEnd 就要晚于 13:00。",
   "现在拿着又没有场内买单的股票、所有者今天作废过的股票不能买。提到书的段落（P 加四位数）要是书里有的。",
   "任何文字都不许有链接和尖括号。格式示例里的占位句要换成你自己的话，照抄会被拒。",
 ].join("\n");
