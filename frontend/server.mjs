@@ -1063,6 +1063,7 @@ export function createWorkbenchServer({
       rounds: said("预案轮次", () => planRoundsService().status()),
       model: said("预案模型", () => planModelService().status()),
       trial: readable ? firstPlanDate(book.all()) : null,
+      ledgerError: readable ? null : book.error() ?? "预案账本读不出来",
       ...evidenceWordsOf(inForce(plans, new Date(`${today}T${clock}+08:00`))),
     });
   }

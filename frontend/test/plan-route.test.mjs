@@ -485,3 +485,29 @@ test("a line name read fails once and is read again later", async (t) => {
   writeFileSync(join(runs, "run-1", "evidence.json"), JSON.stringify({ lines: [{ id: "L1", name: "旅游" }] }));
   assert.equal((await get("/api/plan")).body.rows[0].detail.line, "旅游");
 });
+
+test("09:17–09:30 is kept for the auction round only on a trading day with the plan rounds on", (t) => {
+  const laneAt = (now, planRounds) => {
+    const server = createWorkbenchServer({
+      market: {}, coreSectors: {}, analysis: {}, getPhase: PHASE, now: () => now, ...NO_NETWORK,
+      store: createStore({ dir: tempDir(t, "plan-lane-day-") }), paper: fakeAccount(), planRounds,
+      planModel: stubPlanModel(), planTimers: fakeTimers(),
+    });
+    return workbenchInternalsForTests(server).modelLane();
+  };
+  const monday = new Date("2026-12-21T09:21:00+08:00");
+  assert.equal(laneAt(monday, false).refusal("answer"), null, "rounds off: an owner-asked answer is not refused");
+  assert.equal(laneAt(monday, true).refusal("answer"), "auction-only");
+  assert.equal(laneAt(new Date("2026-12-20T09:21:00+08:00"), true).refusal("answer"), null, "a Sunday keeps nothing back");
+});
+
+test("GET /api/plan says when the plans' ledger cannot be read", async (t) => {
+  const { dir, store, runs } = planned(t);
+  writeFileSync(join(dir, PLANS_FILE), `${readFileSync(join(dir, PLANS_FILE), "utf8")}{damaged\n`);
+  const { get } = await start(t, { store, paper: fakeAccount(), plansRunDir: runs, planModel: stubPlanModel() });
+  const res = await get("/api/plan");
+  assert.equal(res.status, 200);
+  assert.match(res.body.ledgerError, /预案账本有 1 行读不出来/);
+  assert.equal(res.body.none, res.body.ledgerError);
+  assert.deepEqual(res.body.rows, []);
+});

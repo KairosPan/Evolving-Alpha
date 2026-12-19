@@ -1680,10 +1680,10 @@ test("the hooks see the stage, the books, the open and whether a break can be kn
   assert.equal(ten.fresh, true);
   assert.equal(ten.state.breaks, 0);
   assert.deepEqual(ten.breaks, {
-    sz000200: true, // seen at 09:20
+    sz000200: false, // seen at 09:20, but cut from this look: a break could be missed (for the rest of the day)
     sh600100: false, // first seen after 09:30 with its high at the limit, no pool count
     sz000301: true, // first seen after 09:30 with its high below the limit
-    sz000796: true, // seen at 09:25
+    sz000796: true, // seen at 09:25 and in every look since
     sz000999: false, // never seen
   });
   // Before 09:25 there is no open; the 09:20 auction book is this look's.
@@ -1697,7 +1697,8 @@ test("the hooks see the stage, the books, the open and whether a break can be kn
   account.onLook(look("10:20:03", [bing("10:20:03"), jiaAtLimit("10:20:03")]));
   const later = seen.find((x) => x.clock === "10:20:03");
   assert.equal(later.breaks.sz000301, false);
-  assert.equal(later.breaks.sz000200, true);
+  assert.equal(later.breaks.sz000200, false, "lost sight of at 10:00:03: not known again that day");
+  assert.equal(later.breaks.sz000796, false, "seen at 09:25, but the gap could hide a break");
 });
 
 test("breakKnown: the pool's 炸板 count makes it known, and the pool is asked for the plan's stocks not seen before 09:30", async (t) => {

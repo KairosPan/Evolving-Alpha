@@ -28,7 +28,8 @@
 // book). A version taking over later reviews its new entries at its next look
 // (preflight S5). The day counts as reviewed once a good look in
 // 09:25:30–09:29:59 was worked, with or without entries (a review record
-// with entryId null when there was nothing to review).
+// with entryId null when there was nothing to review); with nothing to watch,
+// the account's empty look in that time counts.
 //
 // A new version takes over (plan rules 20–21) at its first look at or after
 // its effectiveAt; adopt() does it at once when that time has come and the
@@ -73,12 +74,16 @@ const WINDOW_FROM = "09:30:00";
 const REQUIRE_GONE = "还要满足的条件不再成立";
 const NEW_VERSION = "换了新一版";
 const OWNER_VOIDED = "所有者今天作废过这只";
+const LEDGER_GONE = "预案账本读不出来，预案的买单先撤";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ENTRY_ID = /^v([1-9]\d*)-([bhs])([1-9]\d*)$/;
 // An owner's opId here leaves room for ":" + an order id within paper-owner's 80 (preflight S16).
 const OWNER_OP = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,39}$/;
 
+// Whether a version took effect before the target day's 09:30:00 (an instant: a close
+// round's version is in force from the evening before).
+export const effectiveBeforeOpen = (record) => Date.parse(record.effectiveAt) < Date.parse(`${record.date}T09:30:00+08:00`);
 const isoOf = (at) => {
   const { date, clock } = beijing(at);
   return `${date}T${clock}+08:00`;
@@ -262,8 +267,10 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
       case "竞价买":
         return AUCTION_PHASES.has(phase) && current && allTrue(readNow(buy, [...ownConditions(buy), ...buy.require], ctx), buy, ctx);
       case "开盘买":
-        // Reviewed in this look or earlier; handed in held, out at 09:30:00.
-        return phase === "no-orders" && current;
+        // Reviewed in this look or earlier; handed in held, out at 09:30:00. The
+        // open does not move 09:25–09:30: the stock's quote in this look is
+        // current when it is the open, moved or not (one from before 09:25 is not).
+        return phase === "no-orders" && Boolean(ctx.bookOf(own)) && Boolean(ctx.openCurrent?.(own));
       case "打板": {
         if (phase !== "continuous" || !current) return false;
         const quote = ctx.bookOf(own);
@@ -272,7 +279,9 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
         if (!c || !(c.sealed || (c.ask1 !== null && c.ask1.price === limitsOf(quote).up))) return false;
         if (!allTrue(readNow(buy, buy.require, ctx), buy, ctx)) return false;
         if (intent.params.firstSealOnly) {
-          if ((ctx.state(own)?.breaks ?? 0) > 0) return void move(ctx.date, entryId, "void", "今天炸过板", at);
+          // The pool's count when it has one: a break in a gap is not in the day state.
+          const breaks = Math.max(ctx.state(own)?.breaks ?? 0, ctx.brokenCount?.(own) ?? 0);
+          if (breaks > 0) return void move(ctx.date, entryId, "void", "今天炸过板", at);
           if (!ctx.breakKnown(own)) return void move(ctx.date, entryId, "void", "看不清今天炸没炸过，按炸过算", at);
         }
         const minSealWan = intent.params.minSealWan;
@@ -304,8 +313,12 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
     const live = orders.filter((order) => liveOn(order, date));
     const filled = orders.some((order) => order.filled > 0);
     if (live.length > 0 || filled) {
+      // Bought with nothing left in the market: placed, whatever the mode (a mode change has nothing to pause).
+      if (live.length === 0) {
+        move(date, entryId, "placed", null, at);
+        return null; // bought: nothing new is placed
+      }
       move(date, entryId, stageOk ? "placed" : "paused", stageOk ? null : pausedWhy, at);
-      if (live.length === 0) return null; // bought: nothing new is placed
       const hit = firstTrue(readNow(buy, buy.voidIf, ctx), buy, ctx);
       if (hit) move(date, entryId, "void", `作废条件成立：${conditionText(hit, nameOf(version.plan, ctx))}`, at);
       return null;
@@ -412,8 +425,10 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
       const match = (plan.buys ?? []).find((buy) => {
         const id = entryIdOf(v, buy);
         const entry = day().entries.get(id);
+        // After the open (afterOpen) an entry still waiting for its auction review cannot take a queue over.
+        const unreviewed = auction === "only" && entry?.state === "waitingAuction";
         return !taken.has(id) && buy.symbol === r.symbol && buy.method === way && !day().voidedSymbols.has(buy.symbol)
-          && !FINAL.has(entry?.state) && (entry?.orderIds.length ?? 0) === 0 && r.look && priceFor(record, buy, r.look) === r.priceCents;
+          && !FINAL.has(entry?.state) && !unreviewed && (entry?.orderIds.length ?? 0) === 0 && r.look && priceFor(record, buy, r.look) === r.priceCents;
       });
       if (match) {
         const id = entryIdOf(v, match);
@@ -467,7 +482,7 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
     const { date, version: v, plan } = record;
     const planId = planIdOf(date);
     const day = () => book.day(date);
-    const auctionStays = beijing(record.effectiveAt).clock < WINDOW_FROM;
+    const auctionStays = effectiveBeforeOpen(record);
     // Entries owning an opening-auction order (live or not) stay as they are until afterOpen.
     const inAuction = new Set(
       auctionStays && fold ? planOrders(fold, day(), date).filter((x) => x.order.record.venue === "auction").map((x) => x.entryId) : [],
@@ -511,7 +526,7 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
   // entries end. Once a process; again after a restart it finds nothing new.
   function afterOpen(version, at, fold, clock) {
     const key = `${version.date}:v${version.version}`;
-    if (!fold || clock < WINDOW_FROM || beijing(version.effectiveAt).clock >= WINDOW_FROM || opened930.has(key)) return;
+    if (!fold || clock < WINDOW_FROM || !effectiveBeforeOpen(version) || opened930.has(key)) return;
     const followed = follow(version, at, fold, { kept: [], dropped: [], recalled: [] }, { auction: "only" });
     endEarlier(version, at, fold, (entryId) => !followed.has(entryId));
     opened930.add(key);
@@ -592,7 +607,9 @@ export function createPlanExecutor({ book, account = () => null, now = () => new
 
   function planCancel(order, ctx) {
     lastFold = ctx.account ?? lastFold;
-    if (!ledger() || order?.side !== "buy") return null;
+    if (order?.side !== "buy") return null;
+    // Fail closed: a plan's buy is not left resting on a ledger nobody can read.
+    if (!ledger()) return order.by === "plan" ? LEDGER_GONE : null;
     const date = order.date;
     const day = book.day(date);
     if (day.drops.has(order.id)) return day.drops.get(order.id) ?? NEW_VERSION;

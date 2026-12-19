@@ -7,7 +7,8 @@
 // (closeSettled), but not past its latest start: a minute before it, it goes
 // anyway. The auction round runs only after the 09:25:30 review (reviewed);
 // without one (the service was down 09:25–09:30) there is no auction round and
-// the version before it stands. A round with a round record in the plans'
+// the version before it stands. A day with no version in force at 09:25:30 has
+// nothing to review and its auction round runs without it. A round with a round record in the plans'
 // ledger for its target day is never run again, after a restart too.
 //
 // What the model hands in (checked by the runner) is taken only when the host
@@ -42,6 +43,7 @@ export const ROUND_TIMES = Object.freeze({
 });
 
 const GRID_MS = 30_000;
+const REVIEW_AT = "09:25:30";
 // The close round goes without waiting for the naming and answers any more a minute before its startBy
 // (21:29:00), leaving time for its evidence and the lane before 21:30:00.
 const FORCE_LEAD_MS = 60_000;
@@ -170,7 +172,8 @@ export function createPlanRounds({
         const forced = at.getTime() >= instant(date, times.startBy).getTime() - FORCE_LEAD_MS;
         if (!forced && !ask(closeSettled, date)) continue;
       }
-      if (round === "auction" && !ask(reviewed, date)) continue;
+      // No version in force at 09:25:30 has nothing to review: the auction round may still make one.
+      if (round === "auction" && !ask(reviewed, date) && inForce(plans.day(date), instant(date, REVIEW_AT))) continue;
       out.push({ round, target });
     }
     return out;

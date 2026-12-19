@@ -8,7 +8,7 @@ import { createStore } from "../workbench-store.mjs";
 import { ACCOUNT_FILE, foldAccount, orderId } from "../paper-ledger.mjs";
 import { createPaperAccount } from "../paper-account.mjs";
 import { createPlanBook, foldPlans } from "../plan-ledger.mjs";
-import { MAX_TRIES, createPlanExecutor } from "../plan-executor.mjs";
+import { MAX_TRIES, createPlanExecutor, effectiveBeforeOpen } from "../plan-executor.mjs";
 import { book, instant, look } from "./fixtures/paper-books.mjs";
 import { cleanBuy, cleanPlan, versionRecord } from "./fixtures/plan-fixtures.mjs";
 import { toIntent } from "../plan-contract.mjs";
@@ -57,7 +57,7 @@ function fridayHolding() {
 // A real account and plans' ledger in a temporary directory, the executor on
 // the account's hooks, and the plan's first version adopted at 09:00.
 // `restart()` opens a new ledger, executor and account on the same directory.
-function setup(t, { plan = cleanPlan(), seed = [], stage = "修复" } = {}) {
+function setup(t, { plan = cleanPlan(), seed = [], stage = "修复", pool = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "plan-executor-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = createStore({ dir, fs });
@@ -71,7 +71,7 @@ function setup(t, { plan = cleanPlan(), seed = [], stage = "修复" } = {}) {
     const logs = [];
     const executor = createPlanExecutor({ book: planBook, account: () => account, now: () => clock, log: (m) => logs.push(m) });
     account = createPaperAccount({
-      store, now: () => clock, stageNow: () => s.stage,
+      store, now: () => clock, stageNow: () => s.stage, pool,
       triggers: executor.triggers, planCancel: executor.planCancel, entryHolds: executor.entryHolds,
     });
     account.start();
@@ -86,6 +86,11 @@ function setup(t, { plan = cleanPlan(), seed = [], stage = "修复" } = {}) {
     look(at, books) {
       clock = instant(at);
       s.account.onLook(look(at, books));
+    },
+    // A look that failed (fetched: the watch asked and got nothing), or with nothing to ask (fetched: false).
+    bad(at, { fetched = true } = {}) {
+      clock = instant(at);
+      s.account.onLook({ at: instant(at), fetched: fetched ? instant(at) : false, ok: false, stale: false, books: new Map() });
     },
     // The clock moved with no look.
     at(at) {
@@ -870,4 +875,118 @@ test("an owner's void of a skip numbered 0 is refused", (t) => {
   const s = setup(t, { plan: cleanPlan({ skips: [{ target: "L2", why: "地产线没有接力。" }] }) });
   assert.throws(() => s.executor.ownerVoid({ opId: "op-0", date: TODAY, entryId: "v1-s0" }), (e) => e.httpStatus === 422);
   assert.equal(s.executor.ownerVoid({ opId: "op-1", date: TODAY, entryId: "v1-s1" }).duplicate, false);
+});
+
+// ---- Whole-branch review fixes (2026-12-19) ----
+
+test("开盘买 goes in held when the 09:25 quote time does not move, and out at 09:30:00", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [openBuy()] }) });
+  const open = kaisaOpen("09:25:03", 330);
+  s.look("09:25:10", [open]);
+  assert.deepEqual(ordersIn(s.fresh()), [], "the review is from 09:25:30");
+  for (const at of ["09:25:30", "09:25:40", "09:29:50"]) s.look(at, [open]);
+  const orders = ordersIn(s.fresh());
+  assert.equal(orders.length, 1, "the open counts as current though its quote time did not move");
+  const [order] = orders;
+  assert.deepEqual([order.venue, order.releaseAt, order.priceCents], ["held", "09:30:00", 333]);
+  assert.equal(s.entry().state, "placed");
+  const status = () => s.account.view().orders.find((o) => o.id === order.id).status;
+  assert.equal(status(), "压着");
+  s.look("09:30:00", [open]);
+  assert.deepEqual(cancelsIn(s.fresh()), [], "released at 09:30:00, not taken back");
+  assert.equal(status(), "挂着", "out at 09:30:00");
+  assert.equal(s.entry().state, "placed");
+});
+
+test("开盘买 is not placed from a look whose quote is still from before 09:25", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [openBuy()] }) });
+  // A quote from 09:24:58 (its fields as an open would show them): not the open.
+  const before = kaisaOpen("09:24:58", 330);
+  s.look("09:25:30", [before]);
+  s.look("09:25:40", [before]);
+  assert.deepEqual(ordersIn(s.fresh()), []);
+  s.look("09:30:00", [before]);
+  assert.deepEqual(ordersIn(s.fresh()), []);
+  assert.deepEqual([s.entry().state, s.entry().why], ["done", "开盘买 09:30 前没下成"]);
+});
+
+test("首封才买: a gap after the stock was watched since the auction makes a break unknowable", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [cleanBuy({ params: { windowStart: "09:30", firstSealOnly: true } })] }) });
+  s.look("09:20:00", [kaisa("09:20:00", { open: 0, volume: 0, bids: [[315, 1_000], [0, 0]], asks: [[315, 1_000]] })]);
+  s.look("09:40:00", [kaisa("09:40:00", { last: 320, high: 325 })]);
+  s.bad("09:40:03");
+  s.bad("09:42:00");
+  // After the gap: sealed with its high at the limit (it may have sealed, broken and sealed again unseen).
+  s.look("09:44:00", [sealed("09:44:00")]);
+  assert.deepEqual(ordersIn(s.fresh()), []);
+  assert.deepEqual([s.entry().state, s.entry().why], ["void", "看不清今天炸没炸过，按炸过算"]);
+});
+
+test("首封才买: the pool's 炸板 count counts though the day state saw no break", async (t) => {
+  const pool = { facts: async (symbols) => new Map(symbols.map((symbol) => [symbol, { brokenCount: 1, inUpPool: true }])) };
+  const s = setup(t, { plan: cleanPlan({ buys: [cleanBuy({ params: { windowStart: "10:00", firstSealOnly: true } })] }), pool });
+  // First seen sealed after the open: no break in the day state, and the pool is asked for it.
+  s.look("09:45:00", [sealed("09:45:00")]);
+  await new Promise((resolve) => setImmediate(resolve));
+  s.look("10:00:00", [sealed("10:00:00")]);
+  assert.deepEqual(ordersIn(s.fresh()), []);
+  assert.deepEqual([s.entry().state, s.entry().why], ["void", "今天炸过板"]);
+});
+
+test("a fully filled entry stays placed when the mode changes", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [dip()] }) });
+  s.look("10:00:00", [kaisa("10:00:00")]);
+  const [order] = ordersIn(s.fresh());
+  s.look("10:00:03", [kaisa("10:00:03", { last: 298, low: 298, bids: [[297, 1_000_000]], asks: [[298, 1_000_000]] })]);
+  assert.equal(s.fold().orders.get(order.id).filled, order.qty, "fully filled");
+  s.stage = "退潮";
+  s.look("10:00:06", [kaisa("10:00:06")]);
+  assert.deepEqual([s.entry().state, s.entry().why], ["placed", null]);
+  assert.ok(!s.plans().some((r) => r.kind === "entry" && r.entryId === "v1-b1" && r.state === "paused"), "never recorded as paused");
+});
+
+test("an unreadable plans' ledger takes the plan's resting buys out, with a why", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [dip()] }) });
+  s.look("10:00:00", [kaisa("10:00:00")]);
+  const [order] = ordersIn(s.fresh());
+  s.store.appendLine("paper-plans.jsonl", "{damaged");
+  s.restart("10:00:03");
+  assert.equal(s.planBook.readable(), false);
+  s.look("10:00:03", [kaisa("10:00:03")]);
+  assert.deepEqual(cancelsIn(s.fresh()).map((r) => [r.orderId, r.why]), [[order.id, "预案账本读不出来，预案的买单先撤"]]);
+});
+
+test("09:25:30 with nothing to watch still marks the day reviewed", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [], holds: [] }) });
+  s.bad("09:25:20", { fetched: false });
+  assert.equal(s.executor.state(TODAY).reviewed, false);
+  s.bad("09:25:30", { fetched: false });
+  assert.equal(s.executor.state(TODAY).reviewed, true);
+  // A failed look (asked, nothing came) is no review.
+  const failed = setup(t, { plan: cleanPlan({ buys: [], holds: [] }) });
+  failed.bad("09:25:30");
+  assert.equal(failed.executor.state(TODAY).reviewed, false);
+});
+
+test("a version from the evening before counts as before the open", () => {
+  assert.equal(effectiveBeforeOpen({ date: TODAY, effectiveAt: `${FRIDAY}T21:00:00+08:00` }), true, "Friday 21:00 is before Monday 09:30");
+  assert.equal(effectiveBeforeOpen({ date: TODAY, effectiveAt: `${TODAY}T09:29:59+08:00` }), true);
+  assert.equal(effectiveBeforeOpen({ date: TODAY, effectiveAt: `${TODAY}T09:30:00+08:00` }), false);
+  assert.equal(effectiveBeforeOpen({ date: TODAY, effectiveAt: `${TODAY}T13:00:00+08:00` }), false);
+});
+
+test("from 09:30 a queue is not adopted by an entry still waiting for its auction review", (t) => {
+  const s = setup(t, { plan: cleanPlan({ buys: [board()] }) });
+  s.look("09:15:00", [kaisaSealed("09:15:00")]);
+  s.look("09:19:45", [kaisaSealed("09:19:45")]);
+  s.look("09:25:03", [yiZiOpen("09:25:03")]);
+  s.look("09:29:40", [yiZiOpen("09:29:40")]);
+  // The auction version comes after the last look before 09:30: its 打板 is reviewed at its next look.
+  const plan2 = cleanPlan({ buys: [cleanBuy({ require: [{ kind: "oneWord", is: true }] })] });
+  s.version(plan2, 2, "09:29:50");
+  assert.equal(s.entry("v2-b1").state, "waitingAuction");
+  s.fresh();
+  s.look("09:30:03", [yiZiOpen("09:30:03")]);
+  assert.deepEqual(s.plans().filter((r) => r.kind === "adopt"), [], "not adopted before its review");
+  assert.deepEqual(cancelsIn(s.fresh()).map((r) => [r.orderId, r.why]), [[kaisaId(1), "换了新一版"]]);
 });

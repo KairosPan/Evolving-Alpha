@@ -74,8 +74,9 @@ const quoteOf = (book) => beijing(book.quotedMs); // the quote's own Beijing dat
  *
  * The hooks share one ctx a look (`hooksOf`): { date, clock, phase, look,
  * account, stage, state(symbol), bookOf(symbol), openOf(symbol) (readOpen's,
- * with fromAuction), breakKnown(symbol), fresh(symbol) }. bookOf gives a stock's book only when
- * it is current in this look (preflight S1), else null.
+ * with fromAuction), breakKnown(symbol), brokenCount(symbol) (the pool's, or null),
+ * fresh(symbol), openCurrent(symbol) (09:25–09:30: its quote is the open, moved or not) }.
+ * bookOf gives a stock's book only when it is current in this look (preflight S1), else null.
  */
 export function createPaperAccount({
   store,
@@ -261,6 +262,18 @@ export function createPaperAccount({
     return ctx.fresh;
   }
 
+  // 09:25–09:30 the open does not move: a stock whose quote in this look is
+  // the open (quoted from 09:25:00 today, its open book seen) is current for a
+  // held order even when its quote time has not moved since the last look.
+  function openCurrent(ctx, symbol) {
+    if (ctx.phase !== "no-orders" || !ctx.good) return false;
+    const b = ctx.books.get(symbol);
+    const opened = day?.date === ctx.date ? day.syms.get(symbol)?.openBook ?? null : null;
+    if (!b || !opened || !Number.isFinite(b.quotedMs) || isEmptyBook(b) || b.quotedMs < opened.quotedMs) return false;
+    const q = quoteOf(b);
+    return q.date === ctx.date && q.clock >= "09:25:00" && q.clock < "09:30:00";
+  }
+
   // What the hooks see of a look, built once (preflight S1, S2).
   function hooksOf(ctx) {
     if (ctx.hooks) return ctx.hooks;
@@ -285,12 +298,10 @@ export function createPaperAccount({
       const quoted = quoteOf(b).clock;
       return { ...open, fromAuction: quoted >= "09:25:00" && quoted < "09:30:00" };
     };
-    // Whether today's 炸板 can be told (design §7.11): seen before 09:30, the
-    // pool has its count, or first seen below the limit up and watched since.
-    const breakKnown = (symbol) => {
-      const sd = sdOf(symbol);
-      return Boolean(sd?.seenEarly) || brokenCountOf(symbol) !== null || Boolean(sd?.breaksVisible);
-    };
+    // Whether today's 炸板 can be told (design §7.11): the pool has its count,
+    // or the stock was watched without a gap or a lag since before 09:30 or
+    // since it was first seen below the limit up.
+    const breakKnown = (symbol) => brokenCountOf(symbol) !== null || Boolean(sdOf(symbol)?.breaksVisible);
     let stage = null;
     try {
       stage = stageNow(ctx.date);
@@ -300,8 +311,9 @@ export function createPaperAccount({
     ctx.hooks = {
       date: ctx.date, clock: ctx.clock, phase: ctx.phase, look: ctx.look, account, stage,
       state: (symbol) => sdOf(symbol)?.state ?? null,
-      bookOf, openOf, breakKnown,
+      bookOf, openOf, breakKnown, brokenCount: brokenCountOf,
       fresh: (symbol) => freshOf(ctx).has(symbol),
+      openCurrent: (symbol) => openCurrent(ctx, symbol),
     };
     return ctx.hooks;
   }
@@ -359,8 +371,10 @@ export function createPaperAccount({
           : nextDayState(sd.state, b, { at: b.quotedMs });
       }
       if (sd.lastSeen === null) {
+        // Watched from before the open, or first seen below the limit up: a
+        // break from now on is seen, until a gap or a lag (markGap, loseSight).
         const { up } = limitsOf(b);
-        sd.breaksVisible = up !== null && positive(b.high) && b.high < up;
+        sd.breaksVisible = ctx.clock < "09:30:00" || (up !== null && positive(b.high) && b.high < up);
       }
       const q = quoteOf(b);
       if (!sd.openBook && !isEmptyBook(b) && q.date === ctx.date && q.clock >= "09:25:00" && q.clock < "09:30:00") sd.openBook = b;
@@ -450,8 +464,8 @@ export function createPaperAccount({
     for (const [symbol, position] of account.positions) {
       if ((position.rules?.list ?? []).some((rule) => rule.kind === "break")) symbols.add(symbol);
     }
-    // The plan's stocks not watched before 09:30: whether they broke is the pool's to tell (preflight S2).
-    for (const symbol of planSymbols()) if (!day.syms.get(symbol)?.seenEarly) symbols.add(symbol);
+    // The plan's stocks not watched without a gap since before 09:30 or below the limit: whether they broke is the pool's to tell (preflight S2).
+    for (const symbol of planSymbols()) if (!day.syms.get(symbol)?.breaksVisible) symbols.add(symbol);
     if (symbols.size === 0) return;
     const cache = poolCache;
     cache.askedMs = ctx.at.getTime();
@@ -821,7 +835,8 @@ export function createPaperAccount({
     const check = checkBuy(
       { symbol, name: intent.name, fraction: intent.fraction, priceCents: spec.priceCents, modes: intent.modes },
       {
-        account, date: ctx.date, phase: ctx.phase, venue: spec.venue, book, fresh: ctx.fresh.has(symbol), settings,
+        account, date: ctx.date, phase: ctx.phase, venue: spec.venue, book, settings,
+        fresh: ctx.fresh.has(symbol) || (spec.venue === "held" && openCurrent(ctx, symbol)),
         totalCents: ctx.total, locks: ctx.locks, stage: stageNow(ctx.date), soldToday: soldToday(ctx.date), rules,
       },
     );
@@ -1089,6 +1104,7 @@ export function createPaperAccount({
     catchUp(ctx, { force: ctx.good && ctx.phase !== "pre" });
     if (!ctx.good) {
       if (look.fetched !== false && ctx.phase === "continuous") markGap();
+      if (look.fetched === false && ctx.phase === "no-orders") idleForPlan(ctx);
       decideBoards(ctx); // a 排板 not seen at its decision is cancelled (design §7.11)
       settleToday(ctx);
       return;
@@ -1107,6 +1123,17 @@ export function createPaperAccount({
     remember(ctx);
     takeNotes(ctx);
     settleToday(ctx);
+  }
+
+  // Nothing to watch 09:25–09:30 (no look was fetched): the plan still hears
+  // the time, so its 09:25:30 review marks the day reviewed (S13). Nothing it
+  // names can be placed without a quote.
+  function idleForPlan(ctx) {
+    try {
+      plan.intents(hooksOf(ctx));
+    } catch (e) {
+      log(`paper account: the plan's intents failed: ${e?.message ?? e}`);
+    }
   }
 
   // Today's looks again after a restart: day states, the last quote processed,

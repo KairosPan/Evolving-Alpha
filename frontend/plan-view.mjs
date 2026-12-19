@@ -245,7 +245,7 @@ function trialOf(first, date) {
  */
 export function planView({
   today, clock, phase, date = undefined, plans = null, state = null, paper = null, rounds = null, model = null, trial = null,
-  lineNames = {}, owners = {}, calendar = { isKnownTradingDate },
+  lineNames = {}, owners = {}, calendar = { isKnownTradingDate }, ledgerError = null,
 }) {
   const day = date ?? planDayOf({ today, phase, calendar });
   const at = instant(today, clock);
@@ -259,7 +259,10 @@ export function planView({
     forDay: day === today ? "今天" : "下一个交易日",
     date: day,
     made: madeText(plans, at),
+    // Why the plans' ledger cannot be read (the plan's buys are taken out of the market), or null.
+    ledgerError: typeof ledgerError === "string" && ledgerError ? ledgerError : null,
   };
+  if (head.ledgerError) return { ...head, stance: null, none: head.ledgerError, rows: [], note: NOTE };
   if (!version) {
     return { ...head, stance: null, none: noneText({ forToday: day === today, day: plans, rounds, model, today }), rows: [], note: NOTE };
   }

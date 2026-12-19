@@ -211,6 +211,14 @@ test("no review (the service was down at 09:25–09:30): no auction round, the p
   assert.equal(s.rounds.status().none, null);
 });
 
+test("a day with no version in force at 09:25:30 and no review: the auction round still starts", async (t) => {
+  const s = setup(t, { start: at(MONDAY, "09:25:35"), reviewed: () => false, answers: { auction: done(at(MONDAY, "09:27:00")) } });
+  await s.rounds.tick();
+  assert.deepEqual(s.requests.map((r) => r.round), ["auction"]);
+  const [version] = s.book.day(MONDAY).versions;
+  assert.deepEqual([version.version, version.round], [1, "auction"]);
+});
+
 test("the midday version is recorded at once and takes effect at 13:00:00", async (t) => {
   const s = await twoVersions(t, { answers: { midday: done(at(MONDAY, "12:49:59")) } });
   s.clock.set(at(MONDAY, "11:35:00"));
