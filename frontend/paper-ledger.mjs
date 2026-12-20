@@ -103,8 +103,11 @@ function emptyAccount() {
     notPlaced: [],
     // Rules registered ahead of their buy, by the buy's origin (shared by every
     // attempt of that buy): {symbol, list, from, at}. The holding that a buy of
-    // that origin opens takes them; a buy of another origin never does.
+    // that origin opens takes them; a buy of another origin never does. Those
+    // of a buy whose orders all died unfilled go at the next day's first record.
     waitingRules: new Map(),
+    // The latest date of a record folded so far.
+    lastDate: null,
     // Every record that carried an opId, by that opId: the owner's operations
     // are found here to tell a retry from a conflict.
     ops: new Map(),
@@ -372,9 +375,29 @@ function lapseBefore(account, date) {
   }
 }
 
+// Rules waiting for a buy whose orders all ended before `date` with nothing
+// filled are dropped: that buy will never open the holding. Rules registered
+// before any order of their origin (the evening before) are kept for it.
+function dropDeadWaiting(account, date) {
+  if (account.waitingRules.size === 0) return;
+  const origins = new Map(); // origin → { last: latest order date, alive: live or filled }
+  for (const order of account.orders.values()) {
+    const { origin, date: orderDate } = order.record;
+    if (!account.waitingRules.has(origin)) continue;
+    const seen = origins.get(origin) ?? { last: orderDate, alive: false };
+    if (orderDate > seen.last) seen.last = orderDate;
+    if (account.live.has(order.record.id) || order.filled > 0) seen.alive = true;
+    origins.set(origin, seen);
+  }
+  for (const [origin, seen] of origins) if (!seen.alive && seen.last < date) account.waitingRules.delete(origin);
+}
+
 /** Folds `record` into `account` in place. Call `checkAppend` first. */
 export function applyRecord(account, record) {
   lapseBefore(account, record.date);
+  // A record of a later date than any folded so far drops dead waiting rules, once a day.
+  if (account.lastDate !== null && record.date > account.lastDate) dropDeadWaiting(account, record.date);
+  if (account.lastDate === null || record.date > account.lastDate) account.lastDate = record.date;
   account.ids.add(record.id);
   if (nonEmpty(record.opId)) account.ops.set(record.opId, record);
   switch (record.kind) {

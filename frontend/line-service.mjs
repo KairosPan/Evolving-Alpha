@@ -229,6 +229,9 @@ export function createLineService({
   },
   clearTimer = (timer) => clearTimeout(timer),
   newWordsOf = null,
+  // (date) => whether that day's review was already saved, so its closeDay ran
+  // before this start (closeSettled after a restart); not known: not saved.
+  reviewSaved = () => false,
   // During the session: ({ date, pool, tags, themes, state }) => [{ word, count }],
   // Tonghuashun's new words of the pool, only shown (new-words-service.mjs intradayOf).
   hint = null,
@@ -332,12 +335,20 @@ export function createLineService({
   // a line is tried again in closeRetryMs (closeAgain).
   const waitTimers = new Map(); // date -> the timer of its next try while the day book is filling
   let answering = Promise.resolve();
+  // date -> the close namings and answer rounds queued or going for it (closeSettled)
+  const closePending = new Map();
+  const pend = (date, by) => {
+    const n = (closePending.get(date) ?? 0) + by;
+    if (n > 0) closePending.set(date, n);
+    else closePending.delete(date);
+  };
   function startAnswering(before, { date, at }, waits = 0) {
     if (!answerer) return;
     if (waitTimers.has(date)) {
       clearTimer(waitTimers.get(date));
       waitTimers.delete(date);
     }
+    pend(date, 1);
     const round = answering
       .then(() => before)
       .then(async () => {
@@ -351,7 +362,8 @@ export function createLineService({
         // A line the model was asked about and did not come through (a host refusal has no run: asking again changes nothing).
         else if (list.some((result) => result?.status === "failed" && result.run)) closeAgain(date, "答案");
       })
-      .catch((error) => log(`答案这轮没成（${date}）：${error?.message ?? error}`));
+      .catch((error) => log(`答案这轮没成（${date}）：${error?.message ?? error}`))
+      .finally(() => pend(date, -1));
     answering = round;
     keep(round);
   }
@@ -372,11 +384,15 @@ export function createLineService({
   // The close of a day as it was handed over (its pool and tags, and its new
   // words' run), kept for a retry of its naming: { date, pool, tags, newWords, namingFailed }.
   let closing = null;
+  // The dates closeDay ran for, or that catchUp took up at start (closeSettled).
+  const closedDays = new Set();
   // The close's naming of `candidates`, then the day's answers. A naming the
   // model did not come through leaves its candidates unhanded and is tried
   // again in closeRetryMs.
   function closeRound({ date, at, candidates, others = [], state: s }) {
     const named = startNaming({ kind: "close", date, at, candidates, others, state: s });
+    pend(date, 1);
+    keep(named.finally(() => pend(date, -1)));
     keep(named.then((result) => {
       if (closing?.date !== date) return;
       if (!notThrough(result)) {
@@ -397,6 +413,7 @@ export function createLineService({
   // day at most; one try pending a day at a time. The day's cap still holds.
   const failTimers = new Map(); // date -> the timer of the close round's next try
   const failTries = new Map(); // date -> the tries given so far
+  const retrying = new Set(); // dates whose close retry has fired and not yet ended
   function closeAgain(date, what) {
     if (failTimers.has(date)) return;
     const used = failTries.get(date) ?? 0;
@@ -409,7 +426,10 @@ export function createLineService({
     const timer = setTimer(() => {
       if (failTimers.get(date) !== timer) return;
       failTimers.delete(date);
-      keep(serial(() => retryClose(date)).catch((error) => log(`收盘这一轮 ${date} 再试时出错：${error?.message ?? error}`)));
+      retrying.add(date);
+      keep(serial(() => retryClose(date))
+        .catch((error) => log(`收盘这一轮 ${date} 再试时出错：${error?.message ?? error}`))
+        .finally(() => retrying.delete(date)));
     }, closeRetryMs);
     failTimers.set(date, timer);
   }
@@ -1016,10 +1036,16 @@ export function createLineService({
   // not in the session (a close round cut short by a restart, or one that
   // never came through). The answerer leaves out the lines answered that day.
   function catchUpNow() {
-    if (!answerer || isOpen()) return;
+    if (isOpen()) return;
     let date = null;
     try { date = lastClosedDay(now()); } catch { /* off the calendar: nothing */ }
     if (!date) return;
+    // After a restart a day whose review was saved before it is not handed again: the
+    // answers asked here are what its close waits for. A day not yet reviewed waits for its closeDay.
+    let saved = false;
+    try { saved = reviewSaved(date) === true; } catch { /* not known: left for closeDay */ }
+    if (saved) closedDays.add(date);
+    if (!answerer) return;
     log(`启动时补问 ${date} 还没有答案的线`);
     startAnswering(Promise.resolve(null), { date, at: isoOf(now()) });
   }
@@ -1332,8 +1358,19 @@ export function createLineService({
     },
     closeDay: async (input) => {
       const ready = await withTags(input);
-      return serial(() => closeNow(ready));
+      return serial(async () => {
+        await closeNow(ready);
+        closedDays.add(ready.date);
+      });
     },
+    /**
+     * Whether the close of `date` is done for the plan's close round: closeDay
+     * ran for it (or, after a restart, catchUp took it up), no naming or answer
+     * round of it is queued or going, none waits for the day book, and no retry
+     * of the close's naming or answers is pending (preflight S14).
+     */
+    closeSettled: (date) =>
+      closedDays.has(date) && !closePending.has(date) && !waitTimers.has(date) && !failTimers.has(date) && !retrying.has(date),
     // A merge recorded folds the themes that come to share a line at once (not at the next look).
     decide: (decisions, m) => serial(async () => {
       const result = decideNow(decisions, m);

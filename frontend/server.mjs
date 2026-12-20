@@ -1,4 +1,5 @@
 import http from "node:http";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,7 +28,7 @@ import { parseNeighborsSwitch } from "./line-neighbors.mjs";
 import { lineOf } from "./line-ledger.mjs";
 import { createAnswerBook } from "./line-answers.mjs";
 import { createAnswerer } from "./line-answerer.mjs";
-import { readWhoLeads } from "./line-answer-evidence.mjs";
+import { judgmentForAnswer, readWhoLeads } from "./line-answer-evidence.mjs";
 import { isRealDate } from "./line-naming.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createDayBook } from "./role-days.mjs";
@@ -43,8 +44,20 @@ import { createEvolutionLedger } from "./evolution-ledger.mjs";
 import { createEvolutionService } from "./evolution-service.mjs";
 import { createNewsService, readSettings, xueqiuUid } from "./news-service.mjs";
 import { createXueqiuChrome } from "./xueqiu-chrome.mjs";
-import { getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
+import { getWorkbenchPhase, isKnownTradingDate, previousTradingDates } from "./market-calendar.mjs";
 import { createPaperAccount } from "./paper-account.mjs";
+import { beijing, phaseAt } from "./exchange-rules.mjs";
+import { loadAnalysisConfiguration } from "./analysis-config.mjs";
+import { createModelLane } from "./model-lane.mjs";
+import { createPlanModel, parsePlanModelSwitch } from "./plan-model.mjs";
+import { ownerIdentityOf } from "./plan-contract.mjs";
+import { createPlanBook, firstPlanDate, inForce } from "./plan-ledger.mjs";
+import { createPlanExecutor } from "./plan-executor.mjs";
+import { createPlanRounds } from "./plan-rounds.mjs";
+import { createKeepAwake } from "./keep-awake.mjs";
+import { planDayOf, planView } from "./plan-view.mjs";
+import { createPlanEvidenceReader } from "./plan-evidence-input.mjs";
+import { REPO_ROOT } from "./memory-book.mjs";
 import { createQuoteWatcher } from "./quote-watcher.mjs";
 import { createTape } from "./quote-tape.mjs";
 import { LedgerError } from "./trades-ledger.mjs";
@@ -54,6 +67,10 @@ const root = dirname(fileURLToPath(import.meta.url));
 // The naming model's runs (evidence and output, one folder a run). A folder of
 // its own: run folders in it older than 45 days are deleted.
 const LINES_RUN_DIR = resolve(root, ".runtime", "lines");
+// The plan rounds' runs (evidence and plan, one folder a run), kept 45 days like the naming's.
+const PLANS_RUN_DIR = resolve(root, ".runtime", "plans");
+// The book and its cards, read for the plan's evidence (references/lunhui).
+const LUNHUI_DIR = join(REPO_ROOT, "references", "lunhui");
 // Eastmoney's pool pages, the server's own unless it is handed others.
 const EASTMONEY_POOLS = Object.freeze({ up: fetchLimitUpPool, market: fetchMarketPool });
 
@@ -74,6 +91,15 @@ const PAPER_ORDER_ID_RE = /^\d{4}-\d{2}-\d{2}:[a-z0-9.-]+:\d+$/;
 const PAPER_SYMBOL_RE = /^(sh60|sz00)\d{4}$/;
 // How fresh the limit-up pool must be for the paper account's 炸板 counts.
 const PAPER_POOL_MAX_AGE_MS = 180_000;
+// The owner's void of a plan entry (POST /api/plan/entries/void, /api/plan/void): the entry
+// "v<version>-<b|h|s><n>", the target day, and an opId short enough that opId + ":" + an
+// order id stays within the paper account's 80 (preflight S16).
+const PLAN_ENTRY_ID_RE = /^v\d+-[bhs]\d{1,2}$/;
+const PLAN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const PLAN_OP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,39}$/;
+const PLAN_MAX_WHY = 200;
+// A plan run's folder name.
+const PLAN_RUN_ID_RE = /^[A-Za-z0-9-]{1,80}$/;
 // Workbench API methods that never write; every other method needs the write guard.
 const READ_METHODS = new Set(["GET", "HEAD"]);
 const isPlainObject = (value) =>
@@ -300,6 +326,25 @@ export function createWorkbenchServer({
   // (or resolves to) are added to the tape list (an isolated copy's recording).
   tapeAdditions = null,
   tapeAdditionsEveryMs = 600_000,
+  // The plan (stage 2): the model's rounds (plan-model.mjs; left out, built on the
+  // data directory with LUNHUI_PLAN_MODEL as its switch, sharing the model lane
+  // with the naming and answers). Whether the four rounds are scheduled with the
+  // server (start when it listens, stop when it closes): off unless asked for,
+  // so a server built in a test never runs a round on its own.
+  planModel,
+  planRounds = false,
+  // Where the plan rounds' runs go (one folder a run, deleted after 45 days).
+  plansRunDir = PLANS_RUN_DIR,
+  // The timers the rounds' schedule uses ({ setTimeout, clearTimeout }); a test hands in its own.
+  planTimers = globalThis,
+  // Whether the Mac is kept awake on trading days 09:05:00–15:35:00 (keep-awake.mjs,
+  // `caffeinate -i -w <pid>`), started when the server listens and ended when it
+  // closes. Off unless asked for, so a server built in a test never runs caffeinate;
+  // keepAwakeService stands in for the real one in a test.
+  keepAwake = false,
+  keepAwakeService,
+  // How the models (naming, answers, plan) find the Codex configuration; a test hands in its own.
+  configureModel = loadAnalysisConfiguration,
   getPhase = getWorkbenchPhase,
   // The clock of the workbench routes: the session's phase, and the holdings
   // and strongest-list services the server builds itself. Tests set it so they
@@ -432,17 +477,22 @@ export function createWorkbenchServer({
   // The paper account: started at first use, so a ledger with nothing in it
   // opens itself then (plan rule 25). It never reads the owner's trades.jsonl.
   // The 炸板 counts come from the strongest list, three minutes old at most.
+  // The plan's executor sits on its hooks (triggers, entryHolds, planCancel):
+  // with no plan in force it hands in nothing and cancels nothing.
   let paperStarted = false;
   const paperAccount = () => {
-    paper ??= createPaperAccount({ store: workbenchStore(), now, pool: { facts: paperPoolFacts }, log: (line) => console.log(line) });
+    paper ??= createPaperAccount({
+      store: workbenchStore(), now, pool: { facts: paperPoolFacts }, log: (line) => console.log(line), ...planHooks(),
+    });
     if (!paperStarted) {
-      paper.start();
+      // Marked first: the executor's calls back into the account must not start it twice.
       paperStarted = true;
+      paper.start();
     }
     return paper;
   };
-  // For each code: its 炸板 count and whether it is in today's limit-up pool;
-  // nothing when the pool shown is not today's fresh, whole one.
+  // For each code: its 炸板 count, whether it is in today's limit-up pool and
+  // when that pool was received; nothing when the pool shown is not today's fresh, whole one.
   async function paperPoolFacts(symbols) {
     const facts = new Map();
     const pool = await strongestService().snapshot({ maxAgeMs: PAPER_POOL_MAX_AGE_MS });
@@ -451,7 +501,9 @@ export function createWorkbenchServer({
     const members = new Map(pool.groups.flatMap((group) => group.members).map((member) => [member.symbol, member]));
     for (const symbol of symbols) {
       const member = members.get(symbol);
-      facts.set(symbol, member ? { brokenCount: member.brokenCount, inUpPool: true } : { brokenCount: null, inUpPool: false });
+      // receivedAt: when the pool shown was fetched (it may be up to PAPER_POOL_MAX_AGE_MS old).
+      const fact = member ? { brokenCount: member.brokenCount, inUpPool: true } : { brokenCount: null, inUpPool: false };
+      facts.set(symbol, { ...fact, receivedAt: pool.receivedAt ?? null });
     }
     return facts;
   }
@@ -543,9 +595,16 @@ export function createWorkbenchServer({
     }
     return neighborsOn;
   };
+  // One model run at a time, whoever asks: the naming, the answers and the
+  // plan rounds share this lane (model-lane.mjs). 09:20–09:30 is kept for the
+  // auction round only on a trading day with the plan rounds on.
+  let lane;
+  const modelLane = () =>
+    (lane ??= createModelLane({ now, reserved: (at) => planRounds === true && isKnownTradingDate(beijing(at).date) === true }));
   const lineModelService = () =>
     (lineModel ??= createLineModel({
       store: workbenchStore(), directory: linesRunDir, enabled: linesModelOn(), now, log: (line) => console.log(line),
+      lane: modelLane(), configure: configureModel,
     }));
   // What the namer reads besides the pool: the KOLs' posts and the flashes
   // the news tab already holds (nothing is fetched, nobody's tracked list is
@@ -649,6 +708,8 @@ export function createWorkbenchServer({
       newWordsOf: (date) => newWordsService().closeInputOf(date),
       // During the session, Tonghuashun's new words of each look's pool: only shown.
       hint: (input) => newWordsService().intradayOf(input),
+      // Whether a day's close was already handed over before this start (the plan's close round).
+      reviewSaved: (date) => reviewService().reviewOf(date).review !== null,
     }));
   };
   // The lines as the page shows them: merged-away lines left out, each with
@@ -868,6 +929,167 @@ export function createWorkbenchServer({
         notes.has(position.symbol) ? { ...position, reminders: [...(position.reminders ?? []), ...notes.get(position.symbol)] } : position),
     };
   }
+  // ---- The plan (stage 2: plan-*.mjs) ----
+  // One plans' ledger (paper-plans.jsonl) for the executor, the rounds and the
+  // page; its readers start it at first use (no read at construction).
+  let plans = null;
+  const planBook = () => (plans ??= createPlanBook({ store: workbenchStore(), now }));
+  const openPlanBook = () => {
+    const book = planBook();
+    try {
+      book.readable();
+    } catch {
+      book.start();
+    }
+    return book;
+  };
+  // The executor on the paper account's hooks. It calls the account only from
+  // its hooks and the owner's void, never while either is being built.
+  let executor = null;
+  const planExecutor = () =>
+    (executor ??= createPlanExecutor({ book: planBook(), account: () => paperAccount(), now, log: (line) => console.log(line) }));
+  // The hooks of the account's last good look (bookOf, openOf): the auction
+  // round's opens and the other rounds' last closes are read from them.
+  let lastHooks = null;
+  function planHooks() {
+    const hooks = planExecutor();
+    return {
+      triggers: {
+        symbols: () => hooks.triggers.symbols(),
+        intents: (ctx) => {
+          if (typeof ctx?.bookOf === "function") lastHooks = ctx;
+          return hooks.triggers.intents(ctx);
+        },
+        placed: (intent, result) => hooks.triggers.placed(intent, result),
+      },
+      entryHolds: (ctx) => hooks.entryHolds(ctx),
+      planCancel: (order, ctx) => hooks.planCancel(order, ctx),
+    };
+  }
+  // The plan rounds' model: on unless LUNHUI_PLAN_MODEL says off; a value that
+  // cannot be read turns it off (and says so) rather than stopping the server.
+  let planOn;
+  const planModelOn = () => {
+    if (planOn !== undefined) return planOn;
+    try {
+      planOn = parsePlanModelSwitch(process.env.LUNHUI_PLAN_MODEL);
+    } catch (error) {
+      console.error(`${error.message}预案的模型先关着。`);
+      planOn = false;
+    }
+    return planOn;
+  };
+  const planModelService = () =>
+    (planModel ??= createPlanModel({
+      store: workbenchStore(), directory: plansRunDir, lane: modelLane(), enabled: planModelOn(),
+      configure: configureModel, now, log: (line) => console.log(line),
+    }));
+  // What a plan round reads (plan-evidence-input.mjs), from the services here;
+  // nothing of the holdings service or trades.jsonl is handed to it.
+  let evidenceReader = null;
+  const planEvidenceReader = () =>
+    (evidenceReader ??= createPlanEvidenceReader({
+      store: workbenchStore,
+      board: boardService,
+      themes: themesService,
+      answers: answerBook,
+      account: paperAccount,
+      flashes: flashArchive,
+      memory: memoryService,
+      executor: planExecutor,
+      plans: openPlanBook,
+      market: () => market,
+      lastHooks: () => lastHooks,
+      whoLeads: () => readWhoLeads(),
+      judgmentOf: judgmentForAnswer,
+      lunhuiDir: LUNHUI_DIR,
+      log: (line) => console.error(line),
+    }));
+  let rounds = null;
+  const planRoundsService = () =>
+    (rounds ??= createPlanRounds({
+      model: planModelService(),
+      book: planBook(),
+      executor: planExecutor(),
+      evidence: (round, date, atIso) => planEvidenceReader().evidence(round, date, atIso),
+      closeSettled: (date) => lineService().closeSettled(date),
+      reviewed: (date) => planExecutor().state(date).reviewed,
+      now,
+      timers: planTimers,
+      auctionOn: process.env.LUNHUI_PLAN_AUCTION !== "off",
+      bookIds: planEvidenceReader().bookIds(),
+      log: (line) => console.log(line),
+    }));
+
+
+  // What a version's own evidence says for the block, read from its run's folder once it can be read:
+  // the names it gave its line ids (L1 → 旅游) and the owner's identity of each buy (buy id → word).
+  const evidenceWordsByRun = new Map();
+  function evidenceWordsOf(version) {
+    const none = { lineNames: {}, owners: {} };
+    const run = version?.run;
+    if (!isFilled(run) || !PLAN_RUN_ID_RE.test(run)) return none;
+    if (evidenceWordsByRun.has(run)) return evidenceWordsByRun.get(run);
+    const words = { lineNames: {}, owners: {} };
+    try {
+      const evidence = JSON.parse(readFileSync(join(plansRunDir, run, "evidence.json"), "utf8"));
+      const lines = Array.isArray(evidence?.lines) ? evidence.lines : [];
+      for (const line of lines)
+        if (isFilled(line?.id) && typeof line.name === "string") words.lineNames[line.id] = line.name;
+      for (const buy of Array.isArray(version.plan?.buys) ? version.plan.buys : []) {
+        const owner = ownerIdentityOf({ lines }, buy);
+        if (owner) words.owners[buy.id] = owner;
+      }
+    } catch {
+      return none; // the ids are shown without names this time; read again next time
+    }
+    evidenceWordsByRun.set(run, words);
+    return words;
+  }
+  // The mode tab's 今天的操作 (plan-view.mjs): the day it is about, that day's
+  // plans and the executor's state of it at the same moment, the paper view,
+  // the rounds' and the model's status, the first plan day (the trial).
+  function planPage() {
+    const at = now();
+    const { date: today, clock } = beijing(at);
+    const phase = phaseAt(at);
+    const date = planDayOf({ today, phase });
+    const book = openPlanBook();
+    const readable = book.readable();
+    const plans = readable ? book.day(date) : null;
+    const said = (what, fn) => {
+      try {
+        return fn();
+      } catch (error) {
+        console.error(`今天的操作：${what}没读出来：${error?.message ?? error}`);
+        return null;
+      }
+    };
+    return planView({
+      today, clock, phase, date, plans,
+      state: said("执行的状态", () => planExecutor().state(date)),
+      paper: said("模拟账户", () => paperAccount().view()),
+      rounds: said("预案轮次", () => planRoundsService().status()),
+      model: said("预案模型", () => planModelService().status()),
+      trial: readable ? firstPlanDate(book.all()) : null,
+      ledgerError: readable ? null : book.error() ?? "预案账本读不出来",
+      ...evidenceWordsOf(inForce(plans, new Date(`${today}T${clock}+08:00`))),
+    });
+  }
+  // An owner's void request: the body's keys and their shapes, else a 400.
+  const planVoidBody = async (req, keys) => {
+    const input = await paperBody(req, [...keys, "why"]);
+    if (keys.some((key) => input[key] === undefined)) throw badRequest(`要带 ${keys.join("、")}，why 可以不带。`);
+    if (typeof input.opId !== "string" || !PLAN_OP_ID_RE.test(input.opId))
+      throw badRequest("操作编号 opId 只能是字母、数字和 . _ : -，最多 40 个字。");
+    if (typeof input.date !== "string" || !PLAN_DATE_RE.test(input.date)) throw badRequest("日期要写成 YYYY-MM-DD。");
+    if (keys.includes("entryId") && (typeof input.entryId !== "string" || !PLAN_ENTRY_ID_RE.test(input.entryId)))
+      throw badRequest("条目编号不对，刷新页面后再试。");
+    if (input.why !== undefined && input.why !== null && (typeof input.why !== "string" || input.why.length > PLAN_MAX_WHY))
+      throw badRequest(`why 要是 ${PLAN_MAX_WHY} 字以内的一句话。`);
+    return input;
+  };
+
   // One token per server (the process runs one): the analysis routes take it
   // in X-Analysis-Token, the workbench writes in X-Workbench-Token.
   const requestToken = randomBytes(32).toString("hex");
@@ -1093,6 +1315,32 @@ export function createWorkbenchServer({
       path: /^\/api\/paper\/settings$/,
       methods: {
         POST: async (req, res) => json(res, 201, paperAccount().saveSettings(await paperBody(req, ["opId", "values", "why"]))),
+      },
+    },
+    {
+      path: /^\/api\/plan$/,
+      methods: {
+        GET: async (req, res) => json(res, 200, planPage()),
+      },
+    },
+    {
+      // The owner voids one entry of a plan (a buy or a skip; a hold is a 422).
+      path: /^\/api\/plan\/entries\/void$/,
+      methods: {
+        POST: async (req, res) => {
+          const { opId, date, entryId, why } = await planVoidBody(req, ["opId", "date", "entryId"]);
+          json(res, 201, planExecutor().ownerVoid({ opId, date, entryId, why: why ?? null }));
+        },
+      },
+    },
+    {
+      // The owner voids the version in force: every buy of it.
+      path: /^\/api\/plan\/void$/,
+      methods: {
+        POST: async (req, res) => {
+          const { opId, date, why } = await planVoidBody(req, ["opId", "date"]);
+          json(res, 201, planExecutor().ownerVoid({ opId, date, entryId: null, why: why ?? null }));
+        },
       },
     },
     {
@@ -1822,9 +2070,63 @@ export function createWorkbenchServer({
       quoteWatcher?.stop();
     });
   }
+  // The four plan rounds run with the server only when asked for, and only
+  // while the plan's model is on: off, no round runs and the page says so.
+  if (planRounds) {
+    server.once("listening", () => {
+      try {
+        if (planModelService().status().enabled !== true) {
+          console.log("预案的模型关着，四轮预案不排。");
+          return;
+        }
+        planRoundsService().start();
+      } catch (error) {
+        console.error(`预案的四轮没排上：${error?.message ?? error}`);
+      }
+    });
+    server.once("close", () => rounds?.stop());
+  }
+  if (keepAwake) {
+    const awake = keepAwakeService ?? createKeepAwake({ log: (message) => console.log(message) });
+    server.once("listening", () => {
+      try {
+        awake.start();
+      } catch (error) {
+        console.error(`防睡没起来：${error?.message ?? error}`);
+      }
+    });
+    server.once("close", () => awake.stop());
+  }
   // A drill's files and the watch go when the server does; a mode service never used has neither.
   server.once("close", () => mode?.close?.());
+  internals.set(server, {
+    modelLane, lineModel: lineModelService, planModel: planModelService, paperAccount, paperPoolFacts,
+    planEvidenceInput: (...args) => planEvidenceReader().input(...args),
+    planEvidence: (...args) => planEvidenceReader().evidence(...args),
+  });
   return server;
+}
+
+/**
+ * The live service's options: every timer of the workbench on. LUNHUI_NEW_WORDS=off
+ * keeps the new words' timer (and its asks to zzshare) off; the four plan rounds
+ * run only with LUNHUI_PLAN_ROUNDS=on (off by default until the owner turns them on),
+ * and the Mac is kept awake in trading hours only with LUNHUI_KEEP_AWAKE=on.
+ */
+export function liveServerOptions(env = process.env) {
+  return {
+    autoReview: true, autoNewWords: env.LUNHUI_NEW_WORDS !== "off", bootLines: true, watchSignals: true, keyLooks: true,
+    paperWatch: true, xueqiuChrome: true, autoNews: true, planRounds: env.LUNHUI_PLAN_ROUNDS === "on",
+    keepAwake: env.LUNHUI_KEEP_AWAKE === "on",
+  };
+}
+
+// What the tests look at inside a server: the shared model lane, the models
+// built on it, and the plan's evidence as a round would read it.
+const internals = new WeakMap();
+/** Tests only: the server's model lane, models, the account's pool facts and plan evidence readers. */
+export function workbenchInternalsForTests(server) {
+  return internals.get(server);
 }
 if (
   process.argv[1] &&
@@ -1832,8 +2134,7 @@ if (
 ) {
   // A review time that cannot be read stops the start, with its reason.
   parseReviewTime(process.env.LUNHUI_REVIEW_TIME);
-  // LUNHUI_NEW_WORDS=off keeps the new words' timer (and its asks to zzshare) off.
-  createWorkbenchServer({ autoReview: true, autoNewWords: process.env.LUNHUI_NEW_WORDS !== "off", bootLines: true, watchSignals: true, keyLooks: true, paperWatch: true, xueqiuChrome: true, autoNews: true }).listen(port, "127.0.0.1", () =>
+  createWorkbenchServer(liveServerOptions()).listen(port, "127.0.0.1", () =>
     console.log(`Lunhui workbench: http://127.0.0.1:${port}`),
   );
 }

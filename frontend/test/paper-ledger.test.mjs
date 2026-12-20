@@ -405,3 +405,24 @@ test("rules registered the evening before their buy are kept for it", () => {
 test("rules for a symbol not held need their buy's origin", () => {
   brokenBy(() => foldAccount([open(), { ...waitingRules("2026-12-21", "buy.p1.e1"), origin: undefined }]));
 });
+
+test("waiting rules of a buy that died unfilled are dropped at the next day's record; one that filled became the position's", () => {
+  const X = "buy.p-20261221.v1-b1";
+  const buy = order("2026-12-21", X, { side: "buy", priceCents: 675, qty: 4_500 });
+  const rules = waitingRules("2026-12-21", X);
+  const nextDay = control("2026-12-22", "stop");
+  // The buy expired unfilled on the 21st: still kept through the rest of that day, gone at the 22nd's first record.
+  const sameDay = foldAccount([open(), buy, rules, cancel(buy, "2026-12-21")]);
+  assert.equal(sameDay.waitingRules.has(X), true, "a later attempt the same day may still take them");
+  const account = foldAccount([open(), buy, rules, cancel(buy, "2026-12-21"), nextDay]);
+  assert.equal(account.waitingRules.has(X), false);
+  // Lapsed with no cancel record: the same.
+  assert.equal(foldAccount([open(), buy, rules, nextDay]).waitingRules.has(X), false);
+  // Registered the evening before, with no order of that origin yet: kept for it.
+  const early = waitingRules("2026-12-20", X);
+  assert.equal(foldAccount([open(), early, nextDay]).waitingRules.has(X), true);
+  // One that filled became the position's.
+  const filled = foldAccount([open(), buy, rules, fill(buy, 1, "2026-12-21", 675, 4_500, { commission: 759, transfer: 30, stamp: 0 }), nextDay]);
+  assert.equal(filled.waitingRules.has(X), false);
+  assert.deepEqual(filled.positions.get("sz000796").rules.list, [{ kind: "跌到就卖" }]);
+});

@@ -4305,3 +4305,203 @@ main > [data-market-page-review] {
     gap: 2px;
   }
 }
+
+/* ---------- Mode: 今天的操作 (canvas ModePlan) ---------- */
+
+.mode-ops {
+  margin-top: var(--gap);
+}
+.mode-ops + :is(.mode-guide, .mode-columns) {
+  margin-top: var(--gap);
+}
+.ops-box {
+  min-width: 0;
+  padding: clamp(15px, 2vw, 22px) clamp(15px, 2.4vw, 28px) 10px;
+  border: 1.5px solid var(--ink);
+  border-radius: 20px;
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+.ops-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.ops-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.ops-title h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+.ops-title .wb-cap {
+  margin: 0;
+  color: var(--ink2);
+  font-size: 14px;
+}
+.ops-trial {
+  padding: 1px 10px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 13px;
+}
+.ops-acts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ops-acts .pa-act {
+  padding-inline: 22px;
+  font-weight: 600;
+}
+.ops-void-all {
+  font-size: 14px;
+  text-decoration: underline;
+}
+.ops-void-all.is-armed:not(:disabled) {
+  color: var(--warn);
+  font-weight: 600;
+}
+.ops-stance {
+  margin: 14px 0 8px;
+  font-size: 18px;
+}
+.ops-stance b,
+.ops-what b,
+.ops-status b,
+.ops-detail dd b {
+  font-weight: 600;
+}
+.ops-empty {
+  margin: 14px 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 17px;
+}
+.ops-row {
+  display: grid;
+  grid-template-columns: 3.2em minmax(0, 1.5fr) minmax(0, 1.4fr) 6.5em;
+  gap: 16px;
+  align-items: start;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+.ops-row.is-open {
+  margin: 0 -14px;
+  padding: 16px 14px 18px;
+  border-radius: 14px;
+  background: var(--band);
+}
+.ops-tag {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+}
+.ops-tag.is-buy {
+  background: color-mix(in srgb, var(--up) 14%, var(--bg));
+  color: var(--up);
+}
+.ops-tag.is-hold {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.ops-tag.is-skip {
+  background: var(--band);
+  color: var(--ink2);
+}
+.ops-what small {
+  display: block;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.ops-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ops-open:hover {
+  color: var(--accent);
+}
+.ops-none {
+  color: var(--ink2);
+}
+.ops-act {
+  text-align: right;
+}
+.ops-act .pa-act {
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.ops-act .pa-act:not(.is-armed) {
+  border-color: var(--field);
+  color: var(--ink2);
+}
+.ops-detail {
+  display: grid;
+  grid-column: 2 / -1;
+  grid-template-columns: 7.5em minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 6px 0 0;
+  padding-top: 14px;
+  border-top: 1px dashed var(--field);
+}
+.ops-detail dt {
+  color: var(--ink2);
+  font-size: 14px;
+}
+.ops-detail dd {
+  margin: 0;
+  font-size: 14px;
+}
+.ops-ref {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+}
+.ops-note {
+  margin: 10px 4px 0;
+  color: var(--ink2);
+  font-size: 14px;
+}
+@media (max-width: 720px) {
+  .ops-row {
+    grid-template-columns: 3.2em minmax(0, 1fr) auto;
+    gap: 8px 12px;
+  }
+  .ops-status {
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+  .ops-act {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .ops-detail {
+    grid-column: 1 / -1;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .ops-detail dd + dt {
+    margin-top: 8px;
+  }
+}
