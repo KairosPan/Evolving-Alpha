@@ -267,7 +267,7 @@ test("where a word goes, before and after the closing round, and past the three 
   ]);
   const origins = new Map([["jepa", { created: true }], ["香精", { created: false }]]);
   const named = newWordsView(record(fiveWords()), { themes: [], state, origins, due: "20:30", handed: true });
-  assert.deepEqual([0, 1, 2].map((i) => placeOf(named, i)), ["去向：模型认成新线 JEPA·世界模型", "去向：模型接到线 消费", "去向：模型判成泛标签，不成线"]);
+  assert.deepEqual([0, 1, 2].map((i) => placeOf(named, i)), ["去向：模型认成新线 JEPA·世界模型，还没到主线档，先不建题材", "去向：模型接到线 消费", "去向：模型判成泛标签，不成线"]);
   // The two after the three named ones now fit in the three.
   assert.equal(placeOf(named, 3), "去向：交给模型了，还没认出去向（那一轮没成的会再试，被上限挡住的之后两个交易日再交）");
   // The market line's half sentence.
@@ -279,9 +279,9 @@ test("where a word goes, before and after the closing round, and past the three 
   assert.equal(newWordsLine(null, {}), null);
 });
 
-// ---- 第三段：建成了、放不下 ----
+// ---- 第三段：到了主线档建成了、放不下（2026-12-18 起新词的线也等到主线档才建题材） ----
 
-test("a word whose new line got its theme, and one whose theme found no room with the two to delete", () => {
+test("a word whose new line got its theme at the main tier, and one whose theme found no room there with the two to delete", () => {
   const state = ledger([
     { kind: "line.create", line: { id: "lj", name: "JEPA·世界模型" }, origin: { kind: "newWord", word: "JEPA", record: "w1" } },
     { kind: "tag.bind", tag: "JEPA", lineId: "lj", match: "word", origin: { kind: "newWord", word: "JEPA", record: "w1" } },
@@ -289,7 +289,7 @@ test("a word whose new line got its theme, and one whose theme found no room wit
   const one = { ...fiveWords(), words: fiveWords().words.slice(0, 1) };
   const built = { themes: [{ id: "line-lj", name: "JEPA·世界模型", reasonWords: ["JEPA"] }], state, handed: true,
     origins: new Map([["jepa", { created: true, theme: { id: "line-lj", name: "JEPA·世界模型" } }]]) };
-  assert.equal(placeOf(newWordsView(record(one), built), 0), "去向：模型认成新线，当晚加了题材 JEPA·世界模型");
+  assert.equal(placeOf(newWordsView(record(one), built), 0), "去向：模型认成新线，到了主线档加了题材 JEPA·世界模型");
   assert.equal(newWordsView(record(one), built).items[0].spare, undefined);
   assert.equal(newWordsLine(record(one), built), "盘后新词：JEPA → 新线 JEPA·世界模型，加了题材");
   const spare = [{ themeId: "auto-c", name: "租", last: null }, { themeId: "auto-a", name: "光", last: "2026-12-10" }];
@@ -297,7 +297,7 @@ test("a word whose new line got its theme, and one whose theme found no room wit
     origins: new Map([["jepa", { created: true, noRoom: "题材最多 16 个，先删掉一个再加。" }]]) };
   const view = newWordsView(record(one), full);
   assert.deepEqual(view.items[0].lines.slice(-2), [
-    "去向：模型认成新线 JEPA·世界模型；名单放不下（题材最多 16 个，先删掉一个再加。），没加题材。删一个题材，两个交易日内会补建",
+    "去向：模型认成新线 JEPA·世界模型，到了主线档；名单放不下（题材最多 16 个，先删掉一个再加。），没加题材。删一个题材，这条线还在主线档时会补建",
     "最久没涨停的 agent 题材：租（日线本里没见过涨停）、光（12-10 以后没涨停）",
   ]);
   assert.deepEqual(view.items[0].spare, spare);
@@ -306,7 +306,7 @@ test("a word whose new line got its theme, and one whose theme found no room wit
   assert.equal(newWordsLine(record(one), { ...full, spare: [] }), "盘后新词：JEPA → 新线 JEPA·世界模型（放不下）");
 });
 
-test("a word's theme that will not be made up for any more says so, with no 删", () => {
+test("a word whose line was merged away before its theme found room says it will not be made, with no 删", () => {
   const state = ledger([
     { kind: "line.create", line: { id: "lj", name: "JEPA·世界模型" }, origin: { kind: "newWord", word: "JEPA", record: "w1" } },
     { kind: "tag.bind", tag: "JEPA", lineId: "lj", match: "word", origin: { kind: "newWord", word: "JEPA", record: "w1" } },
@@ -315,7 +315,7 @@ test("a word's theme that will not be made up for any more says so, with no 删"
   const context = { themes: [], state, handed: true, spare: [{ themeId: "a", name: "光", last: null }],
     origins: new Map([["jepa", { created: true, missed: "题材最多 16 个，先删掉一个再加。" }]]) };
   const view = newWordsView(record(one), context);
-  assert.deepEqual(view.items[0].lines, ["去向：模型认成新线 JEPA·世界模型；名单放不下（题材最多 16 个，先删掉一个再加。），没加题材，也不再补建"]);
+  assert.deepEqual(view.items[0].lines, ["去向：模型认成新线 JEPA·世界模型；名单放不下（题材最多 16 个，先删掉一个再加。），没加题材；这条线后来并进了别的线，不再补建"]);
   assert.equal(view.items[0].spare, undefined);
   assert.equal(newWordsLine(record(one), context), "盘后新词：JEPA → 新线 JEPA·世界模型（放不下，没加题材）");
 });

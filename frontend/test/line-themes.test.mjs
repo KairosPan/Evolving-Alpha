@@ -355,28 +355,12 @@ const smallGroup = (lineId, specs) => {
   return { key: `line:${lineId}`, lineId, name: lineId, tag: null, candidate: false, limitUpCount: members.length, leader: members[0], members };
 };
 
-test("a young new word's theme gathers today's limit-ups at the end of its followers before its line is main", () => {
+test("a new word's theme below the naming bar is left alone like any agent theme: no gathering before the bar (12-18: it is made at the main tier now)", () => {
   const theme = agentTheme({ cores: ["千里科技", "思特奇"].map((n) => member(n, "领涨")), followers: [] });
   let r = base();
   r = apply(r, written(theme));
-  const groups = [smallGroup("l1", ["思特奇:2", "新股:1"])];
-  const young = run(r, groups, [theme], () => 0, { young: new Set(["line-l1"]) });
-  assert.deepEqual(young.map((a) => a.kind), ["append"]);
-  assert.deepEqual(young[0].after.cores, theme.cores);
-  assert.deepEqual(young[0].after.followers.map((m) => [m.name, m.role]), [["新股", "同题材观察"]]);
-  assert.equal(young[0].after.name, theme.name);
-  // Not young: nothing below the main line.
-  assert.deepEqual(run(r, groups, [theme]), []);
-  // Nothing new: nothing.
-  assert.deepEqual(run(r, [smallGroup("l1", ["思特奇:2"])], [theme], () => 0, { young: new Set(["line-l1"]) }), []);
-});
-
-test("a young new word's theme whose line is over the naming bar goes by the agent's rules", () => {
-  const theme = agentTheme({ cores: ["千里科技", "思特奇"].map((n) => member(n, "领涨")), followers: [] });
-  let r = base();
-  r = apply(r, written(theme));
-  const actions = run(r, [mainGroup("l1", NAMES5)], [theme], () => 0, { young: new Set(["line-l1"]) });
-  assert.equal(actions[0].kind, "members");
+  assert.deepEqual(run(r, [smallGroup("l1", ["思特奇:2", "新股:1"])], [theme]), []);
+  assert.equal(run(r, [mainGroup("l1", NAMES5)], [theme])[0].kind, "members", "over the bar it goes by the agent's rules");
 });
 
 test("a dated fact for a role is the rules' own: not a placed stock, let go first, its role follows its place", () => {
@@ -396,9 +380,15 @@ test("a dated fact for a role is the rules' own: not a placed stock, let go firs
   assert.equal([...moved.after.cores, ...moved.after.followers].find((m) => m.name === "事实").role, "领涨");
 });
 
-test("a line on the main tier held for its new word's theme gets no regular theme from the rules", () => {
-  assert.deepEqual(run(base(), [mainGroup("l1", NAMES5)], [], () => 0, { ...MAIN, held: new Set(["l1"]) }), []);
-  assert.equal(run(base(), [mainGroup("l1", NAMES5)], [], () => 0, MAIN)[0].kind, "create", "not held, the same line gets one");
+test("the caller builds the theme a line on the main tier gets (a new word's line: its words and note), and its room is checked as built", () => {
+  const themeOf = (line, group) => ({ ...themeForLine(line, group, { poolSource: POOL_SOURCE }), description: "2026-12-17 盘中自动加的：新词的说明", reasonWords: ["JEPA"] });
+  const [action] = run(base(), [mainGroup("l1", NAMES5)], [], () => 0, { ...MAIN, themeOf });
+  assert.deepEqual([action.kind, action.after.description, action.after.reasonWords, action.why],
+    ["create", "2026-12-17 盘中自动加的：新词的说明", ["JEPA"], "这条线今天是主线（龙头 浙大网新 3 板，涨停 5 家），还没有题材。"]);
+  assert.deepEqual(action.after.cores.map((m) => m.name), ["浙大网新", "云鼎科技", "杭钢股份", "航锦科技"]);
+  const tooMany = (line, group) => ({ ...themeOf(line, group), reasonWords: ["一一", "二二", "三三", "四四", "五五", "六六", "七七"] });
+  const themes = Array.from({ length: 16 }, (_, i) => ({ ...agentTheme({ id: `t${i}`, name: `题材${i}` }), cores: [member(`甲${kanji(i)}`, "领涨")], followers: [] }));
+  assert.equal(run(base(), [mainGroup("l1", NAMES5)], themes, () => 0, { ...MAIN, themeOf: tooMany })[0].kind, "noRoom");
 });
 
 // ---- 2026-12-18: themes on one line are folded into one (planThemeFold) ----
