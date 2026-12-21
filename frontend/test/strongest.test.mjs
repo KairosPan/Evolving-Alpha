@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { fetchLimitUpPool, parseLimitUpPool } from "../limit-up-provider.mjs";
 import { createStrongestService, rankIndustries } from "../strongest-service.mjs";
 import { createWorkbenchServer } from "../server.mjs";
+import { PAST_CALENDAR } from "./fixtures/calendar-edge.mjs";
 
 const payload = { data: { tc: 4, pool: [
   { c: "000555", m: 0, n: "甲", zdp: 9.97, lbc: 2, zbc: 0, fbt: 92500, hybk: "IT服务" },
@@ -48,7 +49,7 @@ test("nothing cached and the provider down: unavailable, with a plain message", 
 });
 
 test("no calendar: say so instead of guessing a date", async () => {
-  const service = createStrongestService({ now: () => new Date("2027-01-04T10:00:00+08:00"), fetchPoolImpl: async () => { throw new Error("must not be called"); } });
+  const service = createStrongestService({ now: () => new Date(`${PAST_CALENDAR}T10:00:00+08:00`), fetchPoolImpl: async () => { throw new Error("must not be called"); } });
   assert.deepEqual(await service.snapshot().then((s) => [s.state, s.message]), ["unavailable", "交易日历缺失，不知道该取哪一天。"]);
 });
 
@@ -425,7 +426,7 @@ test("final fix S13: past the calendar the default service says so and asks noth
   const outbound = [];
   globalThis.fetch = async (url) => { outbound.push(String(url)); throw new Error(`unexpected request to ${url}`); };
   t.after(() => { globalThis.fetch = realFetch; });
-  const server = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, now: at("2027-01-04T10:00:00+08:00") });
+  const server = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, now: at(`${PAST_CALENDAR}T10:00:00+08:00`) });
   await new Promise((res, rej) => server.once("error", rej).listen(0, "127.0.0.1", res));
   t.after(() => new Promise((res) => server.close(res)));
   const body = await (await realFetch(`http://127.0.0.1:${server.address().port}/api/market/strongest`)).json();
@@ -433,7 +434,7 @@ test("final fix S13: past the calendar the default service says so and asks noth
   assert.equal(outbound.length, 0);
   // The session route reads the same clock.
   const session = await (await realFetch(`http://127.0.0.1:${server.address().port}/api/session`)).json();
-  assert.deepEqual([session.phase, session.date], ["unknown", "2027-01-04"]);
+  assert.deepEqual([session.phase, session.date], ["unknown", PAST_CALENDAR]);
 });
 
 test("a caller that needs fresh figures gets a new request once the last is a minute old, even while closed", async () => {

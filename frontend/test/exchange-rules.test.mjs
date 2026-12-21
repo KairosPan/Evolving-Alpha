@@ -4,6 +4,7 @@ import {
   RULES_2026, rulesOn, beijing, phaseAt, canCancel, limitPrices, inScope,
   basePrice, cage, checkPrice, lotsDown, feesFor, worstFees,
 } from "../exchange-rules.mjs";
+import { PAST_CALENDAR } from "./fixtures/calendar-edge.mjs";
 
 const at = (date, hms) => new Date(`${date}T${hms}+08:00`);
 const levels = (prices) => Array.from({ length: 5 }, (_, i) => ({ price: prices[i] ?? 0, qty: prices[i] ? 1000 : 0 }));
@@ -40,7 +41,7 @@ test("the phases by the second", () => {
   ];
   for (const [clock, phase] of table) assert.equal(phaseAt(at(day, clock)), phase, clock);
   assert.equal(phaseAt(at("2026-12-19", "10:00:00")), "closed"); // a Saturday
-  assert.equal(phaseAt(at("2027-01-04", "10:00:00")), "unknown"); // past the calendar
+  assert.equal(phaseAt(at(PAST_CALENDAR, "10:00:00")), "unknown"); // past the calendar
   assert.equal(phaseAt(at(day, "10:00:00"), () => false), "closed");
   assert.equal(phaseAt(at(day, "10:00:00"), () => null), "unknown");
 });
