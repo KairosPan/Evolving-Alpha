@@ -8,8 +8,10 @@
 // What it does not have: an industry for each stock (the caller passes what
 // it knows, `industryOf`, from Eastmoney's earlier answers; the rest are
 // "其他"), the source's own trading day (`quoteDate` is null), and a
-// consecutive-board count for a stock that sealed again after a break
-// ("9天4板" reads as a streak of 1, where Eastmoney may say 2 or 3).
+// consecutive-board count for a stock that sealed on an earlier day, missed a
+// day and sealed again ("9天4板": 4 boards in 9 days). Such a stock reads a
+// streak of 1 here and carries `streakBoards` (4), the most its run can be;
+// source-fallback.mjs counts its run from the days kept before it.
 
 import { fetchBoundedJson } from "./bounded-fetch.mjs";
 import { SYMBOL_RE } from "./trades-ledger.mjs";
@@ -61,15 +63,23 @@ function symbolOf(code) {
   return SYMBOL_RE.test(symbol) ? symbol : null;
 }
 
-// "首板" 1; "3天3板" (or "3连板") 3. "6天4板" — it broke in between — says
-// nothing of the run up to today, and Eastmoney's count (3 for one such
-// stock on 2026-12-09) cannot be had here: it reads 1.
+// "首板" 1; "3天3板" (or "3连板") 3. "6天4板" — 4 boards in 6 days, a day
+// without one in between — says nothing of the run up to today (国光电器,
+// with a board on 12-11, read 1 on each day of its run from 12-16 to 12-21,
+// its fourth board in a row): it reads 1, and boardsOf gives the 4.
 export function streakOf(highDays) {
   const said = typeof highDays === "string" ? highDays.trim() : "";
   const days = /^(\d{1,2})天(\d{1,2})板$/.exec(said);
   if (days && days[1] === days[2] && +days[1] > 0) return +days[1];
   const run = /^(\d{1,2})连板$/.exec(said);
   return run && +run[1] > 0 ? +run[1] : 1;
+}
+
+// The M of an "N天M板" with N > M (a run the source cannot count); else null.
+export function boardsOf(highDays) {
+  const said = typeof highDays === "string" ? highDays.trim() : "";
+  const days = /^(\d{1,2})天(\d{1,2})板$/.exec(said);
+  return days && +days[1] > +days[2] && +days[2] > 0 ? +days[2] : null;
 }
 
 // A Unix time in seconds (a string or a number) as Beijing HHMMSS, the way
@@ -114,7 +124,8 @@ const amountOf = (value) => (typeof value === "number" && Number.isFinite(value)
  * The limit-up pool, in the shape of limit-up-provider's parseLimitUpPool:
  * { total, received, truncated, quoteDate: null, stocks: [{ symbol, name,
  * changePercent, streak, brokenCount, firstSealTime, industry, ... }] }. Field map:
- * code, name, change_rate, high_days (streak), open_num (times the seal
+ * code, name, change_rate, high_days (streak; for an "N天M板" with N > M a
+ * streak of 1 and `streakBoards` M, see streakOf), open_num (times the seal
  * broke), first_limit_up_time and last_limit_up_time (Unix seconds, as
  * firstSealTime and lastSealTime), limit_up_type (boardType: 一字板, T字板,
  * 换手板; null when absent), reason_type (reason: the source's reason for
@@ -132,6 +143,7 @@ export function parseThsLimitUpPool(payload, { industryOf = () => null } = {}) {
     const symbol = symbolOf(item.code);
     if (!symbol || seen.has(symbol)) continue;
     seen.add(symbol);
+    const boards = boardsOf(item.high_days);
     stocks.push({
       symbol,
       name: label(item.name),
@@ -147,6 +159,7 @@ export function parseThsLimitUpPool(payload, { industryOf = () => null } = {}) {
       turnoverPercent: amountOf(item.turnover_rate),
       sealAmount: amountOf(item.order_amount),
       floatCap: amountOf(item.currency_value),
+      ...(boards ? { streakBoards: boards } : {}),
     });
   }
   return { total, received: rows.length, truncated: total > rows.length, quoteDate: null, stocks };
