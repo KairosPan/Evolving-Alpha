@@ -57,7 +57,6 @@ export function prevCloseOfQuote(quote, round, today) {
 }
 
 const positive = (cents) => Number.isInteger(cents) && cents > 0;
-const STAR = /^sh68[89]/;
 
 /**
  * A five-level book (market-provider parseTencentBooks: cents, its own time)
@@ -92,8 +91,7 @@ export function quoteOfBook(book) {
  * previous close when `scoped` (the account's scope), else none (no flag).
  * `lastDay`: the member's latest read day when it is the trading day before
  * `date`, else null — then no streak (sealed: lastDay's streak + 1) and no
- * volumeVsPrev (today's volume / lastDay's; never for a STAR code, sh688 or
- * sh689, whose book's volume is not shares).
+ * volumeVsPrev (today's volume / lastDay's, both in shares).
  */
 export function todayOf(book, { round, date, prevCloseCents, scoped = false, lastDay = null }) {
   if (!book || !positive(prevCloseCents) || !positive(book.open) || typeof book.quotedAt !== "string") return null;
@@ -138,9 +136,7 @@ export function todayOf(book, { round, date, prevCloseCents, scoped = false, las
   if (positive(book.high)) out.high = pct(book.high);
   if (positive(book.low)) out.low = pct(book.low);
   put("amountWan", amountWan);
-  // A STAR quote's volume column (sh688, and the CDRs' sh689) counts shares, not lots (as its daily
-  // bars' do), so its book's volume is not shares: no volumeVsPrev for it.
-  const shares = Number.isFinite(book.volume) && book.volume >= 0 && !STAR.test(String(book.symbol));
+  const shares = Number.isFinite(book.volume) && book.volume >= 0;
   if (lastDay && shares && Number.isFinite(lastDay.volume) && lastDay.volume > 0)
     out.volumeVsPrev = Math.round((book.volume / lastDay.volume) * 100) / 100;
   if (!limits) return out;

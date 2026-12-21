@@ -139,6 +139,13 @@ function quoteRecords(text, requested) {
   return found;
 }
 
+// Tencent's volume column counts lots (100 shares), except on STAR (sh688, and the
+// CDRs' sh689), where it already counts shares: quotes and books (field 6, checked
+// 2026-12-21 11:31 against amount / price: 盛邦安全 17,709,805 shares, 大业股份
+// 416,295 lots) and daily bars alike. Book levels count lots on every board.
+const STAR = /^sh68[89]/;
+const volumeFactor = (symbol) => (STAR.test(symbol) ? 1 : 100);
+
 function quoteName(value) {
   const name = value?.trim();
   return name && name.length <= 100 && !/[\u0000-\u001f\u007f\ufffd]/.test(name)
@@ -160,7 +167,7 @@ export function parseTencentQuotes(text, requestedSymbols = []) {
     quote.low = numeric(fields[34], { positive: true });
     quote.change = numeric(fields[31]);
     quote.changePercent = numeric(fields[32]);
-    quote.volumeShares = scaled(fields[6], 100); // Provider lots -> shares, including index aggregates.
+    quote.volumeShares = scaled(fields[6], volumeFactor(symbol)); // Lots (shares on STAR) -> shares; index aggregates count lots.
     quote.amountCny = scaled(fields[37], 10000); // Provider ten-thousand CNY -> CNY.
     quote.quotedAt = quoteTime(fields[30]); // Provider time; never replace it with fetch time.
     quotes.set(symbol, quote);
@@ -223,7 +230,8 @@ function emptyBook(symbol) {
 /**
  * Five-level books from already-decoded GB18030 text, in the order of
  * `symbols`. Prices are integer cents (null when unreadable or zero), except
- * book levels, whose 0.00 is kept as 0; quantities are shares (lots x 100).
+ * book levels, whose 0.00 is kept as 0; quantities are shares (levels lots x
+ * 100; the day's volume lots x 100, or as given on STAR).
  * A requested stock that did not come back has null prices and zero levels.
  */
 export function parseTencentBooks(text, symbols = []) {
@@ -243,7 +251,7 @@ export function parseTencentBooks(text, symbols = []) {
       low: priceCents(fields[34]),
       limitUp: priceCents(fields[47]),
       limitDown: priceCents(fields[48]),
-      volume: wholeScaled(fields[6], 100),
+      volume: wholeScaled(fields[6], volumeFactor(symbol)),
       amountYuan: wholeScaled(fields[37], 10000),
       turnoverPct: numeric(fields[38], { nonnegative: true }),
       bids: bookLevels(fields, 9),
@@ -303,7 +311,7 @@ export function parseTencentKlines(payload, symbol) {
       low: numeric(row[4], { positive: true }),
       // Lots, except on STAR, whose column already counts shares (checked
       // 2026-12-16 against turnover / price: 澜起科技 28,710,004 on 12-10).
-      volumeShares: scaled(row[5], symbol.startsWith("sh688") ? 1 : 100),
+      volumeShares: scaled(row[5], volumeFactor(symbol)),
     });
   }
   return {
