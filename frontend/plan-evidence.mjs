@@ -258,6 +258,22 @@ function newsTime(time) {
   }
 }
 
+// The codes the evidence names outside `stocks`: the lines' members, the account's positions and
+// orders, the auction's stocks and today's orders, the last version's buys and holds, the owner's
+// voided codes. `stocks` lists these and nothing else.
+function namedCodes(e) {
+  const codes = new Set();
+  const add = (item) => {
+    const symbol = isText(item) ? item : item?.symbol;
+    if (isText(symbol)) codes.add(symbol);
+  };
+  for (const line of e.lines) line.members.forEach(add);
+  for (const part of [e.account?.positions, e.account?.orders, e.auction?.stocks, e.auction?.orders, e.auction?.previous?.buys, e.auction?.previous?.holds])
+    list(part).forEach(add);
+  e.ownerVoided.forEach(add);
+  return codes;
+}
+
 // Puts the ids on, from position: called again after every trim so they stay 1, 2, 3….
 function number(e) {
   const withId = (id, item) => {
@@ -282,7 +298,8 @@ function number(e) {
 // Trims e (numbered) to `budget` bytes: news (oldest first), then the book (from its end), then
 // members the least important first and the leaders last — every tier 2 (tierOf), then tier 1,
 // then tier 0, each time the last of that tier in the line with the most members left, a line
-// never losing its last — then today's looks (oldest first), then the last plan's reasons.
+// never losing its last, and a cut member's stocks entry with it unless another part still
+// names the code — then today's looks (oldest first), then the last plan's reasons.
 // Returns the bytes left.
 function trim(e, budget, trimmed) {
   const count = (key) => { trimmed[key] = (trimmed[key] ?? 0) + 1; };
@@ -308,7 +325,14 @@ function trim(e, budget, trimmed) {
           if (at >= 0) pick = { line, at };
         }
         if (!pick) break;
-        total -= bytesOf(pick.line.members.splice(pick.at, 1)[0]) + 1;
+        const [member] = pick.line.members.splice(pick.at, 1);
+        total -= bytesOf(member) + 1;
+        // Its stocks entry goes with it, unless the evidence still names the code elsewhere.
+        const symbol = member?.symbol;
+        if (isText(symbol) && Object.hasOwn(e.stocks, symbol) && !namedCodes(e).has(symbol)) {
+          total -= Buffer.byteLength(`${JSON.stringify(symbol)}:${JSON.stringify(e.stocks[symbol])},`);
+          delete e.stocks[symbol];
+        }
         count("members");
         cut = true;
       }
@@ -357,7 +381,9 @@ function writeSize(e, budget) {
  * prevCloseCents the last close before `date` (in the close round, today's
  * close), ownerVoided: [symbol], missing: [what could not be read] }.
  * Each line's members come out in order of importance (byImportance), their
- * days compact (dayOf); the day records handed in are not changed.
+ * days compact (dayOf); the day records handed in are not changed. `stocks`
+ * keeps only the codes the evidence still names (namedCodes), after the caps
+ * and the trim.
  * → the evidence, with the full id set as a non-enumerable `ids`, and `size`:
  * { bytes, budget, over } — bytes the evidence's own length as written, this
  * note included (the trim counts the note); over when even trimmed it is
@@ -436,6 +462,9 @@ export function buildPlanEvidence(input) {
     trimmed,
     size: null,
   };
+  // Only the codes the evidence names: not a member a line does not keep, nor any other code handed in.
+  const named = namedCodes(evidence);
+  for (const symbol of Object.keys(evidence.stocks)) if (!named.has(symbol)) delete evidence.stocks[symbol];
   number(evidence);
   const budget = ROUND_BUDGET_BYTES[round];
   // Trimmed with a size note as wide as the real one can be when it fits (bytes with as many

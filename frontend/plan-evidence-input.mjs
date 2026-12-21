@@ -271,18 +271,21 @@ export function createPlanEvidenceReader({
     // members the evidence keeps (plan-evidence keptMembers) that are in the
     // account's scope, every line's first, then every line's second…; then the
     // owner's voided codes; then the kept members out of scope, the same way.
-    // A member a line does not keep is not asked (it is not in the evidence).
+    // A member a line does not keep is neither named nor asked: it is not in the evidence.
     const named = new Map();
     const add = (symbol, name) => {
       if (!isText(symbol)) return;
       if (!named.get(symbol)) named.set(symbol, isText(name) ? name : null);
     };
-    for (const line of lines) for (const member of line.members) add(member.symbol, member.name);
+    const kept = lines.map((line) => keptMembers(line, round));
+    lines.forEach((line, i) => {
+      const keeps = new Set(kept[i].map((member) => member.symbol));
+      for (const member of line.members) if (keeps.has(member.symbol)) add(member.symbol, member.name);
+    });
     const own = [...(view?.positions ?? []), ...(view?.orders ?? []), ...(auction?.stocks ?? []),
       ...(auction?.previous?.buys ?? []), ...(auction?.previous?.holds ?? [])];
     for (const item of own) add(item?.symbol, item?.name);
     for (const symbol of ownerVoided) add(symbol, null);
-    const kept = lines.map((line) => keptMembers(line, round));
     const byRank = (want) => {
       const out = [];
       for (let rank = 0; kept.some((members) => rank < members.length); rank++) {

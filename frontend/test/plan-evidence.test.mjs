@@ -91,8 +91,11 @@ test("at most 8 lines and 12 members a line, in the order given", () => {
   assert.equal(e.trimmed.members, 8 * 3);
 });
 
+// The fixture's lines and one more naming 宁德时代 (ChiNext: out of the account's scope).
+const withCatl = () => [...planEvidenceInput().lines, lineOf("锂电", [stock("sz300750", "宁德时代")])];
+
 test("each stock carries the target day's limits and whether it is in scope", () => {
-  const e = buildPlanEvidence(planEvidenceInput());
+  const e = buildPlanEvidence(planEvidenceInput({ lines: withCatl() }));
   assert.deepEqual(e.stocks.sz000796, { name: "凯撒旅业", prevCloseCents: 338, limitUpCents: 372, limitDownCents: 304, inScope: true });
   assert.equal(e.stocks.sz300750.inScope, false);
   assert.equal(Object.getPrototypeOf(e.stocks), Object.prototype, "a plain object, so it survives JSON");
@@ -296,6 +299,65 @@ test("12-21: a line of four with a 淘汰 first and the 龙头 third, trimmed to
   assert.equal(e.trimmed.members, 3);
 });
 
+test("stocks lists only what the evidence names: not a member beyond the line's cap, not a code handed in for nothing", () => {
+  const members = Array.from({ length: 14 }, (_, j) => stock(code(j), `股${j}`));
+  const stocks = new Map([...planEvidenceInput().stocks, ...members.map((m) => [m.symbol, { name: m.name, prevCloseCents: 1000 }])]);
+  const e = buildPlanEvidence(planEvidenceInput({ lines: [lineOf("线", members)], stocks, ownerVoided: ["sz002707"] }));
+  assert.equal(e.lines[0].members.length, 12);
+  for (const j of [12, 13]) assert.equal(code(j) in e.stocks, false, `the ${j + 1}th member`);
+  for (let j = 0; j < 12; j++) assert.ok(code(j) in e.stocks);
+  // Named elsewhere: the account's position (首开股份) and the owner's voided code; 宁德时代 named nowhere.
+  assert.ok("sh600376" in e.stocks && "sz002707" in e.stocks);
+  assert.equal("sz300750" in e.stocks, false);
+  assert.deepEqual(Object.keys(e.stocks).sort(), [...members.slice(0, 12).map((m) => m.symbol), "sh600376", "sz002707"].sort());
+  // A buy of a code the evidence no longer names is refused: it is not in the evidence.
+  const plan = goodPlan();
+  plan.buys[0] = { ...plan.buys[0], symbol: code(13), line: "L1", identity: "跟风" };
+  assert.throws(() => validatePlan(JSON.stringify(plan), e, { round: "close", bookIds }), (error) => error.category === "REFERENCE" && /不在给你的证据里/.test(error.message));
+});
+
+test("a member the trim cuts takes its stocks entry along, unless the evidence still names it elsewhere", () => {
+  const padded = (symbol, name) => stock(symbol, name, { note: "长".repeat(10_000) });
+  const previous = { stance: { act: "做", why: "x" }, buys: [{ id: "b1", symbol: code(3) }], holds: [], skips: [] };
+  const lines = [
+    lineOf("甲线", [padded(code(1), "领头"), padded(code(2), "跟着"), padded(code(3), "上一版买的"), padded(code(4), "也在乙线"), padded("sh600376", "拿着的")], { [code(1)]: { owner: null, model: null, rule: "领涨" } }),
+    lineOf("乙线", [stock(code(4), "也在乙线"), stock(code(5), "乙的头")], { [code(5)]: { owner: null, model: null, rule: "领涨" } }),
+  ];
+  const stocks = new Map([1, 2, 3, 4, 5].map((j) => [code(j), { name: `股${j}`, prevCloseCents: 1000 }]).concat([["sh600376", { name: "首开股份", prevCloseCents: 372 }]]));
+  const e = buildPlanEvidence(planEvidenceInput({
+    round: "auction", auction: { look: null, stocks: [], orders: [], previous }, lines, stocks, news: [], rules: { ...planEvidenceInput().rules, book: [] },
+  }));
+  // Every padded member but the line's first is cut (each about 30 KB, the budget 60 KB).
+  assert.deepEqual(names(e.lines[0]), ["领头"]);
+  assert.equal(code(2) in e.stocks, false, "cut and named nowhere else: gone");
+  assert.ok(code(3) in e.stocks, "the last version's buy");
+  assert.ok(code(4) in e.stocks, "still a member of the other line");
+  assert.ok("sh600376" in e.stocks, "the account's position");
+  assert.ok(code(1) in e.stocks && code(5) in e.stocks);
+});
+
+test("the bytes of a cut member's stocks entry count toward the trim: no more members go than must", () => {
+  const budget = ROUND_BUDGET_BYTES.close;
+  const long = "名".repeat(320);
+  // 领头 (tier 0), 平常 and 长名 (tier 2, cut first, last listed): 长名's stocks entry is about 1 KB.
+  const build = (n) => buildPlanEvidence(planEvidenceInput({
+    news: [], rules: { ...planEvidenceInput().rules, book: [], owner: ["退潮不接力", "x".repeat(n)] },
+    lines: [lineOf("线", [stock(code(1), "领头"), stock(code(2), "平常"), stock(code(3), "长名")], { [code(1)]: { owner: null, model: null, rule: "领涨" } })],
+    stocks: new Map([[code(1), { name: "领头", prevCloseCents: 1000 }], [code(2), { name: "平常", prevCloseCents: 1000 }], [code(3), { name: long, prevCloseCents: 1000 }]]),
+  }));
+  const probe = build(0);
+  const memberBytes = bytesOf(probe.lines[0].members[2]) + 1;
+  const entryBytes = Buffer.byteLength(`${JSON.stringify(code(3))}:${JSON.stringify(probe.stocks[code(3)])},`);
+  assert.ok(entryBytes > 900, `${entryBytes}`);
+  // Over the budget by 50 bytes more than 长名's member: cutting it and its entry is enough.
+  const base = bytesOf({ ...probe, size: { bytes: budget, budget, over: false } });
+  const e = build(budget - base + memberBytes + 50);
+  assert.equal(e.trimmed.members, 1);
+  assert.deepEqual(names(e.lines[0]), ["领头", "平常"]);
+  assert.equal(code(3) in e.stocks, false);
+  assert.equal(e.size.over, false);
+});
+
 test("80 members of five days each come to under 1 KB a member", () => {
   const roles = ["12-17 首板，09:50 封；早盘直线封板", "同题材 / 行业观察", "中军，12-16 按成交额提：上半年日均 155 亿、全市场第三", "领涨", null];
   const models = ["龙头", "跟风", "还看不出", "前龙头", null];
@@ -451,6 +513,7 @@ test("the last plan's citations are not carried into the auction round", () => {
 
 test("a stock out of scope has no limits; the book is deduped; at and news times are checked", () => {
   const e = buildPlanEvidence(planEvidenceInput({
+    lines: withCatl(),
     news: [
       { time: "2026-12-18T12:10:00.000Z", title: "后来的" },
       { time: "2026-12-18 19:30", title: "先来的" },

@@ -477,7 +477,7 @@ test("the account's positions and orders are asked their previous close first, e
   assert.equal(gathered.stocks.get("sz000999").prevCloseCents, 1000);
   // 96 kept members and the two: 18 left out by the 80, said with their number.
   assert.ok(gathered.missing.includes(`昨收（只查了前 ${PLAN_MAX_STOCKS} 只，18 只没查）`), gathered.missing.join("、"));
-  // Every named stock is still in stocks; one not asked has no close.
+  // Every kept member and the account's two are named; one not asked has no close.
   assert.equal(gathered.stocks.size, 98);
   assert.equal(gathered.stocks.get(mainCode(7, 11)).prevCloseCents, null);
 });
@@ -508,8 +508,9 @@ test("a member beyond the line's cap is not asked, even with room: it is not in 
   assert.equal(asked.length, 24);
   for (const j of [12, 13]) {
     assert.equal(asked.includes(mainCode(0, j)), false);
-    assert.equal(gathered.stocks.get(mainCode(0, j)).prevCloseCents, null);
+    assert.equal(gathered.stocks.has(mainCode(0, j)), false, "not named either");
   }
+  assert.equal(gathered.stocks.size, 24);
   assert.equal(gathered.missing.some((what) => what.includes("只查了前")), false, gathered.missing.join("、"));
   // The auction round keeps six a line, so it asks six a line.
   const auction = readerOn(t, { facts: factsOf(2, 14) });
