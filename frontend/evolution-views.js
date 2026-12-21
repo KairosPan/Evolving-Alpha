@@ -61,7 +61,7 @@ export function todayHtml(data, { failed = false } = {}) {
       ...tomorrow.changes.map((item) => `<div class="evo-note"><strong>${esc(item.head)}</strong><small>${esc(item.text)}</small></div>`)].join("") || '<p class="wb-empty">预算没有变。</p>'
     : '<p class="wb-empty">还没有冻结过预算表。</p>';
   const bought = data.bought
-    ? `<p class="evo-box">近 ${esc(data.bought.days)} 天系统给了 <b class="n">${esc(data.bought.signals)}</b> 个信号，你买了其中 <b class="n">${esc(data.bought.bought)}</b> 个。<a href="#holdings">看持仓</a></p>`
+    ? `<p class="evo-box">近 ${esc(data.bought.days)} 天系统给了 <b class="n">${esc(data.bought.signals)}</b> 个信号，你买了其中 <b class="n">${esc(data.bought.bought)}</b> 个。<a href="#holdings/mine">看持仓</a></p>`
     : "";
 
   return `${head}<div class="wb-two"><section>` +

@@ -110,10 +110,14 @@ function sourcesProblem(sources) {
   return null;
 }
 
+/** How many limit-up reason words (reasonWords) a theme holds, and whether one word may be among them. */
+export const MAX_REASON_WORDS = MAX_WORDS;
+export const isReasonWord = (word) => typeof word === "string" && word === word.trim() && [...word].length >= 2 && [...word].length <= MAX_WORD && !/[\s+]/.test(word);
+
 function wordsProblem(words) {
   if (words === undefined) return null;
   const ok = Array.isArray(words) && words.length <= MAX_WORDS && new Set(words).size === words.length &&
-    words.every((word) => typeof word === "string" && word === word.trim() && [...word].length >= 2 && [...word].length <= MAX_WORD && !/[\s+]/.test(word));
+    words.every(isReasonWord);
   return ok ? null : `涨停原因的关键词最多 ${MAX_WORDS} 个，每个 2 到 ${MAX_WORD} 个字，不带空格和加号，不重复。`;
 }
 

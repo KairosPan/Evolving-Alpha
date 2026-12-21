@@ -12,9 +12,9 @@ const POOLS = ["涨停池", "跌停池", "炸板池", "昨日涨停池"];
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve)); };
 
 // A board look as cycle.look() answers it.
-const board = ({ date = "2026-12-07", stage = "退潮", complete = true, missing = complete ? [] : ["跌停池"], members = null } = {}) => ({
+const board = ({ date = "2026-12-07", stage = "退潮", complete = true, missing = complete ? [] : ["跌停池"], members = null, brokenMembers = null } = {}) => ({
   snapshot: { date, notes: complete ? [] : ["跌停池这次没取到，用的是 09:58 的。"], limitDown: { count: 3 }, reading: { stage, because: `${stage}的理由。` } },
-  complete, missing, members,
+  complete, missing, members, brokenMembers,
 });
 const quote = (symbol, open, previousClose = 10) => ({ symbol, open, last: open, previousClose, quality: "current" });
 
@@ -111,6 +111,31 @@ test("the 15:00 look keeps the day's limit-up members, and the next morning's au
   const auction = readLooks(made.store, "2026-12-07").records.find((r) => r.kind === "auction");
   assert.deepEqual([auction.auction.yesterday.date, auction.auction.yesterday.count, auction.auction.yesterday.up], ["2026-12-04", 1, 1]);
   assert.deepEqual(made.calls.up, []);
+});
+
+test("a key board look hands its limit-up and 炸板 members to seen", async () => {
+  const members = [{ symbol: "sh600001", name: "甲", streak: 2, industry: "x" }];
+  const seen = [];
+  const made = make({ looks: [board({ members, brokenMembers: ["sz000005"] })], seen: (record, pools) => seen.push({ record, pools }) });
+  fridayDone(made.store);
+  await made.service.tick();
+  assert.equal(seen.length, 1, "the board look only, not the auction's");
+  const written = readLooks(made.store, "2026-12-07").records.find((r) => r.kind === "board");
+  assert.equal(seen[0].record.id, written.id);
+  assert.deepEqual(seen[0].pools, { members, brokenMembers: ["sz000005"] });
+  assert.equal(written.members, null, "the stored 10:00 record keeps no members");
+  assert.equal(Object.hasOwn(written, "brokenMembers"), false);
+});
+
+test("a seen that throws does not stop the look", async () => {
+  for (const seen of [() => { throw new Error("boom"); }, async () => { throw new Error("boom"); }]) {
+    const made = make({ looks: [board({ members: [], brokenMembers: [] })], seen });
+    fridayDone(made.store);
+    await made.service.tick();
+    await settle();
+    assert.equal(made.calls.judge.length, 1, "the mode is still told");
+    assert.deepEqual(readLooks(made.store, "2026-12-07").records.map((r) => r.kind), ["auction", "board"]);
+  }
 });
 
 test("the auction look asks the previous day's pool by date when no record has it", async () => {

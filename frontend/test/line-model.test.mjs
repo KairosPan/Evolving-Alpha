@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createStore } from "../workbench-store.mjs";
 import { COUNT_FILE, RUNS_FILE, createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf, parseLinesModelSwitch, recentLimitUps } from "../line-model.mjs";
 import { foldLedger, planDecision } from "../line-ledger.mjs";
+import { createModelLane } from "../model-lane.mjs";
 
 // 2026-12-14 11:00 Beijing.
 const NOW = "2026-12-14T03:00:00.000Z";
@@ -14,7 +15,7 @@ const evidence = { v: 1, date: "2026-12-14", at: NOW, candidates: [], lines: [],
 const OUTPUT = { candidates: [], merges: [], renames: [] };
 const failure = (code) => Object.assign(new Error(code), { code });
 
-async function setup(t, { runLines, runAnswer, configure = async () => CONFIG, enabled = true, clock } = {}) {
+async function setup(t, { runLines, runAnswer, configure = async () => CONFIG, enabled = true, clock, lane } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "line-model-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = createStore({ dir: join(dir, "data") });
@@ -29,6 +30,7 @@ async function setup(t, { runLines, runAnswer, configure = async () => CONFIG, e
     runAnswer: async (input) => { answerCalls.push(input); return runAnswer ? runAnswer(input, answerCalls.length) : { output: OUTPUT }; },
     now: () => time.now,
     newId: () => `run-${++n}`,
+    ...(lane ? { lane } : {}),
   });
   return { model, calls, answerCalls, store, directory, time };
 }
@@ -167,6 +169,38 @@ test("a second request while one runs is skipped", async (t) => {
   assert.equal((await first).status, "done");
   assert.equal(calls.length, 1);
   assert.equal((await model.request({ kind: "close", evidence })).status, "done");
+});
+
+test("a naming request while a plan round holds the lane is skipped as busy", async (t) => {
+  const clock = { now: new Date(NOW) };
+  const lane = createModelLane({ now: () => clock.now });
+  const { model, calls, answerCalls } = await setup(t, { clock, lane });
+  const release = lane.tryHold("plan-midday");
+  const busy = { status: "skipped", reason: "上一轮还在跑。", busy: true };
+  assert.deepEqual(await model.ready("intraday"), { ok: false, reason: "上一轮还在跑。", busy: true });
+  assert.deepEqual(await model.request({ kind: "intraday", evidence }), busy);
+  assert.deepEqual(await model.request({ kind: "answer", evidence }), busy);
+  assert.equal(calls.length + answerCalls.length, 0);
+  assert.equal(model.status().runs, 0, "a skipped request counts nothing");
+  release();
+  assert.equal((await model.request({ kind: "intraday", evidence })).status, "done");
+  assert.equal(lane.busy(), false, "the lane is given back after the run");
+});
+
+test("naming at 09:21 Beijing is turned down for the auction round", async (t) => {
+  // 2026-12-15 09:21 Beijing.
+  const clock = { now: new Date("2026-12-15T01:21:00.000Z") };
+  const { model, calls, answerCalls } = await setup(t, { clock });
+  const kept = { status: "skipped", reason: "09:20–09:30 留给竞价后那一轮。", busy: true };
+  assert.deepEqual(await model.ready("intraday"), { ok: false, reason: "09:20–09:30 留给竞价后那一轮。", busy: true });
+  assert.deepEqual(await model.request({ kind: "intraday", evidence }), kept);
+  assert.deepEqual(await model.request({ kind: "answer", evidence }), kept);
+  assert.deepEqual(model.status().last, { at: "2026-12-15T01:21:00.000Z", kind: "answer", status: "skipped", reason: "09:20–09:30 留给竞价后那一轮。" });
+  assert.equal(calls.length + answerCalls.length, 0);
+  // From 09:30:00 it runs.
+  clock.now = new Date("2026-12-15T01:30:00.000Z");
+  assert.deepEqual(await model.ready("intraday"), { ok: true });
+  assert.equal((await model.request({ kind: "intraday", evidence })).status, "done");
 });
 
 test("the count starts again on the next Beijing day", async (t) => {
@@ -530,4 +564,36 @@ test("the namer puts the new-word candidates after the regular ones, whatever th
   const word = { ...group("JEPA", 9, 5), key: "word:jepa", newWord: { word: "JEPA", merged: [], kpl: 3, ths: 0, likely: null, earlierFrom: null, record: "w1", at: null, quotes: [] } };
   await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [word, group("国企改革", 3, 1), group("量子", 5, 2)] });
   assert.deepEqual(asked[0].evidence.candidates.map((c) => c.tag), ["量子", "国企改革", "JEPA"]);
+});
+
+test("the namer hands the round's others on, and puts the candidates reaching more stocks first", async () => {
+  let evidence;
+  const namer = createNamer({
+    model: { request: async (input) => { evidence = input.evidence; return { status: "skipped", reason: "模型关着。" }; } },
+    lines: () => ({ decide: async () => ({ applied: 0, refused: [] }) }),
+  });
+  const near = { ...group("储能电池", 2, 1), neighbors: [], reach: 6 };
+  const alone = { ...group("量子", 3, 1), neighbors: [], reach: 3 };
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [alone, near], others: [{ tag: "智能音箱", count: 1, names: ["惠威科技"] }] });
+  assert.deepEqual(evidence.candidates.map((c) => c.tag), ["储能电池", "量子"]);
+  assert.deepEqual(evidence.others, [{ tag: "智能音箱", count: 1, names: ["惠威科技"] }]);
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [group("量子", 3, 1)] });
+  assert.equal("others" in evidence, false);
+});
+
+test("the flashes the namer reads may mention a family's other tags or a neighbour", () => {
+  const words = namerWordsOf([], STATE, [{ tag: "海南自贸港", tags: ["海南自贸港", "海南自贸区"], neighbors: [{ tag: "海南国资", members: [] }] }]);
+  for (const word of ["海南自贸港", "海南自贸区", "海南国资"]) assert.ok(words.includes(word), word);
+});
+
+test("a candidate handed early comes after the ones over the bar on their own, whatever it reaches", async () => {
+  let evidence;
+  const namer = createNamer({
+    model: { request: async (input) => { evidence = input.evidence; return { status: "skipped", reason: "模型关着。" }; } },
+    lines: () => ({ decide: async () => ({ applied: 0, refused: [] }) }),
+  });
+  const early = { ...group("AI", 2, 1), neighbors: [], reach: 21, early: true };
+  const own = { ...group("量子", 3, 1), neighbors: [], reach: 3 };
+  await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [early, own] });
+  assert.deepEqual(evidence.candidates.map((c) => c.tag), ["量子", "AI"]);
 });

@@ -5,7 +5,10 @@ import {
   fetchQuotes,
   parseTencentKlines,
   fetchDailyBars,
+  parseTencentBooks,
+  fetchQuoteText,
 } from "../market-provider.mjs";
+import { sample } from "./fixtures/paper-books.mjs";
 
 // Synthetic protocol fixtures: no network response or market prices are persisted in tests.
 function quote(symbol = "sz000001", overrides = {}) {
@@ -407,4 +410,68 @@ test("timeout includes stalled response bodies and cancels their reader", async 
     { code: "PROVIDER_TIMEOUT" },
   );
   assert.equal(cancelled, true);
+});
+
+const ZERO_LEVELS = Array(5).fill({ price: 0, qty: 0 });
+
+test("books read the five levels, the limits and the turnover from the 12-18 close auction record", () => {
+  const [k] = parseTencentBooks(sample("145635"), ["sz000796"]);
+  assert.equal(k.name, "凯撒旅业");
+  assert.deepEqual([k.last, k.prevClose, k.open, k.high, k.low, k.limitUp, k.limitDown], [338, 307, 322, 338, 318, 338, 276]);
+  assert.equal(k.volume, 47_764_800);
+  assert.equal(k.turnoverPct, 3.59);
+  assert.deepEqual(k.bids.slice(0, 2), [{ price: 338, qty: 32_369_600 }, { price: 337, qty: 499_500 }]);
+  assert.deepEqual(k.asks, ZERO_LEVELS);
+  assert.equal(k.quotedAt, "2026-12-18T14:56:33+08:00");
+  assert.equal(k.quotedMs, Date.parse("2026-12-18T14:56:33+08:00"));
+  assert.equal(k.amountYuan, 159_590_000);
+});
+
+test("an auction look keeps its 0.00 levels: matched at bid1 and ask1, unmatched at the second level", () => {
+  const [k] = parseTencentBooks(sample("145719"), ["sz000796"]);
+  assert.deepEqual(k.bids.slice(0, 2), [{ price: 338, qty: 110_200 }, { price: 0, qty: 27_527_000 }]);
+  assert.deepEqual(k.asks[0], { price: 338, qty: 110_200 });
+  const [s] = parseTencentBooks(sample("145836"), ["sh600376"]);
+  assert.deepEqual([s.bids[0], s.asks[1]], [{ price: 367, qty: 3_829_500 }, { price: 0, qty: 39_100 }]);
+});
+
+test("the 14:57:00 look and the looks after 15:00 have every level at zero", () => {
+  // At 145708 only 凯撒旅业 (SZ, 14:57:00) is all zero; 首开股份 (SH, 14:57:05)
+  // already shows its first auction book (preflight ruling M1).
+  const [k, s] = parseTencentBooks(sample("145708"), ["sz000796", "sh600376"]);
+  assert.deepEqual([k.bids, k.asks], [ZERO_LEVELS, ZERO_LEVELS]);
+  assert.deepEqual(s.asks[0], { price: 366, qty: 302_100 });
+  const after = parseTencentBooks(sample("150004"), ["sz000796", "sh600376"]);
+  for (const book of after) assert.deepEqual([book.bids, book.asks], [ZERO_LEVELS, ZERO_LEVELS]);
+  assert.equal(after[0].last, 338);
+  assert.equal(after[0].volume, 47_980_800);
+});
+
+test("books keep the requested order and a stock that did not come back has null prices and zero levels", () => {
+  const books = parseTencentBooks(sample("145635"), ["sh600376", "sz000001", "sz000796"]);
+  assert.deepEqual(books.map((b) => b.symbol), ["sh600376", "sz000001", "sz000796"]);
+  const missing = books[1];
+  for (const key of ["name", "quotedAt", "quotedMs", "last", "prevClose", "open", "high", "low", "limitUp", "limitDown", "volume", "amountYuan", "turnoverPct"])
+    assert.equal(missing[key], null, key);
+  assert.deepEqual([missing.bids, missing.asks], [ZERO_LEVELS, ZERO_LEVELS]);
+});
+
+test("parseTencentQuotes gives exactly the keys it gave before", () => {
+  const [k] = parseTencentQuotes(sample("145635"), ["sz000796"]);
+  assert.deepEqual(Object.keys(k), [
+    "symbol", "name", "last", "previousClose", "open", "high", "low", "change",
+    "changePercent", "volumeShares", "amountCny", "quotedAt", "provider", "kind",
+  ]);
+});
+
+test("fetchQuoteText decodes GB18030 from the fixed quote endpoint", async () => {
+  let seen;
+  const text = await fetchQuoteText(["sz000001"], {
+    fetchImpl: async (url) => {
+      seen = url;
+      return new Response(new Uint8Array([0xb2, 0xe2, 0xca, 0xd4])); // "测试" in GBK
+    },
+  });
+  assert.equal(seen, "https://qt.gtimg.cn/q=sz000001");
+  assert.equal(text, "测试");
 });

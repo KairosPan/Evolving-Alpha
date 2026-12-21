@@ -14,7 +14,7 @@
 // `origin` (from meta.origin, only when whole): what the decision came out
 // of, { kind: "newWord", word, record } for a new word after the close
 // (record: the new-words.jsonl run's id).
-// The nine decision kinds and what their records add:
+// The ten decision kinds and what their records add:
 //   line.create   { line: { id, name, catalyst, events, links, pending } }
 //   line.rename   { lineId, name, before: { name, pending } }
 //   line.catalyst { lineId, lineName, catalyst, events, links, before: { catalyst, events, links } }
@@ -31,6 +31,11 @@
 //     starts from it. Who keeps a theme is fixed against the agent (model,
 //     session) once the owner linked it himself or undid an agent's link or
 //     change of it.
+//   theme.unlink  { themeId, themeName?, lineId, lineName, before: { lineId, lineName, owner } }
+//     the theme was deleted from the list (DELETE /api/themes/:id): it is no
+//     longer linked to a line; the fold keeps it among the deleted themes
+//     (`removed`: themeId -> { lineId, owner, by }) until it is linked again.
+//     Not undone here: a deleted theme comes back by being put on the list.
 //   theme.change  { themeId, themeName?, lineId, action, before, after }   (whole theme objects or null)
 //     action: create, rename, members, append, retire (the rules); role (the
 //     owner adopted an identity); ignition (an answer's ignition and catalysts)
@@ -57,7 +62,7 @@ export const MAX_LINE_NAME = 12;
  */
 export const ROUND_WHY = Object.freeze({ intraday: "盘中起名", close: "收盘后起名" });
 
-const KINDS = new Set(["line.create", "line.rename", "line.catalyst", "line.ignition", "line.merge", "tag.bind", "tag.generic", "theme.link", "theme.change"]);
+const KINDS = new Set(["line.create", "line.rename", "line.catalyst", "line.ignition", "line.merge", "tag.bind", "tag.generic", "theme.link", "theme.unlink", "theme.change"]);
 const BY = new Set(["rule", "model", "owner", "session"]);
 const AGENTS = new Set(["model", "session"]);
 const OWNERS = new Set(["agent", "owner"]);
@@ -75,6 +80,7 @@ const TAKEN = "这条线已经有了。";
 const CHANGED_SINCE = "这一处之后又改过，先撤回后来的那条。";
 const IGNITION_SET = "起爆日已经定了，要改先撤回。";
 const SHORT_WORD = "按词归的词要英文至少 3 个字符、汉字至少 2 个字。";
+const NO_UNDO_UNLINK = "删掉的题材要回来，在名单里重新加。";
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 // A real calendar day in YYYY-MM-DD.
@@ -139,6 +145,7 @@ function emptyState() {
     fixedThemes: new Set(),
     themes: new Map(),
     last: new Map(),
+    removed: new Map(),
     undone: new Set(),
   };
 }
@@ -213,8 +220,17 @@ function applyForward(s, r) {
     case "theme.link": {
       if (!isId(r.themeId) || !isId(r.lineId) || !OWNERS.has(r.owner)) return false;
       s.themes.set(r.themeId, { lineId: r.lineId, owner: r.owner });
+      s.removed.delete(r.themeId);
       if (r.owner === "agent" && isObject(r.theme)) s.last.set(r.themeId, clone(r.theme));
       if (r.by === "owner") s.fixedThemes.add(r.themeId);
+      return true;
+    }
+    case "theme.unlink": {
+      const now = isId(r.themeId) ? s.themes.get(r.themeId) : null;
+      if (!now) return false;
+      s.themes.delete(r.themeId);
+      s.last.delete(r.themeId);
+      s.removed.set(r.themeId, { lineId: isId(r.lineId) ? r.lineId : now.lineId, owner: now.owner, by: r.by });
       return true;
     }
     case "theme.change": {
@@ -409,6 +425,13 @@ function plan(s, d, by) {
       const theme = d.owner === "agent" && isObject(d.theme) && d.theme.id === d.themeId ? { theme: clone(d.theme) } : {};
       return { fields: { themeId: d.themeId, lineId: line.id, lineName: line.name, owner: d.owner, before: now ? { lineId: now.lineId, lineName: nameOf(s, now), owner: now.owner } : null, ...theme } };
     }
+    case "theme.unlink": {
+      if (!isId(d.themeId)) return { refused: UNREADABLE };
+      const now = s.themes.get(d.themeId);
+      if (!now) return { noop: true };
+      const line = lineOf(s, now.lineId);
+      return { fields: { themeId: d.themeId, lineId: line ? line.id : now.lineId, lineName: nameOf(s, now), before: { lineId: now.lineId, lineName: nameOf(s, now), owner: now.owner } } };
+    }
     case "theme.change": {
       if (!isId(d.themeId) || !ACTIONS.has(d.action) || !(d.lineId === null || d.lineId === undefined || isId(d.lineId))) return { refused: UNREADABLE };
       const isTheme = (v) => v === null || v === undefined || isObject(v);
@@ -446,6 +469,7 @@ function subjectsOf(r) {
     case "tag.bind":
     case "tag.generic": return [`tag:${tagKey(r.tag)}`];
     case "theme.link":
+    case "theme.unlink":
     case "theme.change": return [`theme:${r.themeId}`];
     default: return [];
   }
@@ -469,6 +493,7 @@ export function planUndo(state, records, targetId, meta) {
   if (at < 0) return { refused: NO_RECORD };
   const target = list[at];
   if (target.kind === "undo" || state.undone.has(target.id)) return { refused: UNDONE };
+  if (target.kind === "theme.unlink") return { refused: NO_UNDO_UNLINK };
   const touched = subjectsOf(target);
   const seen = new Set(list.slice(0, at + 1).filter(isRecord).map((r) => r.id));
   for (const later of list.slice(at + 1)) {

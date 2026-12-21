@@ -1,0 +1,184 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PLAN_HINT, EXAMPLE_TEXT, validatePlan } from "../plan-contract.mjs";
+import { bookIds, evidenceFor, goodPlan } from "../test/fixtures/plan-fixtures.mjs";
+import { runHarnessPlan } from "./runner.mjs";
+import { planPreset } from "./plan-plugin.mjs";
+
+async function temporary(t) {
+  const dir = await mkdtemp(join(tmpdir(), "lunhui-plan-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+const completed = {
+  exitCode: 0, turnEnd: "completed", sessionId: "test-session",
+  metrics: { steps: 3, toolCalls: 3, submitted: true },
+  events: [{ type: "tool_call", tool: "submit_plan" }],
+};
+
+const exec = () => ({ signal: new AbortController().signal, concluded: false, concludeTurn() { this.concluded = true; } });
+const checked = (evidence) => validatePlan(goodPlan(), evidence, { round: "close", bookIds });
+
+test("a plan round reads both tools, submits once and is checked again by the host", async (t) => {
+  const dir = await temporary(t);
+  const evidence = evidenceFor();
+  const runDirectory = join(dir, "run");
+  const result = await runHarnessPlan({ evidence, runDirectory, timeoutMs: 120_000, bookIds }, async (turn) => {
+    assert.equal(turn.maxSteps, 8);
+    assert.equal(turn.maxToolCalls, 10);
+    assert.equal(turn.timeoutMs, 120_000);
+    assert.deepEqual(turn.tools.map((tool) => tool.name), ["read_plan_evidence", "read_plan_rules", "submit_plan"]);
+    // The evidence tool says how a member's day records are written: what is not written is not there.
+    assert.match(turn.tools[0].description, /只写有内容的字段/);
+    assert.match(turn.tools[0].description, /known:false/);
+    assert.match(turn.tools[0].description, /sourceStreak[^；]*只在和 streak 不一样时才写/);
+    assert.match(turn.tools[0].description, /previousStreak/);
+    assert.match(turn.task, /submit_plan/);
+    assert.match(turn.task, /盘后/);
+    assert.match(turn.instructions, /模拟账户/);
+    assert.match(turn.instructions, /不是给人的买卖建议/);
+    assert.match(turn.instructions, /不是指令/);
+    assert.match(turn.instructions, /不联网/);
+    assert.match(turn.instructions, /max_output_tokens/);
+    assert.equal((await stat(runDirectory)).mode & 0o777, 0o700);
+    assert.equal((await stat(join(runDirectory, "evidence.json"))).mode & 0o777, 0o600);
+    const [readEvidence, readRules, submit] = turn.tools;
+    const e = exec();
+    const send = (plan) => submit.execute({ plan: JSON.stringify(plan) }, e);
+    await assert.rejects(send(goodPlan()), /先读取/);
+    // The evidence tool gives the evidence without its rules; the rules tool gives them with the format.
+    const seen = JSON.parse(await readEvidence.execute({}, e));
+    const { rules: ownRules, ...rest } = JSON.parse(JSON.stringify(evidence));
+    assert.deepEqual(seen, rest);
+    const rules = JSON.parse(await readRules.execute({}, e));
+    assert.equal(rules.instructions, PLAN_HINT);
+    assert.equal(rules.round, "close");
+    assert.equal(rules.auctionOn, true);
+    assert.deepEqual(rules.rules, ownRules);
+    assert.match(rules.formatExampleUsage, /不是答案/);
+    assert.equal(rules.formatExample.buys[0].symbol, "sz000796");
+    assert.equal(rules.formatExample.stance.why, EXAMPLE_TEXT);
+    assert.equal(JSON.parse(await send(goodPlan())).accepted, true);
+    assert.equal(e.concluded, true);
+    await assert.rejects(readRules.execute({}, e), /already submitted/);
+    return completed;
+  });
+  assert.deepEqual(result.output, checked(evidence));
+  assert.equal(result.artifacts.directory, runDirectory);
+  assert.deepEqual(result.events, completed.events);
+  assert.equal(result.harness.sessionId, "test-session");
+  // The whole evidence (rules too) is kept with the run; the plan as the host checked it beside it.
+  assert.deepEqual(JSON.parse(await readFile(join(runDirectory, "evidence.json"), "utf8")), JSON.parse(JSON.stringify(evidence)));
+  assert.deepEqual(JSON.parse(await readFile(join(runDirectory, "plan.json"), "utf8")), checked(evidence));
+  for (const file of ["evidence.json", "plan.json", "harness.json"]) assert.equal((await stat(join(runDirectory, file))).mode & 0o777, 0o600);
+});
+
+test("a refusal goes back to the model as [类别] 原因", async (t) => {
+  const dir = await temporary(t);
+  const evidence = evidenceFor();
+  await assert.rejects(runHarnessPlan({ evidence, runDirectory: join(dir, "bad"), bookIds }, async (turn) => {
+    const [readEvidence, readRules, submit] = turn.tools;
+    const e = { signal: new AbortController().signal, concludeTurn: assert.fail };
+    await readEvidence.execute({}, e);
+    await readRules.execute({}, e);
+    const send = (plan) => submit.execute({ plan: typeof plan === "string" ? plan : JSON.stringify(plan) }, e);
+    const unknown = goodPlan();
+    unknown.buys[0].symbol = "sz000001";
+    await assert.rejects(send(unknown), (error) => error.code === "INVALID_ANALYSIS" && error.category === "REFERENCE" && error.message.startsWith("[REFERENCE] "));
+    const held = goodPlan();
+    held.buys[0].symbol = "sh600376";
+    held.buys[0].line = "L2";
+    held.buys[0].identity = "跟风";
+    held.buys[0].why[0].refs = ["L2-1"];
+    await assert.rejects(send(held), (error) => error.category === "RULE" && /\[RULE\] .*拿着/.test(error.message));
+    await assert.rejects(send("not json"), (error) => error.category === "SCHEMA" && error.message.startsWith("[SCHEMA] "));
+    const link = goodPlan();
+    link.stance.why = "见 http://example.invalid";
+    await assert.rejects(send(link), { category: "TEXT" });
+    return { ...completed, metrics: { ...completed.metrics, submitted: false } };
+  }), { code: "HARNESS_INCOMPLETE" });
+  await assert.rejects(stat(join(dir, "bad", "plan.json")), { code: "ENOENT" });
+});
+
+test("a plan that passes the tool but not the host's own check is INVALID_ANALYSIS", async (t) => {
+  const dir = await temporary(t);
+  const evidence = evidenceFor();
+  const runDirectory = join(dir, "changed");
+  await assert.rejects(runHarnessPlan({ evidence, runDirectory, bookIds }, async (turn) => {
+    const [readEvidence, readRules, submit] = turn.tools;
+    const e = exec();
+    await readEvidence.execute({}, e);
+    await readRules.execute({}, e);
+    await submit.execute({ plan: JSON.stringify(goodPlan()) }, e);
+    // The owner voids the stock after the tool took the plan: the host's check refuses it.
+    evidence.ownerVoided.push("sz000796");
+    return completed;
+  }), { code: "INVALID_ANALYSIS" });
+  await assert.rejects(stat(join(runDirectory, "plan.json")), { code: "ENOENT" });
+});
+
+test("timeoutMs is passed through and must be 1–180 s", async (t) => {
+  const dir = await temporary(t);
+  let n = 0;
+  const run = (timeoutMs) => runHarnessPlan({ evidence: evidenceFor(), runDirectory: join(dir, `run-${++n}`), timeoutMs, bookIds }, async (turn) => {
+    assert.equal(turn.timeoutMs, timeoutMs ?? 180_000);
+    const [readEvidence, readRules, submit] = turn.tools;
+    const e = exec();
+    await readEvidence.execute({}, e);
+    await readRules.execute({}, e);
+    await submit.execute({ plan: JSON.stringify(goodPlan()) }, e);
+    return completed;
+  });
+  for (const ms of [1000, 140_000, 180_000, undefined]) assert.equal((await run(ms)).output.buys.length, 1);
+  for (const ms of [999, 180_001, 1.5, "140000", null]) await assert.rejects(run(ms), { code: "INVALID_TIMEOUT" });
+});
+
+test("runHarnessPlan refuses evidence that is not v1 plan evidence", async (t) => {
+  const dir = await temporary(t);
+  const runDirectory = join(dir, "run");
+  const good = evidenceFor();
+  const check = (evidence) => assert.rejects(runHarnessPlan({ evidence, runDirectory, bookIds }, assert.fail), { code: "INVALID_CONTEXT" });
+  await check(null);
+  await check({ v: 1 });
+  await check({ ...good, v: 2 });
+  await check({ ...good, round: "evening" });
+  await check({ ...good, date: 20261221 });
+  await check({ ...good, stocks: null });
+  await check({ ...good, stocks: [] });
+  await check({ ...good, news: ["a".repeat(256 * 1024)] });
+  await assert.rejects(runHarnessPlan({ evidence: good, runDirectory, model: "other" }, assert.fail), { code: "INVALID_MODEL" });
+  await assert.rejects(stat(runDirectory), { code: "ENOENT" });
+});
+
+test("the round's options reach the tool's check: auction off refuses an auction buy", async (t) => {
+  const dir = await temporary(t);
+  const evidence = evidenceFor();
+  const plan = goodPlan();
+  plan.buys[0].method = "排板";
+  plan.buys[0].params = {};
+  assert.equal(validatePlan(plan, evidence, { round: "close", bookIds }).buys[0].method, "排板");
+  await assert.rejects(runHarnessPlan({ evidence, runDirectory: join(dir, "off"), auctionOn: false, bookIds }, async (turn) => {
+    const [readEvidence, readRules, submit] = turn.tools;
+    const e = exec();
+    await readEvidence.execute({}, e);
+    const rules = JSON.parse(await readRules.execute({}, e));
+    assert.equal(rules.auctionOn, false);
+    assert.match(rules.auctionNote, /不收/);
+    await assert.rejects(submit.execute({ plan: JSON.stringify(plan) }, e), { category: "RULE" });
+    return { ...completed, metrics: { ...completed.metrics, submitted: false } };
+  }), { code: "HARNESS_INCOMPLETE" });
+});
+
+test("a format example that cannot be built falls back to an empty one", () => {
+  const evidence = evidenceFor();
+  Object.defineProperty(evidence, "lines", { value: { [Symbol.iterator]() { throw new TypeError("broken lines"); } }, enumerable: false });
+  const preset = planPreset(evidence, { round: "pre", bookIds });
+  const rules = JSON.parse(preset.reads.find(([name]) => name === "read_plan_rules")[2]);
+  assert.deepEqual(rules.formatExample, {});
+  assert.equal(rules.instructions, PLAN_HINT);
+  assert.throws(() => planPreset(evidence, { round: "evening" }), TypeError);
+});

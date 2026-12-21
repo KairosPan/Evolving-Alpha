@@ -211,7 +211,7 @@ test("GET /api/review carries the market line's new words of the day it shows; t
   }
 });
 
-test("the new words' context carries the two themes to delete; deleting a theme asks the lines nothing (a waiting word's theme is made at the next look on the main tier)", async (t) => {
+test("the new words' context carries the two themes to delete; deleting a theme makes no waiting word’s theme (a waiting word's theme is made at the next look on the main tier)", async (t) => {
   const review = { status: () => ({ review: { date: "2026-12-16" }, live: null }), reviewOf: (date) => ({ date, review: { date }, live: null }), start() {}, stop() {} };
   const contexts = [];
   const newWords = { viewOf: (date, context) => { contexts.push(context); return { date }; }, lineOf: () => null, start() {}, stop() {} };

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { getWorkbenchPhase, isKnownTradingDate, tradingDaysBetween } from "../market-calendar.mjs";
+import { LAST_COVERED, PAST_CALENDAR } from "./fixtures/calendar-edge.mjs";
 
 const at = (local) => getWorkbenchPhase(new Date(`${local}+08:00`));
 
@@ -18,19 +19,19 @@ test("corrections open at 09:15 and close at 15:00", () => {
 });
 
 test("outside calendar coverage the phase is unknown, never guessed", () => {
-  const got = at("2027-01-04T10:00:00");
-  assert.deepEqual([got.phase, got.label, got.date], ["unknown", "日历缺失", "2027-01-04"]);
+  const got = at(`${PAST_CALENDAR}T10:00:00`);
+  assert.deepEqual([got.phase, got.label, got.date], ["unknown", "日历缺失", PAST_CALENDAR]);
 });
 
 test("trading-day helpers", () => {
   assert.equal(isKnownTradingDate("2026-12-04"), true);
   assert.equal(isKnownTradingDate("2026-12-05"), false);
   assert.equal(isKnownTradingDate("2026-10-02"), false);
-  assert.equal(isKnownTradingDate("2027-01-04"), null);
+  assert.equal(isKnownTradingDate(PAST_CALENDAR), null);
   assert.equal(tradingDaysBetween("2026-11-26", "2026-12-04"), 6);
   assert.equal(tradingDaysBetween("2026-11-30", "2026-12-04"), 4);
   assert.equal(tradingDaysBetween("2026-12-04", "2026-12-04"), 0);
-  assert.equal(tradingDaysBetween("2026-12-31", "2027-01-04"), null);
+  assert.equal(tradingDaysBetween(LAST_COVERED, PAST_CALENDAR), null);
 });
 
 test("malformed or impossible dates are unknown, not answered", () => {

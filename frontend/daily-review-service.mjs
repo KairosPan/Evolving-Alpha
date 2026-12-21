@@ -15,6 +15,7 @@
 import { fetchLimitUpPool } from "./limit-up-provider.mjs";
 import { NAMING_BAR } from "./line-groups.mjs";
 import { STAGE_RULES, TIER_ORDER, stageHeadline, stageRuleWords, stageSaid } from "./line-stages.mjs";
+import { themesSharingLines } from "./line-themes.mjs";
 import { getMarketSession } from "./market-calendar.mjs";
 import { rankIndustries } from "./strongest-service.mjs";
 
@@ -168,11 +169,17 @@ const beijingClock = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai
 const beijingTime = (ms) => beijingClock.format(new Date(ms));
 const closeOf = (date) => Date.parse(`${date}T15:00:00+08:00`);
 
+// The owner's themes sharing one line (the agent's are folded into one by the rules): “甲”和“乙”.
+function togetherOf(line) {
+  const names = (Array.isArray(line.together) ? line.together : []).filter((name) => typeof name === "string" && name).map((name) => `“${name}”`);
+  return names.length < 2 ? "" : `${names.slice(0, -1).join("、")}和${names.at(-1)}挂在同一条线上，可以并成一份。`;
+}
+
 // What the list got of a line, in words.
 function lineSentence(line) {
   if (line.outcome === "added") return `名单里没有，已加成题材“${line.themeName}”。`;
-  if (line.outcome === "listed") return `已在名单里（题材“${line.themeName}”）。`;
-  if (line.outcome === "candidate") return `还没认：这是按涨停原因“${line.tag ?? line.name}”聚的，等模型起名。`;
+  if (line.outcome === "listed") return `已在名单里（题材“${line.themeName}”）。${togetherOf(line)}`;
+  if (line.outcome === "candidate") return `还没认：这是按涨停原因${(familyOf(line) ?? [line.tag ?? line.name]).map((tag) => `“${tag}”`).join("")}聚的，等模型起名。`;
   if (line.outcome === "named") return `模型认成了“${line.lineName}”这条线，名单里没有它的题材。`;
   if (line.outcome === "generic") return `模型看过，“${line.tag ?? line.name}”这个标签太泛，不成线。`;
   if (line.outcome === "fixed") return `“${line.tag ?? line.name}”的归属你撤回过，agent 不能再改，所以没有归到线上。`;
@@ -227,12 +234,22 @@ function shownLines(found) {
 // staged line's on its own count of boards), `industry` (the line's name)
 // for the pages and readers of the older shape, and its stage (null for a
 // candidate or an industry; the page shows its `label`).
+// A family's tags (line-groups.mjs: unbound tags whose first four Han
+// characters agree, gathered for the namer), or null for a group of one tag.
+const familyOf = (line) => (Array.isArray(line?.tags) && line.tags.length > 1 && line.tags.every(isText) ? line.tags : null);
+// A line's name as the text says it: a family's other tags after it.
+const nameWords = (line) => {
+  const tags = familyOf(line);
+  return tags ? [line.name, ...tags.filter((tag) => tag !== line.name)].join(" · ") : line.name;
+};
+
 const keptLine = (line) => ({
   key: line.key,
   lineId: line.lineId ?? null,
   name: line.name,
   industry: line.name,
   tag: line.tag ?? null,
+  ...(familyOf(line) ? { tags: [...familyOf(line)] } : {}),
   candidate: line.candidate === true,
   limitUpCount: line.limitUpCount,
   leader: line.leader ? brief(line.leader) : null,
@@ -242,6 +259,8 @@ const keptLine = (line) => ({
   themeName: line.themeName ?? null,
   reason: line.reason ?? null,
   stage: line.stage ?? null,
+  // The owner's themes sharing the line, when there are two or more (the page says they can be one).
+  ...(Array.isArray(line.together) && line.together.length > 1 ? { together: line.together } : {}),
 });
 
 // The review in plain words, one fact a line: the day's review after the
@@ -266,7 +285,7 @@ function reviewText(record, top = null) {
     const staged = record.lines.some((line) => "stage" in line);
     out.push(industry ? `${day}按行业看，够门槛的（${barWords()}）：` : staged ? `${day}的线（${stageRuleWords()}）：` : `${day}的线：`);
     record.lines.forEach((line, i) => {
-      out.push(`${i + 1}. ${line.name}：` + (line.stage ? line.stage.sentence : `涨停 ${line.limitUpCount} 家，领涨 ${withStreak(line.leader)}。`) + lineSentence(line));
+      out.push(`${i + 1}. ${nameWords(line)}：` + (line.stage ? line.stage.sentence : `涨停 ${line.limitUpCount} 家，领涨 ${withStreak(line.leader)}。`) + lineSentence(line));
       if (line.members.length) out.push(`   相关个股：${line.members.map(withStreak).join("、")}。`);
     });
   } else if (industry) {
@@ -283,7 +302,7 @@ function reviewText(record, top = null) {
     for (const theme of record.themes)
       out.push(`- ${theme.name}：${theme.size} 只里` + (theme.limitUps.length
         ? `涨停 ${theme.limitUps.length} 只：${theme.limitUps.map(withStreak).join("、")}。`
-        : "没有涨停的。"));
+        : "没有涨停的。") + (Array.isArray(theme.sameLine) && theme.sameLine.length ? `和${theme.sameLine.map((name) => `“${name}”`).join("、")}挂在同一条线上，可以并成一份。` : ""));
   }
   if (record.topStreak > 1) {
     const rungs = new Map();
@@ -404,6 +423,13 @@ export function createDailyReviewService({
       .sort((a, b) => b.streak - a.streak || (a.firstSealTime ?? Infinity) - (b.firstSealTime ?? Infinity) || compareText(a.symbol, b.symbol))
       .map((stock) => ({ ...brief(stock), industry: stock.industry }));
     const bySymbol = new Map(pool.stocks.map((stock) => [stock.symbol, stock]));
+    // The themes on the list after the look that share a line (the agent's are folded at the look): theme id -> the others' names.
+    const sameLine = new Map();
+    try {
+      if (typeof lines.state === "function")
+        for (const list of themesSharingLines({ state: lines.state(), themes: themes.list() }).values())
+          for (const { theme } of list) sameLine.set(theme.id, list.filter((e) => e.theme.id !== theme.id).map((e) => e.theme.name));
+    } catch { /* not said */ }
     const record = {
       v: 1,
       date,
@@ -428,7 +454,8 @@ export function createDailyReviewService({
       themes: listed.filter((theme) => !kept.some((line) => line.outcome === "added" && line.themeId === theme.id)).map((theme) => {
         const members = [...new Set(codesOf(theme))];
         return { id: theme.id, name: theme.name, size: members.length,
-          limitUps: members.filter((symbol) => bySymbol.has(symbol)).map((symbol) => brief(bySymbol.get(symbol))).sort((a, b) => b.streak - a.streak) };
+          limitUps: members.filter((symbol) => bySymbol.has(symbol)).map((symbol) => brief(bySymbol.get(symbol))).sort((a, b) => b.streak - a.streak),
+          ...(sameLine.has(theme.id) ? { sameLine: sameLine.get(theme.id) } : {}) };
       }),
       ladder,
     };

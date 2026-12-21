@@ -365,6 +365,18 @@ test("a pool that failed this time leaves the look incomplete though an older fi
   assert.equal(again.members, null);
 });
 
+test("look() gives the 炸板 pool's codes when that pool is fresh, else null", async () => {
+  const { service, state, tick } = setup({ pools: { broken: { total: 2, quoteDate: "2026-12-07", symbols: ["sz000005", "sh600006"] } } });
+  const look = await service.look();
+  assert.deepEqual(look.brokenMembers, ["sz000005", "sh600006"]);
+  tick(61_000);
+  state.pools.broken = new Error("no answer");
+  const again = await service.look();
+  assert.ok(again.missing.includes("炸板池"));
+  assert.equal(again.brokenMembers, null);
+  assert.equal(Object.hasOwn(await service.snapshot(), "brokenMembers"), false, "a snapshot has no members");
+});
+
 test("a look says when a past day is missing", async () => {
   const { service } = setup({ past: { "20261203": new Error("none") } });
   const look = await service.look();
