@@ -231,9 +231,41 @@ test("STAR daily bars already count shares: only the other boards convert lots",
   // 澜起科技 2026-12-10: 28,710,004 shares traded (turnover / price); Tencent's column says the same.
   const star = kline("sh688008", "qfqday", [["2026-12-10", "150.28", "147.40", "153.23", "145.78", "28710004.000"]]);
   assert.equal(parseTencentKlines(star, "sh688008").bars[0].volumeShares, 28710004);
+  // A STAR CDR (sh689) is on the same board.
+  const cdr = kline("sh689009", "qfqday", [["2026-12-10", "50.00", "51.00", "51.50", "49.90", "3000000.000"]]);
+  assert.equal(parseTencentKlines(cdr, "sh689009").bars[0].volumeShares, 3000000);
   // 中际旭创 the same day: 388,672 lots.
   const chinext = kline("sz300308", "qfqday", [["2026-12-10", "410.30", "413.55", "428.08", "408.10", "388672.000"]]);
   assert.equal(parseTencentKlines(chinext, "sz300308").bars[0].volumeShares, 38867200);
+});
+
+// Two real quote lines Tencent sent at 2026-12-21 11:31 (Beijing). Its volume column (field 6,
+// again in 35 and 36) counts lots on the main board but shares on STAR: amount / (field 6 x price)
+// is 99 for 大业股份 (502,453,724 / (416,295 x 12.19)) and 0.99 for 盛邦安全 (604,186,816 /
+// (17,709,805 x 34.51)). The five levels count lots on both: 盛邦安全's ask5 of 2 would be 2 shares,
+// under STAR's 200-share minimum; at 11:31 another STAR book (sh688498) showed bid1 2, ask1 2.
+const REAL_MAIN_1131 = `v_sh603278="1~大业股份~603278~12.19~11.64~11.51~416295~235130~181165~12.19~29~12.18~369~12.17~271~12.16~280~12.15~306~12.20~82~12.21~317~12.22~141~12.23~178~12.24~151~~20261221113047~0.55~4.73~12.50~11.51~12.19/416295/502453724~416295~50245~12.18~-27.22~~12.50~11.51~8.51~41.66~41.66~2.26~12.80~10.48~1.94~386~12.07~-26.89~-309.26~~~1.22~50245.3724~0.0000~0~   A~GP-A~-28.46~4.19~0.00~-8.30~-1.77~19.67~7.38~8.36~4.46~34.25~341759392~341759392~18.17~12.77~341759392~~~26.72~0.08~~CNY~0~___D__F__N~12.28~-444~";`;
+const REAL_STAR_1131 = `v_sh688651="1~盛邦安全~688651~34.51~29.77~31.83~17709805~9278961~8430844~34.51~70~34.42~83~34.41~31~34.35~5~34.34~10~34.53~7~34.55~6~34.56~10~34.57~10~34.69~2~~20261221113102~4.74~15.92~35.72~31.00~34.51/17709805/604186816~17709805~60419~37.67~-55.16~~35.72~31.00~15.85~16.23~35.37~4.12~35.72~23.82~2.29~164~34.12~-37.54~-74.41~~~1.93~60418.6816~0.0000~0~A RA~GP-A-KCB~6.54~27.53~0.00~-7.47~-5.61~44.44~15.51~64.26~98.90~48.37~47018051~102492960~70.09~19.37~47018051~~~14.83~-0.83~~CNY~0~___D__F__NY~34.99~-755~100";`;
+
+test("a STAR quote's volume column already counts shares (real 12-21 lines); the main board's counts lots", () => {
+  const [main, star] = parseTencentQuotes(`${REAL_MAIN_1131}\n${REAL_STAR_1131}`, ["sh603278", "sh688651"]);
+  assert.equal(main.volumeShares, 41_629_500);
+  assert.equal(star.volumeShares, 17_709_805);
+  assert.equal(star.amountCny, 604_190_000);
+  // A STAR CDR (sh689) is on the same board: the same column, the same rule.
+  const cdr = REAL_STAR_1131.replace("v_sh688651=", "v_sh689009=").replace("~688651~", "~689009~");
+  assert.equal(parseTencentQuotes(cdr, ["sh689009"])[0].volumeShares, 17_709_805);
+});
+
+test("a STAR book's volume is shares too; its levels stay lots x 100 (real 12-21 lines)", () => {
+  const [main, star] = parseTencentBooks(`${REAL_MAIN_1131}\n${REAL_STAR_1131}`, ["sh603278", "sh688651"]);
+  assert.equal(main.volume, 41_629_500);
+  assert.equal(main.bids[0].qty, 2_900);
+  assert.equal(star.volume, 17_709_805);
+  assert.deepEqual(star.bids[0], { price: 3451, qty: 7_000 });
+  assert.deepEqual(star.asks[4], { price: 3469, qty: 200 });
+  const cdr = REAL_STAR_1131.replace("v_sh688651=", "v_sh689009=").replace("~688651~", "~689009~");
+  assert.equal(parseTencentBooks(cdr, ["sh689009"])[0].volume, 17_709_805);
 });
 
 test("invalid GB18030 bytes are rejected rather than displayed with replacement characters", async () => {

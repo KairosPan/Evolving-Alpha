@@ -159,27 +159,28 @@ test("midday: streak and volumeVsPrev only when the latest read day is the tradi
   assert.deepEqual(members.get("sh600023").today, base);
 });
 
-test("midday: a STAR member has no volumeVsPrev — its quote's volume column counts shares, not lots, so the book's volume is not shares", async (t) => {
-  // 12-21 11:31, 盛邦安全: field 6 and 35 say 17,709,805 (604,186,816 yuan / 34.12 a share: shares); the book makes it 1,770,980,500.
+test("midday: a STAR member's volumeVsPrev is read in shares — its quote's volume column already counts them", async (t) => {
+  // 12-21 11:31, 盛邦安全: field 6 and 35 say 17,709,805 (604,186,816 yuan / 34.12 a share: shares).
   const books = {
     sh688651: book({ symbol: "sh688651", name: "盛邦安全", at: "11:31:02", prev: 2977, last: 3451, open: 3183, high: 3572, low: 3100,
-      volume: 1_770_980_500, amountYuan: 604_190_000, limitUp: 3572, limitDown: 2382, bids: [[3451, 7000]], asks: [[3453, 700]] }),
+      volume: 17_709_805, amountYuan: 604_190_000, limitUp: 3572, limitDown: 2382, bids: [[3451, 7000]], asks: [[3453, 700]] }),
   };
   const facts = [factOf("量子", [{ symbol: "sh688651", name: "盛邦安全", days: days({ volume: 18_351_225 }) }])];
   const { input } = readerWith(t, { facts, books });
   const members = membersOf(await input("midday"));
-  assert.deepEqual(members.get("sh688651").today, { at: "11:31:02", change: 15.92, open: 6.92, high: 19.99, low: 4.13, amountWan: 60_419, touched: true });
+  assert.deepEqual(members.get("sh688651").today,
+    { at: "11:31:02", change: 15.92, open: 6.92, high: 19.99, low: 4.13, amountWan: 60_419, volumeVsPrev: 0.97, touched: true });
 });
 
-test("a STAR CDR (sh689) has no volumeVsPrev either", async (t) => {
+test("a STAR CDR (sh689) has its volumeVsPrev in shares too", async (t) => {
   const books = {
     sh689009: book({ symbol: "sh689009", name: "九号公司", at: "11:30:00", prev: 5000, last: 5100, open: 5020, high: 5150, low: 4990,
-      volume: 300_000_000, amountYuan: 153_000_000, limitUp: 6000, limitDown: 4000, bids: [[5100, 100]], asks: [[5101, 100]] }),
+      volume: 4_500_000, amountYuan: 153_000_000, limitUp: 6000, limitDown: 4000, bids: [[5100, 100]], asks: [[5101, 100]] }),
   };
   const facts = [factOf("线", [{ symbol: "sh689009", name: "九号公司", days: days({ volume: 3_000_000 }) }])];
   const { input } = readerWith(t, { facts, books });
   const { today } = membersOf(await input("midday")).get("sh689009");
-  assert.deepEqual(today, { at: "11:30:00", change: 2, open: 0.4, high: 3, low: -0.2, amountWan: 15_300 });
+  assert.deepEqual(today, { at: "11:30:00", change: 2, open: 0.4, high: 3, low: -0.2, amountWan: 15_300, volumeVsPrev: 1.5 });
 });
 
 test("a seal that rounds to 0 万 is not written; sealed and 一字 still are", async (t) => {

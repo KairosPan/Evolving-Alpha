@@ -111,6 +111,8 @@ const lots = (shares) => String(Math.round((shares ?? 0) / 100));
 
 /** A book written back as one Tencent quote line of 88 fields, `v_<symbol>="...";`. */
 export function quoteLine(b) {
+  // The volume column counts lots, except on STAR (sh688, sh689), where it already counts shares.
+  const volume = /^sh68[89]/.test(b.symbol) ? String(b.volume ?? 0) : lots(b.volume);
   const fields = Array.from({ length: 88 }, () => "");
   const stamp = b.quotedAt ? b.quotedAt.slice(0, 19).replace(/[-T:]/g, "") : "";
   const change = b.last && b.prevClose ? b.last - b.prevClose : 0;
@@ -121,7 +123,7 @@ export function quoteLine(b) {
   fields[3] = yuan(b.last);
   fields[4] = yuan(b.prevClose);
   fields[5] = yuan(b.open);
-  fields[6] = lots(b.volume);
+  fields[6] = volume;
   fields[7] = "0";
   fields[8] = "0";
   for (let i = 0; i < 5; i += 1) {
@@ -135,8 +137,8 @@ export function quoteLine(b) {
   fields[32] = b.prevClose ? ((change * 100) / b.prevClose).toFixed(2) : "0.00";
   fields[33] = yuan(b.high);
   fields[34] = yuan(b.low);
-  fields[35] = `${yuan(b.last)}/${lots(b.volume)}/${Math.round(b.amountYuan ?? 0)}`;
-  fields[36] = lots(b.volume);
+  fields[35] = `${yuan(b.last)}/${volume}/${Math.round(b.amountYuan ?? 0)}`;
+  fields[36] = volume;
   fields[37] = amountWan;
   fields[38] = (b.turnoverPct ?? 0).toFixed(2);
   fields[47] = yuan(b.limitUp);
