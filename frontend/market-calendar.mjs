@@ -3,6 +3,14 @@
 // against the stock exchange's own holiday notice.
 const DAY_MS = 86_400_000;
 
+function deepFreeze(value) {
+  if (value && typeof value === "object") {
+    for (const inner of Object.values(value)) deepFreeze(inner);
+    Object.freeze(value);
+  }
+  return value;
+}
+
 const SSE_2026_ANNUAL =
   "https://www.sse.com.cn/disclosure/announcement/general/c/c_20251222_10802507.shtml";
 const SSE_2026_AUTUMN =
@@ -23,7 +31,8 @@ const SSE_2026_AUTUMN =
 //    it (a later notice, like 2026's autumn one, gets its own URL). Make-up
 //    workdays on a weekend need nothing: the market is closed every weekend.
 // 4. Run `npm test` in frontend/; fix only tests that pinned the old last day.
-const YEARS = {
+// Exported (frozen) only so tests can build a table with an extra year.
+export const YEARS = deepFreeze({
   2026: {
     source: SSE_2026_ANNUAL,
     holidays: [
@@ -36,7 +45,7 @@ const YEARS = {
       { start: "2026-10-01", end: "2026-10-07", name: "国庆节", source: SSE_2026_AUTUMN },
     ],
   },
-};
+});
 
 const chinaClock = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Shanghai",
