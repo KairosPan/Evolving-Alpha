@@ -30,7 +30,8 @@ const SSE_2026_AUTUMN =
 //    included), its `name`, and the `source` URL of the notice that announced
 //    it (a later notice, like 2026's autumn one, gets its own URL). Make-up
 //    workdays on a weekend need nothing: the market is closed every weekend.
-// 4. Run `npm test` in frontend/; fix only tests that pinned the old last day.
+// 4. Run `npm test` in frontend/. Tests past the calendar take its edge from
+//    this table (test/fixtures/calendar-edge.mjs), so none should need edits.
 // Exported (frozen) only so tests can build a table with an extra year.
 export const YEARS = deepFreeze({
   2026: {
