@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createMarketService, validateSymbols } from "./market-service.mjs";
-import { fetchDailyBars, fetchQuoteText, fetchQuotes } from "./market-provider.mjs";
+import { fetchDailyBars, fetchQuoteText, fetchQuotes, parseTencentBooks } from "./market-provider.mjs";
 import { createDailyBarGate, gateStateIn } from "./daily-bar-gate.mjs";
 import { createAnalysisService } from "./analysis-service.mjs";
 import { barCacheIn, createCoreSectorService, isSectorStockSymbol } from "./core-sector-service.mjs";
@@ -335,6 +335,13 @@ export function createWorkbenchServer({
   planRounds = false,
   // Where the plan rounds' runs go (one folder a run, deleted after 45 days).
   plansRunDir = PLANS_RUN_DIR,
+  // The five-level books the auction and midday rounds ask instead of the
+  // market's quotes (their members' numbers of today need the levels), in the
+  // same calls: (symbols) → parseTencentBooks's books. Left out, Tencent's
+  // (one quote request a call, as the quotes were) when the market service is
+  // the server's own, and none when a market was handed in (a test's never
+  // reach the network this way).
+  planBooks = market === undefined ? async (symbols) => parseTencentBooks(await fetchQuoteText(symbols), symbols) : null,
   // The timers the rounds' schedule uses ({ setTimeout, clearTimeout }); a test hands in its own.
   planTimers = globalThis,
   // Whether the Mac is kept awake on trading days 09:05:00–15:35:00 (keep-awake.mjs,
@@ -999,6 +1006,7 @@ export function createWorkbenchServer({
       executor: planExecutor,
       plans: openPlanBook,
       market: () => market,
+      books: planBooks,
       lastHooks: () => lastHooks,
       whoLeads: () => readWhoLeads(),
       judgmentOf: judgmentForAnswer,

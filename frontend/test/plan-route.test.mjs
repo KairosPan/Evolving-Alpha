@@ -452,6 +452,12 @@ function readerOn(t, { facts, positions = [], orders = [], voided = [], watched 
         return { quotes: symbols.map((symbol) => ({ symbol, name: symbol, last: 10, previousClose: 9.5, quotedAt: "2026-12-18T15:00:03+08:00", quality: "live" })) };
       },
     }),
+    // The auction and midday rounds' five-level books: the same answer, as books.
+    books: async (symbols) => {
+      if (symbols.some((symbol) => !/^(sh|sz)\d{6}$/.test(symbol))) throw new TypeError(`not a code: ${symbols.join(",")}`);
+      asked.push(...symbols);
+      return symbols.map((symbol) => paperBook({ symbol, name: symbol, at: "2026-12-18 15:00:03", prev: 950, last: 1000 }));
+    },
     whoLeads: () => null,
     judgmentOf: () => null,
     lunhuiDir: tempDir(t, "plan-input-lunhui-"),
@@ -673,6 +679,43 @@ test("the auction round reads the opens of the account's 09:25 look, the 09:25 a
   // The other rounds' last close of today: the account's book.
   assert.equal(evidence.stocks.sz000796.prevCloseCents, 338);
   assert.ok(!evidence.missing.some((what) => /开盘|竞价看盘/.test(what)), evidence.missing.join("、"));
+  // Its open as a member's today, from the same book; 众信旅游, not watched, is asked of no book here (a test's server has none).
+  const [kaisa, zhongxin] = evidence.lines[0].members;
+  assert.deepEqual(kaisa.today, { at: "09:25:10", open: 10.06, amountWan: 744, oneWord: true, sealWan: 186 });
+  assert.equal("today" in zhongxin, false);
+  assert.ok(evidence.missing.includes("今天的数（1 只没读到）"), evidence.missing.join("、"));
+});
+
+test("the midday round's members carry today from the books planBooks gives, asked once for the previous closes too", async (t) => {
+  const asked = [];
+  const answer = {
+    sz000796: paperBook({ symbol: "sz000796", name: "凯撒旅业", at: "11:30:00", prev: 338, last: 372, open: 350, bids: [[372, 100_000]], asks: [] }),
+    sz002707: paperBook({ symbol: "sz002707", name: "众信旅游", at: "11:30:00", prev: 700, last: 707, open: 700, bids: [[707, 100]], asks: [[708, 100]] }),
+  };
+  const planBooks = async (symbols) => {
+    asked.push(symbols);
+    return symbols.map((symbol) => answer[symbol]);
+  };
+  const MONDAY_NOON = new Date("2026-12-21T11:35:00+08:00");
+  const { server } = await start(t, {
+    store: createStore({ dir: tempDir(t, "plan-midday-") }), paper: fakeAccount(), board, now: () => MONDAY_NOON, planModel: stubPlanModel(), planBooks,
+  });
+  const evidence = await workbenchInternalsForTests(server).planEvidence("midday", TARGET, "2026-12-21T11:35:00+08:00");
+  assert.deepEqual(asked, [["sz000796", "sz002707"]]);
+  const [kaisa, zhongxin] = evidence.lines[0].members;
+  // 12-18 sealed at 3 boards: sealed again today, the fourth.
+  assert.deepEqual(kaisa.today, { at: "11:30:00", change: 10.06, open: 3.55, high: 10.06, low: 3.55, amountWan: 3720, sealed: true, sealWan: 37, streak: 4 });
+  assert.deepEqual(zhongxin.today, { at: "11:30:00", change: 1, open: 0, high: 1, low: 0, amountWan: 7070 });
+  assert.deepEqual([evidence.stocks.sz000796.prevCloseCents, evidence.stocks.sz002707.prevCloseCents], [338, 700]);
+  assert.equal(evidence.missing.some((what) => /今天的数|昨收/.test(what)), false, evidence.missing.join("、"));
+});
+
+test("a server handed its market asks no book unless planBooks is given: the midday round says what it could not read", async (t) => {
+  const MONDAY_NOON = new Date("2026-12-21T11:35:00+08:00");
+  const { server } = await start(t, { store: createStore({ dir: tempDir(t, "plan-nobooks-") }), paper: fakeAccount(), board, market, now: () => MONDAY_NOON, planModel: stubPlanModel() });
+  const evidence = await workbenchInternalsForTests(server).planEvidence("midday", TARGET, "2026-12-21T11:35:00+08:00");
+  assert.ok(evidence.lines[0].members.every((m) => !("today" in m)));
+  assert.ok(evidence.missing.includes("今天的数（2 只没读到）") && evidence.missing.includes("昨收（2 只没读到）"), evidence.missing.join("、"));
 });
 
 test("a line name read fails once and is read again later", async (t) => {

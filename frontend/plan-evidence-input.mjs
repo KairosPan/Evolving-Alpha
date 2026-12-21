@@ -10,13 +10,13 @@
 // look of its window.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { beijing, inScope } from "./exchange-rules.mjs";
+import { beijing, inScope, limitPrices, rulesOn } from "./exchange-rules.mjs";
 import { closingOf, readLooks } from "./look-log.mjs";
 import { previousTradingDates } from "./market-calendar.mjs";
 import { cardStages } from "./memory-book.mjs";
 import { ANY_STAGE, MEMORY_STAGES } from "./mode-words.js";
 import { ACCOUNT_FILE, foldAccount } from "./paper-ledger.mjs";
-import { MAX_CLOSED, MAX_CLOSES, MAX_LINES, MAX_NEWS, bookParagraphs, buildPlanEvidence, keptMembers, planCodes } from "./plan-evidence.mjs";
+import { MAX_CLOSED, MAX_CLOSES, MAX_LINES, MAX_NEWS, TODAY_ROUNDS, bookParagraphs, buildPlanEvidence, keptMembers, planCodes } from "./plan-evidence.mjs";
 import { SYMBOL as STOCK_CODE } from "./plan-contract.mjs";
 import { inForce } from "./plan-ledger.mjs";
 
@@ -56,17 +56,118 @@ export function prevCloseOfQuote(quote, round, today) {
   return Number.isFinite(yuan) && yuan > 0 ? Math.round(yuan * 100) : null;
 }
 
+const positive = (cents) => Number.isInteger(cents) && cents > 0;
+
+/**
+ * A five-level book (market-provider parseTencentBooks: cents, its own time)
+ * as the quote prevCloseOfQuote reads: prices in yuan, and "missing" without a
+ * last or a time, as the market service says of such a quote.
+ */
+export function quoteOfBook(book) {
+  const yuan = (cents) => (positive(cents) ? cents / 100 : null);
+  const last = yuan(book?.last);
+  const quotedAt = typeof book?.quotedAt === "string" ? book.quotedAt : null;
+  return {
+    symbol: book?.symbol ?? null, name: book?.name ?? null, last, previousClose: yuan(book?.prevClose), quotedAt,
+    ...(last === null || quotedAt === null ? { quality: "missing" } : {}),
+  };
+}
+
+/**
+ * A kept member's numbers of today in the auction and midday rounds (the
+ * 12-21 design §一), from its book (parseTencentBooks's: cents, shares). null
+ * when the book is no usable quote of `date`: none, quoted on another day (a
+ * suspended stock), without a last or an open, no previous close; in the
+ * auction round, also one not quoted 09:25:00–09:29:59 (the open).
+ * Percentages (2 decimals) are against `prevCloseCents`, amounts 万 yuan
+ * (integers; amountWan from the quote's own 成交额). Flags only when true,
+ * numbers only when read:
+ *   midday:  { at, change, open, high?, low?, amountWan?, volumeVsPrev?, sealed?, sealWan?, touched?, down?, streak? }
+ *   auction: { at, open, amountWan?, oneWord?, sealWan?, down? }
+ * sealed: the last at the limit up and no asks; sealWan: bid 1's size at the
+ * limit up x the limit up; touched: the high at the limit up, not sealed; down:
+ * the last (auction: the open) at the limit down; oneWord: opened at the limit
+ * up with no asks. The limits are the quote's own, else the rules' from the
+ * previous close when `scoped` (the account's scope), else none (no flag).
+ * `lastDay`: the member's latest read day when it is the trading day before
+ * `date`, else null — then no streak (sealed: lastDay's streak + 1) and no
+ * volumeVsPrev (today's volume / lastDay's; never for a STAR code, whose
+ * book's volume is not shares).
+ */
+export function todayOf(book, { round, date, prevCloseCents, scoped = false, lastDay = null }) {
+  if (!book || !positive(prevCloseCents) || !positive(book.open) || typeof book.quotedAt !== "string") return null;
+  let when;
+  try {
+    when = beijing(book.quotedAt);
+  } catch {
+    return null;
+  }
+  if (when.date !== date) return null;
+  const prev = prevCloseCents;
+  const pct = (cents) => Math.round(((cents - prev) * 10_000) / prev) / 100;
+  let limits = positive(book.limitUp) && positive(book.limitDown) ? { up: book.limitUp, down: book.limitDown } : null;
+  if (!limits && scoped) {
+    try {
+      limits = limitPrices(prev, rulesOn(date));
+    } catch {
+      limits = null;
+    }
+  }
+  const noAsks = !(book.asks ?? []).some((level) => level?.price > 0 && level?.qty > 0);
+  const bid1 = book.bids?.[0];
+  const sealWan = limits && bid1?.price === limits.up && bid1.qty > 0 ? Math.round((bid1.qty * limits.up) / 1_000_000) : null;
+  const amountWan = Number.isFinite(book.amountYuan) && book.amountYuan >= 0 ? Math.round(book.amountYuan / 10_000) : null;
+  const out = { at: when.clock };
+  const put = (key, value) => { if (value !== null && value !== undefined) out[key] = value; };
+  if (round === "auction") {
+    if (when.clock < "09:25:00" || when.clock >= "09:30:00") return null;
+    out.open = pct(book.open);
+    put("amountWan", amountWan);
+    if (limits && book.open === limits.up && noAsks) {
+      out.oneWord = true;
+      put("sealWan", sealWan);
+    }
+    if (limits && book.open === limits.down) out.down = true;
+    return out;
+  }
+  if (!positive(book.last)) return null;
+  out.change = pct(book.last);
+  out.open = pct(book.open);
+  if (positive(book.high)) out.high = pct(book.high);
+  if (positive(book.low)) out.low = pct(book.low);
+  put("amountWan", amountWan);
+  // A STAR quote's volume column counts shares, not lots (as its daily bars' do), so its book's
+  // volume is not shares: no volumeVsPrev for it.
+  const shares = Number.isFinite(book.volume) && book.volume >= 0 && !String(book.symbol).startsWith("sh688");
+  if (lastDay && shares && Number.isFinite(lastDay.volume) && lastDay.volume > 0)
+    out.volumeVsPrev = Math.round((book.volume / lastDay.volume) * 100) / 100;
+  if (!limits) return out;
+  const sealed = book.last === limits.up && noAsks;
+  if (sealed) {
+    out.sealed = true;
+    put("sealWan", sealWan);
+  } else if (positive(book.high) && book.high >= limits.up) out.touched = true;
+  if (book.last === limits.down) out.down = true;
+  if (sealed && lastDay) {
+    const before = Number.isFinite(lastDay.streak) && lastDay.streak > 0 ? lastDay.streak : lastDay.sealed === true ? null : 0;
+    put("streak", before === null ? null : before + 1);
+  }
+  return out;
+}
+
 /**
  * @param {object} deps getters of the server's services, each called when needed:
  *   store() the workbench store; board() { factsOf }; themes() { list };
  *   answers() { latest }; account() the paper account ({ view }); flashes() { find };
  *   memory() { rules | view }; executor() { triggers: { symbols } }; plans() the
- *   plans' book, started; market() { quotes }; lastHooks() the account's last
- *   good look's hooks ({ date, bookOf, openOf }) or null; whoLeads() the
- *   judgment file; lunhuiDir: references/lunhui; log(message).
+ *   plans' book, started; market() { quotes }; books(symbols) → the five-level
+ *   books of `symbols` (market-provider parseTencentBooks's), read in the auction
+ *   and midday rounds instead of the quotes, or null for none; lastHooks() the
+ *   account's last good look's hooks ({ date, bookOf, openOf }) or null;
+ *   whoLeads() the judgment file; lunhuiDir: references/lunhui; log(message).
  */
 export function createPlanEvidenceReader({
-  store, board, themes, answers, account, flashes, memory, executor, plans, market,
+  store, board, themes, answers, account, flashes, memory, executor, plans, market, books = null,
   lastHooks = () => null, whoLeads, judgmentOf, lunhuiDir, log = () => {},
 }) {
   // The book's paragraphs, read once: all their ids (preflight S20) and those the evidence carries.
@@ -275,6 +376,11 @@ export function createPlanEvidenceReader({
     // members out of scope, the same way. Only well-formed codes are asked (a
     // malformed stored value would fail its whole call of quotes).
     // A member a line does not keep is neither named nor asked: it is not in the evidence.
+    // The auction and midday rounds ask five-level books (`books`) instead of the
+    // quotes, the same codes in the same calls, and read the previous close of each
+    // as a quote (quoteOfBook, prevCloseOfQuote); each kept member's numbers of
+    // today (todayOf) come from the book its previous close came from, the
+    // account's or the one asked, and nothing else is asked for them.
     const named = new Map();
     const add = (symbol, name) => {
       if (!isText(symbol)) return;
@@ -307,18 +413,35 @@ export function createPlanEvidenceReader({
     const asked = wanted.slice(0, PLAN_MAX_STOCKS);
     if (wanted.length > asked.length) missing.push(`昨收（只查了前 ${PLAN_MAX_STOCKS} 只，${wanted.length - asked.length} 只没查）`);
     const prevClose = new Map();
+    const todayRound = TODAY_ROUNDS.has(round);
+    const bookFor = new Map(); // the auction and midday rounds: the book each code's previous close came from
     if (round !== "close" && hooks) {
       for (const symbol of asked) {
         try {
-          const prev = hooks.bookOf(symbol)?.prevClose;
-          if (Number.isInteger(prev) && prev > 0) prevClose.set(symbol, prev);
+          const book = hooks.bookOf(symbol);
+          const prev = book?.prevClose;
+          if (Number.isInteger(prev) && prev > 0) {
+            prevClose.set(symbol, prev);
+            if (todayRound) bookFor.set(symbol, book);
+          }
         } catch { /* asked of the quotes below */ }
       }
     }
     const rest = asked.filter((symbol) => !prevClose.has(symbol));
+    const readBooks = async (symbols) => {
+      if (typeof books !== "function") throw new Error("没有五档盘口的来源");
+      const got = await books(symbols);
+      return (Array.isArray(got) ? got : []).filter((book) => isText(book?.symbol) && symbols.includes(book.symbol));
+    };
     for (let start = 0; start < rest.length; start += QUOTES_A_CALL) {
+      const batch = rest.slice(start, start + QUOTES_A_CALL);
       try {
-        const { quotes } = await market().quotes(rest.slice(start, start + QUOTES_A_CALL));
+        let quotes;
+        if (todayRound) {
+          const read = await readBooks(batch);
+          for (const book of read) bookFor.set(book.symbol, book);
+          quotes = read.map(quoteOfBook);
+        } else ({ quotes } = await market().quotes(batch));
         for (const quote of quotes ?? []) {
           const cents = prevCloseOfQuote(quote, round, today);
           if (cents !== null) prevClose.set(quote.symbol, cents);
@@ -331,6 +454,34 @@ export function createPlanEvidenceReader({
     const unpriced = asked.filter((symbol) => !prevClose.has(symbol)).length;
     if (unpriced > 0) missing.push(`昨收（${unpriced} 只没读到）`);
     const stocks = new Map([...named].map(([symbol, name]) => [symbol, { name, prevCloseCents: prevClose.get(symbol) ?? null }]));
+
+    // Each kept member's numbers of today, from its book; a kept member with none is counted.
+    if (todayRound) {
+      let before = null;
+      try {
+        before = previousTradingDates(date, 1)[0] ?? null;
+      } catch { /* no day before: no streak, no volumeVsPrev */ }
+      const without = new Set();
+      lines.forEach((line, i) => {
+        const keeps = new Set(kept[i].map((member) => member.symbol));
+        for (const member of line.members) {
+          if (!keeps.has(member.symbol)) continue;
+          const lastDay = member.days.findLast((day) => day !== null && typeof day === "object" && day.known !== false) ?? null;
+          let numbers = null;
+          try {
+            numbers = todayOf(bookFor.get(member.symbol), {
+              round, date, prevCloseCents: prevClose.get(member.symbol) ?? null, scoped: scoped(member.symbol),
+              lastDay: lastDay && lastDay.date === before ? lastDay : null,
+            });
+          } catch (error) {
+            say(`${member.symbol} 今天的数`, error);
+          }
+          if (numbers) member.today = numbers;
+          else without.add(member.symbol);
+        }
+      });
+      if (without.size > 0) missing.push(`今天的数（${without.size} 只没读到）`);
+    }
 
     return {
       date, round, at: atIso,

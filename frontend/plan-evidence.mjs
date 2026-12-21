@@ -18,7 +18,9 @@
 // plan's reasons. `trimmed` counts everything left out, caps included; `size`
 // says whether the evidence is still over the round's budget. A line's members
 // come in order of importance (byImportance), each day of theirs written with
-// only what it says (dayOf).
+// only what it says (dayOf); in the auction and midday rounds a member may
+// carry its numbers of today (`today`, plan-evidence-input todayOf) after its
+// days, cut with it.
 //
 // The owner's real trades (trades.jsonl) never get in: only the keys named
 // here are read, and the account is the paper account's view.
@@ -37,6 +39,8 @@ export const MAX_NEWS = 60;
 export const MAX_BOOK = 120;
 export const MAX_CLOSED = 10;
 export const MAX_CLOSES = 5;
+/** The rounds whose members carry their numbers of today (`today`): the others' days already end at a close. */
+export const TODAY_ROUNDS = Object.freeze(new Set(["auction", "midday"]));
 const AUCTION_MAX_MEMBERS = 6;
 const AUCTION_MAX_BOOK = 30;
 // 葵花宝典 (paragraphs 452–646) and 龙头与接力 (647–1296). Written without the P so the in-app scan (memory-book) does not count them as cited.
@@ -139,14 +143,15 @@ function dayOf(day, before) {
 }
 
 // A member as the plan reads it: its days by dayOf, the theme's ignition day (`since`, on
-// each day from it on) said once on the member and left out when there is none, and the
-// three identities.
-function memberOf(member, identities) {
-  const out = isObject(member) ? copyOf(member) : {};
-  if (!Array.isArray(member?.days)) return { ...out, identities };
+// each day from it on) said once on the member and left out when there is none, its numbers
+// of today after its days (only in TODAY_ROUNDS), and the three identities.
+function memberOf(member, identities, round) {
+  const { today, ...out } = isObject(member) ? copyOf(member) : {};
+  const now = TODAY_ROUNDS.has(round) && isObject(today) ? { today } : {};
+  if (!Array.isArray(member?.days)) return { ...out, ...now, identities };
   const { days: _, ...rest } = out;
   const since = member.days.findLast((day) => isText(day?.since))?.since;
-  return { ...rest, ...(since ? { since } : {}), days: member.days.map((day, i) => dayOf(day, member.days[i - 1])), identities };
+  return { ...rest, ...(since ? { since } : {}), days: member.days.map((day, i) => dayOf(day, member.days[i - 1])), ...now, identities };
 }
 
 // How much a member matters to the plan. 0, the leaders: the rule's 领涨, or one of the
@@ -183,7 +188,7 @@ function byImportance(members) {
  * previous closes are asked in this order too (plan-evidence-input).
  */
 export function keptMembers(line, round) {
-  const members = list(line?.members).map((m) => memberOf(m, identitiesOf(line?.identities, m?.symbol)));
+  const members = list(line?.members).map((m) => memberOf(m, identitiesOf(line?.identities, m?.symbol), round));
   return byImportance(members).slice(0, round === "auction" ? AUCTION_MAX_MEMBERS : MAX_MEMBERS);
 }
 
@@ -417,7 +422,9 @@ function writeSize(e, budget) {
  * prevCloseCents the last close before `date` (in the close round, today's
  * close), ownerVoided: [symbol], missing: [what could not be read] }.
  * Each line's members come out in order of importance (byImportance), their
- * days compact (dayOf); the day records handed in are not changed. `stocks`
+ * days compact (dayOf), and in the auction and midday rounds a member's
+ * `today` (its numbers of today, plan-evidence-input todayOf) after its days;
+ * the close and pre rounds write none. The day records handed in are not changed. `stocks`
  * keeps only the codes the evidence still names (namedCodes), after the caps
  * and the trim.
  * → the evidence, with the full id set as a non-enumerable `ids`, and `size`:

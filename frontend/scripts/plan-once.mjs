@@ -17,7 +17,9 @@
 //         so the auction round sees the pre round's version).
 // --tape: a recorded day of quotes; its looks of the round's day up to the
 //         round's time go to the copy's paper account (the auction round's
-//         opens), and the newest book of each stock up to then is its quote.
+//         opens), and the newest book of each stock up to then is its quote
+//         (the auction and midday rounds read it as the book, as the server
+//         reads Tencent's: the members' numbers of today come from it).
 // --dry:  builds the evidence, writes it into --work, prints its size, its
 //         ids, and the two reading tools' size and an estimated token count
 //         (preflight S18); no model.
@@ -181,13 +183,14 @@ function sectorsFromCopies({ themes, cache, date }) {
 
 const refuseSource = () => { throw new Error(NO_SOURCE); };
 const offline = {
-  market: { quotes: async () => refuseSource() },
+  market: { quotes: async () => refuseSource(), books: async () => refuseSource() },
   holdings: { view: async () => refuseSource() },
   watchlist: { list: async () => refuseSource() },
   mode: { boardSignals: async () => refuseSource(), driftAlert: async () => null },
 };
 
-// The quotes the tape gives up to `atMs`: each stock's newest book, as the market service's quote (yuan).
+// The quotes the tape gives up to `atMs`: each stock's newest book, as the market service's quote (yuan),
+// and as the book itself (the auction and midday rounds read the books, their members' today from them).
 function tapeQuotes(lines, atMs) {
   const newest = new Map();
   for (const line of lines) {
@@ -203,6 +206,9 @@ function tapeQuotes(lines, atMs) {
           return { symbol, name: b.name, last: b.last / 100, previousClose: b.prevClose / 100, quotedAt: b.quotedAt, quality: "ok" };
         }),
       };
+    },
+    async books(symbols) {
+      return symbols.filter((symbol) => newest.has(symbol)).map((symbol) => newest.get(symbol));
     },
   };
 }
@@ -266,7 +272,7 @@ function buildServices({ dataDir, cacheDir, now, log, market }) {
   const reader = createPlanEvidenceReader({
     store: () => store, board: () => board, themes: () => themes, answers: () => answers, account: () => account,
     flashes: () => archive, memory: () => memory, executor: () => executor, plans: () => plans, market: () => market,
-    lastHooks: () => lastHooks, whoLeads: () => readWhoLeads(), judgmentOf: judgmentForAnswer, lunhuiDir: LUNHUI_DIR, log,
+    books: (symbols) => market.books(symbols), lastHooks: () => lastHooks, whoLeads: () => readWhoLeads(), judgmentOf: judgmentForAnswer, lunhuiDir: LUNHUI_DIR, log,
   });
   return { store, account, executor, plans, reader };
 }

@@ -217,6 +217,47 @@ test("the day records handed in are left as they are: role-days, line-days and w
   assert.deepEqual(days, kept);
 });
 
+// A member's numbers of today as plan-evidence-input writes them in the midday round: a touched one, a sealed one.
+const TOUCHED_TODAY = Object.freeze({ at: "11:30:00", change: 5, open: 2.5, high: 10, low: 0.5, amountWan: 104_000, volumeVsPrev: 1.25, touched: true });
+const SEALED_TODAY = Object.freeze({ at: "11:30:00", change: 10, open: 3.12, high: 10, low: 1.05, amountWan: 254_555, volumeVsPrev: 1.23, sealed: true, sealWan: 89_993, streak: 3 });
+const auctionPart = { auction: { look: null, stocks: [], orders: [], previous: null } };
+
+test("in the auction and midday rounds a member's today is written after its days; the close and pre rounds leave it out", () => {
+  const input = (round) => planEvidenceInput({
+    round, ...(round === "auction" ? auctionPart : {}),
+    lines: [lineOf("地产", [stock("sh600376", "首开股份", { today: TOUCHED_TODAY }), stock("sz000002", "万科A")])],
+  });
+  for (const round of ["auction", "midday"]) {
+    const [withToday, without] = buildPlanEvidence(input(round)).lines[0].members;
+    assert.deepEqual(withToday.today, TOUCHED_TODAY, round);
+    assert.deepEqual(Object.keys(withToday), ["id", "symbol", "name", "short", "days", "today", "identities"], round);
+    assert.equal("today" in without, false, round);
+  }
+  for (const round of ["close", "pre"]) assert.equal("today" in buildPlanEvidence(input(round)).lines[0].members[0], false, round);
+});
+
+test("a member's today counts in the bytes and goes with it when the trim cuts it; the ids stay as they were", () => {
+  const budget = ROUND_BUDGET_BYTES.midday;
+  const build = (n, today) => buildPlanEvidence(planEvidenceInput({
+    round: "midday", news: [], rules: { ...planEvidenceInput().rules, book: [], owner: ["退潮不接力", "x".repeat(n)] },
+    lines: [lineOf("线", [1, 2, 3].map((j) => stock(code(j), `股${j}`, today ? { today } : {})), { [code(1)]: { owner: null, model: null, rule: "领涨" } })],
+    stocks: new Map([1, 2, 3].map((j) => [code(j), { name: `股${j}`, prevCloseCents: 1000 }])),
+  }));
+  // The ids are the same with today and without.
+  assert.deepEqual([...build(0, SEALED_TODAY).ids].sort(), [...build(0, null).ids].sort());
+  // 10 bytes to spare without today: all three stay; with it, the last one goes, its today and stocks entry with it.
+  const probe = build(0, null);
+  const n = budget - bytesOf({ ...probe, size: { bytes: budget, budget, over: false } }) - 10;
+  const without = build(n, null);
+  assert.equal(without.trimmed.members, undefined);
+  assert.equal(without.lines[0].members.length, 3);
+  const e = build(n, SEALED_TODAY);
+  assert.equal(e.trimmed.members, 1);
+  assert.deepEqual(e.lines[0].members.map((m) => [m.id, m.symbol, m.today]), [["L1-1", code(1), SEALED_TODAY], ["L1-2", code(2), SEALED_TODAY]]);
+  assert.equal(code(3) in e.stocks, false);
+  assert.ok(e.size.bytes <= budget && e.size.over === false, `${e.size.bytes}`);
+});
+
 test("in a line the leaders come first: the rule's 领涨 and the leading identities, then who sealed or touched lately and the near ones, then the rest", () => {
   const quiet = DAYS.map((d) => fullDay(d));
   const lastSealed = (streak) => [...DAYS.slice(0, 4).map((d) => fullDay(d)), sealedDay(DAYS[4], streak)];
@@ -455,7 +496,7 @@ test("the bytes of a cut member's stocks entry count toward the trim: no more me
   assert.equal(e.size.over, false);
 });
 
-test("80 members of five days each come to under 1 KB a member", () => {
+test("80 members of five days each come to under 1 KB a member, and so they do with the midday round's today", () => {
   const roles = ["12-17 首板，09:50 封；早盘直线封板", "同题材 / 行业观察", "中军，12-16 按成交额提：上半年日均 155 亿、全市场第三", "领涨", null];
   const models = ["龙头", "跟风", "还看不出", "前龙头", null];
   const lines = Array.from({ length: 8 }, (_, i) => {
@@ -471,12 +512,16 @@ test("80 members of five days each come to under 1 KB a member", () => {
     const identities = Object.fromEntries(members.map((m, j) => [m.symbol, { owner: roles[j % roles.length], model: models[j % models.length], rule: j === 0 ? "领涨" : null }]));
     return lineOf(`线${i + 1}`, members, identities);
   });
-  const e = buildPlanEvidence(planEvidenceInput({ lines }));
-  const members = e.lines.flatMap((line) => line.members);
-  assert.equal(members.length, 80);
-  assert.equal(e.trimmed.members, undefined);
-  const average = members.reduce((sum, m) => sum + Buffer.byteLength(JSON.stringify(m)), 0) / members.length;
-  assert.ok(average < 1024, `${Math.round(average)} B a member`);
+  // Every third member sealed today with its seal and streak, the rest touched (the longest of the other kinds).
+  const withToday = lines.map((line) => ({ ...line, members: line.members.map((m, j) => ({ ...m, today: j % 3 === 0 ? SEALED_TODAY : TOUCHED_TODAY })) }));
+  for (const e of [buildPlanEvidence(planEvidenceInput({ lines })), buildPlanEvidence(planEvidenceInput({ round: "midday", lines: withToday }))]) {
+    const members = e.lines.flatMap((line) => line.members);
+    assert.equal(members.length, 80);
+    assert.equal(e.trimmed.members, undefined);
+    assert.equal(members.every((m) => "today" in m), e.round === "midday");
+    const average = members.reduce((sum, m) => sum + Buffer.byteLength(JSON.stringify(m)), 0) / members.length;
+    assert.ok(average < 1024, `${e.round}: ${Math.round(average)} B a member`);
+  }
 });
 
 test("the auction round's evidence is smaller: at most 60 KB, 30 paragraphs, 6 members a line", () => {
