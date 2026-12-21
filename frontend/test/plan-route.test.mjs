@@ -545,6 +545,19 @@ test("in the auction round the watched stocks and the last version's buys and ho
   assert.deepEqual(gathered.auction.previous.buys.map((buy) => buy.symbol), ["sh601111"]);
 });
 
+test("the codes the last version's conditions and exits watch are asked with the account's own, even when no line keeps them", async (t) => {
+  const previous = {
+    stance: { act: "做", why: "x" },
+    buys: [{ id: "b1", symbol: "sh601111", name: "上一版买的", require: [{ kind: "sealedNow", symbol: "sh601444" }], voidIf: [], exits: [{ kind: "auction", when: [{ kind: "oneWord", symbol: "sz000777", is: true }] }] }],
+    holds: [{ symbol: "sh601222", name: "上一版持的", exits: "照旧" }],
+    skips: [{ target: "sh601555", why: "不碰" }],
+  };
+  const { input, asked } = readerOn(t, { facts: factsOf(1, 2), previous });
+  const gathered = await input("auction");
+  assert.deepEqual(asked, ["sh601111", "sh601222", "sh601444", "sz000777", "sh601555", mainCode(0, 0), mainCode(0, 1)]);
+  for (const symbol of ["sh601444", "sz000777", "sh601555"]) assert.ok(gathered.stocks.has(symbol), symbol);
+});
+
 test("a position that is also a line's member is asked first, and once", async (t) => {
   const { input, asked } = readerOn(t, { facts: factsOf(2, 3), positions: [{ symbol: mainCode(1, 2), name: "股1-2" }] });
   await input();

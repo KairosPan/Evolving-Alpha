@@ -99,7 +99,7 @@ function identitiesOf(identities, symbol) {
 // pool's own count (sourceStreak) when it is not streak, gain (1 decimal) when there,
 // inWindow when false. Where the day before is the entry before, its close, volume, streak
 // and last seal are not repeated; where it is not — a member's first day written, a day
-// right after an unread one — the day keeps previousClose and previousVolume, and
+// right after an unread one or one read without a close — the day keeps previousClose and previousVolume, and
 // previousStreak (above 0) and previousLast when there. `since` is said once, on the
 // member (memberOf).
 const DAY_FLAGS = ["sealed", "one", "touched", "down", "downIntraday"];
@@ -122,7 +122,8 @@ function dayOf(day, before) {
   put("boardType", copyOf(day.boardType));
   out.change = rounded(day.change, 2);
   out.close = copyOf(day.close);
-  const alone = !isObject(before) || before.known === false;
+  // The entry before stands in for the day before only when it was read and has a close.
+  const alone = !isObject(before) || before.known === false || !Number.isFinite(before.close);
   if (alone) out.previousClose = copyOf(day.previousClose);
   put("turnover", rounded(day.turnover, 2));
   put("seal", copyOf(day.seal));
@@ -266,9 +267,34 @@ function newsTime(time) {
   }
 }
 
-// The codes the evidence names outside `stocks`: the lines' members, the account's positions and
-// orders, the auction's stocks and today's orders, the last version's buys and holds, the owner's
-// voided codes. `stocks` lists these and nothing else.
+/**
+ * Every code a plan version names, each once: its buys' and holds' own codes
+ * first, then the codes their conditions watch (the buys' require and voidIf,
+ * the 竞价卖 conditions in the buys' and holds' exits), then the skips' targets
+ * that are codes, not lines. The reader asks their previous closes in this order.
+ */
+export function planCodes(plan) {
+  const codes = [];
+  const add = (symbol) => { if (isText(symbol)) codes.push(symbol); };
+  const watched = (conditions) => list(conditions).forEach((condition) => add(condition?.symbol));
+  const exits = (rules) => list(rules).forEach((rule) => watched(rule?.when));
+  const buys = list(plan?.buys);
+  const holds = list(plan?.holds);
+  buys.forEach((buy) => add(buy?.symbol));
+  holds.forEach((hold) => add(hold?.symbol));
+  for (const buy of buys) {
+    watched(buy?.require);
+    watched(buy?.voidIf);
+    exits(buy?.exits);
+  }
+  holds.forEach((hold) => exits(hold?.exits));
+  for (const skip of list(plan?.skips)) if (isText(skip?.target) && !LINE_ID.test(skip.target)) add(skip.target);
+  return [...new Set(codes)];
+}
+
+// The codes the evidence names outside `stocks`: the lines' members, the account's positions,
+// orders and last closed trades, the auction's stocks and today's orders, every code the last
+// version names (planCodes), the owner's voided codes. `stocks` lists these and nothing else.
 function namedCodes(e) {
   const codes = new Set();
   const add = (item) => {
@@ -276,8 +302,8 @@ function namedCodes(e) {
     if (isText(symbol)) codes.add(symbol);
   };
   for (const line of e.lines) line.members.forEach(add);
-  for (const part of [e.account?.positions, e.account?.orders, e.auction?.stocks, e.auction?.orders, e.auction?.previous?.buys, e.auction?.previous?.holds])
-    list(part).forEach(add);
+  for (const part of [e.account?.positions, e.account?.orders, e.account?.closed, e.auction?.stocks, e.auction?.orders]) list(part).forEach(add);
+  planCodes(e.auction?.previous).forEach(add);
   e.ownerVoided.forEach(add);
   return codes;
 }

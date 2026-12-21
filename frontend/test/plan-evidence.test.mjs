@@ -175,6 +175,13 @@ test("a member's days carry only what says something: a quiet day, a sealed day,
   }]);
 });
 
+test("an entry before that was read without a close cannot stand in for the day before either", () => {
+  const days = [fullDay("2026-12-16"), fullDay("2026-12-17", { close: null, change: null }), fullDay("2026-12-18", { previousStreak: 2, previousLast: 140012 })];
+  const [, noClose, after] = buildPlanEvidence(planEvidenceInput({ lines: [lineOf("地产", [stock("sh600376", "首开股份", { days })])] })).lines[0].members[0].days;
+  assert.equal("previousClose" in noClose, false, "its own entry before has a close");
+  assert.deepEqual([after.previousClose, after.previousVolume, after.previousStreak, after.previousLast], [11.86, 51694000, 2, 140012]);
+});
+
 test("where the entry before is not the day before, the day says the day before: its close, volume, streak and last seal", () => {
   const days = [
     sealedDay("2026-12-14", 4, { previousStreak: 3, previousLast: 93102 }),
@@ -356,6 +363,74 @@ test("a member the trim cuts takes its stocks entry along, unless the evidence s
   assert.ok(code(4) in e.stocks, "still a member of the other line");
   assert.ok("sh600376" in e.stocks, "the account's position");
   assert.ok(code(1) in e.stocks && code(5) in e.stocks);
+});
+
+// The auction round's input on one line of `members` (the first leads), with the last version `previous` and the account `account`.
+const auctionWith = ({ members, previous = null, account, closed, orders = [], stocks: auctionStocks = [] }) => planEvidenceInput({
+  round: "auction",
+  auction: { look: null, stocks: auctionStocks, orders, previous },
+  lines: [lineOf("线", members, { [members[0].symbol]: { owner: null, model: null, rule: "领涨" } })],
+  stocks: new Map([...members.map((m) => [m.symbol, { name: m.name, prevCloseCents: 1000 }]), ["sh600376", { name: "首开股份", prevCloseCents: 372 }]]),
+  news: [], rules: { ...planEvidenceInput().rules, book: [] },
+  ...(account ? { account } : {}), ...(closed ? { closed } : {}),
+});
+const exitsWatching = (symbol) => [{ kind: "auction", when: [{ kind: "oneWord", symbol, is: true }] }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }];
+
+test("12-21 review: the pre-open buy's 竞价卖 watches the line's 9th member; the auction round keeps 6, the code stays, and the buy written again passes", () => {
+  const members = Array.from({ length: 10 }, (_, j) => stock(code(j), `股${j}`));
+  const buy = {
+    id: "b1", symbol: code(0), name: "股0", method: "打板", fraction: 3, modes: ["修复"], params: { windowEnd: "10:30" }, require: [], voidIf: [],
+    exits: exitsWatching(code(8)), why: [{ text: "线里最先封的那只。", refs: ["L1-1"] }], line: "L1", identity: "龙头",
+  };
+  const previous = { stance: { act: "做", why: "修复期只做最强的一只。" }, buys: [buy], holds: [], skips: [] };
+  const e = buildPlanEvidence(auctionWith({ members, previous }));
+  assert.equal(e.lines[0].members.length, 6);
+  assert.ok(code(8) in e.stocks, "the code the last version's exit watches");
+  const again = { stance: previous.stance, buys: [buy], holds: [], skips: [] };
+  assert.equal(validatePlan(JSON.stringify(again), e, { round: "auction", bookIds }).buys[0].exits[0].when[0].symbol, code(8));
+});
+
+test("the last version's require, voidIf, hold-exit and skip codes keep their stocks entries, through the cap and through the trim", () => {
+  const previousOn = (req, voidIf, watched, target) => ({
+    stance: { act: "做", why: "x" },
+    buys: [{ id: "b1", symbol: code(0), require: [{ kind: "sealedNow", symbol: req }], voidIf: [{ kind: "changeNow", symbol: voidIf, max: -3 }], exits: [] }],
+    holds: [{ symbol: "sh600376", exits: exitsWatching(watched) }],
+    skips: [{ target: "L1", why: "线" }, { target, why: "这只不碰" }],
+  });
+  // Through the cap: the 7th to 10th of ten, none kept by the line.
+  const ten = Array.from({ length: 10 }, (_, j) => stock(code(j), `股${j}`));
+  const capped = buildPlanEvidence(auctionWith({ members: ten, previous: previousOn(code(6), code(7), code(8), code(9)) }));
+  assert.equal(capped.lines[0].members.length, 6);
+  for (const j of [6, 7, 8, 9]) assert.ok(code(j) in capped.stocks, `the ${j + 1}th`);
+  // Through the trim: after the leader one padded member named by nothing, then four (about 30 KB each) the last version names, cut from the end.
+  const padded = [stock(code(0), "领头"), ...[5, 1, 2, 3, 4].map((j) => stock(code(j), `股${j}`, { note: "长".repeat(10_000) }))];
+  const trimmed = buildPlanEvidence(auctionWith({ members: padded, previous: previousOn(code(1), code(2), code(3), code(4)) }));
+  assert.equal(trimmed.trimmed.members, 4);
+  assert.deepEqual(trimmed.lines[0].members.map((m) => m.symbol), [code(0), code(5)]);
+  for (const j of [1, 2, 3, 4]) assert.ok(code(j) in trimmed.stocks, `the last version names ${code(j)}`);
+});
+
+test("a code of the account's last closed trades keeps its stocks entry, and a skip of it is accepted", () => {
+  const stocks = new Map([...planEvidenceInput().stocks, ["sh601888", { name: "刚卖的", prevCloseCents: 1500 }]]);
+  const e = buildPlanEvidence(planEvidenceInput({ stocks, closed: [{ symbol: "sh601888", name: "刚卖的", pnlCents: -300, soldOn: "2026-12-18" }] }));
+  assert.ok("sh601888" in e.stocks);
+  const plan = goodPlan();
+  plan.skips.push({ target: "sh601888", why: "刚卖掉，不再碰。" });
+  assert.equal(validatePlan(JSON.stringify(plan), e, { round: "close", bookIds }).skips.length, 2);
+});
+
+test("the account's orders, the auction's stocks and orders and the last version's holds keep their stocks entries through the trim", () => {
+  const padded = [stock(code(0), "领头"), ...[5, 1, 2, 3, 4].map((j) => stock(code(j), `股${j}`, { note: "长".repeat(10_000) }))];
+  const e = buildPlanEvidence(auctionWith({
+    members: padded,
+    account: { positions: [], orders: [{ id: "o-1", side: "buy", symbol: code(1), status: "挂着" }] },
+    stocks: [{ symbol: code(2), name: "股2", openCents: null }],
+    orders: [{ id: "o-2", side: "buy", symbol: code(3), status: "在竞价里" }],
+    previous: { stance: { act: "做", why: "x" }, buys: [], holds: [{ symbol: code(4), exits: "照旧" }], skips: [] },
+  }));
+  assert.equal(e.trimmed.members, 4);
+  assert.deepEqual(e.lines[0].members.map((m) => m.symbol), [code(0), code(5)]);
+  for (const j of [1, 2, 3, 4]) assert.ok(code(j) in e.stocks, code(j));
 });
 
 test("the bytes of a cut member's stocks entry count toward the trim: no more members go than must", () => {

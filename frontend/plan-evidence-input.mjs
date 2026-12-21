@@ -16,7 +16,7 @@ import { previousTradingDates } from "./market-calendar.mjs";
 import { cardStages } from "./memory-book.mjs";
 import { ANY_STAGE, MEMORY_STAGES } from "./mode-words.js";
 import { ACCOUNT_FILE, foldAccount } from "./paper-ledger.mjs";
-import { MAX_CLOSED, MAX_CLOSES, MAX_LINES, MAX_NEWS, bookParagraphs, buildPlanEvidence, keptMembers } from "./plan-evidence.mjs";
+import { MAX_CLOSED, MAX_CLOSES, MAX_LINES, MAX_NEWS, bookParagraphs, buildPlanEvidence, keptMembers, planCodes } from "./plan-evidence.mjs";
 import { inForce } from "./plan-ledger.mjs";
 
 // At most this many stocks' last closes asked a reading; the news of this many calendar days.
@@ -267,10 +267,11 @@ export function createPlanEvidenceReader({
     // the close round's from the quotes after the close; the others' from the
     // account's book of today, else the quotes (prevCloseOfQuote). 80 at most
     // asked, what matters first: the account's positions and orders, the
-    // auction's watched stocks and the last version's buys and holds; then the
-    // members the evidence keeps (plan-evidence keptMembers) that are in the
-    // account's scope, every line's first, then every line's second…; then the
-    // owner's voided codes; then the kept members out of scope, the same way.
+    // auction's watched stocks, every code the last version names and the last
+    // closed trades; then the members the evidence keeps (plan-evidence
+    // keptMembers) that are in the account's scope, every line's first, then
+    // every line's second…; then the owner's voided codes; then the kept
+    // members out of scope, the same way.
     // A member a line does not keep is neither named nor asked: it is not in the evidence.
     const named = new Map();
     const add = (symbol, name) => {
@@ -282,8 +283,11 @@ export function createPlanEvidenceReader({
       const keeps = new Set(kept[i].map((member) => member.symbol));
       for (const member of line.members) if (keeps.has(member.symbol)) add(member.symbol, member.name);
     });
+    // The account's own: its positions and orders, the auction's watched stocks, the last
+    // version's buys and holds and then every other code it names (planCodes), the last closed.
     const own = [...(view?.positions ?? []), ...(view?.orders ?? []), ...(auction?.stocks ?? []),
-      ...(auction?.previous?.buys ?? []), ...(auction?.previous?.holds ?? [])];
+      ...(auction?.previous?.buys ?? []), ...(auction?.previous?.holds ?? []),
+      ...planCodes(auction?.previous).map((symbol) => ({ symbol, name: null })), ...closed];
     for (const item of own) add(item?.symbol, item?.name);
     for (const symbol of ownerVoided) add(symbol, null);
     const byRank = (want) => {
