@@ -710,12 +710,23 @@ test("the midday round's members carry today from the books planBooks gives, ask
   assert.equal(evidence.missing.some((what) => /今天的数|昨收/.test(what)), false, evidence.missing.join("、"));
 });
 
-test("a server handed its market asks no book unless planBooks is given: the midday round says what it could not read", async (t) => {
+test("a server handed its market asks no book unless planBooks is given: the midday round's previous closes come from its quotes, and no member has today", async (t) => {
   const MONDAY_NOON = new Date("2026-12-21T11:35:00+08:00");
-  const { server } = await start(t, { store: createStore({ dir: tempDir(t, "plan-nobooks-") }), paper: fakeAccount(), board, market, now: () => MONDAY_NOON, planModel: stubPlanModel() });
+  const asked = [];
+  // Monday's session: the previous close is Friday's close.
+  const noon = {
+    quotes: async (symbols) => {
+      asked.push(symbols);
+      return { quotes: symbols.map((symbol) => ({ symbol, name: symbol, last: 3.72, previousClose: 3.38, quotedAt: "2026-12-21T11:30:00+08:00", quality: "close" })) };
+    },
+  };
+  const { server } = await start(t, { store: createStore({ dir: tempDir(t, "plan-nobooks-") }), paper: fakeAccount(), board, market: noon, now: () => MONDAY_NOON, planModel: stubPlanModel() });
   const evidence = await workbenchInternalsForTests(server).planEvidence("midday", TARGET, "2026-12-21T11:35:00+08:00");
+  assert.deepEqual(asked, [["sz000796", "sz002707"]]);
+  assert.deepEqual([evidence.stocks.sz000796.prevCloseCents, evidence.stocks.sz002707.prevCloseCents], [338, 338]);
   assert.ok(evidence.lines[0].members.every((m) => !("today" in m)));
-  assert.ok(evidence.missing.includes("今天的数（2 只没读到）") && evidence.missing.includes("昨收（2 只没读到）"), evidence.missing.join("、"));
+  assert.ok(evidence.missing.includes("今天的数（2 只没读到）"), evidence.missing.join("、"));
+  assert.equal(evidence.missing.some((what) => what.startsWith("昨收")), false, evidence.missing.join("、"));
 });
 
 test("a line name read fails once and is read again later", async (t) => {

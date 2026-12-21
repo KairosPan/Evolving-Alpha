@@ -340,7 +340,8 @@ export function createWorkbenchServer({
   // same calls: (symbols) → parseTencentBooks's books. Left out, Tencent's
   // (one quote request a call, as the quotes were) when the market service is
   // the server's own, and none when a market was handed in (a test's never
-  // reach the network this way).
+  // reach the network this way): those rounds then ask the market's quotes
+  // for the previous closes, and only the account's books give a today.
   planBooks = market === undefined ? async (symbols) => parseTencentBooks(await fetchQuoteText(symbols), symbols) : null,
   // The timers the rounds' schedule uses ({ setTimeout, clearTimeout }); a test hands in its own.
   planTimers = globalThis,

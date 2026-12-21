@@ -50,7 +50,7 @@ const textOf = (books) => books.map(quoteLine).join("\n");
  * it is not answered); both the market's quotes and the five-level books are read from that same
  * text, and every call is kept in `calls` as [kind, codes]. `hooks`: the account's last look.
  */
-function readerWith(t, { facts, books = {}, hooks = null, watched = [] }) {
+function readerWith(t, { facts, books = {}, hooks = null, watched = [], noBooks = false }) {
   const calls = [];
   const answered = Object.values(books);
   const store = createStore({ dir: tempDir(t, "plan-today-") });
@@ -70,7 +70,7 @@ function readerWith(t, { facts, books = {}, hooks = null, watched = [] }) {
         return { quotes: parseTencentQuotes(textOf(answered), symbols).map((quote) => ({ ...quote, quality: quote.quotedAt ? "live" : "missing" })) };
       },
     }),
-    books: async (symbols) => {
+    books: noBooks ? null : async (symbols) => {
       calls.push(["books", [...symbols]]);
       return parseTencentBooks(textOf(answered), symbols);
     },
@@ -169,6 +169,45 @@ test("midday: a STAR member has no volumeVsPrev — its quote's volume column co
   const { input } = readerWith(t, { facts, books });
   const members = membersOf(await input("midday"));
   assert.deepEqual(members.get("sh688651").today, { at: "11:31:02", change: 15.92, open: 6.92, high: 19.99, low: 4.13, amountWan: 60_419, touched: true });
+});
+
+test("a STAR CDR (sh689) has no volumeVsPrev either", async (t) => {
+  const books = {
+    sh689009: book({ symbol: "sh689009", name: "九号公司", at: "11:30:00", prev: 5000, last: 5100, open: 5020, high: 5150, low: 4990,
+      volume: 300_000_000, amountYuan: 153_000_000, limitUp: 6000, limitDown: 4000, bids: [[5100, 100]], asks: [[5101, 100]] }),
+  };
+  const facts = [factOf("线", [{ symbol: "sh689009", name: "九号公司", days: days({ volume: 3_000_000 }) }])];
+  const { input } = readerWith(t, { facts, books });
+  const { today } = membersOf(await input("midday")).get("sh689009");
+  assert.deepEqual(today, { at: "11:30:00", change: 2, open: 0.4, high: 3, low: -0.2, amountWan: 15_300 });
+});
+
+test("a seal that rounds to 0 万 is not written; sealed and 一字 still are", async (t) => {
+  const thin = (symbol, at) => book({ symbol, name: symbol, at, prev: 1000, last: 1100, open: 1100, high: 1100, low: 1100, bids: [[1100, 100]], asks: [] });
+  const facts = [factOf("线", [{ symbol: "sh600061", name: "薄封" }])];
+  const midday = membersOf(await readerWith(t, { facts, books: { sh600061: thin("sh600061", "11:30:00") } }).input("midday")).get("sh600061").today;
+  assert.equal(midday.sealed, true);
+  assert.equal("sealWan" in midday, false);
+  const auction = membersOf(await readerWith(t, { facts, books: { sh600061: thin("sh600061", "09:25:00") } }).input("auction")).get("sh600061").today;
+  assert.equal(auction.oneWord, true);
+  assert.equal("sealWan" in auction, false);
+});
+
+test("with no books to read, the auction and midday rounds take the previous closes from the market's quotes, in the same calls, and write no today", async (t) => {
+  const books = {
+    sh600071: book({ symbol: "sh600071", name: "甲", at: "11:30:00", prev: 1000, last: 1100, open: 1030, bids: [[1100, 9000]], asks: [] }),
+    sh600072: book({ symbol: "sh600072", name: "乙", at: "2026-12-18 15:00:03", prev: 980, last: 1000, open: 990, bids: [[1000, 100]], asks: [[1001, 100]] }),
+  };
+  const facts = [factOf("线", [{ symbol: "sh600071", name: "甲" }, { symbol: "sh600072", name: "乙" }])];
+  for (const round of ["auction", "midday"]) {
+    const { input, calls } = readerWith(t, { facts, books, noBooks: true });
+    const gathered = await input(round);
+    assert.deepEqual(calls, [["quotes", ["sh600071", "sh600072"]]], round);
+    assert.deepEqual([gathered.stocks.get("sh600071").prevCloseCents, gathered.stocks.get("sh600072").prevCloseCents], [1000, 1000], round);
+    assert.ok([...membersOf(gathered).values()].every((m) => !("today" in m)), round);
+    assert.ok(gathered.missing.includes("今天的数（2 只没读到）"), `${round}: ${gathered.missing.join("、")}`);
+    assert.equal(gathered.missing.some((what) => what.startsWith("昨收")), false, round);
+  }
 });
 
 test("auction: the open, the auction's amount, 一字 and its seal, a limit-down open, from the book after 09:25; the watched stocks' Q.. as before", async (t) => {
