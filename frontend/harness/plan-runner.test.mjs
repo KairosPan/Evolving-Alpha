@@ -31,6 +31,8 @@ test("a plan round reads both tools, submits once and is checked again by the ho
     assert.equal(turn.maxSteps, 8);
     assert.equal(turn.maxToolCalls, 10);
     assert.equal(turn.timeoutMs, 120_000);
+    // A writing response of a plan took about 11,000 output tokens (2026-12-21): over the runtime's default 8,192.
+    assert.equal(turn.maxStepOutputTokens, 32768);
     assert.deepEqual(turn.tools.map((tool) => tool.name), ["read_plan_evidence", "read_plan_rules", "submit_plan"]);
     // The evidence tool says how a member's day records are written: what is not written is not there.
     assert.match(turn.tools[0].description, /只写有内容的字段/);
@@ -121,7 +123,7 @@ test("a plan that passes the tool but not the host's own check is INVALID_ANALYS
   await assert.rejects(stat(join(runDirectory, "plan.json")), { code: "ENOENT" });
 });
 
-test("timeoutMs is passed through and must be 1–180 s", async (t) => {
+test("timeoutMs is passed through and must be 1–600 s", async (t) => {
   const dir = await temporary(t);
   let n = 0;
   const run = (timeoutMs) => runHarnessPlan({ evidence: evidenceFor(), runDirectory: join(dir, `run-${++n}`), timeoutMs, bookIds }, async (turn) => {
@@ -133,8 +135,8 @@ test("timeoutMs is passed through and must be 1–180 s", async (t) => {
     await submit.execute({ plan: JSON.stringify(goodPlan()) }, e);
     return completed;
   });
-  for (const ms of [1000, 140_000, 180_000, undefined]) assert.equal((await run(ms)).output.buys.length, 1);
-  for (const ms of [999, 180_001, 1.5, "140000", null]) await assert.rejects(run(ms), { code: "INVALID_TIMEOUT" });
+  for (const ms of [1000, 140_000, 180_000, 330_000, 600_000, undefined]) assert.equal((await run(ms)).output.buys.length, 1);
+  for (const ms of [999, 600_001, 1.5, "140000", null]) await assert.rejects(run(ms), { code: "INVALID_TIMEOUT" });
 });
 
 test("runHarnessPlan refuses evidence that is not v1 plan evidence", async (t) => {

@@ -9,7 +9,7 @@
 // A round queues for the model lane (model-lane.mjs, shared with naming and
 // answers) until its latest start (`startBy`), and holds it for its whole
 // run, a retry included. Its budget is the time left to its deadline when it
-// gets the lane, at most 180 s; under 1 s it does not run. A failed run is
+// gets the lane, at most 600 s; under 1 s it does not run. A failed run is
 // tried once more when the round allows it (`retry`; never the auction
 // round), the cap allows it and there is still a second left to the
 // deadline. Each try gets its own run id and directory (directory/<run>/,
@@ -34,7 +34,8 @@ export const PLAN_COUNT_FILE = "plan-model.json";
 // Beijing day it ran; `code`: why it did not come through (null when it did).
 export const PLAN_RUNS_FILE = "plan-model-runs.jsonl";
 export const MAX_PLAN_RUNS = 7;
-const MAX_TIMEOUT_MS = 180_000;
+// One writing response of a plan took 330 s (2026-12-21); the deadline still bounds it.
+const MAX_TIMEOUT_MS = 600_000;
 const MIN_TIMEOUT_MS = 1000;
 const OFF = "预案的模型关着。";
 const FULL = `今天预案已经跑满 ${MAX_PLAN_RUNS} 轮。`;
@@ -121,7 +122,7 @@ export function createPlanModel({
   // The configuration, or why it cannot be used ({ config } | { reason }).
   const configured = () => configuredOrReason(configure);
 
-  // The time left to the deadline as a budget, at most 180 s; null under 1 s.
+  // The time left to the deadline as a budget, at most 600 s; null under 1 s.
   function budgetTo(deadline) {
     const left = Math.min(MAX_TIMEOUT_MS, Math.floor(deadline.getTime() - now().getTime()));
     return left < MIN_TIMEOUT_MS ? null : left;

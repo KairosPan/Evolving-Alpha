@@ -133,6 +133,7 @@ test("Codex gets only the lines tools, with frozen evidence and a checked format
       assert.equal(turn.maxSteps, 8);
       assert.equal(turn.maxToolCalls, 10);
       assert.equal(turn.timeoutMs, 180000);
+      assert.equal(Object.hasOwn(turn, "maxStepOutputTokens"), false, "the runtime's default per-step output cap");
       assert.match(turn.instructions, /只使用本次工具提供的冻结证据/);
       assert.match(turn.task, /submit_lines/);
       assert.equal((await stat(runDirectory)).mode & 0o777, 0o700);
@@ -227,6 +228,7 @@ test("refuse a bad deadline, bad evidence, a used run directory, or a cancelled 
   const check = (overrides, code) => assert.rejects(
     runHarnessLines({ evidence: fixtureEvidence(), runDirectory, ...overrides }, assert.fail), { code });
   await check({ timeoutMs: 180001 }, "INVALID_TIMEOUT");
+  await check({ timeoutMs: 600000 }, "INVALID_TIMEOUT");
   await check({ signal: AbortSignal.abort() }, "ABORTED");
   await check({ evidence: { v: 1 } }, "INVALID_CONTEXT");
   await check({ evidence: { ...fixtureEvidence(), news: ["a".repeat(256 * 1024)] } }, "INVALID_CONTEXT");

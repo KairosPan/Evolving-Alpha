@@ -26,6 +26,12 @@ const MAX_TOOL_CALLS = 10;
 // inputs are 256 KiB at most, so this covers them whole). With this line the
 // same 38 KB line took four responses (2026-12-17).
 const READ_WHOLE = '\n读取工具返回的内容很长，默认只显示前一万个 token，其余会被截掉。经 exec 读取时，在脚本第一行写 // @exec: {"max_output_tokens": 80000}，把两份内容一次完整输出，不要分几次翻页。';
+// A plan turn writes conditional buys: one writing response took about 11,000
+// output tokens (9,500 of them reasoning) and 330 s (2026-12-21), over the
+// runtime's default 8,192 a response and the 180 s the other turns get. Only
+// the plan turn gets the larger cap and up to 600 s; the round's deadline still
+// bounds the time it is given (plan-model.mjs).
+const TURN_TIMEOUT_MS = 180000, PLAN_TIMEOUT_MS = 600000, PLAN_STEP_OUTPUT_TOKENS = 32768;
 const privateWrite = (path, text) => writeFile(path, text, { mode: 0o600, flag: "wx" });
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
@@ -92,8 +98,8 @@ function prepareTools({ reads, submit }) {
   return { tools, getSubmission: () => submission };
 }
 
-async function runTurn({ directory, preset, options, invoke, validate }) {
-  const { signal, onEvent, onWorkerStarted, timeoutMs = 180000 } = options;
+async function runTurn({ directory, preset, options, invoke, validate, maxStepOutputTokens }) {
+  const { signal, onEvent, onWorkerStarted, timeoutMs = TURN_TIMEOUT_MS } = options;
   const { tools, getSubmission } = prepareTools(preset);
   const startedAt = new Date().toISOString();
   const result = await invoke({
@@ -104,6 +110,7 @@ async function runTurn({ directory, preset, options, invoke, validate }) {
     maxSteps: MAX_STEPS,
     maxToolCalls: MAX_TOOL_CALLS,
     timeoutMs,
+    ...(maxStepOutputTokens === undefined ? {} : { maxStepOutputTokens }),
     signal,
     onEvent,
     onWorkerStarted,
@@ -138,10 +145,10 @@ async function runTurn({ directory, preset, options, invoke, validate }) {
   return { output, harness, events };
 }
 
-function checkTurnInputs({ model = CODEX_RUNTIME.model, timeoutMs = 180000, signal }) {
+function checkTurnInputs({ model = CODEX_RUNTIME.model, timeoutMs = TURN_TIMEOUT_MS, signal }, maxTimeoutMs = TURN_TIMEOUT_MS) {
   if (model !== CODEX_RUNTIME.model) throw fail("INVALID_MODEL", "Unsupported Codex model selection.");
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 180000)
-    throw fail("INVALID_TIMEOUT", "Research deadline must be between 1 and 180 seconds.");
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > maxTimeoutMs)
+    throw fail("INVALID_TIMEOUT", `Research deadline must be between 1 and ${maxTimeoutMs / 1000} seconds.`);
   if (signal?.aborted) throw fail("ABORTED", "Research run was cancelled.");
 }
 
@@ -241,7 +248,7 @@ export async function runHarnessAnswer(options, invoke = runCodexTurn) {
 }
 
 export async function runHarnessPlan(options, invoke = runCodexTurn) {
-  checkTurnInputs(options);
+  checkTurnInputs(options, PLAN_TIMEOUT_MS);
   const { evidence, runDirectory, auctionOn = true, bookIds } = options;
   if (
     !evidence ||
@@ -262,6 +269,7 @@ export async function runHarnessPlan(options, invoke = runCodexTurn) {
     options,
     invoke,
     validate: (raw) => validatePlan(raw, evidence, { round, auctionOn, bookIds }),
+    maxStepOutputTokens: PLAN_STEP_OUTPUT_TOKENS,
   });
   return { ...result, artifacts: { directory } };
 }

@@ -120,6 +120,23 @@ for (const [mode, code, options] of [
   });
 }
 
+test("a turn may raise its per-step output cap, up to 32768; the default stays 8192", async (t) => {
+  const { run, directory } = await scenario(t, "long");
+  let n = 0;
+  const fresh = async () => {
+    const dir = join(directory, String(++n));
+    await mkdir(dir, { mode: 0o700 });
+    return dir;
+  };
+  await assert.rejects(run({ directory: await fresh() }), { code: "HARNESS_BUDGET_EXCEEDED" });
+  await assert.rejects(run({ directory: await fresh(), maxStepOutputTokens: 10999 }), { code: "HARNESS_BUDGET_EXCEEDED" });
+  const result = await run({ directory: await fresh(), maxStepOutputTokens: 32768 });
+  assert.equal(result.submitted, true);
+  assert.equal(result.usage.outputTokens, 22000);
+  for (const cap of [0, 32769, 1.5, "32768", null])
+    await assert.rejects(run({ directory: await fresh(), maxStepOutputTokens: cap }), { code: "INVALID_PRESET" });
+});
+
 test("a failed PID write prevents any task from being sent", async (t) => {
   const { run, home } = await scenario(t, "ok");
   await assert.rejects(run({ onWorkerStarted() { throw new Error("private"); } }), { code: "STORAGE_FAILED" });

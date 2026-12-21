@@ -26,7 +26,7 @@ const notify = (method, params) => send({ method, params: { threadId, turnId, ..
 const call = (id, tool, args) => send({ id, method: "item/tool/call", params: { tool, arguments: args, threadId, turnId } });
 function usage(n) {
   const stats = (k) => ({ inputTokens: k * 10, cachedInputTokens: k * 2,
-    outputTokens: k * (mode === "tokens" ? 8193 : 5), reasoningOutputTokens: k });
+    outputTokens: k * (mode === "tokens" ? 8193 : mode === "long" ? 11000 : 5), reasoningOutputTokens: k });
   notify("thread/tokenUsage/updated", { tokenUsage: { last: stats(1), total: stats(n) } });
 }
 

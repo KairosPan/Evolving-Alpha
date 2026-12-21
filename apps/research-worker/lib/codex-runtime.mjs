@@ -14,7 +14,8 @@ export { DEFAULT_MODEL, REASONING_EFFORT, SUPPORTED_MODELS, HARNESS_VERSION, che
 const MAX_BYTES = 4 * 1024 * 1024;
 // The CLI reports output tokens at response completion. Reject oversize
 // responses then, even if a submit tool has already staged an answer.
-const MAX_STEP_OUTPUT_TOKENS = 8192;
+// A turn may raise its own cap up to MAX_STEP_OUTPUT_CAP.
+const MAX_STEP_OUTPUT_TOKENS = 8192, MAX_STEP_OUTPUT_CAP = 32768;
 const categories = new Set(["SCHEMA", "REFERENCE", "TEXT", "TIME_SCOPE", "UNSUPPORTED_SCOPE", "EXECUTION_CONTENT", "BYTE_LIMIT"]);
 const feedbackCodes = new Set(["INVALID_ANALYSIS", "INVALID_REVIEWS", "INVALID_DRAFTS", "PASSAGE_REFUSED"]);
 const allowedItems = new Set(["userMessage", "agentMessage", "reasoning", "plan", "dynamicToolCall"]);
@@ -68,7 +69,7 @@ function stepUsage(raw) {
 }
 
 /** Process server requests serially, including parallel tool calls. All observable events are constructed here. */
-async function converse({ child, lines, runtime, tools, task, instructions, maxSteps, maxToolCalls }, state, signal, emit) {
+async function converse({ child, lines, runtime, tools, task, instructions, maxSteps, maxToolCalls, maxStepOutputTokens }, state, signal, emit) {
   const registry = new Map(tools.map((t) => [t.name, t]));
   const { metrics } = state;
   const send = (msg) => {
@@ -149,7 +150,7 @@ async function converse({ child, lines, runtime, tools, task, instructions, maxS
       previousTotal = total;
       metrics.steps++;
       emit({ type: "status", phase: "step_end", step: metrics.steps, ...(usage && { usage }) });
-      if (metrics.steps > maxSteps || usage?.outputTokens > MAX_STEP_OUTPUT_TOKENS)
+      if (metrics.steps > maxSteps || usage?.outputTokens > maxStepOutputTokens)
         throw failure("HARNESS_BUDGET_EXCEEDED");
     } else if (method === "turn/completed") {
       if (params.turn.status !== "completed" || params.turn.error) throw serverError(params.turn.error);
@@ -161,10 +162,10 @@ async function converse({ child, lines, runtime, tools, task, instructions, maxS
 }
 
 export async function runCodexTurn({ directory, task, instructions, tools, maxSteps, maxToolCalls, timeoutMs,
-  signal, onWorkerStarted, onEvent }) {
+  maxStepOutputTokens = MAX_STEP_OUTPUT_TOKENS, signal, onWorkerStarted, onEvent }) {
   if (signal?.aborted) throw failure("ABORTED");
   if (!bounded(timeoutMs, 600000) || timeoutMs < 1000) throw failure("INVALID_TIMEOUT");
-  if (!bounded(maxSteps, 8) || !bounded(maxToolCalls, 16) || typeof task !== "string" || typeof instructions !== "string"
+  if (!bounded(maxSteps, 8) || !bounded(maxToolCalls, 16) || !bounded(maxStepOutputTokens, MAX_STEP_OUTPUT_CAP) || typeof task !== "string" || typeof instructions !== "string"
     || !tools.length || new Set(tools.map((t) => t.name)).size !== tools.length
     || tools.some((t) => !/^[a-z][a-z_]{0,63}$/.test(t.name))) throw failure("INVALID_PRESET");
 
@@ -207,7 +208,8 @@ export async function runCodexTurn({ directory, task, instructions, tools, maxSt
     try { await ownership; } catch { throw failure("STORAGE_FAILED"); }
     control.signal.throwIfAborted();
     if (child.exitCode !== null || child.signalCode !== null) throw failure("HARNESS_INCOMPLETE");
-    await converse({ child, lines, runtime, tools, task, instructions, maxSteps, maxToolCalls }, state, control.signal, emit);
+    await converse({ child, lines, runtime, tools, task, instructions, maxSteps, maxToolCalls, maxStepOutputTokens }, state,
+      control.signal, emit);
     child.stdin.end();
     if (await closed !== 0) throw failure("HARNESS_INCOMPLETE");
   }

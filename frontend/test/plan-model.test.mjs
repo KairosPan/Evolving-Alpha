@@ -182,7 +182,7 @@ test("a failed run is tried once more when retry is on and the deadline allows; 
     // The second try gets only what is left.
     const { model, calls } = await setup(t, { runPlan: (input, n, time) => { if (n === 1) { time.set(beijing("12:49:00")); throw failure("HARNESS_FAILED"); } return { output: OUTPUT }; } });
     assert.equal((await model.request({ ...MIDDAY, evidence: evidenceOf("midday") })).status, "done");
-    assert.deepEqual(calls.map((c) => c.timeoutMs), [180_000, 60_000]);
+    assert.deepEqual(calls.map((c) => c.timeoutMs), [600_000, 60_000]);
   }
   {
     // retry off: one try.
@@ -229,7 +229,7 @@ test("it waits for the lane until startBy, then gives up (模型一直被占着)
     time.advance(4 * 60_000); // 12:44:00
     release();
     assert.equal((await asked).status, "done");
-    assert.equal(calls[0].timeoutMs, 180_000);
+    assert.equal(calls[0].timeoutMs, 360_000);
     assert.equal(lane.busy(), false);
     assert.deepEqual(lane.holder(), null);
   }
@@ -247,7 +247,7 @@ test("it waits for the lane until startBy, then gives up (模型一直被占着)
   }
 });
 
-test("timeoutMs is the time left to the deadline, at most 180 s", async (t) => {
+test("timeoutMs is the time left to the deadline, at most 600 s", async (t) => {
   {
     const { model, calls } = await setup(t, { start: beijing("09:26:40") });
     assert.equal((await model.request({ ...AUCTION, evidence: evidenceOf("auction") })).status, "done");
@@ -262,11 +262,17 @@ test("timeoutMs is the time left to the deadline, at most 180 s", async (t) => {
     assert.equal(model.status().runs, 0);
   }
   {
-    // Far from the deadline: 180 s.
+    // Far from the deadline: 600 s.
     const { model, calls } = await setup(t, { start: beijing("20:40:00") });
     const close = { round: "close", startBy: beijing("21:30:00"), deadline: beijing("21:58:00"), retry: true };
     assert.equal((await model.request({ ...close, evidence: evidenceOf("close") })).status, "done");
-    assert.equal(calls[0].timeoutMs, 180_000);
+    assert.equal(calls[0].timeoutMs, 600_000);
+  }
+  {
+    // The auction round from its start (09:25:35): only the 205 s left to 09:29:00, never past it.
+    const { model, calls } = await setup(t, { start: beijing("09:25:35") });
+    assert.equal((await model.request({ ...AUCTION, evidence: evidenceOf("auction") })).status, "done");
+    assert.equal(calls[0].timeoutMs, 205_000);
   }
 });
 
@@ -310,8 +316,8 @@ test("each run gets its own directory under .runtime/plans and a line in plan-mo
   assert.deepEqual((await readdir(directory)).sort(), ["recent"]);
   const at = beijing("11:40:00").toISOString();
   assert.deepEqual(store.readLines(PLAN_RUNS_FILE).records, [
-    { v: 1, at, day: "2026-12-21", round: "midday", run: "run-1", ok: false, code: "HARNESS_BUDGET_EXCEEDED", timeoutMs: 180_000 },
-    { v: 1, at, day: "2026-12-21", round: "midday", run: "run-2", ok: true, code: null, timeoutMs: 180_000 },
+    { v: 1, at, day: "2026-12-21", round: "midday", run: "run-1", ok: false, code: "HARNESS_BUDGET_EXCEEDED", timeoutMs: 600_000 },
+    { v: 1, at, day: "2026-12-21", round: "midday", run: "run-2", ok: true, code: null, timeoutMs: 600_000 },
   ]);
   assert.deepEqual(model.roundsOf("2026-12-21"), {
     day: "2026-12-21", today: true, tried: 2, ok: 1, failed: 1,
