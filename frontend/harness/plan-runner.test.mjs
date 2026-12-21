@@ -173,6 +173,18 @@ test("the round's options reach the tool's check: auction off refuses an auction
   }), { code: "HARNESS_INCOMPLETE" });
 });
 
+test("in the auction and midday rounds the evidence tool says what a member's today is: up to its at, not a close; an unwritten flag is not there; the auction's is the open", () => {
+  const evidence = evidenceFor();
+  const describe = (round) => planPreset(evidence, { round, bookIds }).reads.find(([name]) => name === "read_plan_evidence")[1];
+  for (const round of ["auction", "midday"]) {
+    const text = describe(round);
+    assert.match(text, /today 是这只股票今天到 at 那一刻的数，不是收盘的数/, round);
+    assert.match(text, /没写的标记（[^）]*sealed[^）]*touched[^）]*down[^）]*oneWord[^）]*）就是没有/, round);
+    assert.match(text, /竞价后那一轮的 today 是开盘的数/, round);
+  }
+  for (const round of ["close", "pre"]) assert.doesNotMatch(describe(round), /today/, round);
+});
+
 test("a format example that cannot be built falls back to an empty one", () => {
   const evidence = evidenceFor();
   Object.defineProperty(evidence, "lines", { value: { [Symbol.iterator]() { throw new TypeError("broken lines"); } }, enumerable: false });
