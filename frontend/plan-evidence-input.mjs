@@ -10,13 +10,14 @@
 // look of its window.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { beijing } from "./exchange-rules.mjs";
+import { beijing, inScope } from "./exchange-rules.mjs";
 import { closingOf, readLooks } from "./look-log.mjs";
 import { previousTradingDates } from "./market-calendar.mjs";
 import { cardStages } from "./memory-book.mjs";
 import { ANY_STAGE, MEMORY_STAGES } from "./mode-words.js";
 import { ACCOUNT_FILE, foldAccount } from "./paper-ledger.mjs";
-import { MAX_CLOSED, MAX_CLOSES, MAX_LINES, MAX_NEWS, bookParagraphs, buildPlanEvidence } from "./plan-evidence.mjs";
+import { MAX_CLOSED, MAX_CLOSES, MAX_LINES, MAX_NEWS, bookParagraphs, buildPlanEvidence, keptMembers, planCodes } from "./plan-evidence.mjs";
+import { SYMBOL as STOCK_CODE } from "./plan-contract.mjs";
 import { inForce } from "./plan-ledger.mjs";
 
 // At most this many stocks' last closes asked a reading; the news of this many calendar days.
@@ -265,19 +266,46 @@ export function createPlanEvidenceReader({
 
     // Every stock in the evidence, with its last close before the target day:
     // the close round's from the quotes after the close; the others' from the
-    // account's book of today, else the quotes (prevCloseOfQuote); 80 at most asked.
+    // account's book of today, else the quotes (prevCloseOfQuote). 80 at most
+    // asked, what matters first: the account's positions and orders, the
+    // auction's watched stocks, every code the last version names; then the
+    // members the evidence keeps (plan-evidence keptMembers) that are in the
+    // account's scope, every line's first, then every line's second…; then the
+    // last closed trades' codes; then the owner's voided codes; then the kept
+    // members out of scope, the same way. Only well-formed codes are asked (a
+    // malformed stored value would fail its whole call of quotes).
+    // A member a line does not keep is neither named nor asked: it is not in the evidence.
     const named = new Map();
     const add = (symbol, name) => {
       if (!isText(symbol)) return;
       if (!named.get(symbol)) named.set(symbol, isText(name) ? name : null);
     };
-    for (const line of lines) for (const member of line.members) add(member.symbol, member.name);
-    for (const item of [...(view?.positions ?? []), ...(view?.orders ?? [])]) add(item?.symbol, item?.name);
-    for (const stock of auction?.stocks ?? []) add(stock.symbol, stock.name);
-    for (const item of [...(auction?.previous?.buys ?? []), ...(auction?.previous?.holds ?? [])]) add(item?.symbol, item?.name);
+    const kept = lines.map((line) => keptMembers(line, round));
+    lines.forEach((line, i) => {
+      const keeps = new Set(kept[i].map((member) => member.symbol));
+      for (const member of line.members) if (keeps.has(member.symbol)) add(member.symbol, member.name);
+    });
+    // The account's own: its positions and orders, the auction's watched stocks, the last
+    // version's buys and holds and then every other code it names (planCodes).
+    const own = [...(view?.positions ?? []), ...(view?.orders ?? []), ...(auction?.stocks ?? []),
+      ...(auction?.previous?.buys ?? []), ...(auction?.previous?.holds ?? []),
+      ...planCodes(auction?.previous).map((symbol) => ({ symbol, name: null }))];
+    const sold = closed.filter((item) => isText(item?.symbol) && STOCK_CODE.test(item.symbol));
+    for (const item of [...own, ...sold]) add(item?.symbol, item?.name);
     for (const symbol of ownerVoided) add(symbol, null);
-    const asked = [...named.keys()].slice(0, PLAN_MAX_STOCKS);
-    if (named.size > asked.length) missing.push(`昨收（只查了前 ${PLAN_MAX_STOCKS} 只）`);
+    const byRank = (want) => {
+      const out = [];
+      for (let rank = 0; kept.some((members) => rank < members.length); rank++) {
+        for (const members of kept) if (rank < members.length && want(members[rank].symbol)) out.push(members[rank].symbol);
+      }
+      return out;
+    };
+    const scoped = (symbol) => inScope({ symbol, name: named.get(symbol) }).ok;
+    const wanted = [...new Set([
+      ...own.map((item) => item?.symbol), ...byRank(scoped), ...sold.map((item) => item.symbol), ...ownerVoided, ...byRank((symbol) => !scoped(symbol)),
+    ].filter((symbol) => isText(symbol) && STOCK_CODE.test(symbol)))];
+    const asked = wanted.slice(0, PLAN_MAX_STOCKS);
+    if (wanted.length > asked.length) missing.push(`昨收（只查了前 ${PLAN_MAX_STOCKS} 只，${wanted.length - asked.length} 只没查）`);
     const prevClose = new Map();
     if (round !== "close" && hooks) {
       for (const symbol of asked) {

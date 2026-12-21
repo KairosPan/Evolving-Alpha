@@ -32,6 +32,11 @@ test("a plan round reads both tools, submits once and is checked again by the ho
     assert.equal(turn.maxToolCalls, 10);
     assert.equal(turn.timeoutMs, 120_000);
     assert.deepEqual(turn.tools.map((tool) => tool.name), ["read_plan_evidence", "read_plan_rules", "submit_plan"]);
+    // The evidence tool says how a member's day records are written: what is not written is not there.
+    assert.match(turn.tools[0].description, /只写有内容的字段/);
+    assert.match(turn.tools[0].description, /known:false/);
+    assert.match(turn.tools[0].description, /sourceStreak[^；]*只在和 streak 不一样时才写/);
+    assert.match(turn.tools[0].description, /previousStreak/);
     assert.match(turn.task, /submit_plan/);
     assert.match(turn.task, /盘后/);
     assert.match(turn.instructions, /模拟账户/);

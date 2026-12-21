@@ -31,7 +31,8 @@ const STAGES = Object.keys(STAGE_TO_MODE);
 const MAX_STANCE_WHY = 80;
 const MAX_TEXT = 60;
 const MAX_REFS = 6;
-const SYMBOL = /^(sh|sz)\d{6}$/;
+/** A stock's code as the plan writes it (sz000796); plan-evidence asks and names only codes of this form. */
+export const SYMBOL = /^(sh|sz)\d{6}$/;
 const LINE_ID = /^L\d+$/;
 const BUY_ID = /^b\d{1,2}$/;
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -449,6 +450,11 @@ export function ownerIdentityOf(evidence, buy) {
   return ownerRoleOf(evidence ?? {}, buy)?.identity ?? null;
 }
 
+/** The identity an owner's role text names: one of the 12 words, or null when it names none or is a theme's default (S9). */
+export function ownerIdentityIn(text) {
+  return ownerRole(text)?.identity ?? null;
+}
+
 /** The owner's identity text for a stock: its line's member first, else any line's; null when none is the owner's. */
 function ownerRoleOf(evidence, buy) {
   const lines = evidence.lines ?? [];
@@ -464,7 +470,10 @@ function ownerRoleOf(evidence, buy) {
 // An owner's role counts when it is not a theme's default and contains one of
 // the 12 identity words; the first word in the text is the identity (at one
 // place, the longest: "前龙头" before "龙头"). A word said not to be it (非、
-// 不是、不 before it: "非龙头") is no identity; "原龙头" (a former leader) is. → { text, identity } | null (S9).
+// 不是、不 before it: "非龙头") is no identity; "原龙头" (a former leader) is. Nor is
+// "被卡位": that stock was overtaken, 卡位 is the one that overtook; 被 negates no other
+// word ("被淘汰" is 淘汰). Either way a word before or after it may still be the identity
+// ("前龙头，被卡位" is 前龙头). → { text, identity } | null (S9).
 const NEGATED_BEFORE = ["不是", "非", "不"];
 function ownerRole(text) {
   if (!isText(text)) return null;
@@ -475,7 +484,8 @@ function ownerRole(text) {
     for (let at = role.indexOf(word); at >= 0; at = role.indexOf(word, at + 1)) found.push({ at, end: at + word.length, identity: word });
   }
   // A negated word takes the words inside it along ("非前龙头": not 龙头 either).
-  const negated = found.filter(({ at }) => NEGATED_BEFORE.some((word) => role.slice(Math.max(0, at - word.length), at) === word));
+  const negated = found.filter(({ at, identity }) => NEGATED_BEFORE.some((word) => role.slice(Math.max(0, at - word.length), at) === word)
+    || (identity === "卡位" && role.slice(Math.max(0, at - 1), at) === "被"));
   let best = null;
   for (const hit of found) {
     if (negated.some((n) => hit.at >= n.at && hit.end <= n.end)) continue;

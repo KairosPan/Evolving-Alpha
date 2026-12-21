@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   ROUNDS, BUY_METHODS, AUCTION_CONDITIONS, CONTINUOUS_CONDITIONS, MAX_BUYS, MAX_SKIPS, MAX_CONDITIONS, MAX_WHY,
-  PLAN_HINT, EXAMPLE_TEXT, planIdOf, validatePlan, buildPlanExample, toIntent, ownConditions, evidenceIds, ownerIdentityOf,
+  PLAN_HINT, EXAMPLE_TEXT, planIdOf, validatePlan, buildPlanExample, toIntent, ownConditions, evidenceIds, ownerIdentityOf, ownerIdentityIn,
 } from "../plan-contract.mjs";
 import { bookIds, evidenceFor, goodPlan } from "./fixtures/plan-fixtures.mjs";
 
@@ -419,4 +419,27 @@ test("an owner's identity said not to be it is no identity", () => {
   assert.equal(owned("不是龙头，是跟风"), "跟风");
   assert.equal(owned("前龙头"), "前龙头");
   assert.equal(owned("卡位"), "卡位");
+});
+
+test("a buy of a stock the owner wrote down as 前排，被卡位 needs no ownerDiffers: that names no identity", () => {
+  const withOwner = (owner) => evidenceFor({ lines: [
+    { id: "L1", name: "旅游", members: [{ id: "L1-1", symbol: "sz000796", name: "凯撒旅业", boards: 3, identities: { owner, model: null, rule: null } }] },
+    evidenceFor().lines[1],
+  ] });
+  const plan = withBuy({ identity: "跟风" });
+  assert.equal(passes(plan, withOwner("前排，被卡位")).buys[0].ownerDiffers, null);
+  refused(() => passes(plan, withOwner("卡位")), "RULE", /所有者定的身份是“卡位”/);
+});
+
+test("被卡位 is not the identity 卡位: the stock was overtaken; 被 negates nothing else", () => {
+  const owned = (owner) => ownerIdentityOf({ lines: [{ id: "L1", members: [{ symbol: "sz000796", identities: { owner } }] }] }, { symbol: "sz000796", line: "L1" });
+  assert.equal(owned("前排，被卡位"), null);
+  assert.equal(owned("被卡位"), null);
+  assert.equal(owned("前龙头，被卡位"), "前龙头");
+  assert.equal(owned("被卡位，现在是跟风"), "跟风", "a later word is still the identity");
+  assert.equal(owned("被淘汰"), "淘汰");
+  assert.equal(owned("卡位"), "卡位");
+  assert.equal(owned("卡位龙头，换手"), "卡位");
+  assert.equal(ownerIdentityIn("前排，被卡位"), null);
+  assert.equal(ownerIdentityIn("前龙头，被卡位"), "前龙头");
 });
