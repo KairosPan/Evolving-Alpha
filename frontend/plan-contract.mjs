@@ -449,6 +449,11 @@ export function ownerIdentityOf(evidence, buy) {
   return ownerRoleOf(evidence ?? {}, buy)?.identity ?? null;
 }
 
+/** The identity an owner's role text names: one of the 12 words, or null when it names none or is a theme's default (S9). */
+export function ownerIdentityIn(text) {
+  return ownerRole(text)?.identity ?? null;
+}
+
 /** The owner's identity text for a stock: its line's member first, else any line's; null when none is the owner's. */
 function ownerRoleOf(evidence, buy) {
   const lines = evidence.lines ?? [];

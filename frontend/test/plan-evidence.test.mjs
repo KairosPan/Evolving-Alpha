@@ -9,6 +9,24 @@ import { bookIds, goodPlan, planEvidenceInput } from "./fixtures/plan-fixtures.m
 const bytesOf = (evidence) => Buffer.byteLength(JSON.stringify(evidence));
 const member = (symbol, name) => ({ symbol, name, boards: 1, firstSeal: "09:31", lastSeal: "14:50", breaks: 1, shape: "烂板", sealWan: 500, turnover: 20, changes: [10] });
 const code = (n) => `sz00${String(1000 + n).padStart(4, "0")}`;
+// A day record as role-tracks daysOf writes it (shared with role-days, line-days and who-leads): a quiet day unless `over` says otherwise.
+const fullDay = (date, over = {}) => ({
+  date, inWindow: true, known: true, sealed: false, one: false, touched: false, down: false, downIntraday: false,
+  first: null, last: null, broken: null, sourceStreak: null, boardType: null, change: -1.8549747048903775, close: 11.64, previousClose: 11.86,
+  turnover: null, seal: null, volume: 52125500, previousVolume: 51694000, streak: 0, previousStreak: 0, previousLast: null, gain: null, since: null,
+  ...over,
+});
+const DAYS = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18"];
+const sealedDay = (date, streak, over = {}) => fullDay(date, {
+  sealed: true, first: 93007, last: 93159, broken: 1, sourceStreak: streak, boardType: "换手板", change: 9.923664122137389, close: 2.88, previousClose: 2.62,
+  turnover: 2.6185, seal: 97319462, volume: 67546220, previousVolume: 57696511, streak, previousStreak: streak - 1, previousLast: streak > 1 ? 93102 : null, ...over,
+});
+// A member as plan-evidence-input hands it in: five days, quiet unless `days` says otherwise.
+const stock = (symbol, name, { days = DAYS.map((d) => fullDay(d)), ...rest } = {}) => ({ symbol, name, short: null, days, ...rest });
+const lineOf = (name, members, identities = {}) => ({
+  name, tags: [], catalysts: [], counts: [], answer: null, members, identities: new Map(Object.entries(identities)),
+});
+const names = (line) => line.members.map((m) => m.name);
 
 test("ids follow the evidence: M, L and L-n, Q, A, N, R, J, C, and the book's own", () => {
   const e = buildPlanEvidence(planEvidenceInput());
@@ -121,6 +139,176 @@ test("over 200 KB the news goes first, then the book, then the members, and trim
   assert.ok(big.trimmed.members > 0);
   assert.ok(big.lines.every((line) => line.members.length >= 1));
   assert.equal(big.lines[0].members[0].id, "L1-1");
+});
+
+test("a member's days carry only what says something: a quiet day, a sealed day, an unknown day", () => {
+  const days = [
+    fullDay("2026-12-14"),
+    sealedDay("2026-12-15", 2, { gain: 20.1234, since: "2026-12-14" }),
+    fullDay("2026-12-16", { known: false, change: null, close: null, previousClose: null, volume: null, previousVolume: null }),
+    sealedDay("2026-12-17", 1, { one: true, boardType: "一字板", sourceStreak: 3, broken: 0, turnover: null }),
+    fullDay("2026-12-18", { touched: true, down: false, downIntraday: true, change: 6.5902578796561695, close: 3.72, previousStreak: 1 }),
+  ];
+  const e = buildPlanEvidence(planEvidenceInput({ lines: [lineOf("地产", [stock("sh600376", "首开股份", { days })])] }));
+  const [quiet, sealed, unknown, oneWord, touched] = e.lines[0].members[0].days;
+  assert.deepEqual(quiet, { date: "2026-12-14", change: -1.85, close: 11.64, volume: 52125500 });
+  assert.deepEqual(sealed, {
+    date: "2026-12-15", sealed: true, first: 93007, last: 93159, broken: 1, boardType: "换手板",
+    change: 9.92, close: 2.88, turnover: 2.62, seal: 97319462, volume: 67546220, streak: 2, gain: 20.1,
+  });
+  assert.deepEqual(unknown, { date: "2026-12-16", known: false });
+  // The pool's own count is kept only when it is not the count of the closes read.
+  assert.deepEqual(oneWord, {
+    date: "2026-12-17", sealed: true, one: true, first: 93007, last: 93159, broken: 0, sourceStreak: 3, boardType: "一字板",
+    change: 9.92, close: 2.88, seal: 97319462, volume: 67546220, streak: 1,
+  });
+  assert.deepEqual(touched, { date: "2026-12-18", touched: true, downIntraday: true, change: 6.59, close: 3.72, volume: 52125500 });
+  // A day before the window says so; a day in it does not.
+  const before = buildPlanEvidence(planEvidenceInput({ lines: [lineOf("地产", [stock("sh600376", "首开股份", { days: [fullDay("2026-12-11", { inWindow: false, down: true })] })])] }));
+  assert.deepEqual(before.lines[0].members[0].days, [{ date: "2026-12-11", inWindow: false, down: true, change: -1.85, close: 11.64, volume: 52125500 }]);
+});
+
+test("a member's ignition day is said once, on the member; the days do not repeat it", () => {
+  const days = DAYS.map((d, i) => (i < 3 ? fullDay(d) : fullDay(d, { since: "2026-12-17", gain: i === 3 ? 9.990662931839388 : 21.04 })));
+  const e = buildPlanEvidence(planEvidenceInput({ lines: [lineOf("海南", [stock("sh603069", "海汽集团", { days }), stock("sz000796", "凯撒旅业")])] }));
+  const [lit, unlit] = e.lines[0].members;
+  assert.equal(lit.since, "2026-12-17");
+  assert.ok(lit.days.every((day) => !("since" in day)));
+  assert.deepEqual(lit.days.map((day) => day.gain), [undefined, undefined, undefined, 10, 21]);
+  assert.equal("since" in unlit, false, "no ignition day: no since");
+});
+
+test("the day records handed in are left as they are: role-days, line-days and who-leads read the same ones", () => {
+  const days = [fullDay("2026-12-17", { since: "2026-12-17", gain: 3.3 }), sealedDay("2026-12-18", 1), fullDay("2026-12-19", { known: false })];
+  const kept = structuredClone(days);
+  buildPlanEvidence(planEvidenceInput({ lines: [lineOf("地产", [stock("sh600376", "首开股份", { days })])] }));
+  assert.deepEqual(days, kept);
+});
+
+test("in a line the leaders come first: the rule's 领涨 and the leading identities, then who sealed or touched lately and the near ones, then the rest", () => {
+  const quiet = DAYS.map((d) => fullDay(d));
+  const lastSealed = (streak) => [...DAYS.slice(0, 4).map((d) => fullDay(d)), sealedDay(DAYS[4], streak)];
+  const line = lineOf("物理AI", [
+    stock("sh603278", "大业股份", { days: quiet }),
+    stock("sz000001", "摸板股", { days: [...quiet.slice(0, 4), fullDay(DAYS[4], { touched: true })] }),
+    stock("sz000002", "领涨股", { days: lastSealed(1) }),
+    stock("sz000003", "高标", { days: lastSealed(3) }),
+    stock("sz000004", "看不出", { days: quiet }),
+    stock("sz000005", "二板跟风", { days: lastSealed(2) }),
+    stock("sz000006", "起过总龙", { days: quiet }),
+    stock("sz000007", "被否的龙头", { days: quiet }),
+    stock("sz000008", "主题默认", { days: quiet }),
+    // Sealed three days ago: the last two known days (the unknown ones skipped) are quiet.
+    stock("sz000009", "早封过", { days: [fullDay(DAYS[0]), sealedDay(DAYS[1], 1), fullDay(DAYS[2]), fullDay(DAYS[3], { known: false }), fullDay(DAYS[4])] }),
+    // Sealed on the last known day: the unknown day after it does not hide it.
+    stock("sz000010", "封了没读到", { days: [...quiet.slice(0, 3), sealedDay(DAYS[3], 1), fullDay(DAYS[4], { known: false })] }),
+  ], {
+    sh603278: { owner: "用户关注核心", model: "淘汰", rule: null },
+    sz000002: { owner: null, model: null, rule: "领涨" },
+    sz000003: { owner: null, model: "龙头", rule: null },
+    sz000004: { owner: null, model: "还看不出", rule: null },
+    sz000005: { owner: null, model: "跟风", rule: null },
+    sz000006: { owner: "12-16 起总龙，今天卡位", model: null, rule: null },
+    sz000007: { owner: "非龙头", model: null, rule: null },
+    sz000008: { owner: "龙头", model: null, rule: null },
+  });
+  const e = buildPlanEvidence(planEvidenceInput({ lines: [line] }));
+  assert.deepEqual(names(e.lines[0]), [
+    "高标", "领涨股", "起过总龙", // tier 0: by the latest streak, then as listed
+    "二板跟风", "封了没读到", "摸板股", "看不出", // tier 1: by the latest known day's streak (2, 1, 0, 0)
+    "大业股份", "被否的龙头", "主题默认", "早封过", // tier 2, as listed
+  ]);
+  assert.deepEqual(e.lines[0].members.map((m) => m.id).slice(0, 3), ["L1-1", "L1-2", "L1-3"]);
+});
+
+test("a line whose leader is listed third comes out with it first", () => {
+  const line = lineOf("地产", [stock("sz000002", "万科A"), stock("sh600048", "保利发展"), stock("sh600376", "首开股份")], {
+    sh600376: { owner: null, model: null, rule: "领涨" },
+  });
+  const e = buildPlanEvidence(planEvidenceInput({ lines: [line] }));
+  assert.deepEqual(names(e.lines[0]), ["首开股份", "万科A", "保利发展"]);
+  assert.equal(e.lines[0].members[0].id, "L1-1");
+});
+
+test("the member cap keeps the leaders too: the auction round's six are the six most important", () => {
+  const members = Array.from({ length: 9 }, (_, j) => stock(code(j), `股${j}`));
+  const e = buildPlanEvidence(planEvidenceInput({
+    round: "auction", auction: { look: null, stocks: [], orders: [], previous: null },
+    lines: [lineOf("线", members, { [code(8)]: { owner: null, model: "龙头", rule: null } })],
+  }));
+  assert.deepEqual(names(e.lines[0]), ["股8", "股0", "股1", "股2", "股3", "股4"]);
+  assert.equal(e.trimmed.members, 3);
+});
+
+test("members are cut the least important first: tier 2, then tier 1, then tier 0, and never a line's last", () => {
+  // Each member about `kb` KB, so the budget says how many can stay.
+  const padded = (kb) => (symbol, name) => stock(symbol, name, { note: "长".repeat(Math.round((kb * 1024) / 3)) });
+  const build = (kb) => {
+    const m = padded(kb);
+    const leaders = lineOf("领头", [m("sz000101", "甲0"), m("sz000102", "乙0"), m("sz000103", "丙0"), m("sz000104", "丁0")], {
+      sz000101: { owner: null, model: "总龙", rule: null }, sz000102: { owner: null, model: "龙头", rule: null },
+      sz000103: { owner: null, model: "卡位", rule: null }, sz000104: { owner: null, model: "活口", rule: null },
+    });
+    const mixed = lineOf("混合", [m("sz000201", "戊2"), m("sz000202", "己1"), m("sz000203", "庚0")], {
+      sz000201: { owner: null, model: "跟风", rule: null }, sz000202: { owner: null, model: "助攻", rule: null }, sz000203: { owner: null, model: null, rule: "领涨" },
+    });
+    return buildPlanEvidence(planEvidenceInput({ news: [], lines: [leaders, mixed], rules: { ...planEvidenceInput().rules, book: [] } }));
+  };
+  // One to go: the tier-2 member goes, though the other line is longer.
+  const one = build(18);
+  assert.deepEqual([names(one.lines[0]), names(one.lines[1])], [["甲0", "乙0", "丙0", "丁0"], ["庚0", "己1"]]);
+  assert.equal(one.trimmed.members, 1);
+  // Three to go: tier 2, then tier 1, then a tier 0 from the longest line.
+  const three = build(27);
+  assert.deepEqual([names(three.lines[0]), names(three.lines[1])], [["甲0", "乙0", "丙0"], ["庚0"]]);
+  assert.equal(three.trimmed.members, 3);
+  assert.deepEqual(three.lines[1].members.map((m) => m.id), ["L2-1"]);
+  // As many as it takes: every line keeps its first, its leader.
+  const all = build(45);
+  assert.deepEqual([names(all.lines[0]), names(all.lines[1])], [["甲0"], ["庚0"]]);
+  assert.equal(all.trimmed.members, 5);
+  for (const e of [one, three, all]) assert.ok(bytesOf(e) <= ROUND_BUDGET_BYTES.close, `${bytesOf(e)} bytes`);
+});
+
+test("12-21: a line of four with a 淘汰 first and the 龙头 third, trimmed to one member, keeps the 龙头", () => {
+  const big = { note: "长".repeat(12_000) };
+  const line = lineOf("物理AI·机器人", [
+    stock("sh603278", "大业股份", big), stock("sh688000", "宇树科技", big), stock("sh600376", "首开股份", big), stock("sh603728", "鸣志电器", big),
+  ], {
+    sh603278: { owner: "用户关注核心", model: "淘汰", rule: null },
+    sh688000: { owner: "用户关注核心 · 科创板", model: "跟风", rule: null },
+    sh600376: { owner: "领涨", model: "龙头", rule: null },
+    sh603728: { owner: "同题材 / 行业观察", model: null, rule: null },
+  });
+  const e = buildPlanEvidence(planEvidenceInput({ round: "auction", auction: { look: null, stocks: [], orders: [], previous: null }, lines: [line] }));
+  assert.deepEqual(names(e.lines[0]), ["首开股份"]);
+  assert.equal(e.lines[0].members[0].id, "L1-1");
+  assert.deepEqual(e.lines[0].members[0].identities, { owner: "领涨", model: "龙头", rule: null });
+  assert.equal(e.trimmed.members, 3);
+});
+
+test("80 members of five days each come to under 1 KB a member", () => {
+  const roles = ["12-17 首板，09:50 封；早盘直线封板", "同题材 / 行业观察", "中军，12-16 按成交额提：上半年日均 155 亿、全市场第三", "领涨", null];
+  const models = ["龙头", "跟风", "还看不出", "前龙头", null];
+  const lines = Array.from({ length: 8 }, (_, i) => {
+    const members = Array.from({ length: 10 }, (_, j) => {
+      const n = i * 10 + j;
+      // Every third member sealed its last two days; every seventh lit on 12-17 (a gain from then).
+      const days = DAYS.map((d, k) => {
+        const lit = n % 7 === 0 && k >= 3 ? { since: "2026-12-17", gain: 9.990662931839388 + k } : {};
+        return n % 3 === 0 && k >= 3 ? sealedDay(d, k - 2, lit) : fullDay(d, { change: -1.8549747048903775 + k * 1.1374, close: 11.64 + k * 0.07, ...lit });
+      });
+      return stock(code(n), `股票${n}`, { days, short: `股${n}` });
+    });
+    const identities = Object.fromEntries(members.map((m, j) => [m.symbol, { owner: roles[j % roles.length], model: models[j % models.length], rule: j === 0 ? "领涨" : null }]));
+    return lineOf(`线${i + 1}`, members, identities);
+  });
+  const e = buildPlanEvidence(planEvidenceInput({ lines }));
+  const members = e.lines.flatMap((line) => line.members);
+  assert.equal(members.length, 80);
+  assert.equal(e.trimmed.members, undefined);
+  const average = members.reduce((sum, m) => sum + Buffer.byteLength(JSON.stringify(m)), 0) / members.length;
+  assert.ok(average < 1024, `${Math.round(average)} B a member`);
 });
 
 test("the auction round's evidence is smaller: at most 60 KB, 30 paragraphs, 6 members a line", () => {

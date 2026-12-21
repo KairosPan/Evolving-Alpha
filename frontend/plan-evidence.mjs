@@ -13,15 +13,17 @@
 //
 // Size (preflight S18): 200 KB is the ceiling; each round trims to its budget —
 // close/pre/midday 120 KB, auction 60 KB — dropping the oldest news first, then
-// the book from its end, then members from the end of the longest line (each
-// line keeps its first), then today's oldest looks, then the last plan's
-// reasons. `trimmed` counts everything left out, caps included; `size` says
-// whether the evidence is still over the round's budget.
+// the book from its end, then members the least important first and the
+// leaders last (each line keeps one), then today's oldest looks, then the last
+// plan's reasons. `trimmed` counts everything left out, caps included; `size`
+// says whether the evidence is still over the round's budget. A line's members
+// come in order of importance (byImportance), each day of theirs written with
+// only what it says (dayOf).
 //
 // The owner's real trades (trades.jsonl) never get in: only the keys named
 // here are read, and the account is the paper account's view.
 import { beijing, inScope, limitPrices, rulesOn } from "./exchange-rules.mjs";
-import { ROUNDS, evidenceIds } from "./plan-contract.mjs";
+import { ROUNDS, evidenceIds, ownerIdentityIn } from "./plan-contract.mjs";
 
 export { evidenceIds };
 
@@ -87,6 +89,82 @@ function identitiesOf(identities, symbol) {
   const found = identities instanceof Map ? identities.get(symbol) : isObject(identities) ? identities[symbol] : null;
   const one = (value) => (isText(value) && value.trim() !== "" ? value : null);
   return { owner: one(found?.owner), model: one(found?.model), rule: one(found?.rule) };
+}
+
+// A member's day as the plan reads it. The records are role-tracks' daysOf, shared with
+// role-days, line-days and who-leads, and left as they are: here an unread day is
+// { date, known: false }; a read one always has date, change (2 decimals), close and
+// volume, and the rest only when it says something — a flag when true, first, last,
+// broken, boardType, turnover (2 decimals) and seal when there, streak above 0, the
+// pool's own count (sourceStreak) when it is not streak, gain (1 decimal) when there,
+// inWindow when false. The day before is the entry before, so its close, volume, streak
+// and last seal are not repeated; `since` is said once, on the member (memberOf).
+const DAY_FLAGS = ["sealed", "one", "touched", "down", "downIntraday"];
+const DAY_KEYS = new Set([
+  "date", "inWindow", "known", ...DAY_FLAGS, "first", "last", "broken", "sourceStreak", "boardType", "change", "close", "previousClose",
+  "turnover", "seal", "volume", "previousVolume", "streak", "previousStreak", "previousLast", "gain", "since",
+]);
+const rounded = (value, places) => (typeof value === "number" && Number.isFinite(value) ? Math.round(value * 10 ** places) / 10 ** places : null);
+
+function dayOf(day) {
+  if (!isObject(day)) return copyOf(day);
+  const date = copyOf(day.date);
+  if (day.known === false) return { date, known: false };
+  const out = { date };
+  const put = (key, value) => { if (value !== null) out[key] = value; };
+  if (day.inWindow === false) out.inWindow = false;
+  for (const flag of DAY_FLAGS) if (day[flag] === true) out[flag] = true;
+  for (const key of ["first", "last", "broken"]) put(key, copyOf(day[key]));
+  if (day.sourceStreak !== day.streak) put("sourceStreak", copyOf(day.sourceStreak));
+  put("boardType", copyOf(day.boardType));
+  out.change = rounded(day.change, 2);
+  out.close = copyOf(day.close);
+  put("turnover", rounded(day.turnover, 2));
+  put("seal", copyOf(day.seal));
+  out.volume = copyOf(day.volume);
+  if (Number.isFinite(day.streak) && day.streak > 0) out.streak = day.streak;
+  put("gain", rounded(day.gain, 1));
+  // What else a day may come to carry goes in as it is.
+  for (const [key, value] of Object.entries(copyOf(day))) if (!DAY_KEYS.has(key)) out[key] = value;
+  return out;
+}
+
+// A member as the plan reads it: its days by dayOf, the theme's ignition day (`since`, on
+// each day from it on) said once on the member and left out when there is none, and the
+// three identities.
+function memberOf(member, identities) {
+  const out = isObject(member) ? copyOf(member) : {};
+  if (!Array.isArray(member?.days)) return { ...out, identities };
+  const { days: _, ...rest } = out;
+  const since = member.days.findLast((day) => isText(day?.since))?.since;
+  return { ...rest, ...(since ? { since } : {}), days: member.days.map(dayOf), identities };
+}
+
+// How much a member matters to the plan. 0, the leaders: the rule's 领涨, or one of the
+// leading identities in the model's answer or the owner's text (plan-contract reads the
+// owner's word, as for ownerDiffers). 1: sealed or touched on one of its last two read days,
+// or called one of the near ones. 2: the rest.
+const LEADING = new Set(["总龙", "龙头", "卡位", "补涨龙", "活口"]);
+const NEAR = new Set(["前总龙", "前龙头", "前补涨龙", "助攻", "还看不出"]);
+const readDays = (member) => list(member?.days).filter((day) => isObject(day) && day.known !== false);
+
+function tierOf(member) {
+  const { owner, model, rule } = member?.identities ?? {};
+  const own = ownerIdentityIn(owner);
+  if (rule === "领涨" || LEADING.has(model) || LEADING.has(own)) return 0;
+  if (readDays(member).slice(-2).some((day) => day.sealed === true || day.touched === true)) return 1;
+  return NEAR.has(model) || NEAR.has(own) ? 1 : 2;
+}
+
+// A line's members by tierOf, then the latest read day's streak (highest first), then as listed.
+function byImportance(members) {
+  const streakOf = (member) => {
+    const streak = readDays(member).at(-1)?.streak;
+    return Number.isFinite(streak) ? streak : 0;
+  };
+  return members.map((member, at) => ({ member, at, tier: tierOf(member), streak: streakOf(member) }))
+    .sort((a, b) => a.tier - b.tier || b.streak - a.streak || a.at - b.at)
+    .map(({ member }) => member);
 }
 
 // The target day's limits from the last close before it; none for a stock outside the
@@ -191,8 +269,10 @@ function number(e) {
 }
 
 // Trims e (numbered) to `budget` bytes: news (oldest first), then the book (from its end), then
-// members (the longest line's last, each line keeping its first), then today's looks (oldest
-// first), then the last plan's reasons. Returns the bytes left.
+// members the least important first and the leaders last — every tier 2 (tierOf), then tier 1,
+// then tier 0, each time the last of that tier in the line with the most members left, a line
+// never losing its last — then today's looks (oldest first), then the last plan's reasons.
+// Returns the bytes left.
 function trim(e, budget, trimmed) {
   const count = (key) => { trimmed[key] = (trimmed[key] ?? 0) + 1; };
   let total = bytesOf(e);
@@ -208,12 +288,19 @@ function trim(e, budget, trimmed) {
       count("book");
       cut = true;
     }
-    while (total > budget) {
-      const longest = e.lines.reduce((best, line) => (line.members.length > (best?.members.length ?? 1) ? line : best), null);
-      if (!longest) break;
-      total -= bytesOf(longest.members.pop()) + 1;
-      count("members");
-      cut = true;
+    for (const tier of [2, 1, 0]) {
+      while (total > budget) {
+        let pick = null;
+        for (const line of e.lines) {
+          if (line.members.length < 2 || (pick && line.members.length <= pick.line.members.length)) continue;
+          const at = line.members.findLastIndex((m) => tierOf(m) === tier);
+          if (at >= 0) pick = { line, at };
+        }
+        if (!pick) break;
+        total -= bytesOf(pick.line.members.splice(pick.at, 1)[0]) + 1;
+        count("members");
+        cut = true;
+      }
     }
     while (total > budget && e.market.today.length > 0) {
       total -= bytesOf(e.market.today.shift()) + 1;
@@ -241,6 +328,8 @@ function trim(e, budget, trimmed) {
  * book: [{ id, text }] }, stocks: Map<symbol, { name, prevCloseCents }> with
  * prevCloseCents the last close before `date` (in the close round, today's
  * close), ownerVoided: [symbol], missing: [what could not be read] }.
+ * Each line's members come out in order of importance (byImportance), their
+ * days compact (dayOf); the day records handed in are not changed.
  * → the evidence, with the full id set as a non-enumerable `ids`, and `size`:
  * { bytes, budget, over } — over when even trimmed it is above the round's
  * budget (the caller logs it). Throws a RangeError when it cannot be trimmed
@@ -267,7 +356,8 @@ export function buildPlanEvidence(input) {
     catalysts: copyOf(list(line?.catalysts)),
     counts: copyOf(list(line?.counts)),
     answer: copyOf(line?.answer),
-    members: capped(list(line?.members), memberCap, "members").map((m) => ({ ...copyOf(m), identities: identitiesOf(line.identities, m?.symbol) })),
+    // In order of importance before the cap, so the cap too leaves out the least important.
+    members: capped(byImportance(list(line?.members).map((m) => memberOf(m, identitiesOf(line.identities, m?.symbol)))), memberCap, "members"),
   }));
 
   const account = accountOf(input.account, input);
