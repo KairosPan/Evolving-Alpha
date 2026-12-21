@@ -201,7 +201,13 @@ function madeText(day, at) {
   return text;
 }
 
-function noneText({ forToday, day, rounds, model, today }) {
+function noneText({ forToday, day, rounds, model, today, at }) {
+  // A version handed in but not in force yet (the midday one before 13:00): say when it starts.
+  const waiting = forToday ? (day?.versions ?? []).filter((v) => Date.parse(v.effectiveAt) > at.getTime()) : [];
+  if (waiting.length > 0) {
+    const next = waiting[0];
+    return `${ROUND_WORDS[next.round] ?? ""}那一版 ${hhmm(next.effectiveAt)} 起用，现在还没有生效的预案`;
+  }
   // The model's status is of its own day; yesterday's count says nothing about today.
   const modelWhy = model?.date !== today ? null : model?.enabled === false
     ? "预案的模型关着"
@@ -264,7 +270,7 @@ export function planView({
   };
   if (head.ledgerError) return { ...head, stance: null, none: head.ledgerError, rows: [], note: NOTE };
   if (!version) {
-    return { ...head, stance: null, none: noneText({ forToday: day === today, day: plans, rounds, model, today }), rows: [], note: NOTE };
+    return { ...head, stance: null, none: noneText({ forToday: day === today, day: plans, rounds, model, today, at }), rows: [], note: NOTE };
   }
 
   const { plan } = version;

@@ -274,6 +274,17 @@ test("made says when each version came", () => {
   assert.equal(view.rows[0].entryId, "v2-b1");
 });
 
+test("a version handed in but not in force yet is not called no plan", () => {
+  const plan = examplePlan();
+  const midday = versionRecord(plan, { version: 1, at: "2026-12-21T11:36:00+08:00", effectiveAt: "2026-12-21T13:00:00+08:00", round: "midday" });
+  const view = viewOf({ clock: "11:53:00", phase: "lunch", plans: dayOf([midday]), rounds: { none: "今天还没有预案" } });
+  assert.equal(view.none, "午间那一版 13:00 起用，现在还没有生效的预案");
+  assert.deepEqual(view.rows, []);
+  // From 13:00 it is in force: its rows, no note.
+  const later = viewOf({ clock: "13:00:00", phase: "continuous", plans: dayOf([midday]) });
+  assert.equal(later.rows.length > 0, true);
+});
+
 test("trial for the first three trading days", () => {
   assert.equal(viewOf({ trial: TODAY }).trial, true);
   assert.equal(viewOf({ trial: "2026-12-17" }).trial, true); // Thu, Fri, Mon
