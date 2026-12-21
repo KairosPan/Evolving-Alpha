@@ -55,6 +55,59 @@ export function createIndustryBook({ getStore = null, max = MAX_INDUSTRIES } = {
   };
 }
 
+// How far back a run is counted: no run on record is this long.
+const MAX_RUN = 40;
+
+/**
+ * A stock's streak on a kept trading day, counted back through the kept day
+ * records (role-days.mjs: `days` a Map of date -> { up: { symbol: { s } } }):
+ * 0 when it did not seal that day; a streak above 1 kept on a day is taken as
+ * the source said it (a run it could count), a 1 is the day itself plus the
+ * day before. { streak, sure }: `sure` is false when a day of the run is not
+ * kept, or the run ends on a kept day cut off at one page (`truncated`), and the streak is then what was counted, the least it can be. null
+ * when `date` itself is not kept.
+ */
+export function streakOnDay(symbol, date, days) {
+  if (!(days instanceof Map) || !days.get(date)?.up) return null;
+  let streak = 0;
+  let day = date;
+  for (let i = 0; i < MAX_RUN && day; i += 1) {
+    const record = days.get(day);
+    if (!record?.up) return { streak, sure: false };
+    const kept = record.up[symbol];
+    // A day cut off at one page may have left the stock out.
+    if (!kept) return { streak, sure: record.truncated !== true };
+    if (Number.isSafeInteger(kept.s) && kept.s > 1) return { streak: streak + kept.s, sure: true };
+    streak += 1;
+    [day] = previousTradingDates(day, 1);
+  }
+  return { streak, sure: false };
+}
+
+/**
+ * A Tonghuashun pool for `date` (YYYY-MM-DD) with each run it could not count
+ * (`streakBoards`, see ths-pool-provider.mjs) counted from the kept days: the
+ * streak on the trading day before plus today, never past the boards the
+ * source says. `streakGaps` is how many it could not count for sure (the day
+ * before not kept, or a day of the run missing); those keep what was counted,
+ * at least 1.
+ */
+export function settleStreaks(pool, date, days) {
+  if (!Array.isArray(pool?.stocks)) return pool;
+  const [before] = previousTradingDates(date, 1);
+  let gaps = 0;
+  const stocks = pool.stocks.map((stock) => {
+    if (!Number.isSafeInteger(stock?.streakBoards)) return stock;
+    const { streakBoards, ...rest } = stock;
+    const counted = before ? streakOnDay(stock.symbol, before, days) : null;
+    // A run of one board ("3天1板") is 1 whatever was kept: no gap.
+    if (streakBoards > 1 && !counted?.sure) gaps += 1;
+    const streak = Math.min(streakBoards, Math.max(1, (counted?.streak ?? 0) + 1));
+    return { ...rest, streak };
+  });
+  return { ...pool, stocks, streakGaps: gaps };
+}
+
 const ymdToIso = (ymd) => `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6)}`;
 const beijingDay = (date) => new Date(date.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 10);
 
@@ -62,7 +115,9 @@ const beijingDay = (date) => new Date(date.getTime() + 8 * 3600 * 1000).toISOStr
  * The pool fetchers the server hands its services, each trying Eastmoney
  * first and Tonghuashun second:
  * - up(dateYmd): the limit-up pool, `source` "eastmoney" or "ths". From
- *   Tonghuashun the industries are the book's (see createIndustryBook).
+ *   Tonghuashun the industries are the book's (see createIndustryBook), and
+ *   a run it cannot count is counted from `pastDays()`, the kept day records
+ *   (role-days.mjs; see settleStreaks), with `streakGaps` on the pool.
  * - market(kind, dateYmd): the limit-down and 炸板 pools from either; for
  *   "yesterday" (yesterday's limit-ups with today's change) Tonghuashun has no
  *   pool, so it is the previous trading day's limit-up pool from Tonghuashun
@@ -73,7 +128,14 @@ const beijingDay = (date) => new Date(date.getTime() + 8 * 3600 * 1000).toISOStr
  * `primary` and `backup` are { up, market, gate } with gates as in
  * eastmoney-gate.mjs. When both fail, the error is the first source's.
  */
-export function createPoolSources({ primary, backup, industries = createIndustryBook(), quotes = null, now = () => new Date() }) {
+export function createPoolSources({ primary, backup, industries = createIndustryBook(), pastDays = null, quotes = null, now = () => new Date() }) {
+  // A pool from the second source with its runs counted from the kept days.
+  const backupUp = async (dateYmd) => {
+    const pool = await backup.up(dateYmd, { industryOf: industries.industryOf });
+    let days = null;
+    try { days = pastDays?.() ?? null; } catch { /* none kept */ }
+    return settleStreaks(pool, ymdToIso(dateYmd), days);
+  };
   async function either(fromPrimary, fromBackup) {
     try {
       return await primary.gate.run(fromPrimary);
@@ -91,7 +153,7 @@ export function createPoolSources({ primary, backup, industries = createIndustry
     if (!quotes || date !== beijingDay(now())) throw new Error("同花顺没有昨日涨停池，只能拼今天的。");
     const [previous] = previousTradingDates(date, 1);
     if (!previous) throw new Error("不知道上一个交易日。");
-    const pool = await backup.up(previous.replaceAll("-", ""), { industryOf: industries.industryOf });
+    const pool = await backupUp(previous.replaceAll("-", ""));
     const changes = new Map();
     const symbols = pool.stocks.map((stock) => stock.symbol);
     for (let i = 0; i < symbols.length; i += 100)
@@ -101,6 +163,7 @@ export function createPoolSources({ primary, backup, industries = createIndustry
       total: pool.total,
       quoteDate: null,
       stocks: pool.stocks.map((stock) => ({ symbol: stock.symbol, changePercent: changes.get(stock.symbol) ?? null, streak: stock.streak })),
+      ...(pool.streakGaps > 0 ? { streakGaps: pool.streakGaps } : {}),
       source: "ths",
     };
   }
@@ -112,7 +175,7 @@ export function createPoolSources({ primary, backup, industries = createIndustry
         industries.note(pool?.stocks);
         return { ...pool, source: "eastmoney" };
       },
-      async () => ({ ...(await backup.up(dateYmd, { industryOf: industries.industryOf })), source: "ths" }),
+      async () => ({ ...(await backupUp(dateYmd)), source: "ths" }),
     ),
     market: (kind, dateYmd) => either(
       async () => ({ ...(await primary.market(kind, dateYmd)), source: "eastmoney" }),

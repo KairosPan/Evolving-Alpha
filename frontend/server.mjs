@@ -410,6 +410,10 @@ export function createWorkbenchServer({
     primary: { ...poolFetchers, gate: poolGate },
     backup: { ...backupPoolFetchers, gate: thsGate },
     industries: createIndustryBook({ getStore: () => createStore({ dir: resolveCacheDir() }) }),
+    // Tonghuashun cannot count a run with a day off before it ("7天5板"): it
+    // is counted from the closed days kept for the tracks (role-days.json),
+    // read from disk, nothing asked.
+    pastDays: () => roleDayBook().days(),
     quotes: (symbols) => fetchQuotes(symbols),
     now,
   });
