@@ -23,7 +23,7 @@
 // The owner's real trades (trades.jsonl) never get in: only the keys named
 // here are read, and the account is the paper account's view.
 import { beijing, inScope, limitPrices, rulesOn } from "./exchange-rules.mjs";
-import { ROUNDS, evidenceIds, ownerIdentityIn } from "./plan-contract.mjs";
+import { ROUNDS, SYMBOL as STOCK_CODE, evidenceIds, ownerIdentityIn } from "./plan-contract.mjs";
 
 export { evidenceIds };
 
@@ -271,7 +271,9 @@ function newsTime(time) {
  * Every code a plan version names, each once: its buys' and holds' own codes
  * first, then the codes their conditions watch (the buys' require and voidIf,
  * the 竞价卖 conditions in the buys' and holds' exits), then the skips' targets
- * that are codes, not lines. The reader asks their previous closes in this order.
+ * that are codes, not lines. Only well-formed codes (plan-contract's SYMBOL): a
+ * malformed one stored in a version is no code. The reader asks their previous
+ * closes in this order.
  */
 export function planCodes(plan) {
   const codes = [];
@@ -289,7 +291,7 @@ export function planCodes(plan) {
   }
   holds.forEach((hold) => exits(hold?.exits));
   for (const skip of list(plan?.skips)) if (isText(skip?.target) && !LINE_ID.test(skip.target)) add(skip.target);
-  return [...new Set(codes)];
+  return [...new Set(codes)].filter((symbol) => STOCK_CODE.test(symbol));
 }
 
 // The codes the evidence names outside `stocks`: the lines' members, the account's positions,

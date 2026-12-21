@@ -9,6 +9,7 @@ import { PLAN_MAX_STOCKS, createPlanEvidenceReader, prevCloseOfQuote } from "../
 import { book as paperBook, look as paperLook } from "./fixtures/paper-books.mjs";
 import { createStore } from "../workbench-store.mjs";
 import { PLANS_FILE } from "../plan-ledger.mjs";
+import { ACCOUNT_FILE, orderId } from "../paper-ledger.mjs";
 import { appendLook } from "../look-log.mjs";
 import { cleanBuy, cleanPlan, versionRecord } from "./fixtures/plan-fixtures.mjs";
 
@@ -427,9 +428,11 @@ test("before the open, a quote still of the last session gives its last as the c
 
 // The plan evidence's reader on stubs: the board's closed-day facts as given (most limit-ups first),
 // the paper account's positions and orders, the owner's voided codes; every code asked a quote is kept in `asked`.
-function readerOn(t, { facts, positions = [], orders = [], voided = [], watched = [], previous = null }) {
+function readerOn(t, { facts, positions = [], orders = [], voided = [], watched = [], previous = null, closed = [] }) {
   const asked = [];
-  const store = createStore({ dir: tempDir(t, "plan-input-") });
+  const dir = tempDir(t, "plan-input-");
+  if (closed.length) writeFileSync(join(dir, ACCOUNT_FILE), closedTrades(closed).map((record) => `${JSON.stringify(record)}\n`).join(""));
+  const store = createStore({ dir });
   const reader = createPlanEvidenceReader({
     store: () => store,
     board: () => ({ factsOf: async () => facts }),
@@ -443,6 +446,8 @@ function readerOn(t, { facts, positions = [], orders = [], voided = [], watched 
     plans: () => ({ day: () => ({ voidedSymbols: new Set(voided), versions: previous ? [{ effectiveAt: "2026-12-20T20:40:00+08:00", plan: previous }] : [] }) }),
     market: () => ({
       quotes: async (symbols) => {
+        // As the provider does: a code that is not one fails the whole call.
+        if (symbols.some((symbol) => !/^(sh|sz)\d{6}$/.test(symbol))) throw new TypeError(`not a code: ${symbols.join(",")}`);
         asked.push(...symbols);
         return { quotes: symbols.map((symbol) => ({ symbol, name: symbol, last: 10, previousClose: 9.5, quotedAt: "2026-12-18T15:00:03+08:00", quality: "live" })) };
       },
@@ -453,6 +458,25 @@ function readerOn(t, { facts, positions = [], orders = [], voided = [], watched 
   });
   return { reader, asked, input: (round = "pre") => reader.input(round, TARGET, round === "auction" ? "2026-12-21T09:25:35+08:00" : "2026-12-21T08:55:00+08:00") };
 }
+// The paper account's records of one bought-and-sold trade per code (opened 12-16, bought 12-17, sold 12-18): its last closed.
+function closedTrades(codes) {
+  const at = (date, clock) => `${date}T${clock}+08:00`;
+  const records = [{ v: 1, kind: "open", id: "open", at: at("2026-12-16", "15:10:00"), date: "2026-12-16", capitalCents: 10_000_000, by: "system", opId: null }];
+  codes.forEach(({ symbol, name }, k) => {
+    for (const [date, side, priceCents] of [["2026-12-17", "buy", 675], ["2026-12-18", "sell", 700]]) {
+      const origin = side === "buy" ? `buy.p${k}.e1` : `sell.${k}.stop`;
+      const id = orderId(date, origin, 1);
+      records.push(
+        { v: 1, kind: "order", id, at: at(date, `10:0${k}:00`), date, symbol, name, side, priceCents, qty: 1_000, venue: "continuous", releaseAt: null,
+          until: `${date}T15:00:00+08:00`, checkAt: null, reprice: false, how: side === "buy" ? "打板买" : "跌到就卖", by: side === "buy" ? "plan" : "rule", origin, plan: null, params: {}, quotedMs: 0, look: null },
+        { v: 1, kind: "fill", id: `${id}:f1`, at: at(date, `10:0${k}:30`), date, orderId: id, priceCents, qty: 1_000,
+          feesCents: { commission: 500, transfer: 7, stamp: side === "sell" ? 350 : 0 }, how: "吃卖盘", quotedMs: 0, look: null },
+      );
+    }
+  });
+  return records;
+}
+
 // `lines` lines (numbered from `from`) of `size` members each; line i's member j has code(i, j), a main-board code (in scope) by default.
 const mainCode = (i, j) => `sh60${String(i * 100 + j).padStart(4, "0")}`;
 const chinextCode = (i, j) => `sz30${String(i * 100 + j).padStart(4, "0")}`;
@@ -556,6 +580,41 @@ test("the codes the last version's conditions and exits watch are asked with the
   const gathered = await input("auction");
   assert.deepEqual(asked, ["sh601111", "sh601222", "sh601444", "sz000777", "sh601555", mainCode(0, 0), mainCode(0, 1)]);
   for (const symbol of ["sh601444", "sz000777", "sh601555"]) assert.ok(gathered.stocks.has(symbol), symbol);
+});
+
+test("a malformed code stored in the last version is not asked: the call goes through and the position is priced", async (t) => {
+  const previous = {
+    stance: { act: "做", why: "x" }, buys: [], holds: [],
+    skips: [{ target: "凯撒旅业", why: "名字" }, { target: "L1-1", why: "成员号" }, { target: "", why: "空" }, { target: "sh601555", why: "代码" }],
+  };
+  const { input, asked } = readerOn(t, { facts: factsOf(1, 2), previous, positions: [{ symbol: "sh601999", name: "持着的" }] });
+  const gathered = await input("auction");
+  assert.deepEqual(asked, ["sh601999", "sh601555", mainCode(0, 0), mainCode(0, 1)]);
+  assert.equal(gathered.stocks.get("sh601999").prevCloseCents, 1000);
+  for (const bad of ["凯撒旅业", "L1-1", ""]) assert.equal(gathered.stocks.has(bad), false, bad);
+});
+
+test("a malformed code among the closed trades is not asked either", async (t) => {
+  const { input, asked } = readerOn(t, { facts: factsOf(1, 2), positions: [{ symbol: "sh601999", name: "持着的" }], closed: [{ symbol: "凯撒旅业", name: "凯撒旅业" }] });
+  const gathered = await input();
+  assert.equal(gathered.closed.length, 1);
+  assert.deepEqual(asked, ["sh601999", mainCode(0, 0), mainCode(0, 1)]);
+  assert.equal(gathered.stocks.get("sh601999").prevCloseCents, 1000);
+});
+
+test("the closed trades' codes are named, and asked after the kept members in scope and before the owner's voided codes", async (t) => {
+  const code = (i, j) => (j < 2 ? mainCode(i, j) : chinextCode(i, j));
+  const { input, asked } = readerOn(t, { facts: factsOf(2, 3, { code }), voided: ["sh603333"], closed: [{ symbol: "sz000796", name: "凯撒旅业" }] });
+  const gathered = await input();
+  assert.deepEqual(asked, [mainCode(0, 0), mainCode(1, 0), mainCode(0, 1), mainCode(1, 1), "sz000796", "sh603333", code(0, 2), code(1, 2)]);
+  assert.equal(gathered.stocks.get("sz000796").name, "凯撒旅业");
+  // More than 80 wanted: the closed trade's code falls out before any kept member in scope.
+  const full = readerOn(t, { facts: factsOf(8, 10), closed: [{ symbol: "sz000796", name: "凯撒旅业" }] });
+  const crowded = await full.input();
+  assert.equal(full.asked.length, 80);
+  assert.equal(full.asked.includes("sz000796"), false);
+  assert.ok(crowded.stocks.has("sz000796"), "still named");
+  assert.ok(crowded.missing.includes(`昨收（只查了前 ${PLAN_MAX_STOCKS} 只，1 只没查）`), crowded.missing.join("、"));
 });
 
 test("a position that is also a line's member is asked first, and once", async (t) => {

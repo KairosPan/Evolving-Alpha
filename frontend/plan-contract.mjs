@@ -31,7 +31,8 @@ const STAGES = Object.keys(STAGE_TO_MODE);
 const MAX_STANCE_WHY = 80;
 const MAX_TEXT = 60;
 const MAX_REFS = 6;
-const SYMBOL = /^(sh|sz)\d{6}$/;
+/** A stock's code as the plan writes it (sz000796); plan-evidence asks and names only codes of this form. */
+export const SYMBOL = /^(sh|sz)\d{6}$/;
 const LINE_ID = /^L\d+$/;
 const BUY_ID = /^b\d{1,2}$/;
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
