@@ -64,7 +64,7 @@ const MAX_RUN = 40;
  * 0 when it did not seal that day; a streak above 1 kept on a day is taken as
  * the source said it (a run it could count), a 1 is the day itself plus the
  * day before. { streak, sure }: `sure` is false when a day of the run is not
- * kept, and the streak is then what was counted, the least it can be. null
+ * kept, or the run ends on a kept day cut off at one page (`truncated`), and the streak is then what was counted, the least it can be. null
  * when `date` itself is not kept.
  */
 export function streakOnDay(symbol, date, days) {
@@ -75,7 +75,8 @@ export function streakOnDay(symbol, date, days) {
     const record = days.get(day);
     if (!record?.up) return { streak, sure: false };
     const kept = record.up[symbol];
-    if (!kept) return { streak, sure: true };
+    // A day cut off at one page may have left the stock out.
+    if (!kept) return { streak, sure: record.truncated !== true };
     if (Number.isSafeInteger(kept.s) && kept.s > 1) return { streak: streak + kept.s, sure: true };
     streak += 1;
     [day] = previousTradingDates(day, 1);
@@ -99,7 +100,8 @@ export function settleStreaks(pool, date, days) {
     if (!Number.isSafeInteger(stock?.streakBoards)) return stock;
     const { streakBoards, ...rest } = stock;
     const counted = before ? streakOnDay(stock.symbol, before, days) : null;
-    if (!counted?.sure) gaps += 1;
+    // A run of one board ("3天1板") is 1 whatever was kept: no gap.
+    if (streakBoards > 1 && !counted?.sure) gaps += 1;
     const streak = Math.min(streakBoards, Math.max(1, (counted?.streak ?? 0) + 1));
     return { ...rest, streak };
   });

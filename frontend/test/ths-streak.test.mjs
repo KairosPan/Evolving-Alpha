@@ -132,3 +132,40 @@ test("the mode tab's look: 4 boards high, the day before's 3 counted too, and no
   assert.ok(look.snapshot.notes.some((note) => note.startsWith("东方财富没回应")));
   assert.ok(look.snapshot.notes.every((note) => !/按 1 算|少算/.test(note)), look.snapshot.notes.join(" | "));
 });
+
+test("a kept day cut off at one page that lacks the stock is not sure", () => {
+  const days = new Map([...DAYS, ["2026-12-15", { ...up([]), truncated: true }]]);
+  assert.deepEqual(streakOnDay("sz002045", "2026-12-18", days), { streak: 3, sure: false });
+});
+
+test("an N天1板 run leaves no gap, whatever is kept", async () => {
+  const pool = await sources({ days: new Map(), info: [row("002045", "国光电器", "3天1板")] }).up("20261221");
+  assert.deepEqual([pool.stocks[0].streak, pool.streakGaps], [1, 0]);
+});
+
+test("kept the day before without the stock, an N天M板 today is a first board, no gap", async () => {
+  const days = new Map([...DAYS, ["2026-12-18", up([["sz000586", 4]])]]);
+  const pool = await sources({ days, info: [row("002045", "国光电器", "7天5板")] }).up("20261221");
+  assert.deepEqual([pool.stocks[0].streak, pool.streakGaps], [1, 0]);
+});
+
+test("the yesterday pool's uncounted runs are said in the look's notes", async () => {
+  const { createCycleService } = await import("../cycle-service.mjs");
+  const made = createPoolSources({
+    primary: { gate: open, up: async () => { throw new Error("down"); }, market: async () => { throw new Error("down"); } },
+    backup: {
+      gate: open,
+      up: async (ymd) => parseThsLimitUpPool(payload(ymd === "20261218" ? [row("002045", "国光电器", "6天4板")] : [row("600505", "西昌电力", "首板")])),
+      market: async () => ({ total: 3, quoteDate: null, symbols: [] }),
+    },
+    pastDays: () => new Map(),
+    quotes: async (symbols) => symbols.map((symbol) => ({ symbol, changePercent: 5 })),
+    now: NOW,
+  });
+  const service = createCycleService({
+    now: NOW, strongest: createStrongestService({ now: NOW, fetchPoolImpl: made.up }),
+    market: { quotes: async () => ({ quotes: [] }) }, gate: made, fetchPoolImpl: made.market, fetchUpPoolImpl: made.up,
+  });
+  const look = await service.look({ maxAgeMs: 60_000 });
+  assert.ok(look.snapshot.notes.includes(streakGapNote(1)), look.snapshot.notes.join(" | "));
+});

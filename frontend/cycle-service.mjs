@@ -252,7 +252,7 @@ export function createCycleService({
       return null;
     }
     if (failed.has(kind)) notes.push(`${name}这次没取到，用的是 ${CLOCK.format(kept.at)} 的。`);
-    if (kept.value?.source === "ths") fromThs(notes);
+    if (kept.value?.source === "ths") fromThs(notes, kept.value.streakGaps);
     if (kept.value) stamps.push(kept.at.getTime());
     return kept.value;
   }
