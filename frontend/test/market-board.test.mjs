@@ -24,8 +24,8 @@ const watchlist = { list: () => ({ symbols: ["sz002050", "sh600000", "sz002896"]
 test("themes list the leader first, then your own stocks in that theme; the rest go to others", async () => {
   const board = await createMarketBoardService({ themes, coreSectors, market, holdings, watchlist }).snapshot();
   const t = board.themes[0];
-  // The index is the sector service's; the count is of the followers' quotes (both +1 here).
-  assert.deepEqual([t.index.changePercent, t.breadth.up, t.breadth.down], [-0.8, 2, 0]);
+  // The index is the sector service's; the count is of the leader's and the followers' quotes (all +1 here).
+  assert.deepEqual([t.index.changePercent, t.breadth.up, t.breadth.down], [-0.8, 3, 0]);
   assert.deepEqual(t.leaders.map((l) => [l.symbol, l.streakText, l.relativePercent, l.held]), [["sh603278", "4 连板后开板", 3.9, false]]);
   assert.deepEqual(t.yours.map((y) => [y.symbol, y.kind, y.note]), [["sz002896", "holding", "持有 1200 股，浮盈 6.2%"], ["sz002050", "watch", "自选"]]);
   assert.deepEqual(board.others.map((o) => [o.symbol, o.kind, o.note]), [["sz000001", "holding", "持有 500 股，浮亏 4.3%"], ["sh600000", "watch", "自选"]]);
@@ -40,16 +40,16 @@ test("sector data down: leaders and followers keep their quotes; the index and t
     { symbol: "sz002896", name: "中大力德", changePercent: 1, status: "ok" },
     { symbol: "sz002050", name: "三花智控", changePercent: 1, status: "ok" },
   ]);
-  assert.deepEqual(board.themes[0].breadth, { up: 2, down: 0, flat: 0, total: 2 });
+  assert.deepEqual(board.themes[0].breadth, { up: 3, down: 0, flat: 0, total: 3 });
 });
 
 test("quotes down: the board still comes back", async () => {
   const blank = { view: async () => ({ positions: [{ symbol: "sz002896", name: "中大力德", qty: 1200, floatingPct: null }] }) };
   const board = await createMarketBoardService({ themes, coreSectors, market: { quotes: async () => { throw new Error("x"); } }, holdings: blank, watchlist }).snapshot();
   assert.deepEqual([board.quoteState, board.themes[0].leaders[0].last, board.themes[0].yours[0].note], ["unavailable", null, "持有 1200 股"]);
-  // Without quotes the followers show their daily bars' changes, and the count is of those.
+  // Without quotes the followers show their daily bars' changes, and the count is of those and the leader's bar (+3.1).
   assert.deepEqual(board.themes[0].followers.map((f) => [f.symbol, f.changePercent, f.status]), [["sz002896", -1.9, "ok"], ["sz002050", 0.6, "ok"]]);
-  assert.deepEqual(board.themes[0].breadth, { up: 1, down: 1, flat: 0, total: 2 });
+  assert.deepEqual(board.themes[0].breadth, { up: 2, down: 1, flat: 0, total: 3 });
 });
 
 test("followers and the up/down count follow the quotes; a follower without a usable quote keeps its daily bar's change", async () => {
@@ -65,7 +65,8 @@ test("followers and the up/down count follow the quotes; a follower without a us
     // The sector service has no bar for this one: its quote is all there is.
     { symbol: "sz300718", name: "长盛轴承", changePercent: 0, status: "ok" },
   ]);
-  assert.deepEqual(board.themes[0].breadth, { up: 1, down: 1, flat: 1, total: 3 });
+  // The leader's +1 is counted with them.
+  assert.deepEqual(board.themes[0].breadth, { up: 2, down: 1, flat: 1, total: 4 });
 
   // One quote is unusable, one is a held-over price: the first falls back to
   // Friday's bar (0.6), the second is shown and marked stale.
@@ -75,13 +76,33 @@ test("followers and the up/down count follow the quotes; a follower without a us
     : q(s, 10, live[s] ?? 1)) }) };
   const mixed = await build({ themes: wide, market: patchy });
   assert.deepEqual(mixed.themes[0].followers.map((f) => [f.symbol, f.changePercent, f.status]), [["sz002896", -3, "stale"], ["sz002050", 0.6, "ok"], ["sz300718", 0, "ok"]]);
-  assert.deepEqual(mixed.themes[0].breadth, { up: 1, down: 1, flat: 1, total: 3 });
+  assert.deepEqual(mixed.themes[0].breadth, { up: 2, down: 1, flat: 1, total: 4 });
 
   // Neither a quote nor a bar: the follower stays, with no number, and is not counted as up or down.
   const none = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.filter((s) => s !== "sz300718").map((s) => q(s, 10, live[s] ?? 1)) }) };
   const partly = await build({ themes: wide, market: none });
   assert.deepEqual(partly.themes[0].followers[2], { symbol: "sz300718", name: "长盛轴承", changePercent: null, status: "missing" });
-  assert.deepEqual(partly.themes[0].breadth, { up: 1, down: 1, flat: 0, total: 3 });
+  assert.deepEqual(partly.themes[0].breadth, { up: 2, down: 1, flat: 0, total: 4 });
+});
+
+test("the up/down count is of every stock on the list, its leaders too (the owner, 2026-12-21)", async () => {
+  // The leader is down, both followers up: two up, one down, of three.
+  const leaderDown = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.map((s) => q(s, 10, s === "sh603278" ? -2.1 : 1)) }) };
+  assert.deepEqual((await build({ market: leaderDown })).themes[0].breadth, { up: 2, down: 1, flat: 0, total: 3 });
+
+  // A leader with no usable quote counts its daily bar's change, as a follower does (+3.1 here).
+  const leaderUnquoted = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.map((s) =>
+    s === "sh603278" ? { ...q(s, null, null), quality: "missing", qualityLabel: "未返回行情" } : q(s, 10, -1)) }) };
+  assert.deepEqual((await build({ market: leaderUnquoted })).themes[0].breadth, { up: 1, down: 2, flat: 0, total: 3 });
+
+  // Neither a quote nor a bar: the leader is on the list, with no number, and is not counted as up or down.
+  const noBar = { snapshot: async () => { const snap = await coreSectors.snapshot(); return { ...snap, groups: snap.groups.map((group) => ({ ...group, cores: [{ ...missingObs("sh603278"), relativePercent: null }] })) }; } };
+  assert.deepEqual((await build({ market: leaderUnquoted, coreSectors: noBar })).themes[0].breadth, { up: 0, down: 2, flat: 0, total: 3 });
+
+  // A leader listed twice, or listed again as a follower, is one stock.
+  const repeated = { list: () => [{ ...themes.list()[0], cores: [...themes.list()[0].cores, { symbol: "sh603278", name: "大业股份", role: "龙头" }],
+    followers: [...themes.list()[0].followers, { symbol: "sh603278", name: "大业股份" }] }] };
+  assert.deepEqual((await build({ themes: repeated, market: leaderDown })).themes[0].breadth, { up: 2, down: 1, flat: 0, total: 3 });
 });
 
 // ---- beyond the brief's three: the controller's rulings and the edges ----
@@ -104,7 +125,7 @@ test("the whole board: every field the page reads; the index as the sector servi
     id: "robotics",
     name: "机器人",
     index: { name: "机器人概念", changePercent: -0.8, asOfDate: "2026-12-04" },
-    breadth: { up: 2, down: 0, flat: 0, total: 2 },
+    breadth: { up: 3, down: 0, flat: 0, total: 3 },
     // No day, so no pool to count limit-ups in; every quote here is +1%.
     strength: { limitUps: null, topStreak: null, averageChange: 1 },
     // No identities: the leaders alone, labelled 龙头; no day, so no track.
@@ -374,7 +395,9 @@ test("the sector service's own state and date pass through; a theme it does not 
   assert.deepEqual([board.sectorState, board.sectorDate], ["stale", "2026-12-03"]);
   assert.equal(board.themes[0].leaders[0].streakText, "4 连板后开板");
   const [unknown] = board.themes.slice(1);
-  assert.deepEqual([unknown.index, unknown.breadth, unknown.followers], [null, null, []]);
+  assert.deepEqual([unknown.index, unknown.followers], [null, []]);
+  // The count is not the sector service's: its one leader is quoted (+1).
+  assert.deepEqual(unknown.breadth, { up: 1, down: 0, flat: 0, total: 1 });
   assert.deepEqual(unknown.leaders.map((l) => [l.symbol, l.last, l.streakText, l.relativePercent]), [["sz002242", 10, "", null]]);
   // A snapshot the board cannot read is the same as one that failed.
   for (const odd of [null, { date: "2026-12-04", groups: [] }, { date: "2026-12-04", cache: { state: "fresh" }, groups: "none" }]) {
@@ -395,7 +418,7 @@ const assertSectorDown = (board) => {
   const [theme] = board.themes;
   assert.equal(theme.index, null);
   assert.deepEqual(theme.followers.map((f) => [f.symbol, f.changePercent, f.status]), [["sz002896", 1, "ok"], ["sz002050", 1, "ok"]]);
-  assert.deepEqual(theme.breadth, { up: 2, down: 0, flat: 0, total: 2 });
+  assert.deepEqual(theme.breadth, { up: 3, down: 0, flat: 0, total: 3 });
   for (const leader of theme.leaders) assert.deepEqual([leader.streakText, leader.relativePercent], ["", null], leader.symbol);
 };
 
@@ -437,19 +460,20 @@ test("followers without a usable quote fall back to their daily bars: a theme wh
   const board = await build({ themes: two, coreSectors: partial({ up: 1, down: 0, flat: 0, valid: 1, total: 1 }), market: noFollowerQuotes });
   assert.deepEqual([board.sectorState, board.sectorDate], ["stale", "2026-12-04"]);
   const [robotics, yang] = board.themes;
-  assert.deepEqual([robotics.index, robotics.breadth], [null, null]);
+  // Its followers have no number; its leader's quote (+1) is all the count has.
+  assert.deepEqual([robotics.index, robotics.breadth], [null, { up: 1, down: 0, flat: 0, total: 3 }]);
   assert.deepEqual(robotics.followers, [
     { symbol: "sz002896", name: "中大力德", changePercent: null, status: "missing" },
     { symbol: "sz002050", name: "三花智控", changePercent: null, status: "missing" },
   ]);
   assert.equal(robotics.leaders[0].streakText, "4 连板后开板");
-  assert.deepEqual([yang.index, yang.breadth], [{ name: "某板块", changePercent: 1.2, asOfDate: "2026-12-04" }, { up: 1, down: 0, flat: 0, total: 1 }]);
+  assert.deepEqual([yang.index, yang.breadth], [{ name: "某板块", changePercent: 1.2, asOfDate: "2026-12-04" }, { up: 2, down: 0, flat: 0, total: 2 }]);
   assert.deepEqual(yang.followers, [{ symbol: "sz002696", name: "百洋股份", changePercent: 0.7, status: "ok" }]);
   assert.deepEqual(yang.leaders.map((l) => [l.symbol, l.relativePercent]), [["sz002242", 1.3]]);
-  // The count is of what the followers show; the sector service's own tally is not read.
+  // The count is of what the leader and the followers show; the sector service's own tally is not read.
   for (const valid of [undefined, "1", -1, NaN, Infinity]) {
     const odd = await build({ themes: two, coreSectors: partial({ up: 9, down: 9, flat: 9, valid, total: 9 }), market: noFollowerQuotes });
-    assert.deepEqual(odd.themes[1].breadth, { up: 1, down: 0, flat: 0, total: 1 }, String(valid));
+    assert.deepEqual(odd.themes[1].breadth, { up: 2, down: 0, flat: 0, total: 2 }, String(valid));
   }
 });
 

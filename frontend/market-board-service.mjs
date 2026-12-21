@@ -701,14 +701,27 @@ export function createMarketBoardService({
             status: quoted ? (quote.quality === "stale" ? "stale" : "ok") : item?.status ?? "missing",
           };
         });
-      // The count is of what the followers show. With no number to count it
-      // says nothing: it is null, not zeros.
-      const shown = followers.map((follower) => follower.changePercent).filter(finite);
+      // The count is of every stock on the list, its leaders too (the owner,
+      // 2026-12-21: 存储's three 中军 were left out of "5 涨 0 跌" while two
+      // of them were down). A leader's change is read as a follower's: its
+      // quote, else its daily bar for the sector's day. With no number to
+      // count it says nothing: it is null, not zeros.
+      const counted = new Set(followers.map(({ symbol }) => symbol));
+      const leaderChanges = theme.cores
+        .filter(({ symbol }) => !counted.has(symbol) && counted.add(symbol))
+        .map(({ symbol }) => {
+          const change = quoteOf(symbol).changePercent;
+          if (change !== null) return change;
+          const item = observed.get(symbol);
+          return item && item.status !== "missing" && finite(item.changePercent) ? item.changePercent : null;
+        });
+      const listedChanges = [...leaderChanges, ...followers.map((follower) => follower.changePercent)];
+      const shown = listedChanges.filter(finite);
       const breadth = shown.length ? {
         up: shown.filter((change) => change > 0).length,
         down: shown.filter((change) => change < 0).length,
         flat: shown.filter((change) => change === 0).length,
-        total: followers.length,
+        total: listedChanges.length,
       } : null;
       // How strong the theme is now, by the yardstick of the page's 最强行业:
       // how many stocks on its list are in today's limit-up pool and the
