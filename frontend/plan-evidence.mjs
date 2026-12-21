@@ -167,6 +167,17 @@ function byImportance(members) {
     .map(({ member }) => member);
 }
 
+/**
+ * The members a line keeps in `round`'s evidence, most important first
+ * (byImportance), at most 12 (the auction round 6), each as the evidence
+ * writes it (memberOf). `line`: one of buildPlanEvidence's input lines. The
+ * previous closes are asked in this order too (plan-evidence-input).
+ */
+export function keptMembers(line, round) {
+  const members = list(line?.members).map((m) => memberOf(m, identitiesOf(line?.identities, m?.symbol)));
+  return byImportance(members).slice(0, round === "auction" ? AUCTION_MAX_MEMBERS : MAX_MEMBERS);
+}
+
 // The target day's limits from the last close before it; none for a stock outside the
 // account's scope (its board may have other limits, and it is never bought).
 function stocksOf(stocks, date) {
@@ -367,16 +378,19 @@ export function buildPlanEvidence(input) {
   };
 
   const closes = list(input.market?.closes);
-  const memberCap = auctionRound ? AUCTION_MAX_MEMBERS : MAX_MEMBERS;
-  const lines = capped(list(input.lines), MAX_LINES, "lines").map((line) => ({
-    name: isText(line?.name) ? line.name : "",
-    tags: copyOf(list(line?.tags)),
-    catalysts: copyOf(list(line?.catalysts)),
-    counts: copyOf(list(line?.counts)),
-    answer: copyOf(line?.answer),
+  const lines = capped(list(input.lines), MAX_LINES, "lines").map((line) => {
     // In order of importance before the cap, so the cap too leaves out the least important.
-    members: capped(byImportance(list(line?.members).map((m) => memberOf(m, identitiesOf(line.identities, m?.symbol)))), memberCap, "members"),
-  }));
+    const members = keptMembers(line, round);
+    leaveOut("members", list(line?.members).length - members.length);
+    return {
+      name: isText(line?.name) ? line.name : "",
+      tags: copyOf(list(line?.tags)),
+      catalysts: copyOf(list(line?.catalysts)),
+      counts: copyOf(list(line?.counts)),
+      answer: copyOf(line?.answer),
+      members,
+    };
+  });
 
   const account = accountOf(input.account, input);
   if (account) account.closed = capped(account.closed, MAX_CLOSED, "closed", { newest: true });

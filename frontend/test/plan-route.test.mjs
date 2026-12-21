@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createWorkbenchServer, liveServerOptions, workbenchInternalsForTests } from "../server.mjs";
-import { prevCloseOfQuote } from "../plan-evidence-input.mjs";
+import { PLAN_MAX_STOCKS, createPlanEvidenceReader, prevCloseOfQuote } from "../plan-evidence-input.mjs";
 import { book as paperBook, look as paperLook } from "./fixtures/paper-books.mjs";
 import { createStore } from "../workbench-store.mjs";
 import { PLANS_FILE } from "../plan-ledger.mjs";
@@ -423,6 +423,116 @@ test("before the open, a quote still of the last session gives its last as the c
   // The close round always takes the last (today's close).
   assert.equal(prevCloseOfQuote({ last: 3.72, previousClose: 3.38, quotedAt: null }, "close", "2026-12-18"), 372);
   assert.equal(prevCloseOfQuote({ last: 3.72, previousClose: 3.38, quotedAt: "2026-12-18T15:00:03+08:00", quality: "missing" }, "pre", TARGET), null);
+});
+
+// The plan evidence's reader on stubs: the board's closed-day facts as given (most limit-ups first),
+// the paper account's positions and orders, the owner's voided codes; every code asked a quote is kept in `asked`.
+function readerOn(t, { facts, positions = [], orders = [], voided = [] }) {
+  const asked = [];
+  const store = createStore({ dir: tempDir(t, "plan-input-") });
+  const reader = createPlanEvidenceReader({
+    store: () => store,
+    board: () => ({ factsOf: async () => facts }),
+    themes: () => ({ list: async () => [] }),
+    answers: () => ({ latest: () => null }),
+    account: () => ({ view: () => ({ readable: true, cashCents: 10_000_000, positions, orders }) }),
+    flashes: () => ({ find: () => [] }),
+    memory: () => ({ rules: () => [] }),
+    executor: () => ({ triggers: { symbols: () => [] } }),
+    plans: () => ({ day: () => ({ voidedSymbols: new Set(voided) }) }),
+    market: () => ({
+      quotes: async (symbols) => {
+        asked.push(...symbols);
+        return { quotes: symbols.map((symbol) => ({ symbol, name: symbol, last: 10, previousClose: 9.5, quotedAt: "2026-12-18T15:00:03+08:00", quality: "live" })) };
+      },
+    }),
+    whoLeads: () => null,
+    judgmentOf: () => null,
+    lunhuiDir: tempDir(t, "plan-input-lunhui-"),
+  });
+  return { reader, asked, input: (round = "pre") => reader.input(round, TARGET, round === "auction" ? "2026-12-21T09:25:35+08:00" : "2026-12-21T08:55:00+08:00") };
+}
+// `lines` lines (numbered from `from`) of `size` members each; line i's member j has code(i, j), a main-board code (in scope) by default.
+const mainCode = (i, j) => `sh60${String(i * 100 + j).padStart(4, "0")}`;
+const chinextCode = (i, j) => `sz30${String(i * 100 + j).padStart(4, "0")}`;
+const factsOf = (lines, size, { code = mainCode, from = 0 } = {}) => Array.from({ length: lines }, (_, k) => {
+  const i = from + k;
+  return {
+    themeId: `t${i}`, themeName: `线${i}`, line: { id: `l${i}`, name: `线${i}`, tags: [] }, catalysts: [],
+    members: Array.from({ length: size }, (_, j) => ({ symbol: code(i, j), name: `股${i}-${j}` })),
+    counts: [{ date: "2026-12-18", read: true, lineUp: 50 - i }], lead: null,
+  };
+});
+
+test("the account's positions and orders are asked their previous close first, even after 90 members", async (t) => {
+  const { input, asked } = readerOn(t, {
+    facts: factsOf(8, 12),
+    positions: [{ symbol: "sh601999", name: "持着的" }],
+    orders: [{ symbol: "sz000999", name: "挂着的", side: "buy", status: "挂着" }],
+  });
+  const gathered = await input();
+  assert.equal(asked.length, PLAN_MAX_STOCKS);
+  assert.deepEqual(asked.slice(0, 2), ["sh601999", "sz000999"]);
+  assert.equal(gathered.stocks.get("sh601999").prevCloseCents, 1000);
+  assert.equal(gathered.stocks.get("sz000999").prevCloseCents, 1000);
+  // 96 kept members and the two: 18 left out by the 80, said with their number.
+  assert.ok(gathered.missing.includes(`昨收（只查了前 ${PLAN_MAX_STOCKS} 只，18 只没查）`), gathered.missing.join("、"));
+  // Every named stock is still in stocks; one not asked has no close.
+  assert.equal(gathered.stocks.size, 98);
+  assert.equal(gathered.stocks.get(mainCode(7, 11)).prevCloseCents, null);
+});
+
+test("each line's top member is asked before any line's fifth: the kept members by rank across lines", async (t) => {
+  const { input, asked } = readerOn(t, { facts: factsOf(8, 12) });
+  await input();
+  const at = (symbol) => asked.indexOf(symbol);
+  for (let i = 0; i < 8; i++) assert.equal(at(mainCode(i, 0)), i, `line ${i}'s first`);
+  const firsts = Math.max(...Array.from({ length: 8 }, (_, i) => at(mainCode(i, 0))));
+  for (let i = 0; i < 8; i++) assert.ok(at(mainCode(i, 4)) > firsts, `line ${i}'s fifth`);
+  // 80 asked of 8 lines: ten ranks; the eleventh and twelfth of every line wait.
+  for (let i = 0; i < 8; i++) {
+    assert.ok(at(mainCode(i, 9)) >= 0);
+    assert.equal(at(mainCode(i, 10)), -1);
+  }
+  // The leader listed last in its line is that line's top member: it is asked in the first rank.
+  const facts = factsOf(3, 12);
+  facts[2].lead = { symbol: mainCode(2, 11) };
+  const ranked = readerOn(t, { facts });
+  await ranked.input();
+  assert.equal(ranked.asked.indexOf(mainCode(2, 11)), 2);
+});
+
+test("a member beyond the line's cap is not asked, even with room: it is not in the evidence", async (t) => {
+  const { input, asked } = readerOn(t, { facts: factsOf(2, 14) });
+  const gathered = await input();
+  assert.equal(asked.length, 24);
+  for (const j of [12, 13]) {
+    assert.equal(asked.includes(mainCode(0, j)), false);
+    assert.equal(gathered.stocks.get(mainCode(0, j)).prevCloseCents, null);
+  }
+  assert.equal(gathered.missing.some((what) => what.includes("只查了前")), false, gathered.missing.join("、"));
+  // The auction round keeps six a line, so it asks six a line.
+  const auction = readerOn(t, { facts: factsOf(2, 14) });
+  await auction.input("auction");
+  assert.equal(auction.asked.length, 12);
+});
+
+test("members out of the account's scope are asked last, after the owner's voided codes, and only when there is room", async (t) => {
+  // Line i: members 0–2 on the main board, 3–4 on the ChiNext board (out of scope).
+  const code = (i, j) => (j < 3 ? mainCode(i, j) : chinextCode(i, j));
+  const small = readerOn(t, { facts: factsOf(2, 5, { code }), voided: ["sh603333"] });
+  await small.input();
+  assert.deepEqual(small.asked, [
+    mainCode(0, 0), mainCode(1, 0), mainCode(0, 1), mainCode(1, 1), mainCode(0, 2), mainCode(1, 2),
+    "sh603333",
+    code(0, 3), code(1, 3), code(0, 4), code(1, 4),
+  ]);
+  // No room: 84 main-board members before a ChiNext line; its members are not asked, and are counted as left out.
+  const crowded = readerOn(t, { facts: [...factsOf(7, 12), ...factsOf(1, 12, { code: chinextCode, from: 7 })] });
+  const gathered = await crowded.input();
+  assert.equal(crowded.asked.length, 80);
+  assert.equal(crowded.asked.some((symbol) => symbol.startsWith("sz30")), false);
+  assert.ok(gathered.missing.includes(`昨收（只查了前 ${PLAN_MAX_STOCKS} 只，16 只没查）`), gathered.missing.join("、"));
 });
 
 test("each member carries the owner's, the model's and the rules' identity", async (t) => {
