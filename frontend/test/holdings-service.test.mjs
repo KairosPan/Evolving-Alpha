@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStore } from "../workbench-store.mjs";
 import { createHoldingsService } from "../holdings-service.mjs";
+import { PAST_CALENDAR, dayAfter } from "./fixtures/calendar-edge.mjs";
 
 const quote = (symbol, last, previousClose) => ({ symbol, name: symbol, last, previousClose, changePercent: (last / previousClose - 1) * 100, quality: "current" });
 const QUOTES = [quote("sz002242", 35.6, 37), quote("sz002696", 16.48, 16.3), quote("sh600261", 12.05, 12)];
@@ -394,8 +395,9 @@ test("walk-through: the default trade date is the last trading day, never a week
   // A trading day stays itself; past the calendar the day is left alone.
   time = new Date("2026-12-07T08:00:00+08:00");
   assert.equal((await service.view()).defaultTradeDate, "2026-12-07");
-  time = new Date("2027-01-03T08:00:00+08:00");
-  assert.equal((await service.view()).defaultTradeDate, "2027-01-03");
+  const sundayPast = dayAfter(PAST_CALENDAR, -1);
+  time = new Date(`${sundayPast}T08:00:00+08:00`);
+  assert.equal((await service.view()).defaultTradeDate, sundayPast);
 });
 
 test("walk-through: an opening's record carries the day its holdings stand as of", async () => {

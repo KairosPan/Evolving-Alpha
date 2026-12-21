@@ -1649,7 +1649,7 @@ test("a new word that is also today's regular candidate (the same tag) is handed
   assert.deepEqual(calls[0].candidates.map((c) => [c.tag, Boolean(c.newWord)]), [["JEPA", false], ["香精", true]]);
 });
 
-// ---- stage 3: a new word the model made a line gets its theme that evening ----
+// ---- stage 3 (2026-12-18, the owner): a new word the model made a line gets its theme the day the line is on the main tier ----
 
 const wordRunOn = (date, words, id = "w1") => ({ ...wordRun(words, id), date });
 // A namer standing in for the model: each new word handed over becomes a new line (as decisionsOf writes it).
@@ -1671,117 +1671,120 @@ function wordNamer(get, { judge = "new" } = {}) {
     },
   };
 }
-async function wordSetup(t, { words = ["JEPA"], date = DATE, seed = [], judge, now = EVENING, dayBook = null, reasons } = {}) {
+// `reasons` is read at each ask: set the next day's tags on it after the evening.
+async function wordSetup(t, { words = ["JEPA"], date = DATE, seed = [], judge, now = EVENING, dayBook = null, reasons = new Map(), log } = {}) {
   let made;
   const namer = wordNamer(() => made.lines, { judge });
-  made = await setup(t, { seed, namer, now, dayBook, reasons: reasons ?? new Map(), deps: { newWordsOf: (day) => (day === date ? { record: wordRunOn(date, words), earlier: [] } : null) } });
-  return { ...made, namer };
+  made = await setup(t, { seed, namer, now, dayBook, reasons, log, deps: { newWordsOf: (day) => (day === date ? { record: wordRunOn(date, words), earlier: [] } : null) } });
+  return { ...made, namer, reasons };
 }
 const sixteen = () => Array.from({ length: 16 }, (_, i) => theme(`t${i}`, `题材${i}`, [`sh6010${String(i).padStart(2, "0")}`]));
 const newWordThemes = (themes) => themes.list().filter((x) => x.id.startsWith("line-n"));
+const NEXT = "2026-12-15";
+const at = (hhmm) => `${NEXT}T${hhmm}:00.000Z`;
+// The next day the word's line is on the main tier: three of its limit-ups, the first on three boards.
+const MAIN_TIER = [{ ...POOL[0], streak: 3 }, { ...POOL[1], streak: 2 }, POOL[2]];
+const onMainTier = (made, word = "JEPA", stocks = MAIN_TIER) => { for (const s of stocks) made.reasons.set(s.symbol, [`${word}世界模型`]); return stocks; };
+async function evening(made, date = DATE) {
+  await made.lines.closeDay({ date, stocks: POOL, at: EVENING });
+  await made.lines.settled();
+}
 
-test("the closing round's new line of a new word gets its theme that evening: line-<id>, 领涨, filed under the day", async (t) => {
-  const { lines, themes, records } = await wordSetup(t);
-  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
-  await lines.settled();
-  const [made] = newWordThemes(themes);
-  assert.equal(made.id, "line-n0");
-  assert.equal(made.name, "JEPA·新线");
-  assert.deepEqual(made.cores.map((m) => [m.name, m.role]), [["浙大网新", "领涨"], ["云鼎科技", "领涨"]]);
-  assert.ok(made.description.startsWith(`${DATE} 收盘后自动加的：`));
-  assert.ok(made.description.endsWith("没核实。"));
-  assert.deepEqual(made.reasonWords, ["JEPA"]);
-  const last = records().at(-1);
-  assert.deepEqual([last.kind, last.action, last.by, last.day, last.origin?.word, last.why], ["theme.change", "create", "rule", DATE, "JEPA", "盘后新词 JEPA，模型认成新线"]);
-  assert.equal(lines.state().themes.get("line-n0").owner, "agent");
-  const shown = lines.changes(DATE).find((c) => c.text === "新建题材“JEPA·新线”");
-  assert.equal(shown?.origin?.word, "JEPA");
-  assert.equal(shown.canUndo, true);
-  assert.deepEqual(lines.wordOrigins().get("jepa"), { created: true, theme: { id: "line-n0", name: "JEPA·新线" } });
-  // Nothing more at the next look: no second theme, no second line.
-  const count = lines.state().lines.size;
-  await lines.look({ date: DATE, stocks: POOL, at: "2026-12-14T13:00:00.000Z" });
-  assert.equal(newWordThemes(themes).length, 1);
-  assert.equal(lines.state().lines.size, count);
+test("the closing round's new line of a new word gets no theme that evening: it waits for the main tier", async (t) => {
+  const made = await wordSetup(t);
+  await evening(made);
+  assert.deepEqual(newWordThemes(made.themes), []);
+  assert.equal(made.records().some((r) => r.kind === "theme.change" || r.kind === "theme.noRoom"), false);
+  assert.deepEqual(made.lines.wordOrigins().get("jepa"), { created: true });
+  // A look that evening, the line below the main tier: still none.
+  await made.lines.look({ date: DATE, stocks: POOL, at: "2026-12-14T13:00:00.000Z" });
+  assert.deepEqual(newWordThemes(made.themes), []);
 });
 
-test("one new word's theme a day: the first of the run's order", async (t) => {
-  const { lines, themes } = await wordSetup(t, { words: ["JEPA", "香精"] });
-  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
-  await lines.settled();
-  await lines.look({ date: DATE, stocks: POOL, at: "2026-12-14T13:00:00.000Z" });
-  await lines.fillNewWords();
-  assert.deepEqual(newWordThemes(themes).map((x) => x.name), ["JEPA·新线"]);
+test("the day the new word's line is on the main tier it gets its theme, with the word's keywords and note, filed under that day", async (t) => {
+  const made = await wordSetup(t);
+  await evening(made);
+  await made.lines.look({ date: NEXT, stocks: onMainTier(made), at: at("02:00") });
+  const [theme] = newWordThemes(made.themes);
+  assert.equal(theme?.id, "line-n0");
+  assert.equal(theme.name, "JEPA·新线");
+  assert.deepEqual(theme.cores.map((m) => [m.name, m.role]), [["浙大网新", "领涨"], ["云鼎科技", "领涨"], ["杭钢股份", "领涨"]]);
+  assert.ok(theme.description.startsWith(`${NEXT} 盘中自动加的：据涨停原因说，有新催化。出处：12-14 的盘后新词，开盘啦口径的涨停原因里 2 家带“JEPA”`), theme.description);
+  assert.ok(theme.description.endsWith("原因是别人写的，没核实。"));
+  assert.deepEqual(theme.reasonWords, ["JEPA"]);
+  const last = made.records().at(-1);
+  assert.deepEqual([last.kind, last.action, last.by, last.day, last.origin?.word, last.why],
+    ["theme.change", "create", "rule", NEXT, "JEPA", "这条线今天是主线（龙头 浙大网新 3 板，涨停 3 家），还没有题材。"]);
+  assert.equal(made.lines.state().themes.get("line-n0").owner, "agent");
+  const shown = made.lines.changes(NEXT).find((c) => c.text === "新建题材“JEPA·新线”");
+  assert.deepEqual([shown?.origin?.word, shown?.canUndo], ["JEPA", true]);
+  assert.deepEqual(made.lines.wordOrigins().get("jepa"), { created: true, theme: { id: "line-n0", name: "JEPA·新线" } });
+  // One theme for the line: the next looks make no other.
+  await made.lines.look({ date: NEXT, stocks: MAIN_TIER, at: at("02:03") });
+  assert.equal(newWordThemes(made.themes).length, 1);
 });
 
-test("no theme for a word joined to a line already, for a line the owner made, after an undo or a deletion by hand", async (t) => {
+test("two new words' lines on the main tier the same day both get their themes: no cap of one a word's day any more", async (t) => {
+  const made = await wordSetup(t, { words: ["JEPA", "香精"] });
+  await evening(made);
+  const other = [{ ...POOL[3], streak: 4 }, { ...POOL[4], streak: 2 }, stock("sz000001", "平安银行", 1)];
+  await made.lines.look({ date: NEXT, stocks: [...onMainTier(made), ...onMainTier(made, "香精", other)], at: at("02:00") });
+  assert.deepEqual(newWordThemes(made.themes).map((x) => x.name).sort(), ["JEPA·新线", "香精·新线"]);
+});
+
+test("a word joined to a line, or a line someone else made of it, gets the line's regular theme at the main tier; an undone or deleted one is not made again", async (t) => {
   const joined = await wordSetup(t, { judge: "l1" });
   await joined.lines.decide([line("l1", "国产算力")], OWNER);
-  await joined.lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
-  await joined.lines.settled();
-  assert.equal(joined.themes.list().length, 0);
+  await evening(joined);
+  await joined.lines.look({ date: NEXT, stocks: onMainTier(joined), at: at("02:00") });
+  const regular = joined.themes.list().find((x) => x.id === "line-l1");
+  assert.deepEqual([regular?.description, "reasonWords" in regular, joined.records().at(-1).origin], ["国产算力催化", false, undefined]);
 
   const owners = await wordSetup(t);
-  await owners.lines.decide([{ ...line("lo", "JEPA"), origin: { kind: "newWord", word: "JEPA", record: "w1" } }], { ...OWNER, day: DATE });
-  await owners.lines.fillNewWords();
-  assert.equal(owners.themes.list().length, 0);
+  await owners.lines.decide([{ ...line("lo", "JEPA"), origin: { kind: "newWord", word: "JEPA", record: "w1" } }, { ...bind("JEPA世界模型", "lo") }], { ...OWNER, day: DATE });
+  await owners.lines.look({ date: NEXT, stocks: onMainTier(owners), at: at("02:00") });
+  assert.equal(owners.themes.list().find((x) => x.id === "line-lo")?.description, "国产算力催化", "a line the owner made gets the regular theme");
 
   const undone = await wordSetup(t);
-  await undone.lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
-  await undone.lines.settled();
-  await undone.lines.undo(undone.records().at(-1).id);
-  assert.equal(undone.themes.list().length, 0);
-  await undone.lines.look({ date: DATE, stocks: POOL, at: "2026-12-14T13:00:00.000Z" });
-  await undone.lines.fillNewWords();
-  assert.equal(undone.themes.list().length, 0);
+  await evening(undone);
+  await undone.lines.look({ date: NEXT, stocks: onMainTier(undone), at: at("02:00") });
+  await undone.lines.undo(undone.records().find((r) => r.kind === "theme.change" && r.action === "create").id);
+  await undone.lines.look({ date: NEXT, stocks: MAIN_TIER, at: at("02:03") });
+  assert.deepEqual(newWordThemes(undone.themes), []);
 
   const deleted = await wordSetup(t);
-  await deleted.lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
-  await deleted.lines.settled();
+  await evening(deleted);
+  await deleted.lines.look({ date: NEXT, stocks: onMainTier(deleted), at: at("02:00") });
   deleted.themes.remove("line-n0");
-  await deleted.lines.look({ date: DATE, stocks: POOL, at: "2026-12-14T13:00:00.000Z" });
-  await deleted.lines.fillNewWords();
-  assert.equal(deleted.themes.list().length, 0);
+  await deleted.lines.look({ date: NEXT, stocks: MAIN_TIER, at: at("02:03") });
+  assert.deepEqual(newWordThemes(deleted.themes), []);
 });
 
-test("no room: one note a day, nothing deleted; once there is room it is made, filed under the word's day", async (t) => {
-  const { lines, themes, records } = await wordSetup(t, { seed: sixteen() });
-  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
-  await lines.settled();
-  assert.equal(themes.list().length, 16);
-  for (const at of ["2026-12-14T13:00:00.000Z", "2026-12-14T13:03:00.000Z", "2026-12-14T13:06:00.000Z"]) await lines.look({ date: DATE, stocks: POOL, at });
-  const notes = records().filter((r) => r.kind === "theme.noRoom");
+test("no room at the main tier: one note a day with the word, nothing deleted; made at a later look on the main tier once there is room", async (t) => {
+  const made = await wordSetup(t, { seed: sixteen() });
+  await evening(made);
+  for (const hhmm of ["02:00", "02:03", "02:06"]) await made.lines.look({ date: NEXT, stocks: onMainTier(made), at: at(hhmm) });
+  assert.equal(made.themes.list().length, 16);
+  const notes = made.records().filter((r) => r.kind === "theme.noRoom");
   assert.equal(notes.length, 1);
-  assert.deepEqual([notes[0].themeId, notes[0].day, notes[0].origin?.word], ["line-n0", DATE, "JEPA"]);
-  assert.match(lines.wordOrigins().get("jepa").noRoom, /题材最多 16 个/);
-  themes.remove("t3");
-  await lines.fillNewWords();
-  assert.equal(newWordThemes(themes).length, 1);
-  assert.equal(records().at(-1).day, DATE);
-  assert.equal(lines.wordOrigins().get("jepa").noRoom, undefined);
+  assert.deepEqual([notes[0].themeId, notes[0].day, notes[0].origin?.word], ["line-n0", NEXT, "JEPA"]);
+  assert.match(made.lines.wordOrigins().get("jepa").noRoom, /题材最多 16 个/);
+  made.themes.remove("t3");
+  await made.lines.look({ date: NEXT, stocks: [POOL[0]], at: at("02:09") });
+  assert.deepEqual(newWordThemes(made.themes), [], "room, but the line below the main tier: not yet");
+  await made.lines.look({ date: NEXT, stocks: MAIN_TIER, at: at("02:12") });
+  assert.equal(newWordThemes(made.themes).length, 1);
+  assert.equal(made.lines.wordOrigins().get("jepa").noRoom, undefined);
 });
 
-test("made up for on the two trading days after the word's day, not later", async (t) => {
-  const D = "2026-12-16";
-  const { lines, themes } = await wordSetup(t, { seed: sixteen(), date: D, now: "2026-12-16T12:30:00.000Z" });
-  await lines.closeDay({ date: D, stocks: POOL, at: "2026-12-16T12:30:00.000Z" });
-  await lines.settled();
-  themes.remove("t0");
-  await lines.look({ date: "2026-12-21", stocks: POOL, at: "2026-12-21T02:00:00.000Z" });
-  assert.equal(newWordThemes(themes).length, 0);
-  await lines.look({ date: "2026-12-18", stocks: POOL, at: "2026-12-18T02:00:00.000Z" });
-  assert.equal(newWordThemes(themes).length, 1);
-});
-
-test("before its line is over the naming bar the new word's theme gathers the line's limit-ups at the end", async (t) => {
-  const reasons = new Map([["sh600126", ["JEPA世界模型"]]]);
-  const { lines, themes } = await wordSetup(t, { reasons });
-  await lines.closeDay({ date: DATE, stocks: POOL.slice(0, 2), at: EVENING });
-  await lines.settled();
-  await lines.look({ date: "2026-12-15", stocks: [POOL[2]], at: "2026-12-15T02:00:00.000Z" });
-  const [made] = newWordThemes(themes);
-  assert.deepEqual(made.cores.map((m) => m.name), ["浙大网新", "云鼎科技"]);
-  assert.deepEqual(made.followers.map((m) => [m.name, m.role]), [["杭钢股份", "同题材观察"]]);
+test("no room is said as a promise while the word's line is there; merged away it is 'missed'", async (t) => {
+  const made = await wordSetup(t, { seed: sixteen() });
+  await evening(made);
+  await made.lines.look({ date: NEXT, stocks: onMainTier(made), at: at("02:00") });
+  await made.lines.decide([line("lz", "别的"), { kind: "line.merge", from: "n0", into: "lz" }], OWNER);
+  const merged = made.lines.wordOrigins().get("jepa");
+  assert.equal(merged.noRoom, undefined);
+  assert.match(merged.missed, /题材最多 16 个/);
 });
 
 test("spareThemes: the two agent themes longest without a limit-up, never seen first", async (t) => {
@@ -1802,35 +1805,13 @@ test("spareThemes: the two agent themes longest without a limit-up, never seen f
   assert.deepEqual(lines.spareThemes(DATE), [{ themeId: "auto-c", name: "租", last: null }, { themeId: "auto-a", name: "光", last: "2026-12-10" }]);
 });
 
-test("no room said as a promise only while it can still be kept: past the window, or the day's one made, it is 'missed'", async (t) => {
-  const D = "2026-12-16";
-  const now = "2026-12-16T12:30:00.000Z";
-  let made;
-  const namer = wordNamer(() => made.lines);
-  made = await setup(t, { seed: sixteen(), namer, now, reasons: new Map(), deps: { newWordsOf: (day) => (day === D ? { record: wordRunOn(D, ["JEPA"]), earlier: [] } : null) } });
-  const { lines } = made;
-  await lines.closeDay({ date: D, stocks: POOL, at: now });
-  await lines.settled();
-  assert.match(lines.wordOrigins().get("jepa").noRoom, /题材最多 16 个/);
-  assert.equal(lines.wordOrigins({ today: "2026-12-18" }).get("jepa").noRoom !== undefined, true);
-  const late = lines.wordOrigins({ today: "2026-12-21" }).get("jepa");
-  assert.equal(late.noRoom, undefined);
-  assert.match(late.missed, /题材最多 16 个/);
-  // The line merged away: no promise either.
-  await lines.decide([line("lz", "别的"), { kind: "line.merge", from: "n0", into: "lz" }], OWNER);
-  const merged = lines.wordOrigins({ today: "2026-12-18" }).get("jepa");
-  assert.equal(merged.noRoom, undefined);
-});
-
-test("a theme the list refuses for another reason than room is not 'no room'", async (t) => {
+test("a new word's theme the list refuses for another reason than room is not 'no room'", async (t) => {
   const logged = [];
-  let made;
-  const namer = wordNamer(() => made.lines);
-  made = await setup(t, { namer, reasons: new Map(), log: (l) => logged.push(l), deps: { newWordsOf: (day) => (day === DATE ? { record: wordRunOn(DATE, ["JEPA"]), earlier: [] } : null) } });
+  const made = await wordSetup(t, { log: (l) => logged.push(l) });
+  await evening(made);
   const realUpsert = made.themes.upsert;
   made.themes.upsert = async () => { throw new RangeError("分组依据的每一条要有标题。"); };
-  await made.lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
-  await made.lines.settled();
+  await made.lines.look({ date: NEXT, stocks: onMainTier(made), at: at("02:00") });
   made.themes.upsert = realUpsert;
   assert.equal(made.records().filter((r) => r.kind === "theme.noRoom").length, 0);
   assert.ok(logged.some((l) => l.includes("分组依据的每一条要有标题")));

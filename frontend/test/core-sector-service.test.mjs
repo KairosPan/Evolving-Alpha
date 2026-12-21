@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { barCacheIn, createCoreSectorService, MAX_SECTOR_GROUPS, MAX_SECTOR_RESOURCES } from "../core-sector-service.mjs";
 import { CORE_GROUPS } from "../core-sector-config.mjs";
 import { createStore } from "../workbench-store.mjs";
+import { PAST_CALENDAR } from "./fixtures/calendar-edge.mjs";
 
 const groups = [{
   id: "robotics", name: "机器人", description: "测试观察组",
@@ -40,7 +41,7 @@ test("default date follows completed Shanghai sessions and rejects non-trading/f
     assert.throws(() => f.service.validateDate(invalid), RangeError);
   f.setTime("2026-10-08T12:00:00+08:00");
   assert.equal(f.service.validateDate(), "2026-09-30", "Golden Week calendar must be respected");
-  f.setTime("2027-01-04T12:00:00+08:00");
+  f.setTime(`${PAST_CALENDAR}T12:00:00+08:00`);
   assert.throws(() => f.service.validateDate(), RangeError);
 });
 

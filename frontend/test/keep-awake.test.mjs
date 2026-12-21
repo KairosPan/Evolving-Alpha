@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createKeepAwake } from "../keep-awake.mjs";
 import { createWorkbenchServer, liveServerOptions } from "../server.mjs";
+import { PAST_CALENDAR } from "./fixtures/calendar-edge.mjs";
 
 const at = (date, clock) => new Date(`${date}T${clock}+08:00`);
 
@@ -205,7 +206,7 @@ test("keep-awake: a spawn that fails is logged and never throws", async () => {
 });
 
 test("keep-awake: past the calendar's end nothing runs", () => {
-  const clock = fakeClock(at("2027-01-04", "10:00:00"));
+  const clock = fakeClock(at(PAST_CALENDAR, "10:00:00"));
   const { spawn, calls } = fakeSpawn(clock);
   const logs = [];
   const awake = createKeepAwake({ spawn, now: clock.now, timers: clock.timers, pid: 1, log: (m) => logs.push(m) });

@@ -6,6 +6,7 @@ import {
   ANALYSIS_JSON_SCHEMA,
   ANALYSIS_CONTRACT_HINT,
 } from "../analysis-contract.mjs";
+import { PAST_CALENDAR } from "./fixtures/calendar-edge.mjs";
 
 function snapshot({
   asOf = "2026-10-12T02:00:00Z",
@@ -481,8 +482,8 @@ test("context is snapshot-bound and copied evidence cannot be relabeled after as
 test("unknown calendar year never yields CURRENT regardless of provider quality", () => {
   const context = buildAnalysisContext(
     snapshot({
-      asOf: "2027-01-04T02:00:00Z",
-      quotedAt: "2027-01-04T09:59:30+08:00",
+      asOf: `${PAST_CALENDAR}T02:00:00Z`,
+      quotedAt: `${PAST_CALENDAR}T09:59:30+08:00`,
     }),
   );
   assert.equal(context.session.status, "unknown");

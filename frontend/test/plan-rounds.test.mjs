@@ -7,6 +7,7 @@ import { createStore } from "../workbench-store.mjs";
 import { createPlanBook, inForce } from "../plan-ledger.mjs";
 import { ROUND_TIMES, createPlanRounds, targetOf } from "../plan-rounds.mjs";
 import { goodPlan } from "./fixtures/plan-fixtures.mjs";
+import { LAST_TRADING_DAY } from "./fixtures/calendar-edge.mjs";
 
 const FRIDAY = "2026-12-18";
 const MONDAY = "2026-12-21";
@@ -352,9 +353,9 @@ test("past the calendar nothing runs and status says so", async (t) => {
   assert.equal(s.requests.length, 0);
   assert.equal(s.rounds.status().note, "交易日历缺失，预案停了");
   assert.equal(s.rounds.status().none, "今天没有预案：交易日历缺失，预案停了");
-  // 12-31 is covered, the next trading day is not: no close round.
-  const last = setup(t, { start: at("2026-12-31", "20:40:00") });
-  assert.equal(targetOf("close", at("2026-12-31", "20:40:00")), null);
+  // The last trading day is covered, the next one is not: no close round.
+  const last = setup(t, { start: at(LAST_TRADING_DAY, "20:40:00") });
+  assert.equal(targetOf("close", at(LAST_TRADING_DAY, "20:40:00")), null);
   await last.rounds.tick();
   assert.equal(last.requests.length, 0);
   assert.equal(last.rounds.status().note, "交易日历缺失，预案停了");

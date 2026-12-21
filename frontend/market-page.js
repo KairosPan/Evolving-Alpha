@@ -23,7 +23,7 @@ const MINUS = "−";
 const VIEWS = [["mine", "我关注的"], ["top", "最强行业"]];
 const STALE_QUOTES = "行情暂时拿不到，下面是上一次的数据。";
 const NO_QUOTES = "行情暂时拿不到。";
-const NO_CALENDAR = "交易日历只核实到 2026-12-31，价格日期没法核对。";
+const NO_CALENDAR = "交易日历还没补到这一天，价格日期没法核对。";
 // What the daily bars give the board: the sector index's change, and each
 // leader's streak wording and strength against the sector. The followers and
 // the up/down count come from the quotes.

@@ -1714,14 +1714,7 @@ export function createWorkbenchServer({
           } catch (error) {
             console.error(`删题材后账本没记上挂靠结束：${error?.message ?? error}`);
           }
-          // Room made: a new word's theme waiting for it is made now, not at the next look (not waited for).
-          try {
-            const lines = lineService();
-            if (typeof lines.fillNewWords === "function")
-              Promise.resolve(lines.fillNewWords()).catch((error) => console.error(`删题材后补建盘后新词的题材没成：${error?.message ?? error}`));
-          } catch (error) {
-            console.error(`删题材后补建盘后新词的题材没成：${error?.message ?? error}`);
-          }
+          // A new word's theme waiting for room is made at the next look that finds its line on the main tier.
           res.writeHead(204, { "Cache-Control": "no-store" });
           res.end();
         },

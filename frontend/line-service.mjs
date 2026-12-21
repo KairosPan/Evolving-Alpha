@@ -29,13 +29,14 @@
 // settled().
 //
 // Besides the ledger kinds, the file keeps one note the fold skips:
-//   { v: 1, id, at, by: "rule", run: null, why: <reason>, evidence: [], day, kind: "theme.noRoom", themeId, lineId, name }
-// written at most once a trading day per theme (or per line still without one).
+//   { v: 1, id, at, by: "rule", run: null, why: <reason>, evidence: [], day, kind: "theme.noRoom", themeId, lineId, name, origin? }
+// written at most once a trading day per theme (or per line still without one);
+// `origin` (a new word's) when the theme was a new word's line's.
 import { randomUUID } from "node:crypto";
 import { LEDGER_FILE, ROUND_WHY, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
 import { groupByLines, meetsNamingBar, lineCounts } from "./line-groups.mjs";
 import { pickRound, unboundTagsOf, handKeysOf, tagsOfGroup } from "./line-neighbors.mjs";
-import { QUIET_DAYS, planThemeSync, themeIdOf, wordsOf } from "./line-themes.mjs";
+import { QUIET_DAYS, planThemeSync, themeForLine, wordsOf } from "./line-themes.mjs";
 import { newWordTheme } from "./new-word-theme.mjs";
 import { noRoomReason } from "./themes-service.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
@@ -74,9 +75,6 @@ const NOT_IN_ANSWER = "这份答案里没有这只股票的这个身份。";
 const NOT_ON_THEME = "这个题材里没有这只股票。";
 const NO_IGNITION = "这份答案没有起爆日和驱动。";
 const ANSWER_WHY = "模型答“谁是龙头”";
-// A new word's theme is made up for on the two trading days after the word's day.
-const NEW_WORD_DAYS = 2;
-const newWordWhy = (word) => `盘后新词 ${word}，模型认成新线`;
 const isNewWordOrigin = (r) => r?.origin?.kind === "newWord" && typeof r.origin.word === "string" && r.origin.word !== "";
 const ADOPT_WHY = "你采纳了模型的提议";
 
@@ -196,7 +194,10 @@ function textOf(r, byId) {
  *   closeInputOf): the day's new words after the close; the closing round
  *   hands those still waiting for the model after the regular candidates
  *   (new-word-candidates.mjs, three at most, within the round's eight), and a
- *   retry works them out again from the same run.
+ *   retry works them out again from the same run. A line the model made of a
+ *   new word gets its theme the day it is on the main tier, like any line's,
+ *   with the word's keywords and note read from that day's run (not on the
+ *   word's evening: the owner, 2026-12-18).
  *   wide: whether a candidate is handed with its neighbours and the round
  *   with the day's other unbound tags (line-neighbors.mjs), and a candidate
  *   of two goes early when it and its neighbours are over the bar; off, the
@@ -403,8 +404,6 @@ export function createLineService({
       if (handed.date === date) for (const g of candidates) unmarkHanded(handed.close, g);
       closeAgain(date, "起名");
     }));
-    // The new words the model made lines of get their themes once the naming has ended (named or not).
-    keep(named.then(() => serial(() => placeNow(date, isoOf(now())))).catch((error) => log(`盘后新词的题材没建（${date}）：${error?.message ?? error}`)));
     startAnswering(named, { date, at });
   }
 
@@ -576,101 +575,36 @@ export function createLineService({
     append({ v: 1, id: newId(), at, by: "rule", run: null, why: reason, evidence: [], day, kind: NO_ROOM, themeId, lineId, name, ...(origin ? { origin } : {}) });
   }
 
-  // The new words the model made lines of in the closing round of `day`
-  // or the two trading days before (filed under that day) get their themes
-  // (稿子第六节): one a word's day at most (undone or not, it was that day's);
-  // a line that has or had a theme of any kind, or was merged away, gets none;
-  // the words in the order of the day's run. No room: one note a day, nothing
-  // else moved, tried again at the next check while the window lasts.
-  async function placeNow(date, at) {
-    if (typeof newWordsOf !== "function") return;
-    let days = [date];
-    try { days = [date, ...previousTradingDatesImpl(date, NEW_WORD_DAYS)]; } catch { /* off the calendar: the day only */ }
-    for (const day of days) {
-      const all = load();
-      let s = state();
-      const made = all.filter((r) => r.kind === "line.create" && r.by === "model" && isNewWordOrigin(r) && dayOf(r) === day && !s.undone.has(r.id));
-      if (!made.length) continue;
-      if (all.some((r) => r.kind === "theme.change" && r.action === "create" && isNewWordOrigin(r) && dayOf(r) === day)) continue;
-      let input = null;
-      try { input = newWordsOf(day); } catch (error) { tellOnce(`words:${day}`, `盘后新词的记录没读出来（${day}）：${error?.message ?? error}`); }
-      const result = input?.record?.result ?? {};
-      const entries = [...(Array.isArray(result.words) ? result.words : []), ...(Array.isArray(result.earlier) ? result.earlier : [])]
-        .filter((entry) => typeof entry?.word === "string");
-      const rank = (word) => entries.findIndex((entry) => tagKey(entry.word) === tagKey(word));
-      const ordered = made.filter((r) => rank(r.origin.word) >= 0).sort((a, b) => rank(a.origin.word) - rank(b.origin.word));
-      for (const r of ordered) {
-        s = state();
-        const line = s.lines.get(r.line?.id);
-        if (!line || line.mergedInto !== null) continue;
-        const themeId = themeIdOf(line.id);
-        const listed = themes.list();
-        const had = listed.some((t) => t.id === themeId) || themeOfLine(line.id, s, listed) ||
-          load().some((x) => (x.kind === "theme.change" || x.kind === "theme.link") && (x.themeId === themeId || (x.lineId && lineOf(s, x.lineId)?.id === line.id)));
-        if (had) continue;
-        const entry = entries[rank(r.origin.word)];
-        const tags = load().filter((x) => x.kind === "tag.bind" && x.match !== "word" && x.lineId === line.id && x.run === r.run && !s.undone.has(x.id))
-          .map((x) => x.tag);
-        const theme = newWordTheme({ day, line, entry, pool: poolOn(day), tags, poolSource: { label: `同花顺涨停池（${day}）`, url: POOL_URL } });
-        if (!theme) {
-          tellOnce(`few:${themeId}`, `盘后新词 ${r.origin.word} 能放进题材的沪深股票不到 2 只，没建题材`);
-          continue;
-        }
-        const origin = { kind: "newWord", word: r.origin.word, record: r.origin.record };
-        const who = { themeId, lineId: line.id, name: theme.name };
-        const reason = noRoomReason(listed, theme);
-        if (reason !== null) { noteNoRoom(who, reason, at, day, origin); continue; }
-        let saved;
-        try {
-          saved = await themes.upsert(theme);
-        } catch (error) {
-          // Room is checked above: a refusal for another reason is no matter of room, and deleting a theme would not help.
-          const room = error instanceof RangeError ? noRoomReason(themes.list(), theme) : null;
-          if (room !== null) noteNoRoom(who, room, at, day, origin);
-          else tellOnce(`refused:${themeId}:${day}`, `盘后新词 ${r.origin.word} 的题材没存上：${error?.message ?? error}`);
-          continue;
-        }
-        record({ kind: "theme.change", themeId, themeName: saved.name, lineId: line.id, action: "create", before: null, after: saved }, meta(at, "rule", { why: newWordWhy(r.origin.word), day, origin }));
-        break;
-      }
-    }
-  }
-  // The day's pool for a new word's theme: the close's own, else the day book's (boards and first seals).
-  function poolOn(day) {
-    if (closing?.date === day && Array.isArray(closing.pool)) return closing.pool;
-    const up = dayBook?.days?.().get(day)?.up ?? {};
-    return Object.entries(up).map(([symbol, e]) => ({ symbol, name: e?.n, streak: e?.s, firstSealTime: e?.f }));
-  }
-  // The new words' themes still below the naming bar: made of a new word, no member change by the rules since.
-  function youngThemes() {
+  // The lines the model made of a new word in a closing round, still in
+  // effect: Map lineId -> { word, record, run, day } (`day` the word's day).
+  // Each gets its theme the day it is on the main tier, like any line's, but
+  // built with the word's keywords and note (new-word-theme.mjs) and recorded
+  // with the word's origin. A line someone else made of a word, or a word
+  // joined to a line, gets the line's regular theme.
+  function newWordLines() {
     const s = state();
-    const out = new Set();
-    for (const r of load()) {
-      if (r.kind !== "theme.change") continue;
-      if (r.action === "create" && isNewWordOrigin(r) && !s.undone.has(r.id)) out.add(r.themeId);
-      else if (r.action === "members" && r.by === "rule") out.delete(r.themeId);
-    }
-    return out;
-  }
-  // The lines a new word's theme of `date` itself may still be made for: on
-  // the word's evening a look between the model's line and its theme leaves
-  // the line to it (later days the rules make a theme on the main tier as usual).
-  function heldLines(date) {
-    const s = state();
-    const out = new Set();
+    const out = new Map();
     for (const r of load())
-      if (r.kind === "line.create" && r.by === "model" && isNewWordOrigin(r) && dayOf(r) === date && !s.undone.has(r.id) && stillPlaceable(date, r.line?.id, date)) out.add(r.line.id);
+      if (r.kind === "line.create" && r.by === "model" && isNewWordOrigin(r) && !s.undone.has(r.id) && s.lines.get(r.line?.id)?.mergedInto === null)
+        out.set(r.line.id, { word: r.origin.word, record: r.origin.record, run: r.run, day: dayOf(r) });
     return out;
   }
-  // The trading day of now: the session's (its quote date), else the latest closed one.
-  function today() {
+  // A new word's line's theme on `date`: the line's regular theme of the day,
+  // with the word's keywords (the word and the round's other tags for the
+  // line) and its note; `phase` 盘中 or 收盘后.
+  function newWordThemeOf(line, group, info, { date, phase, poolSource }) {
+    let entry = null;
     try {
-      return getMarketSession(now()).expectedQuoteDate ?? lastClosedDay(now());
-    } catch {
-      return null;
+      const result = typeof newWordsOf === "function" ? newWordsOf(info.day)?.record?.result ?? {} : {};
+      entry = [...(Array.isArray(result.words) ? result.words : []), ...(Array.isArray(result.earlier) ? result.earlier : [])]
+        .find((item) => typeof item?.word === "string" && tagKey(item.word) === tagKey(info.word)) ?? null;
+    } catch (error) {
+      tellOnce(`words:${info.day}`, `盘后新词的记录没读出来（${info.day}）：${error?.message ?? error}`);
     }
+    const s = state();
+    const tags = load().filter((x) => x.kind === "tag.bind" && x.match !== "word" && x.lineId === line.id && x.run === info.run && !s.undone.has(x.id)).map((x) => x.tag);
+    return newWordTheme({ theme: themeForLine(line, group, { poolSource }), date, phase, wordDay: info.day, word: info.word, line, entry, tags });
   }
-
   // Apply the planned actions in order; returns per-line results of this look.
   // `day` is the trading day looked at: the records are filed under it.
   async function applyActions(actions, at, s, day) {
@@ -679,11 +613,11 @@ export function createLineService({
     const note = (lineId, value) => results.set(lineId, { ...results.get(lineId), ...value });
     const noRoom = (action, reason) => {
       note(action.lineId, { noRoom: reason });
-      noteNoRoom({ themeId: action.themeId, lineId: action.lineId, name: action.before?.name ?? lineOf(state(), action.lineId)?.name ?? action.themeId }, reason, at, day);
+      noteNoRoom({ themeId: action.themeId, lineId: action.lineId, name: action.before?.name ?? lineOf(state(), action.lineId)?.name ?? action.themeId }, reason, at, day, action.origin ?? null);
     };
     for (const action of actions) {
       if (failed.has(action.themeId)) continue;
-      const m = meta(at, "rule", { why: action.why, day });
+      const m = meta(at, "rule", { why: action.why, day, origin: action.origin });
       switch (action.kind) {
         case "noRoom":
           noRoom(action, action.why);
@@ -715,7 +649,9 @@ export function createLineService({
             saved = await themes.upsert(action.after);
           } catch (error) {
             failed.add(action.themeId);
-            if (error instanceof RangeError) noRoom(action, error.message);
+            // A new word's theme the list refuses for another reason than room: deleting a theme would not help (stage 3's review).
+            const room = error instanceof RangeError && (!action.origin || noRoomReason(themes.list(), action.after) !== null);
+            if (room) noRoom(action, error.message);
             else log(`题材 ${action.themeId} 没存上：${error?.message ?? error}`);
             break;
           }
@@ -874,12 +810,6 @@ export function createLineService({
     const { basis, groups, unlabelled } = groupByLines(pool, (symbol) => tags.get(symbol) ?? [], s);
     if (basis !== "reason") {
       lastNameable = null;
-      // Grouped without reasons the list is not moved; a new word's theme waiting for room still is made.
-      try {
-        await placeNow(date, when);
-      } catch (error) {
-        log(`盘后新词的题材没建：${error?.message ?? error}`);
-      }
       return { basis, unlabelled, lines: groups.map((g) => ({ ...g, nameable: meetsNamingBar(g), stage: null, outcome: "none", themeId: null, themeName: null, reason: null })) };
     }
     let results = new Map();
@@ -891,23 +821,23 @@ export function createLineService({
       if (handDeleted(listed, s, when, date)) s = state();
       if (await foldNow(when, date)) { s = state(); listed = themes.list(); }
       stages = stagesOn(date, pool, tags, s, listed);
-      const actions = planThemeSync({
-        state: s, groups, themes: listed, quiet: quietOf(date, s),
-        poolSource: { label: `同花顺涨停池（${date}）`, url: POOL_URL },
+      const poolSource = { label: `同花顺涨停池（${date}）`, url: POOL_URL };
+      const words = newWordLines();
+      const phase = Date.parse(when) < closeOf(date) ? "盘中" : "收盘后";
+      const planned = planThemeSync({
+        state: s, groups, themes: listed, quiet: quietOf(date, s), poolSource,
         lastUp: lastUpOf(date),
         reordered: reorderedOn(date),
         byWords: (words) => pool.filter((stock) => hasWord(reasonText(tags.get(stock.symbol)), words)),
         stageOf: (lineId) => stages.get(lineId) ?? null,
-        young: youngThemes(),
-        held: heldLines(date),
+        themeOf: (line, group) => (words.has(line.id) ? newWordThemeOf(line, group, words.get(line.id), { date, phase, poolSource }) : themeForLine(line, group, { poolSource })),
+      });
+      // A new word's line's theme, and no room for it, carry the word (the 复盘 tab's new words say what became of it).
+      const actions = planned.map((action) => {
+        const info = (action.kind === "create" || (action.kind === "noRoom" && action.before === null)) ? words.get(action.lineId) : null;
+        return info ? { ...action, origin: { kind: "newWord", word: info.word, record: info.record } } : action;
       });
       results = await applyActions(actions, when, s, date);
-      // A new word's theme that found no room may find it now.
-      try {
-        await placeNow(date, when);
-      } catch (error) {
-        log(`盘后新词的题材没建：${error?.message ?? error}`);
-      }
       s = state();
       listed = themes.list();
     } catch (error) {
@@ -1243,23 +1173,17 @@ export function createLineService({
   // The words the model placed after the close (records with a new word's
   // origin still in effect): Map<tagKey(word), { created }>, `created` when a
   // new line was made of it.
-  // Whether a new word's theme of word-day `day` for `lineId` may still be
-  // made: the day within the window from `date`, none made of it that day,
-  // the line still there and not merged away.
-  function stillPlaceable(day, lineId, date) {
-    if (!date) return false;
-    let days = [date];
-    try { days = [date, ...previousTradingDatesImpl(date, NEW_WORD_DAYS)]; } catch { /* the day only */ }
-    if (!days.includes(day)) return false;
-    if (load().some((r) => r.kind === "theme.change" && r.action === "create" && isNewWordOrigin(r) && dayOf(r) === day)) return false;
+  // Whether a new word's theme for `lineId` may still be made: the line
+  // still there and not merged away (it is made the day the line is on the
+  // main tier, whenever that is).
+  function stillPlaceable(lineId) {
     const line = state().lines.get(lineId);
     return Boolean(line && line.mergedInto === null);
   }
 
-  // `today`: the trading day the words are read on (by default today's):
-  // a word whose theme found no room is `noRoom` while it may still be made
-  // (stillPlaceable), else `missed`.
-  function wordOrigins({ today: on = today() } = {}) {
+  // A word whose theme found no room is `noRoom` while it may still be made
+  // (stillPlaceable: there is no window), else `missed`.
+  function wordOrigins() {
     const s = state();
     const out = new Map();
     const of = (word) => {
@@ -1285,7 +1209,7 @@ export function createLineService({
       const at = value.at;
       delete value.at;
       if (value.noRoom === undefined || !at) continue;
-      if (!stillPlaceable(at.day, at.lineId, on)) { value.missed = value.noRoom; delete value.noRoom; }
+      if (!stillPlaceable(at.lineId)) { value.missed = value.noRoom; delete value.noRoom; }
     }
     return out;
   }
@@ -1392,11 +1316,6 @@ export function createLineService({
     changes,
     wordOrigins,
     spareThemes,
-    /** Make the themes of new words still waiting for room (after the owner deleted one). */
-    fillNewWords: () => serial(() => {
-      const date = today();
-      return date ? placeNow(date, isoOf(now())) : undefined;
-    }),
     /** What one record changed, in the words of the changes list. */
     describe: (record) => textOf(record, new Map(load().map((r) => [r.id, r]))),
     recheck,

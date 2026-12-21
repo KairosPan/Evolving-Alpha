@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { getMarketSession } from "../market-calendar.mjs";
+import { CALENDAR_COVERAGE, YEARS, calendarFrom, getMarketSession } from "../market-calendar.mjs";
+import { LAST_COVERED, LAST_TRADING_DAY, PAST_CALENDAR } from "./fixtures/calendar-edge.mjs";
 
 const session = (localTime) => getMarketSession(new Date(`${localTime}+08:00`));
 
@@ -14,7 +15,7 @@ test("National Day preserves September 30 quotes and names October 8 reopening",
     expectedQuoteDate: "2026-09-30",
     isOpen: false,
     nextTradingDate: "2026-10-08",
-    calendarCoverage: "2026",
+    calendarCoverage: CALENDAR_COVERAGE,
     reason: "国庆节休市，报价日期应取最近已知交易日。",
     source:
       "https://www.sse.com.cn/disclosure/announcement/general/c/c_20260915_10832273.shtml",
@@ -137,28 +138,28 @@ test("year-edge searches stop at verified coverage without inferring adjacent ye
   assert.equal(januaryPreopen.expectedQuoteDate, null);
   assert.equal(januaryPreopen.nextTradingDate, "2026-01-06");
   assert.equal(session("2026-01-05T09:15:00").expectedQuoteDate, "2026-01-05");
-  const december = session("2026-12-31T15:00:00");
-  assert.equal(december.expectedQuoteDate, "2026-12-31");
+  const december = session(`${LAST_TRADING_DAY}T15:00:00`);
+  assert.equal(december.expectedQuoteDate, LAST_TRADING_DAY);
   assert.equal(december.nextTradingDate, null);
   assert.equal(
     getMarketSession(new Date("2025-12-31T16:00:00Z")).date,
     "2026-01-01",
   );
   assert.equal(
-    getMarketSession(new Date("2026-12-31T16:00:00Z")).status,
+    getMarketSession(new Date(`${LAST_COVERED}T16:00:00Z`)).status,
     "unknown",
   );
 });
 
 test("uncovered years and invalid input return explicit unknown metadata", () => {
-  for (const date of ["2025-12-31", "2027-01-04"]) {
+  for (const date of ["2025-12-31", PAST_CALENDAR]) {
     const actual = session(`${date}T10:00:00`);
     assert.equal(actual.date, date);
     assert.equal(actual.status, "unknown");
     assert.equal(actual.isOpen, false);
     assert.equal(actual.expectedQuoteDate, null);
     assert.equal(actual.nextTradingDate, null);
-    assert.equal(actual.calendarCoverage, "2026");
+    assert.equal(actual.calendarCoverage, CALENDAR_COVERAGE);
     assert.match(actual.reason, /不在覆盖范围/);
   }
   for (const input of [
@@ -176,9 +177,112 @@ test("uncovered years and invalid input return explicit unknown metadata", () =>
 });
 
 test("default invocation is safe and does not mutate an injected Date", () => {
-  assert.equal(getMarketSession().calendarCoverage, "2026");
+  assert.equal(getMarketSession().calendarCoverage, CALENDAR_COVERAGE);
   const injected = new Date("2026-10-08T01:30:00Z");
   const original = injected.getTime();
   getMarketSession(injected);
   assert.equal(injected.getTime(), original);
+});
+
+// A made-up next year, only to prove the calendar crosses years from data
+// alone. These are NOT 2027's real holidays: 2027 is not in the calendar until
+// the exchange's own notice is out.
+const FAKE_SOURCE = "https://example.test/fake-next-year-notice";
+const FAKE_HOLIDAY_SOURCE = "https://example.test/fake-next-year-holiday";
+const twoYears = () =>
+  calendarFrom({
+    2026: YEARS[2026],
+    2027: {
+      source: FAKE_SOURCE,
+      holidays: [
+        { start: "2027-01-01", end: "2027-01-05", name: "假元旦", source: FAKE_HOLIDAY_SOURCE },
+      ],
+    },
+  });
+const at = (calendar, localTime) =>
+  calendar.getMarketSession(new Date(`${localTime}+08:00`));
+
+test("the built-in table starts in 2026 and the exports are calendarFrom over it", () => {
+  const years = Object.keys(YEARS);
+  assert.equal(years[0], "2026");
+  assert.ok(Object.isFrozen(YEARS) && Object.isFrozen(YEARS[2026].holidays));
+  const own = calendarFrom(YEARS);
+  const last = years[years.length - 1];
+  assert.equal(own.coverage, years.length === 1 ? "2026" : `2026–${last}`);
+  assert.equal(CALENDAR_COVERAGE, own.coverage);
+  assert.deepEqual([own.firstDate, own.lastDate], ["2026-01-01", `${last}-12-31`]);
+  assert.equal(LAST_COVERED, own.lastDate);
+  for (const time of ["2026-10-02T10:00:00", "2026-12-31T15:00:00", `${PAST_CALENDAR}T10:00:00`, "2025-12-31T10:00:00"]) {
+    assert.deepEqual(at(own, time), session(time), time);
+  }
+});
+
+test("with a next year present, December 31 leads into it past its opening holiday", () => {
+  const calendar = twoYears();
+  const december = at(calendar, "2026-12-31T15:00:00");
+  assert.equal(december.nextTradingDate, "2027-01-06");
+  assert.equal(december.calendarCoverage, "2026–2027");
+  for (const date of ["2027-01-01", "2027-01-04", "2027-01-05"]) {
+    const closed = at(calendar, `${date}T10:00:00`);
+    assert.equal(closed.status, "holiday", date);
+    assert.equal(closed.label, "假元旦休市", date);
+    assert.equal(closed.source, FAKE_HOLIDAY_SOURCE, date);
+    assert.equal(closed.expectedQuoteDate, "2026-12-31", date);
+    assert.equal(closed.nextTradingDate, "2027-01-06", date);
+  }
+  const opening = at(calendar, "2027-01-06T09:00:00");
+  assert.equal(opening.status, "preopen");
+  assert.equal(opening.expectedQuoteDate, "2026-12-31");
+  assert.equal(opening.source, FAKE_SOURCE);
+  assert.doesNotMatch(opening.reason, /超出/);
+  assert.equal(calendar.isKnownTradingDate("2027-01-05"), false);
+  assert.equal(calendar.isKnownTradingDate("2027-01-06"), true);
+  assert.deepEqual(calendar.previousTradingDates("2027-01-06", 3), ["2026-12-31", "2026-12-30", "2026-12-29"]);
+  assert.equal(calendar.tradingDaysBetween("2026-12-30", "2027-01-07"), 3);
+  assert.equal(calendar.getWorkbenchPhase(new Date("2027-01-06T01:00:00Z")).phase, "pre");
+  // 2026's own days are unchanged by the extra year.
+  assert.deepEqual(at(calendar, "2026-10-02T10:00:00"), { ...session("2026-10-02T10:00:00"), calendarCoverage: "2026–2027" });
+});
+
+test("two years: coverage, reason text and null past the last year", () => {
+  const calendar = twoYears();
+  assert.equal(calendar.coverage, "2026–2027");
+  assert.deepEqual([calendar.firstDate, calendar.lastDate], ["2026-01-01", "2027-12-31"]);
+  const lastDay = at(calendar, "2027-12-31T15:00:00");
+  assert.equal(lastDay.status, "postmarket");
+  assert.equal(lastDay.nextTradingDate, null);
+  for (const [date, source] of [["2028-01-03", FAKE_SOURCE], ["2025-12-31", YEARS[2026].source]]) {
+    const outside = at(calendar, `${date}T10:00:00`);
+    assert.equal(outside.status, "unknown", date);
+    assert.equal(outside.calendarCoverage, "2026–2027", date);
+    assert.equal(outside.reason, "只核实了 2026–2027 年交易日历；当前中国日期不在覆盖范围内。", date);
+    assert.equal(outside.source, source, date);
+    assert.equal(outside.nextTradingDate, null, date);
+    assert.equal(calendar.isKnownTradingDate(date), null, date);
+    assert.equal(calendar.getWorkbenchPhase(new Date(`${date}T02:00:00Z`)).phase, "unknown", date);
+  }
+  assert.equal(calendar.tradingDaysBetween("2027-12-30", "2028-01-03"), null);
+  const firstPreopen = at(calendar, "2026-01-05T09:00:00");
+  assert.equal(firstPreopen.expectedQuoteDate, null);
+  assert.match(firstPreopen.reason, /上一交易日超出已核实的 2026–2027 年日历/);
+  assert.match(session("2026-01-05T09:00:00").reason, new RegExp(`上一交易日超出已核实的 ${CALENDAR_COVERAGE} 年日历`));
+});
+
+test("a year table with a gap, a stray holiday or a missing source is refused", () => {
+  const year = (y, holidays = []) => ({ source: `https://example.test/${y}`, holidays });
+  assert.throws(() => calendarFrom({}), RangeError);
+  assert.throws(() => calendarFrom({ 2026: year(2026), 2028: year(2028) }), /consecutive/);
+  assert.throws(
+    () => calendarFrom({ 2026: year(2026, [{ start: "2026-12-31", end: "2027-01-01", name: "跨年", source: "x" }]) }),
+    /inside its year/,
+  );
+  assert.throws(
+    () => calendarFrom({ 2026: year(2026, [{ start: "2026-02-30", end: "2026-03-01", name: "坏日子", source: "x" }]) }),
+    /inside its year/,
+  );
+  assert.throws(
+    () => calendarFrom({ 2026: year(2026, [{ start: "2026-05-01", end: "2026-05-01", name: "劳动节" }]) }),
+    /no source/,
+  );
+  assert.throws(() => calendarFrom({ 2026: { holidays: [] } }), /no source/);
 });
