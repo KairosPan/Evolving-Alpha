@@ -154,21 +154,43 @@ test("a member's days carry only what says something: a quiet day, a sealed day,
   ];
   const e = buildPlanEvidence(planEvidenceInput({ lines: [lineOf("地产", [stock("sh600376", "首开股份", { days })])] }));
   const [quiet, sealed, unknown, oneWord, touched] = e.lines[0].members[0].days;
-  assert.deepEqual(quiet, { date: "2026-12-14", change: -1.85, close: 11.64, volume: 52125500 });
+  // The first day written: its day before is no entry, so it says its close and volume.
+  assert.deepEqual(quiet, { date: "2026-12-14", change: -1.85, close: 11.64, previousClose: 11.86, volume: 52125500, previousVolume: 51694000 });
   assert.deepEqual(sealed, {
     date: "2026-12-15", sealed: true, first: 93007, last: 93159, broken: 1, boardType: "换手板",
     change: 9.92, close: 2.88, turnover: 2.62, seal: 97319462, volume: 67546220, streak: 2, gain: 20.1,
   });
   assert.deepEqual(unknown, { date: "2026-12-16", known: false });
-  // The pool's own count is kept only when it is not the count of the closes read.
+  // The pool's own count is kept only when it is not the count of the closes read. Right after
+  // an unread day, the day before is not the entry before: its close and volume are said.
   assert.deepEqual(oneWord, {
     date: "2026-12-17", sealed: true, one: true, first: 93007, last: 93159, broken: 0, sourceStreak: 3, boardType: "一字板",
-    change: 9.92, close: 2.88, seal: 97319462, volume: 67546220, streak: 1,
+    change: 9.92, close: 2.88, previousClose: 2.62, seal: 97319462, volume: 67546220, previousVolume: 57696511, streak: 1,
   });
   assert.deepEqual(touched, { date: "2026-12-18", touched: true, downIntraday: true, change: 6.59, close: 3.72, volume: 52125500 });
   // A day before the window says so; a day in it does not.
   const before = buildPlanEvidence(planEvidenceInput({ lines: [lineOf("地产", [stock("sh600376", "首开股份", { days: [fullDay("2026-12-11", { inWindow: false, down: true })] })])] }));
-  assert.deepEqual(before.lines[0].members[0].days, [{ date: "2026-12-11", inWindow: false, down: true, change: -1.85, close: 11.64, volume: 52125500 }]);
+  assert.deepEqual(before.lines[0].members[0].days, [{
+    date: "2026-12-11", inWindow: false, down: true, change: -1.85, close: 11.64, previousClose: 11.86, volume: 52125500, previousVolume: 51694000,
+  }]);
+});
+
+test("where the entry before is not the day before, the day says the day before: its close, volume, streak and last seal", () => {
+  const days = [
+    sealedDay("2026-12-14", 4, { previousStreak: 3, previousLast: 93102 }),
+    sealedDay("2026-12-15", 5, { previousStreak: 4, previousLast: 93159 }),
+    fullDay("2026-12-16", { known: false }),
+    sealedDay("2026-12-17", 1, { previousStreak: 0, previousLast: null }),
+    sealedDay("2026-12-18", 2, { previousStreak: 1, previousLast: 93159 }),
+  ];
+  const [first, second, , afterUnread, last] = buildPlanEvidence(planEvidenceInput({ lines: [lineOf("地产", [stock("sh600376", "首开股份", { days })])] })).lines[0].members[0].days;
+  assert.deepEqual(
+    [first.previousClose, first.previousVolume, first.previousStreak, first.previousLast],
+    [2.62, 57696511, 3, 93102],
+  );
+  // previousStreak 0 and previousLast null say nothing: left out.
+  assert.deepEqual([afterUnread.previousClose, afterUnread.previousVolume, "previousStreak" in afterUnread, "previousLast" in afterUnread], [2.62, 57696511, false, false]);
+  for (const day of [second, last]) for (const key of ["previousClose", "previousVolume", "previousStreak", "previousLast"]) assert.equal(key in day, false, `${day.date} ${key}`);
 });
 
 test("a member's ignition day is said once, on the member; the days do not repeat it", () => {
@@ -497,6 +519,25 @@ test("the evidence's own size note counts against the budget, and its bytes are 
   assert.equal(e.size.over, false);
   assert.equal(e.size.bytes, bytesOf(e));
   assert.equal(probe.size.bytes, bytesOf(probe));
+});
+
+test("over in the one-byte window: the note saying it fits would not fit, so it says over at exactly the budget", () => {
+  const budget = ROUND_BUDGET_BYTES.close;
+  // Nothing to trim: no lines, no news, no book; owner rules are never trimmed.
+  const build = (n) => buildPlanEvidence(planEvidenceInput({ lines: [], news: [], rules: { ...planEvidenceInput().rules, book: [], owner: ["x".repeat(n)] } }));
+  const probe = build(0);
+  const base = bytesOf({ ...probe, size: { bytes: budget, budget, over: false } });
+  const n = budget + 1 - base;
+  // With over: false it would be one byte over; with over: true it is the budget itself.
+  const at = build(n);
+  assert.deepEqual(at.size, { bytes: budget, budget, over: true });
+  assert.equal(bytesOf(at), budget);
+  const under = build(n - 1);
+  assert.deepEqual(under.size, { bytes: budget, budget, over: false });
+  assert.equal(bytesOf(under), budget);
+  const past = build(n + 1);
+  assert.deepEqual(past.size, { bytes: budget + 1, budget, over: true });
+  assert.equal(bytesOf(past), budget + 1);
 });
 
 test("the last plan's citations are not carried into the auction round", () => {

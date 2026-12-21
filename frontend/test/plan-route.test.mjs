@@ -427,7 +427,7 @@ test("before the open, a quote still of the last session gives its last as the c
 
 // The plan evidence's reader on stubs: the board's closed-day facts as given (most limit-ups first),
 // the paper account's positions and orders, the owner's voided codes; every code asked a quote is kept in `asked`.
-function readerOn(t, { facts, positions = [], orders = [], voided = [] }) {
+function readerOn(t, { facts, positions = [], orders = [], voided = [], watched = [], previous = null }) {
   const asked = [];
   const store = createStore({ dir: tempDir(t, "plan-input-") });
   const reader = createPlanEvidenceReader({
@@ -438,8 +438,9 @@ function readerOn(t, { facts, positions = [], orders = [], voided = [] }) {
     account: () => ({ view: () => ({ readable: true, cashCents: 10_000_000, positions, orders }) }),
     flashes: () => ({ find: () => [] }),
     memory: () => ({ rules: () => [] }),
-    executor: () => ({ triggers: { symbols: () => [] } }),
-    plans: () => ({ day: () => ({ voidedSymbols: new Set(voided) }) }),
+    executor: () => ({ triggers: { symbols: () => watched } }),
+    // The version in force since Sunday evening, when there is one.
+    plans: () => ({ day: () => ({ voidedSymbols: new Set(voided), versions: previous ? [{ effectiveAt: "2026-12-20T20:40:00+08:00", plan: previous }] : [] }) }),
     market: () => ({
       quotes: async (symbols) => {
         asked.push(...symbols);
@@ -534,6 +535,20 @@ test("members out of the account's scope are asked last, after the owner's voide
   assert.equal(crowded.asked.length, 80);
   assert.equal(crowded.asked.some((symbol) => symbol.startsWith("sz30")), false);
   assert.ok(gathered.missing.includes(`昨收（只查了前 ${PLAN_MAX_STOCKS} 只，16 只没查）`), gathered.missing.join("、"));
+});
+
+test("in the auction round the watched stocks and the last version's buys and holds are asked before any member", async (t) => {
+  const previous = { stance: { act: "做", why: "x" }, buys: [{ id: "b1", symbol: "sh601111", name: "上一版买的" }], holds: [{ symbol: "sh601222", name: "上一版持的" }], skips: [] };
+  const { input, asked } = readerOn(t, { facts: factsOf(2, 3), watched: ["sz000555"], previous });
+  const gathered = await input("auction");
+  assert.deepEqual(asked, ["sz000555", "sh601111", "sh601222", mainCode(0, 0), mainCode(1, 0), mainCode(0, 1), mainCode(1, 1), mainCode(0, 2), mainCode(1, 2)]);
+  assert.deepEqual(gathered.auction.previous.buys.map((buy) => buy.symbol), ["sh601111"]);
+});
+
+test("a position that is also a line's member is asked first, and once", async (t) => {
+  const { input, asked } = readerOn(t, { facts: factsOf(2, 3), positions: [{ symbol: mainCode(1, 2), name: "股1-2" }] });
+  await input();
+  assert.deepEqual(asked, [mainCode(1, 2), mainCode(0, 0), mainCode(1, 0), mainCode(0, 1), mainCode(1, 1), mainCode(0, 2)]);
 });
 
 test("each member carries the owner's, the model's and the rules' identity", async (t) => {

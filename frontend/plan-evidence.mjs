@@ -97,8 +97,11 @@ function identitiesOf(identities, symbol) {
 // volume, and the rest only when it says something — a flag when true, first, last,
 // broken, boardType, turnover (2 decimals) and seal when there, streak above 0, the
 // pool's own count (sourceStreak) when it is not streak, gain (1 decimal) when there,
-// inWindow when false. The day before is the entry before, so its close, volume, streak
-// and last seal are not repeated; `since` is said once, on the member (memberOf).
+// inWindow when false. Where the day before is the entry before, its close, volume, streak
+// and last seal are not repeated; where it is not — a member's first day written, a day
+// right after an unread one — the day keeps previousClose and previousVolume, and
+// previousStreak (above 0) and previousLast when there. `since` is said once, on the
+// member (memberOf).
 const DAY_FLAGS = ["sealed", "one", "touched", "down", "downIntraday"];
 const DAY_KEYS = new Set([
   "date", "inWindow", "known", ...DAY_FLAGS, "first", "last", "broken", "sourceStreak", "boardType", "change", "close", "previousClose",
@@ -106,7 +109,7 @@ const DAY_KEYS = new Set([
 ]);
 const rounded = (value, places) => (typeof value === "number" && Number.isFinite(value) ? Math.round(value * 10 ** places) / 10 ** places : null);
 
-function dayOf(day) {
+function dayOf(day, before) {
   if (!isObject(day)) return copyOf(day);
   const date = copyOf(day.date);
   if (day.known === false) return { date, known: false };
@@ -119,10 +122,15 @@ function dayOf(day) {
   put("boardType", copyOf(day.boardType));
   out.change = rounded(day.change, 2);
   out.close = copyOf(day.close);
+  const alone = !isObject(before) || before.known === false;
+  if (alone) out.previousClose = copyOf(day.previousClose);
   put("turnover", rounded(day.turnover, 2));
   put("seal", copyOf(day.seal));
   out.volume = copyOf(day.volume);
+  if (alone) out.previousVolume = copyOf(day.previousVolume);
   if (Number.isFinite(day.streak) && day.streak > 0) out.streak = day.streak;
+  if (alone && Number.isFinite(day.previousStreak) && day.previousStreak > 0) out.previousStreak = day.previousStreak;
+  if (alone) put("previousLast", copyOf(day.previousLast));
   put("gain", rounded(day.gain, 1));
   // What else a day may come to carry goes in as it is.
   for (const [key, value] of Object.entries(copyOf(day))) if (!DAY_KEYS.has(key)) out[key] = value;
@@ -137,7 +145,7 @@ function memberOf(member, identities) {
   if (!Array.isArray(member?.days)) return { ...out, identities };
   const { days: _, ...rest } = out;
   const since = member.days.findLast((day) => isText(day?.since))?.since;
-  return { ...rest, ...(since ? { since } : {}), days: member.days.map(dayOf), identities };
+  return { ...rest, ...(since ? { since } : {}), days: member.days.map((day, i) => dayOf(day, member.days[i - 1])), identities };
 }
 
 // How much a member matters to the plan. 0, the leaders: the rule's 领涨, or one of the
@@ -386,9 +394,11 @@ function writeSize(e, budget) {
  * and the trim.
  * → the evidence, with the full id set as a non-enumerable `ids`, and `size`:
  * { bytes, budget, over } — bytes the evidence's own length as written, this
- * note included (the trim counts the note); over when even trimmed it is
- * above the round's budget (the caller logs it). Throws a RangeError when it cannot be trimmed
- * under MAX_EVIDENCE_BYTES.
+ * note included (the trim counts the note); over when even trimmed it does
+ * not fit the round's budget with a note saying it fits — bytes is then above
+ * the budget, or equal to it in the one case where over: false, a byte longer
+ * than over: true, would take it one byte past (the caller logs it). Throws a
+ * RangeError when it cannot be trimmed under MAX_EVIDENCE_BYTES.
  */
 export function buildPlanEvidence(input) {
   const { date, round, at } = input ?? {};

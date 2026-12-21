@@ -421,6 +421,16 @@ test("an owner's identity said not to be it is no identity", () => {
   assert.equal(owned("卡位"), "卡位");
 });
 
+test("a buy of a stock the owner wrote down as 前排，被卡位 needs no ownerDiffers: that names no identity", () => {
+  const withOwner = (owner) => evidenceFor({ lines: [
+    { id: "L1", name: "旅游", members: [{ id: "L1-1", symbol: "sz000796", name: "凯撒旅业", boards: 3, identities: { owner, model: null, rule: null } }] },
+    evidenceFor().lines[1],
+  ] });
+  const plan = withBuy({ identity: "跟风" });
+  assert.equal(passes(plan, withOwner("前排，被卡位")).buys[0].ownerDiffers, null);
+  refused(() => passes(plan, withOwner("卡位")), "RULE", /所有者定的身份是“卡位”/);
+});
+
 test("被卡位 is not the identity 卡位: the stock was overtaken; 被 negates nothing else", () => {
   const owned = (owner) => ownerIdentityOf({ lines: [{ id: "L1", members: [{ symbol: "sz000796", identities: { owner } }] }] }, { symbol: "sz000796", line: "L1" });
   assert.equal(owned("前排，被卡位"), null);
