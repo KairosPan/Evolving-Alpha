@@ -318,6 +318,23 @@ function trim(e, budget, trimmed) {
   return total;
 }
 
+// Writes e's size note { bytes, budget, over } with bytes the byte length of e as written, the
+// note included; over when e does not fit its budget with a note saying it fits. → bytes.
+function writeSize(e, budget) {
+  const settle = (over) => {
+    let bytes = 0;
+    for (let i = 0; i < 8; i++) {
+      e.size = { bytes, budget, over };
+      const now = bytesOf(e);
+      if (now === bytes) break;
+      bytes = now;
+    }
+    return bytes;
+  };
+  const bytes = settle(false);
+  return bytes <= budget ? bytes : settle(true);
+}
+
 /**
  * The evidence of one plan round (v 1). input: { date (the target trading
  * day), round, at (ISO), market: { closes, today }, lines: [{ name, tags,
@@ -331,8 +348,9 @@ function trim(e, budget, trimmed) {
  * Each line's members come out in order of importance (byImportance), their
  * days compact (dayOf); the day records handed in are not changed.
  * → the evidence, with the full id set as a non-enumerable `ids`, and `size`:
- * { bytes, budget, over } — over when even trimmed it is above the round's
- * budget (the caller logs it). Throws a RangeError when it cannot be trimmed
+ * { bytes, budget, over } — bytes the evidence's own length as written, this
+ * note included (the trim counts the note); over when even trimmed it is
+ * above the round's budget (the caller logs it). Throws a RangeError when it cannot be trimmed
  * under MAX_EVIDENCE_BYTES.
  */
 export function buildPlanEvidence(input) {
@@ -406,10 +424,11 @@ export function buildPlanEvidence(input) {
   };
   number(evidence);
   const budget = ROUND_BUDGET_BYTES[round];
+  // Trimmed with a size note as wide as the real one can be when it fits (bytes with as many
+  // digits as the budget, over false), so what fits then still fits with the real note in.
+  evidence.size = { bytes: budget, budget, over: false };
   trim(evidence, budget, trimmed);
-  evidence.size = { bytes: 0, budget, over: false };
-  const bytes = bytesOf(evidence);
-  evidence.size = { bytes, budget, over: bytes > budget };
+  const bytes = writeSize(evidence, budget);
   if (bytes > MAX_EVIDENCE_BYTES)
     throw new RangeError(`证据裁到底还有 ${Math.ceil(bytes / 1024)} KB，超过 200 KB 的上限`);
   Object.defineProperty(evidence, "ids", { value: evidenceIds(evidence), enumerable: false });

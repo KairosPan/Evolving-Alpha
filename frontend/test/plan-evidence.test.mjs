@@ -422,6 +422,21 @@ test("what cannot be trimmed to the round's budget is said: looks go first, then
   assert.equal(a.size.over, true);
 });
 
+test("the evidence's own size note counts against the budget, and its bytes are the evidence as written", () => {
+  // An owner rule of n plain letters (owner rules are never trimmed) sets the evidence's size byte by byte.
+  const withRule = (n) => buildPlanEvidence(planEvidenceInput({ rules: { ...planEvidenceInput().rules, owner: ["退潮不接力", "x".repeat(n)] } }));
+  const probe = withRule(0);
+  // Without its note the evidence is 10 bytes under the close round's budget; the note itself is wider than that.
+  const n = ROUND_BUDGET_BYTES.close - 10 - bytesOf({ ...probe, size: null });
+  const e = withRule(n);
+  assert.equal(e.rules.owner[1].text.length, n);
+  assert.equal(e.size.budget, ROUND_BUDGET_BYTES.close);
+  assert.ok(e.size.bytes <= e.size.budget, `${e.size.bytes} bytes`);
+  assert.equal(e.size.over, false);
+  assert.equal(e.size.bytes, bytesOf(e));
+  assert.equal(probe.size.bytes, bytesOf(probe));
+});
+
 test("the last plan's citations are not carried into the auction round", () => {
   const previous = {
     stance: { act: "做", why: "修复" },
