@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { YEARS, calendarFrom, getMarketSession } from "../market-calendar.mjs";
+import { CALENDAR_COVERAGE, YEARS, calendarFrom, getMarketSession } from "../market-calendar.mjs";
+import { LAST_COVERED, LAST_TRADING_DAY, PAST_CALENDAR } from "./fixtures/calendar-edge.mjs";
 
 const session = (localTime) => getMarketSession(new Date(`${localTime}+08:00`));
 
@@ -14,7 +15,7 @@ test("National Day preserves September 30 quotes and names October 8 reopening",
     expectedQuoteDate: "2026-09-30",
     isOpen: false,
     nextTradingDate: "2026-10-08",
-    calendarCoverage: "2026",
+    calendarCoverage: CALENDAR_COVERAGE,
     reason: "国庆节休市，报价日期应取最近已知交易日。",
     source:
       "https://www.sse.com.cn/disclosure/announcement/general/c/c_20260915_10832273.shtml",
@@ -137,28 +138,28 @@ test("year-edge searches stop at verified coverage without inferring adjacent ye
   assert.equal(januaryPreopen.expectedQuoteDate, null);
   assert.equal(januaryPreopen.nextTradingDate, "2026-01-06");
   assert.equal(session("2026-01-05T09:15:00").expectedQuoteDate, "2026-01-05");
-  const december = session("2026-12-31T15:00:00");
-  assert.equal(december.expectedQuoteDate, "2026-12-31");
+  const december = session(`${LAST_TRADING_DAY}T15:00:00`);
+  assert.equal(december.expectedQuoteDate, LAST_TRADING_DAY);
   assert.equal(december.nextTradingDate, null);
   assert.equal(
     getMarketSession(new Date("2025-12-31T16:00:00Z")).date,
     "2026-01-01",
   );
   assert.equal(
-    getMarketSession(new Date("2026-12-31T16:00:00Z")).status,
+    getMarketSession(new Date(`${LAST_COVERED}T16:00:00Z`)).status,
     "unknown",
   );
 });
 
 test("uncovered years and invalid input return explicit unknown metadata", () => {
-  for (const date of ["2025-12-31", "2027-01-04"]) {
+  for (const date of ["2025-12-31", PAST_CALENDAR]) {
     const actual = session(`${date}T10:00:00`);
     assert.equal(actual.date, date);
     assert.equal(actual.status, "unknown");
     assert.equal(actual.isOpen, false);
     assert.equal(actual.expectedQuoteDate, null);
     assert.equal(actual.nextTradingDate, null);
-    assert.equal(actual.calendarCoverage, "2026");
+    assert.equal(actual.calendarCoverage, CALENDAR_COVERAGE);
     assert.match(actual.reason, /不在覆盖范围/);
   }
   for (const input of [
@@ -176,7 +177,7 @@ test("uncovered years and invalid input return explicit unknown metadata", () =>
 });
 
 test("default invocation is safe and does not mutate an injected Date", () => {
-  assert.equal(getMarketSession().calendarCoverage, "2026");
+  assert.equal(getMarketSession().calendarCoverage, CALENDAR_COVERAGE);
   const injected = new Date("2026-10-08T01:30:00Z");
   const original = injected.getTime();
   getMarketSession(injected);
@@ -190,7 +191,7 @@ const FAKE_SOURCE = "https://example.test/fake-next-year-notice";
 const FAKE_HOLIDAY_SOURCE = "https://example.test/fake-next-year-holiday";
 const twoYears = () =>
   calendarFrom({
-    ...YEARS,
+    2026: YEARS[2026],
     2027: {
       source: FAKE_SOURCE,
       holidays: [
@@ -201,13 +202,17 @@ const twoYears = () =>
 const at = (calendar, localTime) =>
   calendar.getMarketSession(new Date(`${localTime}+08:00`));
 
-test("the built-in table is 2026 only and the exports are calendarFrom over it", () => {
-  assert.deepEqual(Object.keys(YEARS), ["2026"]);
+test("the built-in table starts in 2026 and the exports are calendarFrom over it", () => {
+  const years = Object.keys(YEARS);
+  assert.equal(years[0], "2026");
   assert.ok(Object.isFrozen(YEARS) && Object.isFrozen(YEARS[2026].holidays));
   const own = calendarFrom(YEARS);
-  assert.equal(own.coverage, "2026");
-  assert.deepEqual([own.firstDate, own.lastDate], ["2026-01-01", "2026-12-31"]);
-  for (const time of ["2026-10-02T10:00:00", "2026-12-31T15:00:00", "2027-01-04T10:00:00", "2025-12-31T10:00:00"]) {
+  const last = years[years.length - 1];
+  assert.equal(own.coverage, years.length === 1 ? "2026" : `2026–${last}`);
+  assert.equal(CALENDAR_COVERAGE, own.coverage);
+  assert.deepEqual([own.firstDate, own.lastDate], ["2026-01-01", `${last}-12-31`]);
+  assert.equal(LAST_COVERED, own.lastDate);
+  for (const time of ["2026-10-02T10:00:00", "2026-12-31T15:00:00", `${PAST_CALENDAR}T10:00:00`, "2025-12-31T10:00:00"]) {
     assert.deepEqual(at(own, time), session(time), time);
   }
 });
@@ -260,7 +265,7 @@ test("two years: coverage, reason text and null past the last year", () => {
   const firstPreopen = at(calendar, "2026-01-05T09:00:00");
   assert.equal(firstPreopen.expectedQuoteDate, null);
   assert.match(firstPreopen.reason, /上一交易日超出已核实的 2026–2027 年日历/);
-  assert.match(session("2026-01-05T09:00:00").reason, /上一交易日超出已核实的 2026 年日历/);
+  assert.match(session("2026-01-05T09:00:00").reason, new RegExp(`上一交易日超出已核实的 ${CALENDAR_COVERAGE} 年日历`));
 });
 
 test("a year table with a gap, a stray holiday or a missing source is refused", () => {

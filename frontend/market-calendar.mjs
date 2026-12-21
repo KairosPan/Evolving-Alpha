@@ -351,6 +351,13 @@ export function calendarFrom(years) {
 
 const calendar = calendarFrom(YEARS);
 
+// The verified span: "2026" / "2026-01-01" / "2026-12-31" today.
+export const {
+  coverage: CALENDAR_COVERAGE,
+  firstDate: CALENDAR_FIRST_DATE,
+  lastDate: CALENDAR_LAST_DATE,
+} = calendar;
+
 export const {
   getMarketSession,
   isKnownTradingDate,

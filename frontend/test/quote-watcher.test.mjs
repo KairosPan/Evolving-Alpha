@@ -9,6 +9,7 @@ import { ACCOUNT_FILE, orderId } from "../paper-ledger.mjs";
 import { createPaperAccount } from "../paper-account.mjs";
 import { WATCH_MAX, cadenceAt, createQuoteWatcher, nextTickAt, tapeListOf } from "../quote-watcher.mjs";
 import { book, instant, quoteLine } from "./fixtures/paper-books.mjs";
+import { PAST_CALENDAR } from "./fixtures/calendar-edge.mjs";
 
 const TODAY = "2026-12-21"; // a Monday
 const temps = [];
@@ -552,7 +553,7 @@ test("the watcher wakes for Monday's auction on Sunday evening in New York", asy
 });
 
 test("past the calendar it does not look and says why", async () => {
-  const made = make({ clock: "10:00:00", date: "2027-01-04" });
+  const made = make({ clock: "10:00:00", date: PAST_CALENDAR });
   made.watcher.start();
   await settle();
   assert.equal(made.ctx.asks.length, 0);

@@ -12,6 +12,7 @@ import { createLineService } from "../line-service.mjs";
 import { rankIndustries } from "../strongest-service.mjs";
 import { createThemesService } from "../themes-service.mjs";
 import { createStore } from "../workbench-store.mjs";
+import { LAST_COVERED, LAST_TRADING_DAY, PAST_CALENDAR, dayAfter } from "./fixtures/calendar-edge.mjs";
 
 // 2026-12-07 is a Monday. Its close (15:00 Beijing) settles at 07:05Z, which
 // is 02:05 in New York; 07:30 there is 12:30Z.
@@ -392,9 +393,9 @@ test("the day to review is the latest one whose close has settled; its hour is t
   // The day after a holiday week: 2026-10-08 follows 2026-09-30.
   assert.equal((await pending("2026-10-08T03:00:00Z")).date, "2026-09-30");
   // Past the verified calendar nothing is guessed.
-  assert.deepEqual(await pending("2027-01-04T12:30:00Z"), { date: null, dueAt: null, message: "交易日历缺失，不知道该复盘哪一天。", retrying: false });
-  assert.equal((await pending("2026-12-31T12:30:00Z")).date, "2026-12-31");
-  assert.equal((await pending("2027-01-01T03:00:00Z")).date, "2026-12-31", "the last covered day can still be reviewed");
+  assert.deepEqual(await pending(`${PAST_CALENDAR}T12:30:00Z`), { date: null, dueAt: null, message: "交易日历缺失，不知道该复盘哪一天。", retrying: false });
+  assert.equal((await pending(`${LAST_TRADING_DAY}T12:30:00Z`)).date, LAST_TRADING_DAY);
+  assert.equal((await pending(`${dayAfter(LAST_COVERED)}T03:00:00Z`)).date, LAST_TRADING_DAY, "the last covered day can still be reviewed");
 });
 
 test("a day missed while the service was down is reviewed when it comes back, under its own date", async (t) => {
@@ -484,7 +485,7 @@ test("a day still not reviewed on the next calendar day gets a fresh count of tr
 });
 
 test("without a calendar nothing is asked", async (t) => {
-  const { service, state } = await setup(t, { clock: at("2027-01-04T12:30:00Z") });
+  const { service, state } = await setup(t, { clock: at(`${PAST_CALENDAR}T12:30:00Z`) });
   assert.equal((await service.tick()).pending.message, "交易日历缺失，不知道该复盘哪一天。");
   assert.equal((await service.run()).pending.date, null);
   assert.deepEqual(state.calls, []);
