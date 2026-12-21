@@ -221,6 +221,15 @@ test("in a line the leaders come first: the rule's 领涨 and the leading identi
   assert.deepEqual(e.lines[0].members.map((m) => m.id).slice(0, 3), ["L1-1", "L1-2", "L1-3"]);
 });
 
+test("an owner's 被卡位 is not 卡位: such a member with nothing else for it is tier 2, after a tier-1 one", () => {
+  const line = lineOf("量子科技", [stock("sz000555", "神州信息"), stock("sz002197", "看不出")], {
+    sz000555: { owner: "前排，被卡位", model: null, rule: null },
+    sz002197: { owner: null, model: "还看不出", rule: null },
+  });
+  const e = buildPlanEvidence(planEvidenceInput({ lines: [line] }));
+  assert.deepEqual(names(e.lines[0]), ["看不出", "神州信息"]);
+});
+
 test("a line whose leader is listed third comes out with it first", () => {
   const line = lineOf("地产", [stock("sz000002", "万科A"), stock("sh600048", "保利发展"), stock("sh600376", "首开股份")], {
     sh600376: { owner: null, model: null, rule: "领涨" },
