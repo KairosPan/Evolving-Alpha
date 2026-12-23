@@ -14,8 +14,8 @@
 //      its facts from board.lineFactsOf (the pools alone), when the board has
 //      it; lines already answered that day are left out; pickLines keeps
 //      those with news (8 at most, the lines without a theme counted alike).
-//   4. One line at a time: a headline with a paragraph number or a link is
-//      dropped (and so is such a rule, for every line), then evidence →
+//   4. One line at a time: a headline or a limit-up reason with a paragraph
+//      number or a link is dropped (and so is such a rule, for every line), then evidence →
 //      model.request → resolveAnswer → book.add
 //      → lines.applyAnswer. A line whose turn failed is noted with book.fail;
 //      an error in one line is caught and the loop goes on. When the model
@@ -119,6 +119,17 @@ export function createAnswerer({
     });
     const candidates = news?.candidates instanceof Map ? news.candidates : new Map();
     return { candidates: new Map([...candidates].map(([date, items]) => [date, keep(items)])), after: keep(news?.after) };
+  }
+
+  // So is a limit-up reason: one odd line of Tonghuashun's is not worth the whole answer.
+  function cleanReasons(facts, lineName) {
+    if (!(facts.reasons instanceof Map)) return facts;
+    const reasons = new Map([...facts.reasons].map(([symbol, said]) => [symbol, list(said).filter(({ date, text }) => {
+      if (!isDirty(String(text ?? ""))) return true;
+      say(`答案的证据去掉了一条带段落号或链接的涨停原因（${lineName}，${symbol} ${date}）：${text}`);
+      return false;
+    })]));
+    return { ...facts, reasons };
   }
 
   async function gatherRules() {
@@ -233,7 +244,7 @@ export function createAnswerer({
       },
     }), lineName);
     const evidence = buildAnswerEvidence({
-      date, at, lineId, lineName, facts: themes, news,
+      date, at, lineId, lineName, facts: themes.map((facts) => cleanReasons(facts, lineName)), news,
       judgment: shared.judgment, rules: shared.rules, stageToday: shared.stageToday,
       // The model's own earlier answer goes in even with the owner's roles taken out.
       previous: entry.previous,

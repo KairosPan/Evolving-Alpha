@@ -64,8 +64,9 @@ const STAGE_KINDS = new Set(["weakToStrong", "cutIn"]);
 // The identities that can be told 已断板.
 const RUNNING = new Set(["总龙", "龙头", "补涨龙"]);
 // Words read in the conclusion, longest first: the identities, and the
-// host's suffixes and event names that hold an identity word (skipped).
-const SKIPPED = ["被卡位", "已断板", "已淘汰", "被淘汰", "有助攻"];
+// host's suffixes, event names and what a 龙头 brings out that hold an
+// identity word (skipped).
+const SKIPPED = ["被卡位", "已断板", "已淘汰", "被淘汰", "有助攻", "跟风涨停", "带出跟风"];
 const TOKENS = [...IDENTITIES, ...SKIPPED].sort((a, b) => b.length - a.length);
 const CLAUSE = /[；。，,;]/;
 // A stock off the list, as the rules name it in an event's fact.
@@ -199,18 +200,21 @@ function checkTexts(answer, evidence, ix) {
   if (sentences.includes(EXAMPLE_TEXT)) throw text("有一句照抄了格式示例，要写你自己的话。");
   const eventsOf = (ids) => ids.map((id) => eventText(ix.events.get(id)));
   const newsOf = (ids) => ids.map((id) => newsText(ix.news.get(id)));
+  // What Tonghuashun wrote of the stock's own limit-ups.
+  const reasonsOf = (id) => list(ix.stocks.get(id).reasons).map((reason) => [reason.date, reason.text].join("\n"));
   // Everything the answer cites, for the sentences that cite nothing of their own.
   const allEvents = [...answer.stocks.flatMap((s) => s.basis.map((b) => b.event)), ...answer.stage.events, ...answer.unclear.flatMap((u) => u.events)];
   const allNews = [...(answer.ignition.news ?? []), ...answer.catalysts.flatMap((c) => c.news)];
   const picked = ix.candidates.get(answer.ignition.pick)?.date ?? "";
-  const whole = [...eventsOf([...new Set(allEvents)]), ...newsOf([...new Set(allNews)]), picked];
+  const whole = [...eventsOf([...new Set(allEvents)]), ...newsOf([...new Set(allNews)]), picked, ...answer.stocks.flatMap((s) => reasonsOf(s.stock))];
   const check = (sentence, sources, where, what) => {
     digitsIn(sentence, sources, where, what);
     namesIn(sentence, sources, ix, where);
   };
   for (const stock of answer.stocks) {
     const who = `${stock.stock}（${ix.stocks.get(stock.stock).name}）`;
-    for (const item of stock.basis) check(item.text, eventsOf([item.event]), `${who}的依据“${item.text}”`, `事件 ${item.event} 的日期和原文`);
+    const own = reasonsOf(stock.stock);
+    for (const item of stock.basis) check(item.text, [...eventsOf([item.event]), ...own], `${who}的依据“${item.text}”`, `事件 ${item.event} 的日期和原文、它的 reasons `);
     if (stock.watch !== null) check(stock.watch, whole, `${who}的“还要看”`, "整份答案引用过的事件和消息");
   }
   if (answer.ignition.driver) check(answer.ignition.driver, newsOf(answer.ignition.news), "驱动", "它引用的消息的时间和标题");
@@ -436,8 +440,8 @@ export const ANSWER_HINT = [
   "结论（conclusion）：一句话，最多 120 字。用逗号或分号分开，每个分句只点一只股票、写它的身份，和 stocks 里写的一样；结论里不要写卡位、助攻这类事件名，会被当成身份。",
   "判法没说到的（unclear）：判法没写到、你又觉得要紧的情况，最多 3 条，每条最多 60 字，指到事件编号；没有就不写。",
   "",
-  "数字：你写的每句话里的阿拉伯数字，都要能在它引用的原文里找到：依据看那个事件的日期和原文；驱动、催化看它引用的消息的时间和标题；结论、还要看、判法没说到的，看整份答案引用过的事件和消息。别的数字一律不写，表里的数字系统会自己摆出来。",
-  "股票名：只写逐日表里的股票。名单外的股票，只有这句话引用的事件原文里点了它的名（或引用的消息标题里有它），才能写。",
+  "数字：你写的每句话里的阿拉伯数字，都要能在它引用的原文里找到：依据看那个事件的日期和原文，还有这只股票的 reasons；驱动、催化看它引用的消息的时间和标题；结论、还要看、判法没说到的，看整份答案引用过的事件和消息，还有各只股票的 reasons。别的数字一律不写，表里的数字系统会自己摆出来。",
+  "股票名：只写逐日表里的股票。名单外的股票，只有这句话引用的事件原文里点了它的名（或引用的消息标题、这只股票的 reasons 里有它），才能写。",
   "不写段落号，不写链接（http、www.），不写 < 或 >；段落号和链接由系统自己补。",
   "",
   "判法里要看情况的地方，照这些读（系统不核，你自己守）：",
