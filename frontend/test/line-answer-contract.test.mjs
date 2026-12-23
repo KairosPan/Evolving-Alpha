@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildAnswerEvidence } from "../line-answer-evidence.mjs";
+import { buildAnswerEvidence, readWhoLeads } from "../line-answer-evidence.mjs";
 import {
   ANSWER_HINT, EXAMPLE_TEXT, FALL_KINDS, IDENTITIES, STAGES, SUFFIXES, resolveAnswer, validateAnswer,
 } from "../line-answer-contract.mjs";
@@ -615,6 +615,18 @@ test("the hint says the format, the checks and the rules that are not checked", 
   for (const phrase of ["notFound", "kept", "只用给你的证据", "还要看", "一字", "回踩", "半活口", "回流", "50 亿", "冰点", "这条线，不是全市场", "领涨",
     "所有者", "160", "120", "60", "最先上板", "大跌还能板", "退潮"]) assert.ok(ANSWER_HINT.includes(phrase), phrase);
   assert.doesNotMatch(ANSWER_HINT, /https?:\/\//);
+});
+
+// The owner, 2026-12-23: the highest board alone is no 龙头; it takes limit-ups
+// brought out behind it, or news. 首开股份, in the robots' theme by a stake alone, is 跟风.
+test("the hint and the judgment ask the same of a 龙头, and call a stock tied by a stake alone 跟风", () => {
+  const items = readWhoLeads().groups.flatMap((group) => group.items);
+  const textOf = (id) => items.find((item) => item.id === id).text;
+  for (const text of [ANSWER_HINT, textOf("role-day-leader")]) for (const word of ["身位最高", "跟风涨停", "新闻刺激", "占一样"]) assert.ok(text.includes(word), word);
+  for (const text of [ANSWER_HINT, textOf("role-follower")]) for (const word of ["参股", "主营", "身位再高"]) assert.ok(text.includes(word), word);
+  // Where the model reads the stake, and what 有助攻 is not.
+  assert.match(ANSWER_HINT, /reasons/);
+  assert.match(ANSWER_HINT, /“有助攻”[^。]*不算它带出来的/);
 });
 
 test("a catalyst's date must be the date of a headline it cites", () => {

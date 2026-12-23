@@ -468,7 +468,7 @@ export function createMarketBoardService({
       const facts = themeFactsOf(theme, {
         window, records, stages, group: sectors.groups.get(theme.id), nameOf: closedNameOf, todayQuote: () => null, todayPool: null, whole: true, stripRoles, proposedDragon,
       });
-      return closedFacts({ themeId: theme.id, themeName: theme.name, owner: facts.line?.owner, catalysts: catalystsOf(theme), facts, window, stages });
+      return closedFacts({ themeId: theme.id, themeName: theme.name, owner: facts.line?.owner, catalysts: catalystsOf(theme), facts, window, records, stages });
     });
   }
 
@@ -514,7 +514,7 @@ export function createMarketBoardService({
       window, records, stages, group: null, nameOf: closedNameOf, todayQuote: () => null, todayPool: null, whole: true, stripRoles: true,
       proposedDragon, ofLine: { id: line.id, name, tagKeys, tags, lineWords },
     });
-    return closedFacts({ themeId: null, themeName: name, owner: null, catalysts: [], facts, window, stages });
+    return closedFacts({ themeId: null, themeName: name, owner: null, catalysts: [], facts, window, records, stages });
   }
 
   // The window, day records and stages of a closed trading day `date`: the
@@ -528,8 +528,24 @@ export function createMarketBoardService({
   }
   const closedNameOf = (symbol, ...candidates) => candidates.find((name) => realName(name, symbol)) ?? symbol;
 
+  // Why each member was at its limit-up, as Tonghuashun wrote it that day, from
+  // the table's first day on: what ties the stock to the theme (its business, or
+  // only a stake). The same words on its next limit-up are given once.
+  function reasonsOf(members, records, from) {
+    const out = new Map();
+    for (const { symbol, days } of members) {
+      const said = [];
+      for (const { date } of days) {
+        const text = records.get(date)?.up?.[symbol]?.r;
+        if (date >= from && isText(text) && said.at(-1)?.text !== text) said.push({ date, text });
+      }
+      if (said.length) out.set(symbol, said);
+    }
+    return out;
+  }
+
   // One ThemeFacts (the model's evidence) out of themeFactsOf's parts.
-  function closedFacts({ themeId, themeName, owner, catalysts, facts, window, stages }) {
+  function closedFacts({ themeId, themeName, owner, catalysts, facts, window, records, stages }) {
     const { tracked, line, lineTags, ignition, events, parts } = facts;
     return {
       themeId,
@@ -542,6 +558,7 @@ export function createMarketBoardService({
       from: parts.from,
       members: tracked.map(({ symbol, name, short, days }) => ({ symbol, name, short, days })),
       columns: parts.table.columns.map(({ symbol, name }) => ({ symbol, name })),
+      reasons: reasonsOf(tracked, records, parts.from),
       events,
       counts: parts.counts,
       candidates: parts.candidates,
