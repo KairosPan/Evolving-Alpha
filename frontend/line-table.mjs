@@ -78,18 +78,24 @@ function highestOf(members, which) {
   return tops.length === 1 ? tops[0].member : null;
 }
 
+// A core is told of at the limit-down whatever the owner calls it (the owner,
+// 2026-12-23: 大业股份 and 宇树科技, 淘汰 and still the theme's cores). Not the
+// labels outside who leads (中军, 容量参照), nor the agent's own 领涨.
+const watchedCore = ({ core, short }) => core === true && short !== "领涨" && !/中军|容量/.test(short);
+
 /** The alerts of the session; none when today's quotes are not today's. */
 export function alertsOf({ members, live, fresh }) {
   if (!fresh) return [];
   const alerts = [];
   for (const member of members) {
-    if (roleTone(member.short) === "plain") continue;
+    const dragon = roleTone(member.short) !== "plain";
+    if (!dragon && !watchedCore(member)) continue;
     const [yesterday, today] = lastTwo(member);
     if (!yesterday || !today) continue;
-    const label = `${member.name}（${member.short}）`;
+    const label = member.short ? `${member.name}（${member.short}）` : member.name;
     if (today.down || today.downIntraday) {
       alerts.push({ kind: "dragonDown", text: `${label}${today.down ? "今天跌停。" : "今天盘中跌停过。"}` });
-    } else if (yesterday.sealed && !today.sealed) {
+    } else if (dragon && yesterday.sealed && !today.sealed) {
       alerts.push({ kind: "dragonBroke", text: live ? `${label}昨天 ${yesterday.streak} 板，今天还没封板。` : `${label}今天断板。` });
     }
   }

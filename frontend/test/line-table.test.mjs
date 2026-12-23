@@ -101,3 +101,16 @@ test("no conclusion alert when today's facts are not today's", () => {
   const b = { symbol: "b", name: "东信和平", short: "", days: [sealed("2026-12-14", 3, { gain: 60 }), sealed("2026-12-15", 4, { gain: 95 })] };
   assert.deepEqual(conclusionAlertsOf({ answer: CONCLUSION, members: [a, b], live: true, fresh: false }), []);
 });
+
+test("alerts: a core is told of at the limit-down whatever the owner calls it; a 中军, the agent's 领涨 and a follower are not", () => {
+  const at = (short, over, core = true) => ({ symbol: "a", name: "大业股份", short, core, days: [sealed("d1", 2), day("d2", over)] });
+  const textsOf = (member, live = false) => alertsOf({ members: [member], live, fresh: true }).map((x) => x.text);
+  assert.deepEqual(textsOf(at("淘汰", { down: true })), ["大业股份（淘汰）今天跌停。"]);
+  assert.deepEqual(textsOf(at("用户关注核心", { downIntraday: true }), true), ["大业股份（用户关注核心）今天盘中跌停过。"]);
+  // Its broken run is not told: only a 龙's is.
+  assert.deepEqual(textsOf(at("淘汰", { change: -3 })), []);
+  for (const short of ["中军", "容量参照", "领涨"]) assert.deepEqual(textsOf(at(short, { down: true })), [], short);
+  assert.deepEqual(textsOf(at("淘汰", { down: true }, false)), []);
+  // A core kept as 同题材观察 has no label: its name alone, no empty brackets.
+  assert.deepEqual(textsOf(at("", { down: true })), ["大业股份今天跌停。"]);
+});

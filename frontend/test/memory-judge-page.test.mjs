@@ -55,7 +55,7 @@ test("the judgment page: name, the counted span, four buttons, the gap line, the
   assert.match(html, /<span class="mem-role is-line">补涨龙<\/span>/);
   assert.match(html, /<span class="mem-role is-plain">前龙头<\/span><strong>格尔软件<\/strong>/);
   assert.match(text(html), /原文 P1174、P1206 “封在总龙封回之前”这条先后是 Claude 定的算法，书里没有这句/);
-  assert.match(text(html), /上板总比龙头晚，龙头一分歧它先掉队。 Claude 整理，书里没有单独一段/);
+  assert.match(text(html), /上板总比龙头晚，龙头一分歧它先掉队。只靠参股、持股沾上题材、主营是别的行当的，身位再高也是跟风。 Claude 整理，书里没有单独一段；参股这一句/);
   assert.match(html, /<a class="mem-jlink" href="#market">去行情页看<\/a>/);
   assert.match(text(html), /例子：量子科技 11-30 到 12-14，真实行情/);
   assert.match(text(html), /这条怎么来的 12-14 Claude 复盘量子科技时按书整理的/);

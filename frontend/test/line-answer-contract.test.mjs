@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildAnswerEvidence } from "../line-answer-evidence.mjs";
+import { buildAnswerEvidence, readWhoLeads } from "../line-answer-evidence.mjs";
 import {
   ANSWER_HINT, EXAMPLE_TEXT, FALL_KINDS, IDENTITIES, STAGES, SUFFIXES, resolveAnswer, validateAnswer,
 } from "../line-answer-contract.mjs";
@@ -61,7 +61,7 @@ function eventsMap() {
   ]);
 }
 
-function facts({ ignition = { date: "2026-12-07", driver: "量子通信新规" }, candidates = [], stages, dragonDays } = {}) {
+function facts({ ignition = { date: "2026-12-07", driver: "量子通信新规" }, candidates = [], stages, dragonDays, reasons } = {}) {
   const ms = members({ dragonDays });
   const cols = ms.slice(0, 5);
   return {
@@ -79,7 +79,7 @@ function facts({ ignition = { date: "2026-12-07", driver: "量子通信新规" }
       gains: cols.map((m) => ({ symbol: m.symbol, percent: m.days.at(-1).gain })),
       columns: cols.map(({ symbol, name, short }) => ({ symbol, name, short })),
     },
-    lead: { symbol: DRAGON, name: "电科网安" }, leadBy: "owner",
+    lead: { symbol: DRAGON, name: "电科网安" }, leadBy: "owner", ...(reasons ? { reasons } : {}),
   };
 }
 
@@ -281,6 +281,22 @@ test("digits in a sentence must appear in what it cites", () => {
   assert.ok(validateAnswer(driver, candidateEvidence()));
 });
 
+test("a sentence on a stock may say what its own limit-up reasons say; another stock's reasons are no source", () => {
+  const evidence = evidenceOf({ reasons: new Map([[HELPER, [{ date: "2026-12-09", text: "间接持有观察甲7.92%股份+房地产开发" }]]]) });
+  const stake = "只靠持有观察甲 7.92% 的股份沾上";
+  const said = good(evidence);
+  said.stocks[3].basis[0].text = stake;
+  said.stocks[3].watch = stake;
+  said.conclusion = `吉大正元${stake}。`;
+  assert.equal(validateAnswer(said, evidence).stocks[3].basis[0].text, stake);
+  const other = good(evidence);
+  other.stocks[2].basis[0].text = stake;
+  refused(() => validateAnswer(other, evidence), "TEXT", /找不到/);
+  // Without the number, the name alone is still not the other stock's to say.
+  other.stocks[2].basis[0].text = "只靠持有观察甲的股份沾上";
+  refused(() => validateAnswer(other, evidence), "TEXT", /观察甲/);
+});
+
 test("a name off the columns passes only when a cited event names it", () => {
   const evidence = evidenceOf();
   const named = good(evidence);
@@ -332,6 +348,14 @@ test("the conclusion agrees with each stock's identity", () => {
   const big = good(evidence);
   big.conclusion = "中兴通讯是总龙。";
   refused(() => validateAnswer(big, evidence), "RULE", /中兴通讯/);
+});
+
+test("the conclusion may say what a stock brought out: 跟风涨停 and 带出跟风 are no identity, 跟风 still is", () => {
+  const evidence = evidenceOf();
+  const told = { ...good(evidence), conclusion: "电科网安带出跟风涨停，是总龙；格尔软件没带出跟风，是前龙头；东信和平是补涨龙；吉大正元是助攻。" };
+  assert.equal(validateAnswer(told, evidence).conclusion, told.conclusion);
+  refused(() => validateAnswer({ ...good(evidence), conclusion: "电科网安带出跟风涨停却是跟风。" }, evidence), "RULE", /跟风/);
+  refused(() => validateAnswer({ ...good(evidence), conclusion: "电科网安是跟风。" }, evidence), "RULE", /跟风/);
 });
 
 test("at most one 总龙 and at most one 补涨龙", () => {
@@ -615,6 +639,18 @@ test("the hint says the format, the checks and the rules that are not checked", 
   for (const phrase of ["notFound", "kept", "只用给你的证据", "还要看", "一字", "回踩", "半活口", "回流", "50 亿", "冰点", "这条线，不是全市场", "领涨",
     "所有者", "160", "120", "60", "最先上板", "大跌还能板", "退潮"]) assert.ok(ANSWER_HINT.includes(phrase), phrase);
   assert.doesNotMatch(ANSWER_HINT, /https?:\/\//);
+});
+
+// The owner, 2026-12-23: the highest board alone is no 龙头; it takes limit-ups
+// brought out behind it, or news. 首开股份, in the robots' theme by a stake alone, is 跟风.
+test("the hint and the judgment ask the same of a 龙头, and call a stock tied by a stake alone 跟风", () => {
+  const items = readWhoLeads().groups.flatMap((group) => group.items);
+  const textOf = (id) => items.find((item) => item.id === id).text;
+  for (const text of [ANSWER_HINT, textOf("role-day-leader")]) for (const word of ["身位最高", "跟风涨停", "新闻刺激", "占一样"]) assert.ok(text.includes(word), word);
+  for (const text of [ANSWER_HINT, textOf("role-follower")]) for (const word of ["参股", "主营", "身位再高"]) assert.ok(text.includes(word), word);
+  // Where the model reads the stake, and what 有助攻 is not.
+  assert.match(ANSWER_HINT, /reasons/);
+  assert.match(ANSWER_HINT, /“有助攻”[^。]*不算它带出来的/);
 });
 
 test("a catalyst's date must be the date of a headline it cites", () => {

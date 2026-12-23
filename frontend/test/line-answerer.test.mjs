@@ -306,6 +306,18 @@ function fakeTime() {
   return time;
 }
 
+test("a limit-up reason with a paragraph-like number or a link is dropped, logged, and the line still answered", async () => {
+  const withReasons = ({ stripRoles }) => ({ ...themeFacts({ themeId: "t1", lineId: "l1", prefix: "00001", stripRoles }), reasons: new Map([
+    ["sz000011", [{ date: "2026-11-30", text: "P2025新机型+量子科技" }, { date: "2026-12-01", text: "量子科技" }, { date: DATE, text: "量子科技，见 https://example.test/x" }]],
+    ["sz000012", [{ date: DATE, text: "华为P9000芯片" }]],
+  ]) });
+  const { answerer, calls } = setup({ count: 0, extra: [withReasons], moreLive: [{ lineId: "l1", lineName: "l1", themeIds: ["t1"], lineUp: 20, words: [], stocks: new Map() }] });
+  const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  assert.deepEqual(results.map((r) => [r.lineId, r.status]), [["l1", "done"]]);
+  assert.deepEqual(calls.requests[0].stocks.map((stock) => stock.reasons), [[{ date: "2026-12-01", text: "量子科技" }], undefined]);
+  assert.equal(calls.logs.filter((line) => line.includes("涨停原因") && line.includes("l1")).length, 3);
+});
+
 test("no model call while the closed day is not in the day book", async () => {
   const time = fakeTime();
   const dayBook = fakeDayBook();
