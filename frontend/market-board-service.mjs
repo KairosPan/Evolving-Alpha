@@ -381,7 +381,7 @@ export function createMarketBoardService({
         : !identities ? (leaders.has(symbol) ? (AUTO_THEME_RE.test(theme.id) ? "领涨" : "龙头") : "")
           : label === "同题材观察" ? "" : label || (leaders.has(symbol) ? "龙头" : "");
       const days = window ? daysFor(symbol, whole ? window.tableDates : window.dates) : [];
-      return { symbol, name: nameOf(symbol, name), role: typeof role === "string" ? role : "", short, days };
+      return { symbol, name: nameOf(symbol, name), role: typeof role === "string" ? role : "", short, core: leaders.has(symbol), days };
     };
     const tracked = (listsAll ? everyone : everyone.filter(({ symbol }) => leaders.has(symbol))).map(track);
     // The members a theme without identities does not list: read for the rule's lead alone.

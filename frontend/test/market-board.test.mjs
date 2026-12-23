@@ -1067,6 +1067,18 @@ test("alerts are given only when today's facts are today's", async () => {
   assert.deepEqual(stale.themes[0].alerts, []);
 });
 
+test("a core the owner calls 淘汰 is still told of at the limit-down", async () => {
+  // The owner's robot theme of 2026-12-23: a 前龙头 among the followers, so the cores are no longer the default 龙头.
+  const theme = { id: "robotics", name: "机器人", index: null, reasonWords: ["机器人"],
+    cores: [{ symbol: "sh603278", name: "大业股份", role: "淘汰" }],
+    followers: [{ symbol: "sh603370", name: "华新精科", role: "前龙头，12-16 断板" }] };
+  const quoted = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.map((symbol) => ({
+    ...q(symbol, 9, -10), previousClose: 10, open: 10, high: 10, low: 9 })) }) };
+  const { service } = setup({ themes: [theme], now: "2026-12-15T03:00:00Z", market: quoted,
+    strongest: { snapshot: async () => ({ date: "2026-12-15", state: "ok", groups: [{ members: [] }] }) } });
+  assert.deepEqual((await service.snapshot()).themes[0].alerts, [{ kind: "dragonDown", text: "大业股份（淘汰）今天跌停。" }]);
+});
+
 // ---- the closed day's facts of each theme (stage 2B task 1) ----
 
 // Fails the test if called: the facts read no quotes, no holdings, no watchlist and no today's pool.
