@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { IDENTITIES } from "../line-answer-contract.mjs";
 import { createMarketPage } from "../market-page.js";
 
 // Every pending promise chain finishes before the next macrotask.
@@ -121,8 +122,10 @@ function fixture(t, handler, storage = { getItem: () => null, removeItem() {} },
       for (const fn of on("click")) fn({ target: { closest: (selector) => (selector === `[data-${hook}]` ? el : null) } });
     },
     // Typing into a field that carries the given data attributes.
-    type(data, value, type = "input", extra = {}) {
-      const target = { dataset: data, value, matches: (selector) => selector === "[data-driver]" && "driver" in data, closest: () => null };
+    // `button` stands in for the one the field's form holds.
+    type(data, value, type = "input", { button = null, ...extra } = {}) {
+      const target = { dataset: data, value, closest: () => button && { querySelector: () => button },
+        matches: (selector) => selector.split(", ").some((part) => part === "[data-driver]" ? "driver" in data : part === "[data-teach]" && "teach" in data) };
       for (const fn of on(type)) fn({ type, target, ...extra });
     },
     toggle(open, hook = "[data-market-page-review]") {
@@ -1417,9 +1420,9 @@ test("a proposed identity reads 模型提 and looks unlike the owner's", async (
   const html = g.page.render();
   assert.match(html, /<div class="lad-head ans-head"><h2>每只的身份<\/h2><span>实线是你定的，虚线是模型提的；依据是规则算出的事件，段落号跟着事件走<\/span><\/div>/);
   // 电科网安: the owner's solid chip, the model's dashed one with the host's suffix, the day since, the same.
-  assert.match(html, /<strong>电科网安<\/strong><\/button><span class="ans-by">你定的<\/span><span class="role-pill is-solid">总龙<\/span><span class="ans-by">模型提<\/span><span class="ans-prop">总龙，已断板<\/span><span class="n ans-since">12-09 起<\/span>[\s\S]*?<span class="ans-right"><span class="ans-same">和你定的一样<\/span><\/span>/);
+  assert.match(html, /<strong>电科网安<\/strong><\/button><span class="ans-by">你定的<\/span><span class="role-pill is-solid">总龙<\/span><span class="ans-by">模型提<\/span><span class="ans-prop">总龙，已断板<\/span><span class="n ans-since">12-09 起<\/span>[\s\S]*?<span class="ans-right"><span class="ans-same">和你定的一样<\/span><button type="button" class="ans-text" data-market-page="teach-open" data-theme-id="quantum" data-symbol="sz002268" data-answer-id="ans-1" aria-expanded="false">不对，我来定<\/button><\/span>/);
   // 东信和平: the owner said 补涨龙, the model 龙头: a button to adopt it.
-  assert.match(html, /<span class="role-pill is-line">补涨龙<\/span><span class="ans-by">模型提<\/span><span class="ans-prop">龙头<\/span><span class="n ans-since">12-10 起<\/span>[^]*?<span class="ans-right"><button type="button" class="ans-adopt" data-market-page="adopt" data-theme-id="quantum" data-symbol="sz002017" data-answer-id="ans-1">采纳<\/button><\/span>/);
+  assert.match(html, /<span class="role-pill is-line">补涨龙<\/span><span class="ans-by">模型提<\/span><span class="ans-prop">龙头<\/span><span class="n ans-since">12-10 起<\/span>[^]*?<span class="ans-right"><button type="button" class="ans-adopt" data-market-page="adopt" data-theme-id="quantum" data-symbol="sz002017" data-answer-id="ans-1">采纳<\/button><button type="button" class="ans-text" data-market-page="teach-open" data-theme-id="quantum" data-symbol="sz002017" data-answer-id="ans-1" aria-expanded="false">不对，我来定<\/button><\/span>/);
   assert.match(html, /采纳只换这一只的身份，名单里别的不动；可以在复盘栏撤回。/);
   // The proposal never wears the owner's chip.
   assert.doesNotMatch(html, /role-pill[^"]*">龙头</);
@@ -1503,7 +1506,7 @@ test("no 采纳 for 还看不出", async (t) => {
   const posts = [];
   const g = await pageWith(t, { themes: [withAnswer(unsure)], post: (url) => { posts.push(url); return { theme: { id: "quantum" } }; } });
   const html = g.page.render();
-  assert.match(html, /<span class="ans-prop">还看不出<\/span><span class="n ans-since">12-10 起<\/span>[^]*?<span class="ans-right"><\/span>/);
+  assert.match(html, /<span class="ans-prop">还看不出<\/span><span class="n ans-since">12-10 起<\/span>[^]*?<span class="ans-right"><button type="button" class="ans-text" data-market-page="teach-open" data-theme-id="quantum" data-symbol="sz002017" data-answer-id="ans-1" aria-expanded="false">不对，我来定<\/button><\/span>/);
   assert.doesNotMatch(html, /data-market-page="adopt"[^>]*data-symbol="sz002017"/);
   assert.doesNotMatch(html, /采纳只换这一只的身份/);
   // Nor is one sent by hand.
@@ -1613,7 +1616,7 @@ test("采纳 only for a stock on the theme's list; another says it is not on it"
   const g = await pageWith(t, { themes: [withAnswer(off)] });
   const html = g.page.render();
   assert.match(html, /<strong>神州信息<\/strong><\/button><span class="ans-by">模型提<\/span><span class="ans-prop">跟风<\/span><span class="n ans-since">12-11 起<\/span><span class="ans-right"><span class="ans-same">不在这个题材的名单里<\/span><\/span>/);
-  assert.doesNotMatch(html, /data-market-page="adopt"[^>]*data-symbol="sz000555"/);
+  assert.doesNotMatch(html, /data-market-page="(?:adopt|teach-open)"[^>]*data-symbol="sz000555"/);
   assert.match(html, /data-market-page="adopt"[^>]*data-symbol="sz002017"/);
 });
 
@@ -1635,8 +1638,279 @@ test("a follower of a theme without identities can be adopted", async (t) => {
   // The board lists the cores of such a theme; its followers come apart, with their codes.
   const g = await pageWith(t, { themes: [withAnswer(named, { identities: false, followers: [{ symbol: "sz000555", name: "神州信息" }] })] });
   const html = g.page.render();
-  assert.match(html, /<strong>神州信息<\/strong><\/button><span class="ans-by">模型提<\/span><span class="ans-prop">跟风<\/span><span class="n ans-since">12-11 起<\/span><span class="ans-right"><button type="button" class="ans-adopt" data-market-page="adopt" data-theme-id="quantum" data-symbol="sz000555" data-answer-id="ans-1">采纳<\/button><\/span>/);
+  assert.match(html, /<strong>神州信息<\/strong><\/button><span class="ans-by">模型提<\/span><span class="ans-prop">跟风<\/span><span class="n ans-since">12-11 起<\/span><span class="ans-right"><button type="button" class="ans-adopt" data-market-page="adopt" data-theme-id="quantum" data-symbol="sz000555" data-answer-id="ans-1">采纳<\/button><button type="button" class="ans-text" data-market-page="teach-open" data-theme-id="quantum" data-symbol="sz000555" data-answer-id="ans-1" aria-expanded="false">不对，我来定<\/button><\/span>/);
   assert.doesNotMatch(html, /不在这个题材的名单里/);
+});
+
+// ---- the owner settles an identity on the card (2026-12-24, the owner's sketch MainTeach) ----
+
+const STOCK = { themeId: "quantum", symbol: "sz002017" };
+const WHY = { teach: "why", ...STOCK }, WORD = { teach: "identity", ...STOCK };
+const REASON = "只靠间接持股宇树，主营是地产";
+const uuid = (n) => `0b8f6a52-6c1d-4e7a-9f30-${String(n).padStart(12, "0")}`;
+const opIds = () => { let n = 0; return () => uuid(++n); };
+// An example as the board sends it; `state` and the rest laid over it.
+const taughtOf = (extra = {}) => ({ id: uuid(9), symbol: "sz002017", name: "东信和平", day: "2026-12-14", at: "2026-12-14T16:30:00.000Z", by: "owner",
+  identity: "跟风", why: REASON, before: { identity: "前龙头", suffix: null }, after: null, answerId: null, state: "waiting", reason: null, cold: false, skipped: false, ...extra });
+// The page with a stand-in server: `post(url, body)` answers, and is kept in `posts`.
+async function teachPage(t, { answer = answerOf(), extra = {}, post = () => ({ theme: { id: "quantum" } }), options = {} } = {}) {
+  const posts = [];
+  const g = await pageWith(t, { themes: [withAnswer(answer, extra)], options: { newOpId: opIds(), ...options },
+    post: (url, o) => { posts.push({ url, body: o.body === undefined ? undefined : JSON.parse(o.body) }); return post(url, o); } });
+  const open = (answerId = "ans-1") => g.click("teach-open", { ...STOCK, answerId });
+  const send = async () => { g.click("teach", { ...STOCK }); await settle(); };
+  const boards = () => g.calls.filter((c) => c.url === "/api/market/board").length;
+  return { ...g, posts, open, send, boards, html: () => g.page.render() };
+}
+
+test("不对，我来定 opens a form at the owner's identity: eleven words, a reason, and 定下 only with one", async (t) => {
+  const g = await teachPage(t);
+  assert.doesNotMatch(g.html(), /class="ans-form"/);
+  g.open();
+  const html = g.html();
+  const form = /<div class="ans-form">[^]*?<\/div>/.exec(html)[0];
+  assert.deepEqual([...form.matchAll(/<option value="([^"]+)"( selected)?>/g)].map((m) => m[1]), IDENTITIES.filter((word) => word !== "还看不出"));
+  assert.match(form, /<option value="补涨龙" selected>补涨龙<\/option>/, "where the owner has it now, not the model's 龙头");
+  assert.equal(form.match(/ selected/g).length, 1);
+  assert.match(form, /^<div class="ans-form"><label>身份<select id="teach-identity-quantum-sz002017" data-teach="identity"/);
+  assert.match(form, /<label class="ans-because">因为<input type="text" id="teach-why-quantum-sz002017" data-teach="why"[^>]* value="" placeholder="一句话：为什么是它"><\/label>/);
+  assert.match(form, /data-market-page="teach"[^>]* disabled>定下<\/button><button type="button" class="ans-text" data-market-page="teach-close"[^>]*>算了<\/button>/);
+  assert.match(html, /data-symbol="sz002017" data-answer-id="ans-1" aria-expanded="true">不对，我来定/);
+  // Spaces are no reason; a reason lets go of the button at once, without a redraw.
+  const button = { disabled: true };
+  g.type(WHY, " 　", "input", { button });
+  assert.equal(button.disabled, true);
+  await g.send();
+  assert.deepEqual(g.posts, []);
+  g.type(WHY, REASON, "input", { button });
+  assert.equal(button.disabled, false);
+  assert.match(g.html(), /data-market-page="teach"[^>]*[^d]>定下/);
+  assert.doesNotMatch(g.html(), /disabled>定下/);
+  // Open already: another click keeps what was typed. 算了 lets go of it.
+  g.open();
+  assert.ok(g.html().includes(`value="${REASON}"`));
+  g.click("teach-close", STOCK);
+  assert.doesNotMatch(g.html(), /class="ans-form"/);
+  g.open();
+  assert.doesNotMatch(g.html(), new RegExp(REASON));
+});
+
+test("a stock without an identity of the owner's opens with none picked, and none is sent for it", async (t) => {
+  const members = themeWith({}).members.map((m) => (m.symbol === "sz002017" ? { ...m, short: "领涨", tone: "plain" } : m));
+  const g = await teachPage(t, { extra: { members } });
+  g.open();
+  assert.match(g.html(), /<option value="" selected disabled>选一个<\/option><option value="总龙">/);
+  g.type(WHY, REASON);
+  assert.match(g.html(), /disabled>定下/);
+  await g.send();
+  assert.deepEqual(g.posts, []);
+  g.type(WORD, "跟风");
+  await g.send();
+  assert.equal(g.posts[0].body.identity, "跟风");
+});
+
+test("a form opens only for a stock and an answer the page shows", async (t) => {
+  const off = answerOf();
+  off.latest.stocks.push({ symbol: "sz000555", name: "神州信息", identity: "跟风", suffix: null, since: "2026-12-11", basis: [], watch: null });
+  const g = await teachPage(t, { answer: off });
+  g.open("ans-0");
+  g.click("teach-open", { themeId: "quantum", symbol: "sz000555", answerId: "ans-1" });
+  g.click("teach-open", { themeId: "nope", symbol: "sz002017", answerId: "ans-1" });
+  assert.doesNotMatch(g.html(), /class="ans-form"/);
+});
+
+test("定下 posts the identity and the reason once, then the form goes and the board is read again", async (t) => {
+  let answerIt;
+  const g = await teachPage(t, { post: () => new Promise((resolve) => { answerIt = resolve; }) });
+  g.open();
+  g.type(WORD, "跟风");
+  g.type(WHY, `  ${REASON} `);
+  const before = g.boards();
+  await g.send();
+  assert.deepEqual(g.posts, [{ url: "/api/lines/teach", body: { opId: uuid(1), answerId: "ans-1", ...STOCK, identity: "跟风", why: REASON } }]);
+  assert.equal(g.calls.find((c) => c.o?.method === "POST").o.headers["X-Workbench-Token"], "tok");
+  // While it is out nothing else is sent, typed or thrown away.
+  assert.match(g.html(), /disabled>定下/);
+  await g.send();
+  g.type(WHY, "别的");
+  g.click("teach-close", STOCK);
+  assert.equal(g.posts.length, 1);
+  assert.ok(g.html().includes(REASON));
+  answerIt({ theme: { id: "quantum" }, duplicate: true }); await settle();
+  assert.doesNotMatch(g.html(), /class="ans-form"/);
+  assert.equal(g.boards(), before + 1);
+  assert.equal(g.toasts.at(-1), "已经定下。下一次收盘后那一轮一起判。");
+});
+
+test("a try that did not make it keeps the words and its opId; other words are another operation", async (t) => {
+  let reply = () => { throw new Error("offline"); };
+  const g = await teachPage(t, { post: () => reply() });
+  g.open();
+  g.type(WHY, REASON);
+  await g.send();
+  assert.match(g.html(), /<p class="ans-form-note">没保存上，稍后再试。<\/p>/);
+  assert.ok(g.html().includes(`value="${REASON}"`));
+  // Half done: the list changed, so the board is read again; the server's words are said.
+  reply = () => httpError(503, { error: { code: "TEACH_HALF", message: "名单改了，原因没存上，再点一次。" } });
+  const before = g.boards();
+  await g.send();
+  assert.equal(g.boards(), before + 1);
+  assert.match(g.html(), /<p class="ans-form-note">名单改了，原因没存上，再点一次。<\/p>/);
+  // The same words again are no change.
+  g.type(WHY, REASON);
+  g.type(WORD, "补涨龙");
+  await g.send();
+  g.type(WHY, `${REASON}。`);
+  await g.send();
+  g.type(WORD, "跟风");
+  await g.send();
+  assert.deepEqual(g.posts.map((p) => p.body.opId), [1, 1, 1, 2, 3].map(uuid));
+  // A refusal is the server's words too.
+  reply = () => httpError(409, { error: { code: "OPERATION_CONFLICT", message: "这只票的身份之后又变过，刷新页面后再试。" } });
+  await g.send();
+  assert.match(g.html(), /这只票的身份之后又变过，刷新页面后再试。/);
+  assert.equal(g.posts.at(-1).body.opId, uuid(3));
+});
+
+test("a refresh or a newer answer under an open form: the words stay, and the answer sent is the one it was opened on", async (t) => {
+  const g = await teachPage(t);
+  g.open();
+  g.type(WORD, "跟风");
+  g.type(WHY, REASON);
+  const board = rolesBoard();
+  const newer = answerOf();
+  newer.latest.id = "ans-2";
+  board.themes = [withAnswer(newer)];
+  const fetching = globalThis.fetch;
+  globalThis.fetch = (url, o) => (url === "/api/market/board" ? Promise.resolve({ ok: true, status: 200, json: async () => copy(board) }) : fetching(url, o));
+  await g.page.refresh(); await settle();
+  assert.match(g.html(), /data-answer-id="ans-2"/);
+  assert.ok(g.html().includes(`value="${REASON}"`) && g.html().includes('<option value="跟风" selected>'));
+  // Nor is it lost when the newer answer leaves the stock out, or there is none.
+  newer.latest.stocks.pop();
+  await g.page.refresh(); await settle();
+  assert.equal(g.html().match(/class="ans-form"/g).length, 1);
+  board.themes = [withAnswer({ latest: null, failedToday: null, alerts: [], taught: [] })];
+  await g.page.refresh(); await settle();
+  assert.equal(g.html().match(/class="ans-form"/g).length, 1);
+  await g.send();
+  assert.equal(g.posts[0].body.answerId, "ans-1");
+});
+
+test("a poll while an input method composes in the reason waits for its end", async (t) => {
+  let draws = 0;
+  const g = await teachPage(t, { options: { onChange: () => draws++ } });
+  g.open();
+  g.type(WHY, "", "compositionstart");
+  g.type(WHY, "zhi", "input", { isComposing: true });
+  const before = draws;
+  await g.page.refresh(); await settle();
+  assert.equal(draws, before);
+  assert.doesNotMatch(g.html(), /value="zhi"/);
+  const button = { disabled: true };
+  g.type(WHY, "只", "compositionend", { button });
+  assert.deepEqual([draws, button.disabled], [before + 1, false]);
+  assert.match(g.html(), /value="只"/);
+});
+
+test("an adoption the server asks about: its question on the card, then 还是要改 or 不改了", async (t) => {
+  // Longer than the 200 characters other messages are cut at.
+  const question = `你 12-15 教过：跟风，因为${"<b>\"长\"</b>".repeat(20)}。改成龙头的话，这条例子一起撤。还要改吗？`;
+  let reply = () => httpError(409, { error: { code: "CONFIRM_NEEDED", message: question } });
+  const g = await teachPage(t, { post: () => reply() });
+  const adopt = async (action) => { g.click(action, { ...STOCK, answerId: "ans-1" }); await settle(); };
+  await adopt("adopt");
+  const html = g.html();
+  assert.match(html, /<div class="ans-ask"><p>你 12-15 教过：跟风，因为&lt;b&gt;&quot;长&quot;&lt;\/b&gt;[^<]*还要改吗？<\/p>/);
+  assert.match(html, />还是要改<\/button><button type="button" class="ans-text" [^>]*>不改了<\/button>/);
+  assert.deepEqual(g.toasts, []);
+  await adopt("adopt-drop");
+  assert.doesNotMatch(g.html(), /class="ans-ask"/);
+  assert.equal(g.posts.length, 1);
+  await adopt("adopt");
+  reply = () => ({ theme: { id: "quantum" } });
+  await adopt("adopt-confirm");
+  assert.deepEqual(g.posts.map((p) => p.body), [STOCK, STOCK, { ...STOCK, confirm: true }]);
+  assert.doesNotMatch(g.html(), /class="ans-ask"/);
+  assert.match(g.toasts.at(-1), /东信和平采纳为龙头/);
+  // Nothing was asked: nothing to confirm. Any other 409 is only said.
+  await adopt("adopt-confirm");
+  assert.equal(g.posts.length, 3);
+  reply = () => httpError(409, { error: { code: "OPERATION_CONFLICT", message: "别的冲突。" } });
+  await adopt("adopt");
+  assert.doesNotMatch(g.html(), /class="ans-ask"/);
+  assert.equal(g.toasts.at(-1), "别的冲突。");
+});
+
+test("under a taught stock: what was taught, and one line on where it stands", async (t) => {
+  const line = async (extra) => {
+    const g = await teachPage(t, { answer: answerOf({ taught: [taughtOf(extra)] }) });
+    return /<p class="ans-taught">([^]*?)<\/p>(?:<p class="ans-res">([^]*?)<\/p>)?/.exec(g.html()).slice(1);
+  };
+  const [said, waiting] = await line();
+  // 16:30 UTC on 12-14 is 12-15 in Beijing.
+  assert.equal(said, `你教过（<span class="n">12-15</span>）：${REASON}<button type="button" class="ans-text" data-market-page="teach-void" data-id="${uuid(9)}">撤</button>`);
+  assert.equal(waiting, "已经定下。下一次收盘后那一轮一起判。");
+  assert.match((await line({ by: "claude" }))[0], new RegExp(`${REASON}<span class="ans-by">（Claude 代记）</span><button`));
+  const chip = (word) => `<span class="ans-prop">${word}</span>`;
+  const judged = { state: "judged", answerId: "ans-1" };
+  for (const [extra, expected] of [
+    [{ cold: true }, "这条线这几天没动静，还没重判。"],
+    [{ skipped: true }, "上一轮没轮到，下一轮一起判。"],
+    [{ state: "failed", reason: "模型没答完。" }, "上一轮没判成：模型没答完。下一轮再试。"],
+    [{ state: "failed", reason: null }, "上一轮没判成。下一轮再试。"],
+    [{ state: "gaveUp", reason: "模型没答完。" }, "3 个交易日都没判成，不再自动试。例子照样每晚给它看。"],
+    [{ ...judged, after: { identity: "跟风", suffix: null } }, `教之前 ${chip("前龙头")} → 教之后 ${chip("跟风")}`],
+    [{ ...judged, after: { identity: "跟风", suffix: null }, before: null }, `教之后 ${chip("跟风")}`],
+    [{ ...judged, after: { identity: "前龙头", suffix: "已断板" } }, "教了以后模型还是提前龙头。名单按你定的，不受影响。"],
+    // Judged in an answer no longer the one shown: only that it was taught.
+    [{ ...judged, answerId: "ans-0", after: { identity: "跟风", suffix: null } }, undefined],
+    [{ ...judged, answerId: "ans-0", after: { identity: "龙头", suffix: null } }, undefined],
+    // The answer shown does name the stock now.
+    [{ ...judged, answerId: "ans-0", after: null }, undefined],
+  ]) assert.equal((await line(extra))[1], expected, JSON.stringify(extra));
+});
+
+test("a taught stock the answer leaves out, or with no answer at all, still says it, once", async (t) => {
+  const missing = taughtOf({ symbol: "sh603232", name: "格尔软件", state: "judged", answerId: "ans-1", after: null });
+  const g = await teachPage(t, { answer: answerOf({ taught: [missing] }) });
+  assert.match(g.html(), /data-symbol="sh603232"[^]*<p class="ans-taught">你教过[^]*<p class="ans-res">这一轮前排里没有这只，模型没答它。<\/p>/);
+  const bare = await teachPage(t, { answer: { latest: null, failedToday: null, alerts: [], taught: [taughtOf(), taughtOf({ id: uuid(8), symbol: "sz000999", name: "不在名单" })] } });
+  const html = bare.html();
+  assert.equal(html.match(/class="ans-taught"/g).length, 2);
+  // One no longer on the list goes by its name, so it can still be taken back.
+  assert.match(html, /<strong>不在名单<\/strong><\/div><p class="ans-taught">/);
+  assert.doesNotMatch(html, /模型的答案|每只的身份|不对，我来定/);
+});
+
+test("撤 takes the example back once and says the list did not move", async (t) => {
+  let answerIt;
+  const g = await teachPage(t, { answer: answerOf({ taught: [taughtOf()] }), post: () => new Promise((resolve) => { answerIt = resolve; }) });
+  const drop = async (id = uuid(9)) => { g.click("teach-void", { id }); await settle(); };
+  const before = g.boards();
+  await drop();
+  await drop();
+  assert.deepEqual(g.posts, [{ url: `/api/lines/teach/${uuid(9)}/void`, body: undefined }]);
+  assert.match(g.html(), /disabled>撤/);
+  answerIt({ voided: true }); await settle();
+  assert.equal(g.toasts.at(-1), "例子撤了，名单没动。");
+  assert.equal(g.boards(), before + 1);
+  await drop();
+  answerIt(httpError(503, { error: { code: "TEACHINGS_UNREADABLE", message: "存原因的文件读不出来，什么都没改，稍后再试。" } })); await settle();
+  assert.equal(g.toasts.at(-1), "存原因的文件读不出来，什么都没改，稍后再试。");
+});
+
+test("what a teaching carries is text", async (t) => {
+  const evil = '<b>"x"</b>';
+  const g = await teachPage(t, { answer: answerOf({ taught: [taughtOf({ id: evil, why: evil, state: "failed", reason: evil }), taughtOf({ symbol: evil, name: evil, why: evil })] }),
+    post: () => httpError(400, { error: { message: evil } }) });
+  g.open();
+  g.type(WHY, evil);
+  await g.send();
+  const html = g.html();
+  assert.doesNotMatch(html, /<b>"/);
+  assert.match(html, /：&lt;b&gt;&quot;x&quot;&lt;\/b&gt;<button/);
+  assert.match(html, /value="&lt;b&gt;&quot;x&quot;&lt;\/b&gt;"/);
 });
 
 test("the line ends with the new words after the close, for the day it shows", async (t) => {
