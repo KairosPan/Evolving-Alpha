@@ -39,7 +39,7 @@ import { pickRound, unboundTagsOf, handKeysOf, tagsOfGroup } from "./line-neighb
 import { HAND_EDITED_WHY, QUIET_DAYS, handEdited, planThemeSync, themeForLine, wordsOf } from "./line-themes.mjs";
 import { newWordTheme } from "./new-word-theme.mjs";
 import { noRoomReason } from "./themes-service.mjs";
-import { identityOf, withIdentity } from "./role-identity.mjs";
+import { DEFAULT_ROLE_WORDS, identityOf, withIdentity } from "./role-identity.mjs";
 import { shortRole } from "./role-tracks.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
@@ -106,7 +106,13 @@ function canon(value) {
   if (value !== null && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((k) => [k, canon(value[k])]));
   return value;
 }
-const sameTheme = (a, b) => JSON.stringify(canon(a ?? null)) === JSON.stringify(canon(b ?? null));
+// No sources and an empty list of them are the same (undoing an edit that added some leaves an empty one).
+const withoutEmpty = (theme) => {
+  if (!Array.isArray(theme?.sources) || theme.sources.length > 0) return theme ?? null;
+  const { sources, ...rest } = theme;
+  return rest;
+};
+const sameTheme = (a, b) => JSON.stringify(canon(withoutEmpty(a))) === JSON.stringify(canon(withoutEmpty(b)));
 // A limit-up's whole reason ("a+b"), as the day book keeps it or from its tags;
 // a word counts when it is found anywhere in it (line-days.mjs belongsTo).
 const reasonText = (reason) => (typeof reason === "string" ? reason : Array.isArray(reason) ? reason.join("+") : "");
@@ -124,6 +130,15 @@ function identityChanges(before, after) {
   return membersOf(after)
     .filter((m) => had.has(m.symbol) && identityOf(had.get(m.symbol)) !== identityOf(m.role))
     .map((m) => ({ symbol: m.symbol, name: m.name, from: had.get(m.symbol), to: m.role }));
+}
+
+// The stocks an edit put on the list with an identity, as identityChanges gives
+// them; a role the list gives by itself (龙头, 同题材观察) is nobody's word.
+function identitiesAdded(before, after) {
+  const had = new Set(membersOf(before).map((m) => m.symbol));
+  return membersOf(after)
+    .filter((m) => !had.has(m.symbol) && identityOf(m.role) !== null && !DEFAULT_ROLE_WORDS.has(m.role))
+    .map((m) => ({ symbol: m.symbol, name: m.name, from: null, to: m.role }));
 }
 
 // What a hand edit changed: identities, who came and went, the name; anything
@@ -1165,6 +1180,20 @@ export function createLineService({
     return (await writeTheme(theme, next, "ignition", m)).saved;
   }
 
+  // One theme saved by hand (`save` writes the list and gives the theme as
+  // saved) and its record, as one step: nothing else writes the theme between
+  // reading it before, the save and the record. The save stands without its record.
+  async function editThemeNow(id, save, by) {
+    const before = themes.list().find((t) => t.id === id) ?? null;
+    const after = await save();
+    try {
+      ownerEditedNow(before, after, by);
+    } catch (error) {
+      log(`改题材后账本没记上：${error?.message ?? error}`);
+    }
+    return after;
+  }
+
   // The theme list was edited by hand and is saved already: only the ledger is
   // written here. An agent's theme goes to the owner first: any later change
   // of it would take the edited list for the agent's own last write (and a
@@ -1181,7 +1210,7 @@ export function createLineService({
       record({ kind: "theme.link", themeId: after.id, themeName: after.name, lineId, owner: "owner" }, meta(at, "rule", { why: HAND_EDITED_WHY, day }));
     }
     record({ kind: "theme.change", themeId: after.id, themeName: after.name, lineId, action: "edit", before, after }, meta(at, by, { why: EDIT_WHY[by], day }));
-    if (teachings && lineId) voidChanged(lineId, identityChanges(before, after), by);
+    if (teachings && lineId) voidChanged(lineId, [...identityChanges(before, after), ...identitiesAdded(before, after)], by);
   }
 
   // The line's examples of stocks now given another identity than the example's.
@@ -1374,8 +1403,12 @@ export function createLineService({
       const at = isoOf(now());
       record({ kind: "theme.unlink", themeId, ...(typeof themeName === "string" ? { themeName } : {}) }, meta(at, "owner", { why: "你从名单删了这个题材。", day: dayOfNow() }));
     }),
-    /** A theme saved by hand (PUT /api/themes/:id), as it was (null: a new one, not recorded) and is; by "owner" or "session". */
-    ownerEdited: (before, after, by) => serial(() => ownerEditedNow(before, after, by)),
+    /**
+     * A theme saved by hand (PUT /api/themes/:id), by "owner" or "session": `save` is
+     * called in turn and must not call this service. A new theme is not recorded.
+     * @returns {Promise<object>} what `save` gave; its error passes through, nothing recorded
+     */
+    editTheme: (id, save, by) => serial(() => editThemeNow(id, save, by)),
     /** @returns {Promise<{ applied: string[], proposals: string[] }>} record ids written; theme ids only proposed to */
     applyAnswer: (input) => serial(() => applyAnswerNow(input)),
     /** The owner adopts one stock's proposed identity on one theme. @throws {RangeError} */

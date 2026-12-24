@@ -612,7 +612,14 @@ async function themesRoute(t, lines) {
 
 test("PUT /api/themes/:id tells the lines service what was edited and by whom", async (t) => {
   const told = [];
-  const { q, themes, call, put } = await themesRoute(t, { ...fakeLines(), ownerEdited: async (...args) => { told.push(args); } });
+  let list = null;
+  const { q, themes, call, put } = await themesRoute(t, { ...fakeLines(), editTheme: async (id, save, by) => {
+    const before = list().find((x) => x.id === id) ?? null;
+    const after = await save();
+    told.push([before, after, by]);
+    return after;
+  } });
+  list = themes.list;
   assert.equal((await put("/api/themes/q", { name: "量子一" })).status, 200);
   assert.equal((await put("/api/themes/q?by=session", { name: "量子二" })).status, 200);
   assert.equal((await put("/api/themes/q?by=owner", { name: "量子三" })).status, 200);
@@ -625,13 +632,26 @@ test("PUT /api/themes/:id tells the lines service what was edited and by whom", 
   assert.equal((await call("DELETE", "/api/themes/q?by=session")).status, 400);
   assert.equal(themes.list().find((x) => x.id === "q").name, "量子三");
   assert.equal(told.length, 4);
+  // A save the list refuses is the page's 400, with the list's reason.
+  const refused = await put("/api/themes/q", { cores: [] });
+  assert.deepEqual([refused.status, refused.data.error.message], [400, "龙头要有 1 到 4 只。"]);
+  assert.equal(told.length, 4);
 });
 
-test("a save whose record fails is still saved, and logged", async (t) => {
-  const logged = [];
-  t.mock.method(console, "error", (...args) => logged.push(args.join(" ")));
-  const { themes, put } = await themesRoute(t, { ...fakeLines(), ownerEdited: async () => { throw new TypeError("账本坏了"); } });
+test("a theme is saved with a lines service that takes no edits, or none at all", async (t) => {
+  const { themes, put } = await themesRoute(t, fakeLines());
   assert.equal((await put("/api/themes/q", { name: "量子一" })).status, 200);
   assert.equal(themes.list()[0].name, "量子一");
-  assert.ok(logged.some((line) => line.includes("账本坏了")));
+
+  const logged = [];
+  t.mock.method(console, "error", (...args) => logged.push(args.join(" ")));
+  const store = await tempStore(t);
+  const { readLines } = store;
+  store.readLines = (name) => { if (name === "line-answers.jsonl") throw new Error("答案本读不了"); return readLines(name); };
+  const own = createThemesService({ store, seed: QUANTUM_SEED, resolveNames: async () => new Map() });
+  const { call } = await serve(t, { store, themes: own, lineModel: fakeModel() });
+  const saved = await call("PUT", "/api/themes/q", { headers: JSON_HEADERS, body: JSON.stringify({ ...QUANTUM_SEED[0], name: "量子二" }) });
+  assert.equal(saved.status, 200);
+  assert.equal(own.list()[0].name, "量子二");
+  assert.ok(logged.some((line) => line.includes("答案本读不了")));
 });

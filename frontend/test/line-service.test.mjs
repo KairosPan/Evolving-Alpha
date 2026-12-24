@@ -2114,11 +2114,10 @@ const ROBOT = {
   followers: [{ symbol: "sz000409", name: "云鼎科技", role: "同题材观察" }],
 };
 const listedAs = (themes, id) => themes.list().find((x) => x.id === id);
-// What the page does: the list saved first, then the ledger told.
+// What the page does: one theme saved through the lines service.
 async function edit({ themes, lines }, id, change, by = "owner") {
   const before = listedAs(themes, id);
-  const after = await themes.upsert({ ...structuredClone(before), ...change(structuredClone(before)) });
-  await lines.ownerEdited(before, after, by);
+  const after = await lines.editTheme(id, () => themes.upsert({ ...structuredClone(before), ...change(structuredClone(before)) }), by);
   return { before, after };
 }
 const withRole = (symbol, role) => (x) => ({ cores: x.cores.map((m) => (m.symbol === symbol ? { ...m, role } : m)), followers: x.followers.map((m) => (m.symbol === symbol ? { ...m, role } : m)) });
@@ -2156,9 +2155,15 @@ test("an owner's edit of an owner's theme is recorded and can be undone", async 
 test("undoing an edit takes away the sources it added", async (t) => {
   const all = await setup(t, { seed: [ROBOT] });
   await all.lines.bootstrap();
+  const start = listedAs(all.themes, "robot");
+  await edit(all, "robot", () => ({ name: "人形机器人" }));
+  const older = all.records().at(-1).id;
   await edit(all, "robot", () => ({ sources: [{ label: "公告", url: "https://example.com/a" }] }));
   await all.lines.undo(all.records().at(-1).id);
-  assert.deepEqual(listedAs(all.themes, "robot").sources ?? [], []);
+  assert.deepEqual(listedAs(all.themes, "robot"), { ...start, name: "人形机器人", sources: [] });
+  // No sources and an empty list of them are the same: the edit before it can still be undone.
+  await all.lines.undo(older);
+  assert.deepEqual(listedAs(all.themes, "robot"), { ...start, sources: [] });
 });
 
 test("an edit of a theme no line is linked to is recorded, and undone without a link", async (t) => {
@@ -2218,10 +2223,60 @@ test("an edit that changes nothing, or a new theme, records nothing", async (t) 
   await all.lines.bootstrap();
   const count = all.records().length;
   await edit(all, "robot", () => ({}));
-  const made = await all.themes.upsert(theme("fresh", "新题材", ["sh600126"]));
-  await all.lines.ownerEdited(null, made, "owner");
-  await all.lines.ownerEdited(undefined, made, "owner");
+  const made = await all.lines.editTheme("fresh", () => all.themes.upsert(theme("fresh", "新题材", ["sh600126"])), "owner");
+  assert.deepEqual(listedAs(all.themes, "fresh"), made);
   assert.equal(all.records().length, count);
+});
+
+test("a save that is refused records nothing, and the next write goes on", async (t) => {
+  const all = await setup(t, { seed: [ROBOT] });
+  await all.lines.bootstrap();
+  const count = all.records().length;
+  await assert.rejects(edit(all, "robot", () => ({ name: "" })), RangeError);
+  assert.equal(all.records().length, count);
+  await edit(all, "robot", () => ({ name: "人形机器人" }));
+  assert.equal(all.records().length, count + 1);
+});
+
+test("a look that comes while the save waits is written after the edit's record", async (t) => {
+  const all = await agentTheme(t);
+  const { lines, themes, records } = all;
+  const before = listedAs(themes, "line-l1");
+  let release;
+  const quotes = new Promise((resolve) => { release = resolve; });
+  let saving;
+  const started = new Promise((resolve) => { saving = resolve; });
+  const saved = lines.editTheme("line-l1", async () => {
+    saving();
+    await quotes;
+    return themes.upsert({ ...before, description: "我的说明" });
+  }, "owner");
+  await started;
+  const count = records().length;
+  const looked = lines.look({ date: DATE, stocks: [...POOL, stock("sz000628", "高新发展", 1, 93400)].map((s) => ({ ...s, reasons: ["DeepSeek概念"] })), at: T2 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(records().length, count, "the look waits its turn");
+  release();
+  const after = await saved;
+  await looked;
+  const made = records().find((r) => r.action === "edit");
+  assert.deepEqual([made.before, made.after], [before, after]);
+  assert.equal(lines.state().themes.get("line-l1").owner, "owner");
+  assert.ok([...after.cores, ...after.followers].every((m) => m.symbol !== "sz000628"));
+  assert.equal(listedAs(themes, "line-l1").description, "我的说明");
+});
+
+test("an edit the ledger cannot take is logged, and the save stands", async (t) => {
+  const logged = [];
+  const all = await setup(t, { seed: [ROBOT], log: (text) => logged.push(text) });
+  await all.lines.bootstrap();
+  const { appendLine } = all.store;
+  all.store.appendLine = () => { throw new Error("磁盘满了"); };
+  const { after } = await edit(all, "robot", () => ({ name: "人形机器人" }));
+  all.store.appendLine = appendLine;
+  assert.equal(after.name, "人形机器人");
+  assert.equal(listedAs(all.themes, "robot").name, "人形机器人");
+  assert.ok(logged.some((text) => text.includes("磁盘满了")), logged.join("\n"));
 });
 
 async function taught(t, { teachings, log } = {}) {
@@ -2251,6 +2306,25 @@ test("an edit that changes a taught stock's identity voids its example", async (
       await edit(all, "robot", change);
       assert.deepEqual(all.inUse(), stays ? ["op1"] : []);
       assert.equal(all.records().at(-1).action, "edit");
+    });
+  }
+});
+
+test("a taught stock put back on the list by an edit voids its example when it comes with another identity", async (t) => {
+  for (const [what, role, stays] of [
+    ["another identity", "前龙头，参股宇树", false],
+    ["the example's own", "跟风", true],
+    ["a note", "用户关注", true],
+    ["the role the list gives by itself", undefined, true],
+  ]) {
+    await t.test(what, async (t) => {
+      const all = await taught(t);
+      const mine = listedAs(all.themes, "robot").cores[0];
+      await edit(all, "robot", (x) => ({ cores: x.cores.slice(1) }));
+      assert.deepEqual(all.inUse(), ["op1"]);
+      const { after } = await edit(all, "robot", (x) => ({ cores: [...x.cores, { symbol: mine.symbol, name: mine.name, ...(role ? { role } : {}) }] }));
+      assert.equal(after.cores.at(-1).role, role ?? "龙头");
+      assert.deepEqual(all.inUse(), stays ? ["op1"] : []);
     });
   }
 });

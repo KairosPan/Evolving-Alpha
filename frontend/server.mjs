@@ -1689,20 +1689,21 @@ export function createWorkbenchServer({
             throw badRequest(`保存题材只能带这些内容：${THEME_KEYS.join("、")}。`);
           if (input.id !== undefined && input.id !== id)
             throw badRequest("请求里的题材编号和地址里的不一样，刷新页面后再试。");
-          const service = themesService();
-          const before = service.list().find((theme) => theme.id === id) ?? null;
-          let theme;
+          const save = () => themesService().upsert({ ...input, id });
+          // The lines service saves and records in one turn; without it the theme is still saved.
+          let service = null;
           try {
-            theme = await service.upsert({ ...input, id });
-          } catch (error) {
-            // The service's reason is written for the page; pass it through.
-            if (error instanceof RangeError) throw badRequest(error.message);
-            throw error;
-          }
-          try {
-            await lineService().ownerEdited?.(before, theme, by);
+            service = lineService();
           } catch (error) {
             console.error(`改题材后账本没记上：${error?.message ?? error}`);
+          }
+          let theme;
+          try {
+            theme = typeof service?.editTheme === "function" ? await service.editTheme(id, save, by) : await save();
+          } catch (error) {
+            // The themes service's reason is written for the page; pass it through.
+            if (error instanceof RangeError) throw badRequest(error.message);
+            throw error;
           }
           json(res, 200, { theme });
         },
