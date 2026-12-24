@@ -464,6 +464,16 @@ test("a look asks again after a failed request, however recent; every other call
   assert.equal(calls, 2, "an answer within the minute is fresh");
 });
 
+test("a look shares a request already under way, whatever became of the one before", async () => {
+  let clock = Date.parse("2026-12-04T10:00:00+08:00"), calls = 0, answer;
+  const service = createStrongestService({ now: () => new Date(clock), fetchPoolImpl: () => { calls++; if (calls === 1) throw new Error("cooling"); return new Promise((resolve) => { answer = () => resolve(parseLimitUpPool(payload)); }); } });
+  await service.snapshot();
+  clock += 61_000;
+  const page = service.snapshot(), look = service.snapshot({ maxAgeMs: 60_000, retryFailed: true });
+  answer();
+  assert.deepEqual([(await page).state, (await look).state, calls], ["ok", "ok", 2]);
+});
+
 test("the Eastmoney pool has no reasons, and the service keeps a stock's reasons", async () => {
   assert.ok(parseLimitUpPool(payload).stocks.every((s) => Array.isArray(s.reasons) && s.reasons.length === 0));
   const pool = (extra) => async () => {

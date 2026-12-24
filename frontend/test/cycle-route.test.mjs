@@ -47,7 +47,16 @@ test("after a restart the four days before come from the looks on disk: no pool 
     now: () => new Date("2026-12-07T02:30:00Z"),
     market: { quotes: async () => ({ quotes: [] }) },
     store, cache: createStore({ dir: join(dir, "cache") }),
-    poolFetchers: { up: async (day) => { asked.push(day); throw new Error("no answer"); }, market: async () => { throw new Error("no answer"); } },
+    // Today's pool is there; the first of the others to fail cools the source, so one ask more would already show.
+    poolFetchers: {
+      up: async (day) => {
+        asked.push(day);
+        if (day !== "20261207") throw new Error("no answer");
+        const stock = { symbol: "sz000002", name: "乙", changePercent: 10, streak: 1, brokenCount: 0, firstSealTime: null, industry: "其他" };
+        return { total: 1, received: 1, truncated: false, quoteDate: "2026-12-07", stocks: [stock] };
+      },
+      market: async () => { throw new Error("no answer"); },
+    },
   });
   const body = await (await fetch(`${base}/api/cycle`)).json();
   assert.deepEqual(body.history, Object.entries(closes).map(([date, streak]) => ({ date, limitUp: 30 + streak, maxHeight: streak })));

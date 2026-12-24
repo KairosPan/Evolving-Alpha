@@ -404,9 +404,28 @@ test("the past days are read from the closes the workbench kept, nothing asked",
   assert.deepEqual(snapshot.highLow.high.map(({ symbol, name, streak, industry }) => [symbol, name, streak, industry]), [["sh600000", "票0", 7, "通信"]]);
 });
 
-test("a look says how many of the day's boards the second source could not count, and nothing when it counted all", async () => {
-  assert.equal((await setup({ snap: todaySnap({ source: "ths", streakGaps: 2 }) }).service.look()).snapshot.limitUp.streakGaps, 2);
-  for (const over of [{}, { source: "ths", streakGaps: 0 }]) assert.equal("streakGaps" in (await setup({ snap: todaySnap(over) }).service.look()).snapshot.limitUp, false);
+test("the day's figure says when it is not whole: boards the second source could not count, a pool cut off at one page", async () => {
+  const limitUp = async (over) => (await setup({ snap: todaySnap(over) }).service.look()).snapshot.limitUp;
+  assert.equal((await limitUp({ source: "ths", streakGaps: 2 })).streakGaps, 2);
+  assert.equal((await limitUp({ truncated: true })).truncated, true);
+  assert.deepEqual(Object.keys(await limitUp({ source: "ths", streakGaps: 0 })), ["count", "maxHeight", "ladder", "top"]);
+});
+
+test("a pool that is still the day before's is not taken for today's, the day before kept or asked", async () => {
+  // Tonghuashun does not say what day it is on: only the day before's own pool tells.
+  const before = todaySnap({ source: "ths", sourceDate: null });
+  const own = { total: 51, received: 7, truncated: false, quoteDate: "2026-12-07", stocks: before.groups.flatMap((group) => group.members.map((stock) => ({ ...stock, industry: group.industry }))) };
+  const kept = setup({ snap: before, keptPool: (date) => (date === "2026-12-04" ? own : CLOSES[date]) });
+  const look = await kept.service.look();
+  assert.deepEqual([look.complete, look.missing, look.members], [false, ["涨停池"], null]);
+  assert.equal(look.snapshot.limitUp, null);
+  assert.ok(look.snapshot.notes.includes("涨停池的行情源还没到今天，今天还没有数。"), look.snapshot.notes.join(" | "));
+  assert.equal(look.snapshot.reading.stage, null);
+  const asked = await setup({ snap: before, past: { "20261204": own } }).service.look();
+  assert.equal(asked.complete, false);
+  // Today's own pool the next time: a whole look.
+  kept.state.snap = todaySnap({ groups: [{ industry: "通信", limitUpCount: 2, leader: member("sz300001", 2), members: [member("sz300001", 2), member("sz300002", 1)] }], total: 2 });
+  assert.equal((await kept.service.look()).complete, true);
 });
 
 test("the page has them at its first read, today's pool obtained or not", async () => {
@@ -414,6 +433,7 @@ test("the page has them at its first read, today's pool obtained or not", async 
     const { service, calls } = setup({ snap, keptPool: (date) => CLOSES[date] ?? null });
     assert.deepEqual((await service.snapshot()).history.map((day) => day.maxHeight), [7, 6, 5, 4]);
     assert.deepEqual(calls.up, []);
+    assert.deepEqual(calls.strongest, [undefined], "the page keeps to the shared window: only a look asks again after a failure");
   }
 });
 

@@ -73,8 +73,9 @@ function sameAsToday(pool, today) {
 // The day's limit-up stocks as { symbol, name, streak, industry }, from the
 // strongest service's groups or from a pool read by date.
 const membersOfGroups = (groups) => groups.flatMap((group) => (group.members ?? []).map((member) => ({ ...member, industry: group.industry })));
+const keysOf = ({ total, groups }) => ({ total, keys: new Set(membersOfGroups(groups).map((member) => `${member.symbol}:${member.streak}`)) });
 
-function limitUpOf({ total, groups, streakGaps }) {
+function limitUpOf({ total, groups, streakGaps, truncated }) {
   const members = groups.flatMap((group) => group.members ?? []);
   const heights = new Map();
   for (const { streak } of members) if (streak >= 2) heights.set(streak, (heights.get(streak) ?? 0) + 1);
@@ -85,8 +86,10 @@ function limitUpOf({ total, groups, streakGaps }) {
     top: groups.slice(0, TOP_INDUSTRIES).map((group) => ({
       industry: group.industry, count: group.limitUpCount, leader: group.leader?.name || group.leader?.symbol || null, leaderStreak: group.leader?.streak ?? null,
     })),
-    // Boards the second source could not count (each at least 1): the day's heights may be short.
+    // Boards the second source could not count (each at least 1), and a pool cut
+    // off at one page: the day's heights may be short.
     ...(streakGaps > 0 ? { streakGaps } : {}),
+    ...(truncated === true ? { truncated } : {}),
   };
 }
 
@@ -137,7 +140,7 @@ function highLowOf({ previous, members, yesterdayPool, downPool }) {
  * snapshot() never throws:
  * { date, basis: "live" | "close", waitingOpen, phase, servedAt, dataAt
  *   (when the newest of the figures was read; null without any),
- *   limitUp: { count, maxHeight, ladder, top }|null,
+ *   limitUp: { count, maxHeight, ladder, top, streakGaps?, truncated? }|null,
  *   limitDown: { count }|null, broken: { count, rate }|null,
  *   yesterday: { count, avg, red, ladder: { count, avg, red } }|null,
  *   indices: [{ symbol, name, changePercent|null }], turnover: number|null,
@@ -147,11 +150,13 @@ function highLowOf({ previous, members, yesterdayPool, downPool }) {
  * per window (three minutes while the session is open, five otherwise) and
  * not at all from 9:15 to 9:30, when what was kept for the same day is shown;
  * concurrent callers share the request. A past day not obtained is asked
- * again at most every ten minutes, by a look at once. `gate` is the Eastmoney cool-down
- * (eastmoney-gate.mjs) the pool fetchers go through: while it cools, the
- * snapshot says until when. `keptPool` is a closed day's limit-up pool as the
- * workbench kept it ((date) => { total, stocks } or null, look-log.mjs
- * closePoolOf): with it a restart asks for nothing it knew.
+ * again at most every ten minutes, by a look at once. `gate` is the Eastmoney
+ * cool-down (eastmoney-gate.mjs) the pool fetchers go through: while it cools,
+ * the snapshot says until when. `keptPool` is a closed day's limit-up pool as
+ * the workbench kept it ((date) => { total, stocks } or null, look-log.mjs
+ * closePoolOf): with it a restart asks for none of the days before that it
+ * knew. From 9:15 to 9:30 the data day itself is still asked for: what is kept
+ * has no seal times, and they say who leads an industry.
  */
 export function createCycleService({
   strongest,
@@ -224,8 +229,10 @@ export function createCycleService({
     if (!waitingOpen) await Promise.all(Object.keys(POOL_NAMES).map((kind) => askPool(kind, date)));
   }
 
-  // The data day's limit-ups through the strongest service (the day is today's quote day).
-  async function readToday(date, notes, options) {
+  // The data day's limit-ups through the strongest service (the day is today's
+  // quote day). `previous` is the pool of the day before, when there is one: the
+  // second source does not say what day it is on, only the same pool again tells.
+  async function readToday(date, previous, notes, options) {
     let snap;
     try {
       snap = await (options ? strongest.snapshot(options) : strongest.snapshot());
@@ -236,14 +243,14 @@ export function createCycleService({
       notes.push("涨停池没取到。");
       return null;
     }
-    if (validDate(snap.sourceDate) && snap.sourceDate < date) {
+    if ((validDate(snap.sourceDate) && snap.sourceDate < date) || (previous && sameAsToday(previous, keysOf(snap)))) {
       notes.push(notYet("涨停池"));
       return null;
     }
     if (snap.state === "stale") notes.push(`涨停池这次没取到，用的是 ${CLOCK.format(new Date(snap.receivedAt))} 的。`);
     if (snap.truncated) notes.push("涨停的太多，涨停池只取到一页，连板梯队可能不全。");
     if (snap.source === "ths") fromThs(notes, snap.streakGaps);
-    return { total: snap.total, groups: snap.groups, receivedAt: snap.receivedAt, streakGaps: snap.streakGaps };
+    return { total: snap.total, groups: snap.groups, receivedAt: snap.receivedAt, streakGaps: snap.streakGaps, truncated: snap.truncated };
   }
   // The data day's limit-ups from a pool read by date (9:15 to 9:30).
   function readKept(date, notes) {
@@ -328,8 +335,8 @@ export function createCycleService({
       takeKept(pastDays);
       // Before the open the index quotes are today's auction, not the data day's close.
       const quotesRead = waitingOpen ? Promise.resolve({ indices: INDICES.map(([symbol, name]) => ({ symbol, name, changePercent: null })), turnover: null }) : readQuotes();
-      let today = waitingOpen ? null : await readToday(date, notes, fresh ? { maxAgeMs: fresh.maxAgeMs, retryFailed: true } : undefined);
-      const keys = today && { keys: new Set(membersOfGroups(today.groups).map((member) => `${member.symbol}:${member.streak}`)), total: today.total };
+      let today = waitingOpen ? null : await readToday(date, dayPools.get(pastDays[0]), notes, fresh ? { maxAgeMs: fresh.maxAgeMs, retryFailed: true } : undefined);
+      const keys = today && keysOf(today);
       const windowMs = phase === "mid" ? openTtlMs : closedTtlMs;
       // A new window at 9:15 too: the same data day then needs its own pool read by date.
       const windowFor = `${date}:${waitingOpen}`;

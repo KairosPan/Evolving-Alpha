@@ -138,10 +138,10 @@ export function createStrongestService({
     ({ date, state: "unavailable", receivedAt: null, sourceDate: null, source: null, total: 0, truncated: false, groups: [], message });
 
   // `maxAgeMs`: a caller that needs fresh figures asks again once the last
-  // request is that old, whatever the window. `retryFailed` (a look: one in ten
-  // minutes) asks again at once when that request failed, however recent: it may
-  // have been another caller's while the sources still cooled. Not for a caller
-  // that comes every few seconds.
+  // request is that old, whatever the window. `retryFailed` (a look: ten minutes
+  // apart, or the owner's 刷新) asks again at once when that request failed,
+  // however recent: it may have been another caller's while the sources still
+  // cooled. Not for a caller that comes every few seconds.
   async function snapshot({ maxAgeMs, retryFailed = false } = {}) {
     try {
       const time = clock();

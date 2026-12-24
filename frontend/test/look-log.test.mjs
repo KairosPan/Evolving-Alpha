@@ -91,6 +91,7 @@ test("a closed day's limit-up pool is its complete close look's: the source's co
     "no stocks kept": [rec({ clock: "15:00", snapshot })],
     "an empty list": [rec({ clock: "15:00", snapshot, members: [] })],
     "no count": [rec({ clock: "15:00", snapshot: null, members })],
+    "a pool cut off at one page": [rec({ clock: "15:00", snapshot: { limitUp: { count: 250, truncated: true } }, members })],
     "boards known to be short": [rec({ clock: "15:00", snapshot: { limitUp: { count: 3, streakGaps: 1 } }, members })],
     "a stock without its boards": [rec({ clock: "15:00", snapshot, members: [members[0], { symbol: "sz000002", streak: null }] })],
   };
