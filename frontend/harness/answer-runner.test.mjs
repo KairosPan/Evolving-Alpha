@@ -98,6 +98,7 @@ test("Codex gets only the answer tools, with the frozen evidence and a checked f
     assert.equal(turn.maxSteps, 8);
     assert.equal(turn.maxToolCalls, 10);
     assert.equal(turn.timeoutMs, 180000);
+    assert.equal(Object.hasOwn(turn, "uncapped"), false, "only the plan's turn is uncapped");
     assert.deepEqual(turn.tools.map((tool) => tool.name), ["read_answer_evidence", "read_answer_rules", "submit_answer"]);
     assert.match(turn.task, /submit_answer/);
     assert.equal((await stat(runDirectory)).mode & 0o777, 0o700);
@@ -145,6 +146,7 @@ test("runHarnessAnswer refuses evidence that is not v1 answer evidence", async (
   await check({ ...good, news: ["a".repeat(256 * 1024)] });
   await assert.rejects(runHarnessAnswer({ evidence: good, runDirectory, model: "other" }, assert.fail), { code: "INVALID_MODEL" });
   await assert.rejects(runHarnessAnswer({ evidence: good, runDirectory, timeoutMs: 180001 }, assert.fail), { code: "INVALID_TIMEOUT" });
+  await assert.rejects(runHarnessAnswer({ evidence: good, runDirectory, timeoutMs: 600000 }, assert.fail), { code: "INVALID_TIMEOUT" });
   await assert.rejects(runHarnessAnswer({ evidence: good, runDirectory }, assert.fail), { code: "RUN_DIRECTORY_EXISTS" });
 });
 

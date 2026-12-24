@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createWorkbenchServer, liveServerOptions, workbenchInternalsForTests } from "../server.mjs";
-import { PLAN_MAX_STOCKS, createPlanEvidenceReader, prevCloseOfQuote } from "../plan-evidence-input.mjs";
+import { createPlanEvidenceReader, prevCloseOfQuote } from "../plan-evidence-input.mjs";
 import { book as paperBook, look as paperLook } from "./fixtures/paper-books.mjs";
 import { createStore } from "../workbench-store.mjs";
 import { PLANS_FILE } from "../plan-ledger.mjs";
@@ -336,7 +336,7 @@ test("the evidence never reads the owner's holdings or trades.jsonl", async (t) 
 
 test("evidence too big even trimmed fails the round on record", async (t) => {
   const dir = tempDir(t, "plan-big-");
-  const huge = "规".repeat(80_000);
+  const huge = "规".repeat(200_000);
   const memory = { rules: () => [{ id: "r1", text: huge }], view: () => ({ rules: [] }) };
   const { server } = await start(t, {
     store: createStore({ dir }), memory, paper: fakeAccount(), board, now: () => FRIDAY_CLOSE, planModel: stubPlanModel(),
@@ -345,6 +345,30 @@ test("evidence too big even trimmed fails the round on record", async (t) => {
   await assert.rejects(planEvidence("close", TARGET, "2026-12-18T21:29:30+08:00"), RangeError);
   const [record] = planRecords(dir);
   assert.deepEqual([record.kind, record.id, record.round, record.ok, record.code], ["round", `${TARGET}:close:1`, "close", false, "EVIDENCE_TOO_BIG"]);
+});
+
+test("the midday round reads the market's limit-ups: the kept pools of the closed days and the 11:30 look's own", async (t) => {
+  // Monday 2026-12-21, 11:31 Beijing: the 11:30 look is due and taken when the server starts.
+  const now = () => new Date("2026-12-21T03:31:00Z");
+  const up = (n, s) => ({ s, b: 0, f: 93500, l: 93500, t: "换手板", n, r: "旅游", o: 10, a: 1e8, c: 5e9 });
+  const roleDays = { fill: () => {}, days: () => new Map([["2026-12-18", { up: { sz000573: up("粤宏远Ａ", 5) }, broken: [], down: [], totals: { up: 1, broken: 0, down: 0 }, reasons: true }]]) };
+  const snapshot = { date: "2026-12-21", basis: "live", waitingOpen: false, phase: "mid", limitUp: { count: 1, maxHeight: 6 }, notes: [], reading: { stage: "发酵", because: "赚钱效应。" } };
+  const cycle = { look: async () => ({ snapshot, complete: true, missing: [], members: [{ symbol: "sz000573", name: "粤宏远Ａ", streak: 6, industry: "房地产" }], brokenMembers: ["sh601222"] }), coolingUntil: () => null };
+  const { server } = await start(t, {
+    store: createStore({ dir: tempDir(t, "plan-ups-server-") }), paper: fakeAccount(), board, cycle, roleDays, keyLooks: true, now, planModel: stubPlanModel(),
+    market: { quotes: async (symbols) => ({ quotes: symbols.map((symbol) => ({ symbol, name: symbol, last: 10, previousClose: 9.5, quotedAt: "2026-12-21T11:30:00+08:00", quality: "live" })) }) },
+  });
+  const { planEvidence } = workbenchInternalsForTests(server);
+  let e = await planEvidence("midday", TARGET, "2026-12-21T11:35:00+08:00");
+  for (let i = 0; i < 50 && e.limitUps.stocks.length < 2; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    e = await planEvidence("midday", TARGET, "2026-12-21T11:35:00+08:00");
+  }
+  assert.deepEqual(e.limitUps.stocks.map((s) => [s.id, s.symbol, s.days.length]), [["U1", "sz000573", 1], ["U2", "sh601222", 0]]);
+  assert.equal(e.stocks.sz000573.prevCloseCents, 950);
+  assert.equal(e.missing.includes("今天上午的涨停池"), false);
+  // The other rounds read the closed day's alone.
+  assert.deepEqual((await planEvidence("pre", TARGET, "2026-12-21T08:55:00+08:00")).limitUps.stocks.map((s) => s.symbol), ["sz000573"]);
 });
 
 test("the line model and the plan model share one lane", async (t) => {
@@ -433,7 +457,7 @@ function readerOn(t, { facts, positions = [], orders = [], voided = [], watched 
   const dir = tempDir(t, "plan-input-");
   if (closed.length) writeFileSync(join(dir, ACCOUNT_FILE), closedTrades(closed).map((record) => `${JSON.stringify(record)}\n`).join(""));
   const store = createStore({ dir });
-  const reader = createPlanEvidenceReader({
+  const deps = {
     store: () => store,
     board: () => ({ factsOf: async () => facts }),
     themes: () => ({ list: async () => [] }),
@@ -461,7 +485,8 @@ function readerOn(t, { facts, positions = [], orders = [], voided = [], watched 
     whoLeads: () => null,
     judgmentOf: () => null,
     lunhuiDir: tempDir(t, "plan-input-lunhui-"),
-  });
+  };
+  const reader = { ...createPlanEvidenceReader(deps), deps };
   return { reader, asked, input: (round = "pre") => reader.input(round, TARGET, round === "auction" ? "2026-12-21T09:25:35+08:00" : "2026-12-21T08:55:00+08:00") };
 }
 // The paper account's records of one bought-and-sold trade per code (opened 12-16, bought 12-17, sold 12-18): its last closed.
@@ -495,36 +520,31 @@ const factsOf = (lines, size, { code = mainCode, from = 0 } = {}) => Array.from(
   };
 });
 
-test("the account's positions and orders are asked their previous close first, even after 90 members", async (t) => {
+test("every stock is asked its previous close, the account's positions and orders first", async (t) => {
   const { input, asked } = readerOn(t, {
     facts: factsOf(8, 12),
     positions: [{ symbol: "sh601999", name: "持着的" }],
     orders: [{ symbol: "sz000999", name: "挂着的", side: "buy", status: "挂着" }],
   });
   const gathered = await input();
-  assert.equal(asked.length, PLAN_MAX_STOCKS);
+  // 96 members and the two, none left out.
+  assert.equal(asked.length, 98);
   assert.deepEqual(asked.slice(0, 2), ["sh601999", "sz000999"]);
   assert.equal(gathered.stocks.get("sh601999").prevCloseCents, 1000);
   assert.equal(gathered.stocks.get("sz000999").prevCloseCents, 1000);
-  // 96 kept members and the two: 18 left out by the 80, said with their number.
-  assert.ok(gathered.missing.includes(`昨收（只查了前 ${PLAN_MAX_STOCKS} 只，18 只没查）`), gathered.missing.join("、"));
-  // Every kept member and the account's two are named; one not asked has no close.
+  assert.equal(gathered.missing.some((what) => what.startsWith("昨收")), false, gathered.missing.join("、"));
   assert.equal(gathered.stocks.size, 98);
-  assert.equal(gathered.stocks.get(mainCode(7, 11)).prevCloseCents, null);
+  assert.equal(gathered.stocks.get(mainCode(7, 11)).prevCloseCents, 1000);
 });
 
-test("each line's top member is asked before any line's fifth: the kept members by rank across lines", async (t) => {
+test("each line's top member is asked before any line's fifth: the members by rank across lines", async (t) => {
   const { input, asked } = readerOn(t, { facts: factsOf(8, 12) });
   await input();
   const at = (symbol) => asked.indexOf(symbol);
   for (let i = 0; i < 8; i++) assert.equal(at(mainCode(i, 0)), i, `line ${i}'s first`);
   const firsts = Math.max(...Array.from({ length: 8 }, (_, i) => at(mainCode(i, 0))));
   for (let i = 0; i < 8; i++) assert.ok(at(mainCode(i, 4)) > firsts, `line ${i}'s fifth`);
-  // 80 asked of 8 lines: ten ranks; the eleventh and twelfth of every line wait.
-  for (let i = 0; i < 8; i++) {
-    assert.ok(at(mainCode(i, 9)) >= 0);
-    assert.equal(at(mainCode(i, 10)), -1);
-  }
+  assert.equal(asked.length, 96);
   // The leader listed last in its line is that line's top member: it is asked in the first rank.
   const facts = factsOf(3, 12);
   facts[2].lead = { symbol: mainCode(2, 11) };
@@ -533,23 +553,58 @@ test("each line's top member is asked before any line's fifth: the kept members 
   assert.equal(ranked.asked.indexOf(mainCode(2, 11)), 2);
 });
 
-test("a member beyond the line's cap is not asked, even with room: it is not in the evidence", async (t) => {
-  const { input, asked } = readerOn(t, { facts: factsOf(2, 14) });
-  const gathered = await input();
-  assert.equal(asked.length, 24);
-  for (const j of [12, 13]) {
-    assert.equal(asked.includes(mainCode(0, j)), false);
-    assert.equal(gathered.stocks.has(mainCode(0, j)), false, "not named either");
+test("a hundred stocks a call, all out together; one that fails is asked once more, and only its own are lost", async (t) => {
+  for (const [failures, unpriced] of [[1, 0], [2, 88]]) {
+    const calls = [];
+    let left = failures, out = 0, together = 0;
+    const { reader } = readerOn(t, { facts: factsOf(12, 24) });
+    const inner = createPlanEvidenceReader({ ...reader.deps, books: async (symbols) => {
+      calls.push(symbols.length);
+      together = Math.max(together, out += 1);
+      await delay(1);
+      out -= 1;
+      if (symbols.length === 88 && left > 0) { left -= 1; throw new Error("ECONNRESET"); }
+      return symbols.map((symbol) => paperBook({ symbol, name: symbol, at: "2026-12-18 15:00:03", prev: 950, last: 1000 }));
+    } });
+    const gathered = await inner.input("pre", TARGET, "2026-12-21T08:55:00+08:00");
+    assert.deepEqual(calls, [100, 100, 88, 88], `${failures} failures`);
+    assert.equal(together, 3, "the second goes out before the first is answered");
+    assert.equal([...gathered.stocks.values()].filter((stock) => stock.prevCloseCents === null).length, unpriced);
+    assert.equal(gathered.missing.includes(`昨收（${unpriced} 只没读到）`), unpriced > 0);
   }
-  assert.equal(gathered.stocks.size, 24);
-  assert.equal(gathered.missing.some((what) => what.includes("只查了前")), false, gathered.missing.join("、"));
-  // The auction round keeps six a line, so it asks six a line.
-  const auction = readerOn(t, { facts: factsOf(2, 14) });
-  await auction.input("auction");
-  assert.equal(auction.asked.length, 12);
 });
 
-test("members out of the account's scope are asked last, after the owner's voided codes, and only when there is room", async (t) => {
+test("the auction round reads the 09:25 look after the quotes: one written while they are asked is in it", async (t) => {
+  const { reader } = readerOn(t, { facts: factsOf(1, 2) });
+  const auction = { indices: [], yesterday: { count: 32, up: 16, down: 15 } };
+  const inner = createPlanEvidenceReader({ ...reader.deps, books: async (symbols) => {
+    appendLook(reader.deps.store(), { v: 1, id: "a", date: TARGET, at: "2026-12-21T01:25:31.000Z", kind: "auction", trigger: "key", keyTime: "09:25", attempt: 1, complete: true, missing: [], notes: [], auction, snapshot: null, judged: null, members: null });
+    return reader.deps.books(symbols);
+  } });
+  const gathered = await inner.input("auction", TARGET, "2026-12-21T09:25:35+08:00");
+  assert.deepEqual(gathered.auction.look, auction);
+  assert.equal(gathered.missing.includes("09:25 的竞价看盘"), false);
+});
+
+test("every flash that names one of them is read, however many", async (t) => {
+  const { reader } = readerOn(t, { facts: factsOf(1, 2) });
+  const kept = Array.from({ length: 300 }, (_, i) => ({ time: "2026-12-18 10:00:00", title: `股0-0 的第 ${i} 条` }));
+  const inner = createPlanEvidenceReader({ ...reader.deps, flashes: () => ({ find: ({ max }) => kept.slice(0, max) }) });
+  assert.equal((await inner.input("pre", TARGET, "2026-12-21T08:55:00+08:00")).news.length, 300);
+});
+
+test("every line and every member is read, in the auction round too", async (t) => {
+  for (const round of ["pre", "auction"]) {
+    const { input, asked } = readerOn(t, { facts: factsOf(12, 24) });
+    const gathered = await input(round);
+    assert.equal(gathered.lines.length, 12, round);
+    assert.ok(gathered.lines.every((line) => line.members.length === 24), round);
+    assert.equal(asked.length, 12 * 24, round);
+    assert.equal(gathered.stocks.size, 12 * 24, round);
+  }
+});
+
+test("members out of the account's scope are asked last, after the owner's voided codes", async (t) => {
   // Line i: members 0–2 on the main board, 3–4 on the ChiNext board (out of scope).
   const code = (i, j) => (j < 3 ? mainCode(i, j) : chinextCode(i, j));
   const small = readerOn(t, { facts: factsOf(2, 5, { code }), voided: ["sh603333"] });
@@ -559,12 +614,6 @@ test("members out of the account's scope are asked last, after the owner's voide
     "sh603333",
     code(0, 3), code(1, 3), code(0, 4), code(1, 4),
   ]);
-  // No room: 84 main-board members before a ChiNext line; its members are not asked, and are counted as left out.
-  const crowded = readerOn(t, { facts: [...factsOf(7, 12), ...factsOf(1, 12, { code: chinextCode, from: 7 })] });
-  const gathered = await crowded.input();
-  assert.equal(crowded.asked.length, 80);
-  assert.equal(crowded.asked.some((symbol) => symbol.startsWith("sz30")), false);
-  assert.ok(gathered.missing.includes(`昨收（只查了前 ${PLAN_MAX_STOCKS} 只，16 只没查）`), gathered.missing.join("、"));
 });
 
 test("in the auction round the watched stocks and the last version's buys and holds are asked before any member", async (t) => {
@@ -575,7 +624,7 @@ test("in the auction round the watched stocks and the last version's buys and ho
   assert.deepEqual(gathered.auction.previous.buys.map((buy) => buy.symbol), ["sh601111"]);
 });
 
-test("the codes the last version's conditions and exits watch are asked with the account's own, even when no line keeps them", async (t) => {
+test("the codes the last version's conditions and exits watch are asked with the account's own, even when no line has them", async (t) => {
   const previous = {
     stance: { act: "做", why: "x" },
     buys: [{ id: "b1", symbol: "sh601111", name: "上一版买的", require: [{ kind: "sealedNow", symbol: "sh601444" }], voidIf: [], exits: [{ kind: "auction", when: [{ kind: "oneWord", symbol: "sz000777", is: true }] }] }],
@@ -608,19 +657,12 @@ test("a malformed code among the closed trades is not asked either", async (t) =
   assert.equal(gathered.stocks.get("sh601999").prevCloseCents, 1000);
 });
 
-test("the closed trades' codes are named, and asked after the kept members in scope and before the owner's voided codes", async (t) => {
+test("the closed trades' codes are named, and asked after the members in scope and before the owner's voided codes", async (t) => {
   const code = (i, j) => (j < 2 ? mainCode(i, j) : chinextCode(i, j));
   const { input, asked } = readerOn(t, { facts: factsOf(2, 3, { code }), voided: ["sh603333"], closed: [{ symbol: "sz000796", name: "凯撒旅业" }] });
   const gathered = await input();
   assert.deepEqual(asked, [mainCode(0, 0), mainCode(1, 0), mainCode(0, 1), mainCode(1, 1), "sz000796", "sh603333", code(0, 2), code(1, 2)]);
   assert.equal(gathered.stocks.get("sz000796").name, "凯撒旅业");
-  // More than 80 wanted: the closed trade's code falls out before any kept member in scope.
-  const full = readerOn(t, { facts: factsOf(8, 10), closed: [{ symbol: "sz000796", name: "凯撒旅业" }] });
-  const crowded = await full.input();
-  assert.equal(full.asked.length, 80);
-  assert.equal(full.asked.includes("sz000796"), false);
-  assert.ok(crowded.stocks.has("sz000796"), "still named");
-  assert.ok(crowded.missing.includes(`昨收（只查了前 ${PLAN_MAX_STOCKS} 只，1 只没查）`), crowded.missing.join("、"));
 });
 
 test("a position that is also a line's member is asked first, and once", async (t) => {

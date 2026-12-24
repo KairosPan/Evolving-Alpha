@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { readAuction } from "./auction-look.mjs";
 import { appendLook, foldLooks, lookDates, marketOn, openingOf, readLooks } from "./look-log.mjs";
-import { KEY_LOOKS, RETRY_MS, dueLooks } from "./look-schedule.mjs";
+import { KEY_LOOKS, RETRY_MS, dueLooks, msToNextKeyLook } from "./look-schedule.mjs";
 import { getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { judgeStage } from "./cycle-reading.mjs";
 
@@ -160,7 +160,9 @@ export function createMarketLooks({
     lastTick = null;
     const loop = async () => {
       await tick();
-      if (on) timer = timers.setTimeout(loop, tickMs);
+      // At a key look's own moment, not at the next 30 s after it: the plan's auction round
+      // reads the 9:25 look at 09:25:35, and until 2026-12-24 it came ten seconds too late.
+      if (on) timer = timers.setTimeout(loop, Math.min(tickMs, msToNextKeyLook(now())));
     };
     loop();
   }

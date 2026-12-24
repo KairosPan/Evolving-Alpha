@@ -3,7 +3,8 @@
 // hands them in; nothing here reads a file or the clock.
 //
 // Every item the model may cite carries its id in an `id` field — M (market:
-// closes, then today's looks), L and L-n (lines and their members), Q (auction
+// closes, then today's looks), L and L-n (lines and their members), U (the
+// market's limit-up stocks, on a line's list or not), Q (auction
 // stocks), A and A-n (the account; its positions, today's orders, the recent
 // closed), N (news), R (the owner's rules), J (the judgment, its own item ids
 // kept), C (cards), and the book's own P-numbers; QA is the 09:25 auction look.
@@ -11,16 +12,20 @@
 // not evidence ids: they are dropped or renamed (orderId, buyId), so the id set
 // rebuilt from the JSON (evidenceIds) is the evidence's own `ids` (preflight S17).
 //
-// Size (preflight S18): 200 KB is the ceiling; each round trims to its budget —
-// close/pre/midday 120 KB, auction 60 KB — dropping the oldest news first, then
-// the book from its end, then members the least important first and the
-// leaders last (each line keeps one), then today's oldest looks, then the last
-// plan's reasons. `trimmed` counts everything left out, caps included; `size`
-// says whether the evidence is still over the round's budget. A line's members
+// Size (2026-12-24, the owner: no limits): a round reads all there is — every
+// line, member, kept flash and book paragraph — about 200 KB. Before, each round
+// had a budget (120 KB, the auction 60 KB) and caps on every list, and most
+// rounds lost their news and book to them. Only what the model can hold bounds it
+// now: past EVIDENCE_BUDGET_BYTES the oldest news goes first, then the book from
+// its end, then the lowest limit-ups, then members the least important first and the leaders last (each line
+// keeps one), then today's oldest looks, then the last plan's reasons. `trimmed`
+// counts everything left out; `size` says whether the evidence is still over. A line's members
 // come in order of importance (byImportance), each day of theirs written with
-// only what it says (dayOf); in the auction and midday rounds a member may
-// carry its numbers of today (`today`, plan-evidence-input todayOf) after its
-// days, cut with it.
+// only what it says (dayOf); after its days a member may carry its numbers from
+// its quote (plan-evidence-input todayOf), cut with it: of today so far in the
+// auction and midday rounds (`today`), of the last closed day in the close and
+// pre rounds (`atClose`: that day's bar may not be read yet — on 2026-12-21 the
+// close round had it for none of its 86 members).
 //
 // The owner's real trades (trades.jsonl) never get in: only the keys named
 // here are read, and the account is the paper account's view.
@@ -29,20 +34,24 @@ import { ROUNDS, SYMBOL as STOCK_CODE, evidenceIds, ownerIdentityIn } from "./pl
 
 export { evidenceIds };
 
-export const MAX_EVIDENCE_BYTES = 200 * 1024;
-/** What each round trims to: the auction round has 140 s, so it reads less. */
-export const ROUND_BUDGET_BYTES = Object.freeze({ close: 120 * 1024, pre: 120 * 1024, auction: 60 * 1024, midday: 120 * 1024 });
+/** Past this the evidence is refused: what the CLI hands the model at once (131,072 tokens, as it counts them four bytes each), the format's own text with it. */
+export const MAX_EVIDENCE_BYTES = 500 * 1024;
+/**
+ * Past this it is trimmed, in every round: what the model can read and still have room to think and write. Its
+ * window is 272,000 tokens, of which the CLI keeps a tenth back; 215 KB of this was 78,000 of them (2026-12-24),
+ * so this is about 145,000. All there is comes to 200 to 250 KB.
+ */
+export const EVIDENCE_BUDGET_BYTES = 400 * 1024;
 export const BOOK_WORDS = /买点|卖点|竞价|打板|排板|低吸|半路|止损|卖出|买入|开盘|封单/;
-export const MAX_LINES = 8;
-export const MAX_MEMBERS = 12;
-export const MAX_NEWS = 60;
-export const MAX_BOOK = 120;
 export const MAX_CLOSED = 10;
 export const MAX_CLOSES = 5;
-/** The rounds whose members carry their numbers of today (`today`): the others' days already end at a close. */
+/** The rounds whose stocks carry their numbers of today (`today`); in the others they carry the last closed day's (`atClose`). */
 export const TODAY_ROUNDS = Object.freeze(new Set(["auction", "midday"]));
-const AUCTION_MAX_MEMBERS = 6;
-const AUCTION_MAX_BOOK = 30;
+// Which of the two a round writes: a stock's other one, if handed in, is left out.
+const numbersOf = (item, round) => {
+  const key = TODAY_ROUNDS.has(round) ? "today" : "atClose";
+  return isObject(item?.[key]) ? { [key]: item[key] } : {};
+};
 // 葵花宝典 (paragraphs 452–646) and 龙头与接力 (647–1296). Written without the P so the in-app scan (memory-book) does not count them as cited.
 const BOOK_FIRST = 452;
 const BOOK_LAST = 1296;
@@ -76,7 +85,7 @@ function copyOf(value, keepIds = false) {
   return out;
 }
 
-/** The book paragraphs the model reads: 葵花宝典 and 龙头与接力 (paragraphs 452–1296) that speak of buying and selling, at most 120. */
+/** The book paragraphs the model reads: 葵花宝典 and 龙头与接力 (paragraphs 452–1296) that speak of buying and selling. */
 export function bookParagraphs(paragraphs) {
   return list(paragraphs)
     .filter((p) => isText(p?.id) && isText(p.text) && PARAGRAPH_ID.test(p.id))
@@ -84,7 +93,6 @@ export function bookParagraphs(paragraphs) {
       const n = Number(PARAGRAPH_ID.exec(p.id)[1]);
       return n >= BOOK_FIRST && n <= BOOK_LAST && BOOK_WORDS.test(p.text);
     })
-    .slice(0, MAX_BOOK)
     .map((p) => ({ id: p.id, text: p.text }));
 }
 
@@ -144,10 +152,10 @@ function dayOf(day, before) {
 
 // A member as the plan reads it: its days by dayOf, the theme's ignition day (`since`, on
 // each day from it on) said once on the member and left out when there is none, its numbers
-// of today after its days (only in TODAY_ROUNDS), and the three identities.
+// from its quote after its days (numbersOf), and the three identities.
 function memberOf(member, identities, round) {
-  const { today, ...out } = isObject(member) ? copyOf(member) : {};
-  const now = TODAY_ROUNDS.has(round) && isObject(today) ? { today } : {};
+  const { today, atClose, ...out } = isObject(member) ? copyOf(member) : {};
+  const now = numbersOf({ today, atClose }, round);
   if (!Array.isArray(member?.days)) return { ...out, ...now, identities };
   const { days: _, ...rest } = out;
   const since = member.days.findLast((day) => isText(day?.since))?.since;
@@ -182,14 +190,24 @@ function byImportance(members) {
 }
 
 /**
- * The members a line keeps in `round`'s evidence, most important first
- * (byImportance), at most 12 (the auction round 6), each as the evidence
- * writes it (memberOf). `line`: one of buildPlanEvidence's input lines. The
- * previous closes are asked in this order too (plan-evidence-input).
+ * A line's members as `round`'s evidence writes them (memberOf), most
+ * important first (byImportance). `line`: one of buildPlanEvidence's input
+ * lines. The previous closes are asked in this order too (plan-evidence-input).
  */
-export function keptMembers(line, round) {
-  const members = list(line?.members).map((m) => memberOf(m, identitiesOf(line?.identities, m?.symbol), round));
-  return byImportance(members).slice(0, round === "auction" ? AUCTION_MAX_MEMBERS : MAX_MEMBERS);
+export function rankedMembers(line, round) {
+  return byImportance(list(line?.members).map((m) => memberOf(m, identitiesOf(line?.identities, m?.symbol), round)));
+}
+
+// The market's limit-up stocks (plan-evidence-input limitUpsOf), in the order given; `lines`
+// are the input's places of the lines their reason was counted in, said here by the lines' ids
+// (a line is never dropped, so its place is its number).
+function limitUpsOf(limitUps, round) {
+  if (!isObject(limitUps)) return null;
+  const stocks = list(limitUps.stocks).filter((item) => isText(item?.symbol)).map((item) => {
+    const { lines, today, atClose, ...rest } = copyOf(item);
+    return { ...rest, ...(list(lines).length ? { lines: lines.map((at) => `L${at + 1}`) } : {}), ...numbersOf({ today, atClose }, round) };
+  });
+  return { date: copyOf(limitUps.date), ...(isText(limitUps.now) ? { now: limitUps.now } : {}), stocks };
 }
 
 // The target day's limits from the last close before it; none for a stock outside the
@@ -299,7 +317,7 @@ export function planCodes(plan) {
   return [...new Set(codes)].filter((symbol) => STOCK_CODE.test(symbol));
 }
 
-// The codes the evidence names outside `stocks`: the lines' members, the account's positions,
+// The codes the evidence names outside `stocks`: the lines' members, the limit-ups, the account's positions,
 // orders and last closed trades, the auction's stocks and today's orders, every code the last
 // version names (planCodes), the owner's voided codes. `stocks` lists these and nothing else.
 function namedCodes(e) {
@@ -309,6 +327,7 @@ function namedCodes(e) {
     if (isText(symbol)) codes.add(symbol);
   };
   for (const line of e.lines) line.members.forEach(add);
+  list(e.limitUps?.stocks).forEach(add);
   for (const part of [e.account?.positions, e.account?.orders, e.account?.closed, e.auction?.stocks, e.auction?.orders]) list(part).forEach(add);
   planCodes(e.auction?.previous).forEach(add);
   e.ownerVoided.forEach(add);
@@ -325,6 +344,7 @@ function number(e) {
   e.market.closes = market.slice(0, e.market.closes.length);
   e.market.today = market.slice(e.market.closes.length);
   e.lines = e.lines.map((line, i) => withId(`L${i + 1}`, { ...line, members: line.members.map((m, j) => withId(`L${i + 1}-${j + 1}`, m)) }));
+  if (e.limitUps) e.limitUps.stocks = e.limitUps.stocks.map((stock, i) => withId(`U${i + 1}`, stock));
   if (e.auction) e.auction.stocks = e.auction.stocks.map((stock, i) => withId(`Q${i + 1}`, stock));
   if (e.account) {
     const parts = ["positions", "orders", "closed"];
@@ -337,13 +357,24 @@ function number(e) {
 }
 
 // Trims e (numbered) to `budget` bytes: news (oldest first), then the book (from its end), then
+// the limit-ups (from the end: the lowest boards), then
 // members the least important first and the leaders last — every tier 2 (tierOf), then tier 1,
 // then tier 0, each time the last of that tier in the line with the most members left, a line
-// never losing its last, and a cut member's stocks entry with it unless another part still
-// names the code — then today's looks (oldest first), then the last plan's reasons.
+// never losing its last — then today's looks (oldest first), then the last plan's reasons. A
+// stock cut takes its stocks entry along unless another part still names the code.
 // Returns the bytes left.
 function trim(e, budget, trimmed) {
   const count = (key) => { trimmed[key] = (trimmed[key] ?? 0) + 1; };
+  // The bytes of a stock's item just taken out, its stocks entry's too when that goes.
+  const freed = (item) => {
+    let bytes = bytesOf(item) + 1;
+    const symbol = item?.symbol;
+    if (isText(symbol) && Object.hasOwn(e.stocks, symbol) && !namedCodes(e).has(symbol)) {
+      bytes += Buffer.byteLength(`${JSON.stringify(symbol)}:${JSON.stringify(e.stocks[symbol])},`);
+      delete e.stocks[symbol];
+    }
+    return bytes;
+  };
   let total = bytesOf(e);
   while (total > budget) {
     let cut = false;
@@ -357,6 +388,11 @@ function trim(e, budget, trimmed) {
       count("book");
       cut = true;
     }
+    while (total > budget && list(e.limitUps?.stocks).length > 0) {
+      total -= freed(e.limitUps.stocks.pop());
+      count("limitUps");
+      cut = true;
+    }
     for (const tier of [2, 1, 0]) {
       while (total > budget) {
         let pick = null;
@@ -366,14 +402,7 @@ function trim(e, budget, trimmed) {
           if (at >= 0) pick = { line, at };
         }
         if (!pick) break;
-        const [member] = pick.line.members.splice(pick.at, 1);
-        total -= bytesOf(member) + 1;
-        // Its stocks entry goes with it, unless the evidence still names the code elsewhere.
-        const symbol = member?.symbol;
-        if (isText(symbol) && Object.hasOwn(e.stocks, symbol) && !namedCodes(e).has(symbol)) {
-          total -= Buffer.byteLength(`${JSON.stringify(symbol)}:${JSON.stringify(e.stocks[symbol])},`);
-          delete e.stocks[symbol];
-        }
+        total -= freed(pick.line.members.splice(pick.at, 1)[0]);
         count("members");
         cut = true;
       }
@@ -415,27 +444,28 @@ function writeSize(e, budget) {
  * The evidence of one plan round (v 1). input: { date (the target trading
  * day), round, at (ISO), market: { closes, today }, lines: [{ name, tags,
  * catalysts, counts, members, answer, identities: Map<symbol, { owner, model,
- * rule }> }], forecast, auction: { look, stocks, orders, previous } (read only
+ * rule }> }], limitUps: { date, now?, stocks } (plan-evidence-input limitUpsOf;
+ * null for none), forecast, auction: { look, stocks, orders, previous } (read only
  * in the auction round), account (the paper account's view), closed, settings,
  * locks, news: [{ time, title }], rules: { owner: [text], judgment, cards,
  * book: [{ id, text }] }, stocks: Map<symbol, { name, prevCloseCents }> with
  * prevCloseCents the last close before `date` (in the close round, today's
  * close), ownerVoided: [symbol], missing: [what could not be read] }.
  * Each line's members come out in order of importance (byImportance), their
- * days compact (dayOf), and in the auction and midday rounds a member's
- * `today` (its numbers of today, plan-evidence-input todayOf) after its days;
- * the close and pre rounds write none. The day records handed in are not changed. `stocks`
- * keeps only the codes the evidence still names (namedCodes), after the caps
- * and the trim.
+ * days compact (dayOf), and after its days a member's numbers from its quote:
+ * `today` in the auction and midday rounds, `atClose` in the close and pre
+ * rounds. The day records handed in are not changed. `stocks`
+ * keeps only the codes the evidence still names (namedCodes), after the trim.
+ * `budget`: what it is trimmed to (a smaller one shows the trim in a test).
  * → the evidence, with the full id set as a non-enumerable `ids`, and `size`:
  * { bytes, budget, over } — bytes the evidence's own length as written, this
  * note included (the trim counts the note); over when even trimmed it does
- * not fit the round's budget with a note saying it fits — bytes is then above
+ * not fit the budget with a note saying it fits — bytes is then above
  * the budget, or equal to it in the one case where over: false, a byte longer
  * than over: true, would take it one byte past (the caller logs it). Throws a
  * RangeError when it cannot be trimmed under MAX_EVIDENCE_BYTES.
  */
-export function buildPlanEvidence(input) {
+export function buildPlanEvidence(input, { budget = EVIDENCE_BUDGET_BYTES } = {}) {
   const { date, round, at } = input ?? {};
   if (!ROUNDS.includes(round)) throw new TypeError(`unknown round: ${round}`);
   if (!isText(date) || !DATE.test(date)) throw new TypeError(`not a date: ${date}`);
@@ -449,28 +479,26 @@ export function buildPlanEvidence(input) {
   };
 
   const closes = list(input.market?.closes);
-  const lines = capped(list(input.lines), MAX_LINES, "lines").map((line) => {
-    // In order of importance before the cap, so the cap too leaves out the least important.
-    const members = keptMembers(line, round);
-    leaveOut("members", list(line?.members).length - members.length);
-    return {
-      name: isText(line?.name) ? line.name : "",
-      tags: copyOf(list(line?.tags)),
-      catalysts: copyOf(list(line?.catalysts)),
-      counts: copyOf(list(line?.counts)),
-      answer: copyOf(line?.answer),
-      members,
-    };
-  });
+  const lines = list(input.lines).map((line) => ({
+    name: isText(line?.name) ? line.name : "",
+    tags: copyOf(list(line?.tags)),
+    catalysts: copyOf(list(line?.catalysts)),
+    counts: copyOf(list(line?.counts)),
+    answer: copyOf(line?.answer),
+    members: rankedMembers(line, round),
+  }));
 
   const account = accountOf(input.account, input);
   if (account) account.closed = capped(account.closed, MAX_CLOSED, "closed", { newest: true });
 
-  // News with a time that cannot be read is left out (counted); the rest by time, oldest first.
+  // News with a time that cannot be read is left out (counted), and news after `at` (a rehearsal's
+  // archive has it, a round's cannot); the rest by time, oldest first.
   const titled = list(input.news).filter((item) => isText(item?.title));
-  const news = titled.map((item) => ({ time: newsTime(item.time), title: item.title })).filter((item) => item.time !== null)
+  const timed = titled.map((item) => ({ time: newsTime(item.time), title: item.title })).filter((item) => item.time !== null);
+  const now = beijing(at);
+  const news = timed.filter((item) => item.time <= `${now.date} ${now.clock.slice(0, 5)}`)
     .sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
-  leaveOut("news", titled.length - news.length);
+  leaveOut("news", titled.length - timed.length);
 
   const seen = new Set();
   const book = list(input.rules?.book).filter((p) => isText(p?.id) && PARAGRAPH_ID.test(p.id) && isText(p.text) && !seen.has(p.id) && seen.add(p.id))
@@ -491,15 +519,16 @@ export function buildPlanEvidence(input) {
     at,
     market: { closes: capped(closes, MAX_CLOSES, "closes", { newest: true }).map((c) => copyOf(c)), today: list(input.market?.today).map((look) => copyOf(look)) },
     lines,
+    limitUps: limitUpsOf(input.limitUps, round),
     forecast: copyOf(input.forecast),
     auction,
     account,
-    news: capped(news, MAX_NEWS, "news", { newest: true }),
+    news,
     rules: {
       owner: list(input.rules?.owner).filter(isText).map((text) => ({ text })),
       judgment: copyOf(input.rules?.judgment, true),
       cards: list(input.rules?.cards).map((card) => copyOf(card)),
-      book: capped(book, auctionRound ? AUCTION_MAX_BOOK : MAX_BOOK, "book"),
+      book,
     },
     stocks: stocksOf(input.stocks, date),
     ownerVoided: list(input.ownerVoided).filter(isText),
@@ -507,18 +536,17 @@ export function buildPlanEvidence(input) {
     trimmed,
     size: null,
   };
-  // Only the codes the evidence names: not a member a line does not keep, nor any other code handed in.
+  // Only the codes the evidence names, not any other handed in.
   const named = namedCodes(evidence);
   for (const symbol of Object.keys(evidence.stocks)) if (!named.has(symbol)) delete evidence.stocks[symbol];
   number(evidence);
-  const budget = ROUND_BUDGET_BYTES[round];
   // Trimmed with a size note as wide as the real one can be when it fits (bytes with as many
   // digits as the budget, over false), so what fits then still fits with the real note in.
   evidence.size = { bytes: budget, budget, over: false };
   trim(evidence, budget, trimmed);
   const bytes = writeSize(evidence, budget);
   if (bytes > MAX_EVIDENCE_BYTES)
-    throw new RangeError(`证据裁到底还有 ${Math.ceil(bytes / 1024)} KB，超过 200 KB 的上限`);
+    throw new RangeError(`证据裁到底还有 ${Math.ceil(bytes / 1024)} KB，超过 ${MAX_EVIDENCE_BYTES / 1024} KB 的上限`);
   Object.defineProperty(evidence, "ids", { value: evidenceIds(evidence), enumerable: false });
   return evidence;
 }

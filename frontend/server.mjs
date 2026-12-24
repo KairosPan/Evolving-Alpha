@@ -335,13 +335,13 @@ export function createWorkbenchServer({
   planRounds = false,
   // Where the plan rounds' runs go (one folder a run, deleted after 45 days).
   plansRunDir = PLANS_RUN_DIR,
-  // The five-level books the auction and midday rounds ask instead of the
-  // market's quotes (their members' numbers of today need the levels), in the
-  // same calls: (symbols) → parseTencentBooks's books. Left out, Tencent's
-  // (one quote request a call, as the quotes were) when the market service is
-  // the server's own, and none when a market was handed in (a test's never
-  // reach the network this way): those rounds then ask the market's quotes
-  // for the previous closes, and only the account's books give a today.
+  // The five-level books the plan rounds ask instead of the market's quotes
+  // (their stocks' numbers of the day need the levels), one request a call:
+  // (symbols) → parseTencentBooks's books. Left out, Tencent's when the market
+  // service is the server's own, and none when a market was handed in (a
+  // test's never reach the network this way): the rounds then ask the market's
+  // quotes for the previous closes, and only the account's books give the
+  // day's numbers.
   planBooks = market === undefined ? async (symbols) => parseTencentBooks(await fetchQuoteText(symbols), symbols) : null,
   // The timers the rounds' schedule uses ({ setTimeout, clearTimeout }); a test hands in its own.
   planTimers = globalThis,
@@ -475,6 +475,9 @@ export function createWorkbenchServer({
       ledger: evolutionLedger,
       ...(evolution === undefined ? {} : { evolution }),
     }));
+  // The last key board look's pools, for the plan's midday round: a look's record keeps
+  // its members only at the close. Gone after a restart; the round then says so.
+  let lookPools = null;
   // Every look goes through the cycle service and the Eastmoney gate; a
   // complete key look is handed to the mode, which switches a plan in force.
   const marketLooks = () =>
@@ -483,6 +486,7 @@ export function createWorkbenchServer({
       judge: (record) => modeService().judge(record), current: (date) => modeService().modeNow(date), now, getPhase,
       // While the tape records, a key look's limit-up and 炸板 pools join the tape list (limit-ups first).
       seen: (record, { members, brokenMembers }) => {
+        if (members) lookPools = { date: record.date, at: record.at, members, brokenMembers: brokenMembers ?? null };
         if (paperWatch && paperTapeOn) paperWatcher().addToTape([...(members ?? []), ...(brokenMembers ?? [])]);
       },
     }));
@@ -1013,6 +1017,8 @@ export function createWorkbenchServer({
       market: () => market,
       books: planBooks,
       lastHooks: () => lastHooks,
+      dayRecords: () => roleDayBook().days(),
+      lookPools: () => lookPools,
       whoLeads: () => readWhoLeads(),
       judgmentOf: judgmentForAnswer,
       lunhuiDir: LUNHUI_DIR,

@@ -274,6 +274,14 @@ test("made says when each version came", () => {
   assert.equal(view.rows[0].entryId, "v2-b1");
 });
 
+test("while a round of today runs and nothing is in force, it says which, not that there is no plan or that the last one failed", () => {
+  const view = (rounds) => planView({ today: TODAY, clock: "11:40:00", phase: "lunch", plans: undefined, state: undefined, paper: null, rounds, model, trial: null });
+  assert.equal(view({ none: "今天没有预案：模型这一轮没成（超时了）", running: ["midday"] }).none, "午间那一轮在跑，还没交上来");
+  assert.equal(view({ none: "今天还没有预案", running: ["pre"] }).none, "盘前那一轮在跑，还没交上来");
+  // The close round makes the next day's.
+  assert.equal(view({ none: "今天还没有预案", running: ["close"] }).none, "今天还没有预案");
+});
+
 test("a version handed in but not in force yet is not called no plan", () => {
   const plan = examplePlan();
   const midday = versionRecord(plan, { version: 1, at: "2026-12-21T11:36:00+08:00", effectiveAt: "2026-12-21T13:00:00+08:00", round: "midday" });

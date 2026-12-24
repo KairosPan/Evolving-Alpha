@@ -15,6 +15,11 @@ const MAX_BYTES = 4 * 1024 * 1024;
 // The CLI reports output tokens at response completion. Reject oversize
 // responses then, even if a submit tool has already staged an answer.
 const MAX_STEP_OUTPUT_TOKENS = 8192;
+// An uncapped turn: its responses may be as long as the model writes, and its time is what
+// ends it. What is left here is far above any real turn (they take 3 to 8 responses, and the
+// CLI echoes a few hundred KB): it stops one gone in circles, or a CLI gone wrong.
+const UNCAPPED = { steps: 100, toolCalls: 200, stepOutputTokens: Infinity, bytes: 256 * 1024 * 1024 };
+const MAX_TIMEOUT_MS = 600000, MAX_TIMER_MS = 2 ** 31 - 1;
 const categories = new Set(["SCHEMA", "REFERENCE", "TEXT", "TIME_SCOPE", "UNSUPPORTED_SCOPE", "EXECUTION_CONTENT", "BYTE_LIMIT"]);
 const feedbackCodes = new Set(["INVALID_ANALYSIS", "INVALID_REVIEWS", "INVALID_DRAFTS", "PASSAGE_REFUSED"]);
 const allowedItems = new Set(["userMessage", "agentMessage", "reasoning", "plan", "dynamicToolCall"]);
@@ -68,7 +73,7 @@ function stepUsage(raw) {
 }
 
 /** Process server requests serially, including parallel tool calls. All observable events are constructed here. */
-async function converse({ child, lines, runtime, tools, task, instructions, maxSteps, maxToolCalls }, state, signal, emit) {
+async function converse({ child, lines, runtime, tools, task, instructions, caps }, state, signal, emit) {
   const registry = new Map(tools.map((t) => [t.name, t]));
   const { metrics } = state;
   const send = (msg) => {
@@ -118,7 +123,7 @@ async function converse({ child, lines, runtime, tools, task, instructions, maxS
       const tool = registry.get(params.tool);
       if (method !== "item/tool/call" || params.namespace != null || !tool || state.submitted)
         throw failure("HARNESS_INCOMPLETE");
-      if (++metrics.toolCalls > maxToolCalls || metrics.steps >= maxSteps) throw failure("HARNESS_BUDGET_EXCEEDED");
+      if (++metrics.toolCalls > caps.toolCalls || metrics.steps >= caps.steps) throw failure("HARNESS_BUDGET_EXCEEDED");
       emit({ type: "tool_call", tool: tool.name });
       let text, success = false, submitted = false;
       try {
@@ -149,7 +154,7 @@ async function converse({ child, lines, runtime, tools, task, instructions, maxS
       previousTotal = total;
       metrics.steps++;
       emit({ type: "status", phase: "step_end", step: metrics.steps, ...(usage && { usage }) });
-      if (metrics.steps > maxSteps || usage?.outputTokens > MAX_STEP_OUTPUT_TOKENS)
+      if (metrics.steps > caps.steps || usage?.outputTokens > caps.stepOutputTokens)
         throw failure("HARNESS_BUDGET_EXCEEDED");
     } else if (method === "turn/completed") {
       if (params.turn.status !== "completed" || params.turn.error) throw serverError(params.turn.error);
@@ -160,14 +165,18 @@ async function converse({ child, lines, runtime, tools, task, instructions, maxS
   throw failure("HARNESS_INCOMPLETE");
 }
 
+/** One turn. It has its own caps (maxSteps, maxToolCalls), or is `uncapped`: then only timeoutMs ends it. */
 export async function runCodexTurn({ directory, task, instructions, tools, maxSteps, maxToolCalls, timeoutMs,
-  signal, onWorkerStarted, onEvent }) {
+  uncapped = false, signal, onWorkerStarted, onEvent }) {
   if (signal?.aborted) throw failure("ABORTED");
-  if (!bounded(timeoutMs, 600000) || timeoutMs < 1000) throw failure("INVALID_TIMEOUT");
-  if (!bounded(maxSteps, 8) || !bounded(maxToolCalls, 16) || typeof task !== "string" || typeof instructions !== "string"
+  if (!bounded(timeoutMs, uncapped === true ? MAX_TIMER_MS : MAX_TIMEOUT_MS) || timeoutMs < 1000) throw failure("INVALID_TIMEOUT");
+  if (typeof uncapped !== "boolean" || (!uncapped && (!bounded(maxSteps, 8) || !bounded(maxToolCalls, 16)))
+    || typeof task !== "string" || typeof instructions !== "string"
     || !tools.length || new Set(tools.map((t) => t.name)).size !== tools.length
     || tools.some((t) => !/^[a-z][a-z_]{0,63}$/.test(t.name))) throw failure("INVALID_PRESET");
 
+  const caps = uncapped ? UNCAPPED
+    : { steps: maxSteps, toolCalls: maxToolCalls, stepOutputTokens: MAX_STEP_OUTPUT_TOKENS, bytes: MAX_BYTES };
   // account/read checks the actual process before it receives any task.
   const runtime = codexRuntime();
   const state = {
@@ -191,7 +200,7 @@ export async function runCodexTurn({ directory, task, instructions, tools, maxSt
   let bytes = 0;
   const count = (chunk) => {
     bytes += chunk.length;
-    if (bytes > MAX_BYTES) stop("HARNESS_OUTPUT_LIMIT");
+    if (bytes > caps.bytes) stop("HARNESS_OUTPUT_LIMIT");
   };
   const closed = new Promise((resolve) => child.once("close", resolve));
   child.once("error", () => stop("HARNESS_FAILED"));
@@ -207,7 +216,7 @@ export async function runCodexTurn({ directory, task, instructions, tools, maxSt
     try { await ownership; } catch { throw failure("STORAGE_FAILED"); }
     control.signal.throwIfAborted();
     if (child.exitCode !== null || child.signalCode !== null) throw failure("HARNESS_INCOMPLETE");
-    await converse({ child, lines, runtime, tools, task, instructions, maxSteps, maxToolCalls }, state, control.signal, emit);
+    await converse({ child, lines, runtime, tools, task, instructions, caps }, state, control.signal, emit);
     child.stdin.end();
     if (await closed !== 0) throw failure("HARNESS_INCOMPLETE");
   }

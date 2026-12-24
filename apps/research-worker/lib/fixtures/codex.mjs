@@ -26,10 +26,11 @@ const notify = (method, params) => send({ method, params: { threadId, turnId, ..
 const call = (id, tool, args) => send({ id, method: "item/tool/call", params: { tool, arguments: args, threadId, turnId } });
 function usage(n) {
   const stats = (k) => ({ inputTokens: k * 10, cachedInputTokens: k * 2,
-    outputTokens: k * (mode === "tokens" ? 8193 : 5), reasoningOutputTokens: k });
+    outputTokens: k * (mode === "tokens" ? 8193 : mode === "long" ? 11000 : 5), reasoningOutputTokens: k });
   notify("thread/tokenUsage/updated", { tokenUsage: { last: stats(1), total: stats(n) } });
 }
 
+let submits = 0;
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params, result } = JSON.parse(line);
   const reply = (result) => send({ id, result });
@@ -68,11 +69,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(result.contentItems[0].text, "SENSITIVE evidence");
     usage(1);
     if (mode === "repeat") usage(1);
-    if (mode === "repair") call(102, "submit_fixture", { body: "bad" });
+    if (mode === "repair" || mode === "circles") call(102, "submit_fixture", { body: "bad" });
     else call(103, "submit_fixture", { body: "SENSITIVE" });
   } else if (id === 102) {
     assert.equal(result.success, false);
     assert.match(result.contentItems[0].text, /fix/);
+    // Never mends it: one more response and the same submission, for as long as the host lets it.
+    if (mode === "circles") { submits += 1; usage(1 + submits); call(102, "submit_fixture", { body: "bad" }); continue; }
     call(103, "submit_fixture", { body: "SENSITIVE" });
   } else if (id === 103) {
     assert.equal(result.success, true);

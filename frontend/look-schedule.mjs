@@ -20,6 +20,17 @@ const NEXT_OPEN = "09:15:00";
 
 const CLOCK = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 const byKey = new Map(KEY_LOOKS.map((key) => [key.keyTime, key]));
+const DAY_MS = 86_400_000, BEIJING_MS = 8 * 3_600_000;
+const clockMs = (clock) => clock.split(":").reduce((sum, part) => sum * 60 + Number(part), 0) * 1000;
+
+/**
+ * Milliseconds from `at` to the next key look's `fireAt`, after `at` itself (the day's
+ * first again past its last; trading day or not). Beijing keeps no summer time.
+ */
+export function msToNextKeyLook(at) {
+  const now = (at.getTime() + BEIJING_MS) % DAY_MS;
+  return Math.min(...KEY_LOOKS.map(({ fireAt }) => (clockMs(fireAt) - now - 1 + DAY_MS) % DAY_MS + 1));
+}
 const isTradingDay = (session) => !["weekend", "holiday", "unknown"].includes(session.status);
 
 // Whether the key look `keyTime` of `date` should be taken now, and which attempt it is.
