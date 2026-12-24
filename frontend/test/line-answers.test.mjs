@@ -100,3 +100,33 @@ test("a failed round stays the line's failure in the next session, until a newer
   add(book, "2026-12-16", resolved());
   assert.equal(book.failedLastRound("L1"), null);
 });
+
+test("the days a line failed on, since a moment and since its last answer", async (t) => {
+  const { store } = await setup(t);
+  let at = "2026-12-10T12:00:00.000Z";
+  let n = 0;
+  const book = createAnswerBook({ store, now: () => at, newId: () => `id${++n}` });
+  const fail = (day, lineId = "L1") => { at = `${day}T12:00:00.000Z`; book.fail({ lineId, day, run: null, reason: "x" }); };
+  assert.equal(book.failedDays("L1", "2026-12-01T00:00:00.000Z"), 0);
+  fail("2026-12-10");
+  fail("2026-12-11");
+  fail("2026-12-11");
+  fail("2026-12-11", "L2");
+  assert.equal(book.failedDays("L1", "2026-12-01T00:00:00.000Z"), 2);
+  assert.equal(book.failedDays("L1", "2026-12-11T00:00:00.000Z"), 1);
+  at = "2026-12-14T12:00:00.000Z";
+  add(book, "2026-12-14", resolved());
+  assert.equal(book.failedDays("L1", "2026-12-01T00:00:00.000Z"), 0, "an answer starts the count again");
+  fail("2026-12-15");
+  assert.equal(book.failedDays("L1", "2026-12-01T00:00:00.000Z"), 1);
+});
+
+test("the newest failed round of a line, whatever the day of the last round", async (t) => {
+  const { book } = await setup(t);
+  assert.equal(book.lastFailure("L1"), null);
+  book.fail({ lineId: "L1", day: "2026-12-10", run: null, reason: "一" });
+  book.fail({ lineId: "L1", day: "2026-12-11", run: null, reason: "二" });
+  book.fail({ lineId: "L2", day: "2026-12-14", run: null, reason: "三" });
+  add(book, "2026-12-14", resolved());
+  assert.deepEqual([book.lastFailure("L1").day, book.lastFailure("L1").reason], ["2026-12-11", "二"]);
+});

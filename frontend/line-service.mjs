@@ -15,7 +15,10 @@
 // the driver and what came after on its catalyst (line.catalyst), and both on
 // the line's agent themes (theme.change, action "ignition"); an owner's theme
 // only gets a proposal. Identities are never written by it: the owner adopts
-// one with adopt() (theme.change, action "role"), and an owner's theme takes
+// one with adopt() (which asks first when that would overwrite what the owner
+// settled since, or a stock taught), or settles one with a reason with teach()
+// (theme.change, action "role"; the reason is kept as an example in
+// teachings.jsonl), and an owner's theme takes
 // an answer's ignition with adoptIgnition(). Theme writes are recorded with
 // the whole theme before and after, so the rules' hand-edit check still finds
 // the agent's own last write, and every one can be undone.
@@ -36,9 +39,12 @@ import { randomUUID } from "node:crypto";
 import { LEDGER_FILE, ROUND_WHY, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
 import { groupByLines, meetsNamingBar, lineCounts } from "./line-groups.mjs";
 import { pickRound, unboundTagsOf, handKeysOf, tagsOfGroup } from "./line-neighbors.mjs";
-import { QUIET_DAYS, planThemeSync, themeForLine, wordsOf } from "./line-themes.mjs";
+import { HAND_EDITED_WHY, QUIET_DAYS, handEdited, planThemeSync, themeForLine, wordsOf } from "./line-themes.mjs";
 import { newWordTheme } from "./new-word-theme.mjs";
 import { noRoomReason } from "./themes-service.mjs";
+import { DEFAULT_ROLE_WORDS, identityOf, withIdentity } from "./role-identity.mjs";
+import { shortRole } from "./role-tracks.mjs";
+import { conflict } from "./line-teachings.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
 import { newWordCandidates } from "./new-word-candidates.mjs";
@@ -77,12 +83,27 @@ const NO_IGNITION = "这份答案没有起爆日和驱动。";
 const ANSWER_WHY = "模型答“谁是龙头”";
 const isNewWordOrigin = (r) => r?.origin?.kind === "newWord" && typeof r.origin.word === "string" && r.origin.word !== "";
 const ADOPT_WHY = "你采纳了模型的提议";
+const NO_EXAMPLE = "没有这条例子，刷新页面后再试。";
+const UNDO_VOID_WHY = "定下的身份撤回了";
+const EDIT_WHY = Object.freeze({ owner: "你在编辑框里改的", session: "会话里改的" });
+const VOID_WHY = Object.freeze({ owner: "你在编辑框里改了它的身份", session: "会话里改了它的身份" });
+
+// Refusals and faults of teaching, as the page is told them.
+const failure = (httpStatus, code, message) => Object.assign(new Error(message), { httpStatus, code });
+const notRecorded = () => failure(503, "LEDGER_WRITE_FAILED", "账本没写进去，名单没有改，再试一次。");
+const halfRecorded = () => failure(503, "LEDGER_WRITE_HALF", "名单改了，但没记进账本，撤不回来；请刷新页面核对。");
+const teachingsUnread = () => failure(503, "TEACHINGS_UNREADABLE", "存原因的文件读不出来，什么都没改，稍后再试。");
+const exampleVoided = () => failure(409, "OPERATION_CONFLICT", "这条例子已经撤了，刷新页面后再试。");
+const changedAfterTeach = () => failure(409, "OPERATION_CONFLICT", "这只票的身份之后又变过，刷新页面后再试。");
+const confirmNeeded = (message) => failure(409, "CONFIRM_NEEDED", message);
+const exampleNotStored = (listChanged) => failure(503, "TEACH_HALF", listChanged ? "名单改了，原因没存上，再点一次。" : "原因没存上，再点一次。");
 
 const BEIJING_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
 const beijingDate = (iso) => {
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? BEIJING_DATE.format(ms) : null;
 };
+const BEIJING_CLOCK = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const isoOf = (at) => new Date(at).toISOString();
 // The trading day a record is about: its own `day`, else the Beijing date it was written.
 const dayOf = (r) => (typeof r?.day === "string" ? r.day : beijingDate(r?.at));
@@ -102,7 +123,13 @@ function canon(value) {
   if (value !== null && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((k) => [k, canon(value[k])]));
   return value;
 }
-const sameTheme = (a, b) => JSON.stringify(canon(a ?? null)) === JSON.stringify(canon(b ?? null));
+// No sources and an empty list of them are the same (undoing an edit that added some leaves an empty one).
+const withoutEmpty = (theme) => {
+  if (!Array.isArray(theme?.sources) || theme.sources.length > 0) return theme ?? null;
+  const { sources, ...rest } = theme;
+  return rest;
+};
+const sameTheme = (a, b) => JSON.stringify(canon(withoutEmpty(a))) === JSON.stringify(canon(withoutEmpty(b)));
 // A limit-up's whole reason ("a+b"), as the day book keeps it or from its tags;
 // a word counts when it is found anywhere in it (line-days.mjs belongsTo).
 const reasonText = (reason) => (typeof reason === "string" ? reason : Array.isArray(reason) ? reason.join("+") : "");
@@ -112,7 +139,44 @@ const hasWord = (text, words) => text !== "" && words.some((word) => text.includ
 
 const membersOf = (theme) => [...(theme?.cores ?? []), ...(theme?.followers ?? [])];
 const names = (members) => members.map((m) => m.name).join("、");
+const identityWord = (role) => (identityOf(role) ?? shortRole(role)) || "没写身份";
 const monthDay = (date) => (typeof date === "string" ? date.slice(5) : "");
+
+// The stocks on both lists whose identity word is not the same: [{ symbol, name, from, to }], roles whole.
+function identityChanges(before, after) {
+  const had = new Map(membersOf(before).map((m) => [m.symbol, m.role]));
+  return membersOf(after)
+    .filter((m) => had.has(m.symbol) && identityOf(had.get(m.symbol)) !== identityOf(m.role))
+    .map((m) => ({ symbol: m.symbol, name: m.name, from: had.get(m.symbol), to: m.role }));
+}
+
+// The stocks an edit put on the list with an identity, as identityChanges gives
+// them; a role the list gives by itself (龙头, 同题材观察) is nobody's word.
+function identitiesAdded(before, after) {
+  const had = new Set(membersOf(before).map((m) => m.symbol));
+  return membersOf(after)
+    .filter((m) => !had.has(m.symbol) && identityOf(m.role) !== null && !DEFAULT_ROLE_WORDS.has(m.role))
+    .map((m) => ({ symbol: m.symbol, name: m.name, from: null, to: m.role }));
+}
+
+// What a hand edit changed: identities, who came and went, the name; anything
+// else (a note, the order, the words) only as changed content.
+function editText(before, after) {
+  const turned = identityChanges(before, after);
+  const had = new Set(membersOf(before).map((m) => m.symbol));
+  const has = new Set(membersOf(after).map((m) => m.symbol));
+  const added = membersOf(after).filter((m) => !had.has(m.symbol));
+  const gone = membersOf(before).filter((m) => !has.has(m.symbol));
+  const said = new Set(turned.map((x) => x.symbol));
+  const stayed = (list) => (list ?? []).filter((m) => had.has(m.symbol) && has.has(m.symbol)).map((m) => (said.has(m.symbol) ? { ...m, role: null } : m));
+  const rest = (theme) => ({ ...theme, name: null, cores: stayed(theme?.cores), followers: stayed(theme?.followers) });
+  const parts = turned.map((x) => `${x.name} ${identityWord(x.from)} → ${identityWord(x.to)}`);
+  if (added.length) parts.push(`加 ${names(added)}`);
+  if (gone.length) parts.push(`去 ${names(gone)}`);
+  if (before?.name !== after?.name) parts.push(`改名 ${before?.name} → ${after?.name}`);
+  if (parts.length === 0 || !sameTheme(rest(before), rest(after))) parts.push("改了内容");
+  return parts.join("；");
+}
 
 function themeChangeText(r) {
   const name = r.after?.name ?? r.before?.name ?? r.themeName ?? r.themeId;
@@ -137,12 +201,14 @@ function themeChangeText(r) {
     case "role": {
       const had = new Map(membersOf(r.before).map((m) => [m.symbol, m.role]));
       const changed = membersOf(r.after).find((m) => had.has(m.symbol) && had.get(m.symbol) !== m.role);
+      if (changed && r.teach) return `${r.by === "owner" ? "你" : "Claude 代你"}定了题材“${name}”里 ${changed.name} 的身份：${identityWord(had.get(changed.symbol))} → ${identityWord(changed.role)}`;
       return changed ? `采纳了题材“${name}”里 ${changed.name} 的身份：${had.get(changed.symbol)} → ${changed.role}` : `题材“${name}”改了身份`;
     }
     case "ignition": {
       const date = r.after?.ignition?.date;
       return date && date !== r.before?.ignition?.date ? `题材“${name}”的起爆日写成 ${monthDay(date)}` : `题材“${name}”的催化更新了`;
     }
+    case "edit": return `题材“${name}”手工改过：${editText(r.before, r.after)}`;
     default: return `题材“${name}”改了`;
   }
 }
@@ -183,6 +249,12 @@ function textOf(r, byId) {
  *   (reasonsOf, days) or null; namer: { name(input) } or null (Task 10);
  *   askTimeoutMs: how long a look waits for an ask of the day's reasons;
  *   answers: the answer book (line-answers.mjs, byId) or null, for adopt();
+ *   teachings: the owner's judged examples (line-teachings.mjs), or a function
+ *   giving them (it may throw while the file cannot be read; asked at each
+ *   use), or null: teach() adds one, and a hand edit that gives a stock
+ *   another identity voids its example;
+ *   evidenceOf: (run) => what the model was shown in an answer's run, or null
+ *   when it is gone: kept with the example taught on that answer;
  *   answerer: { answer({ date, at }) } (line-answerer.mjs) or null: after each
  *   close, once its naming call has ended (named or not, and with nothing to
  *   name), the closed day is answered; settled() waits for it too. An answer
@@ -216,6 +288,8 @@ export function createLineService({
   namer = null,
   askTimeoutMs = ASK_TIMEOUT_MS,
   answers = null,
+  teachings = null,
+  evidenceOf = () => null,
   answerer = null,
   inSession = (at) => getWorkbenchPhase(at).phase === "mid",
   answerRetryMs = ANSWER_RETRY_MS,
@@ -290,7 +364,8 @@ export function createLineService({
     chain = result.catch(() => {});
     return result;
   };
-  const meta = (at, by, extra = {}) => ({ id: newId(), at, by, run: extra.run ?? null, why: extra.why ?? "", evidence: extra.evidence ?? [], day: extra.day, origin: extra.origin });
+  const meta = (at, by, extra = {}) => ({ id: newId(), at, by, run: extra.run ?? null, why: extra.why ?? "", evidence: extra.evidence ?? [], day: extra.day, origin: extra.origin, teach: extra.teach });
+  const teachingBook = () => (typeof teachings === "function" ? teachings() : teachings);
   // A line id short enough that its theme id (line-<id>) stays within 32 characters.
   const shortId = () => String(newId()).replaceAll("-", "").slice(0, 12);
 
@@ -343,6 +418,9 @@ export function createLineService({
     if (n > 0) closePending.set(date, n);
     else closePending.delete(date);
   };
+  // Whether a naming or answer round of `date` is queued or going, waits for
+  // the day book, or is to be tried again.
+  const answersPending = (date) => closePending.has(date) || waitTimers.has(date) || failTimers.has(date) || retrying.has(date);
   function startAnswering(before, { date, at }, waits = 0) {
     if (!answerer) return;
     if (waitTimers.has(date)) {
@@ -1037,12 +1115,30 @@ export function createLineService({
     return { applied, refused, records };
   }
 
-  // Save a theme and record the change with the whole theme on both sides.
+  // The list's theme made `theme` again. upsert keeps what an input leaves
+  // out: say outright that these were not there.
+  const putBack = (theme, current) =>
+    themes.upsert({ ignition: null, catalysts: [], reasonWords: [], ...(current?.sources ? { sources: [] } : {}), ...theme });
+
+  // Save a theme and record the change with the whole theme on both sides. A
+  // change the ledger did not take is put back: left on the list, a retry
+  // would find nothing to change and it would never be on record.
   async function writeTheme(current, next, action, m) {
-    const saved = await themes.upsert(next);
     const link = state().themes.get(current.id);
-    const planned = record({ kind: "theme.change", themeId: current.id, themeName: saved.name, lineId: link?.lineId ?? null, action, before: current, after: saved }, m);
-    return { saved, planned };
+    const saved = await themes.upsert(next);
+    try {
+      const planned = record({ kind: "theme.change", themeId: current.id, themeName: saved.name, lineId: link?.lineId ?? null, action, before: current, after: saved }, m);
+      return { saved, planned };
+    } catch (error) {
+      log(`题材 ${current.id} 的改动没记进账本：${error?.message ?? error}`);
+      try {
+        await putBack(current, saved);
+      } catch (failed) {
+        log(`题材 ${current.id} 没改回去：${failed?.message ?? failed}`);
+        throw halfRecorded();
+      }
+      throw notRecorded();
+    }
   }
 
   // Land an answer: the ignition and catalysts on the line, on its agent themes,
@@ -1107,17 +1203,151 @@ export function createLineService({
     return { answer, theme };
   }
 
-  async function adoptNow({ themeId, symbol, identity, suffix = null, answerId }) {
+  const withMemberIdentity = (theme, symbol, identity, suffix = null) => {
+    const swap = (list) => list.map((x) => (x.symbol === symbol ? { ...x, role: withIdentity(x.role, identity, suffix) } : x));
+    return { ...theme, cores: swap(theme.cores), followers: swap(theme.followers) };
+  };
+
+  // The last identity the owner (or a session) gave the stock on the theme
+  // after `since`, not undone: { at, by, to }, the role whole; else null.
+  function settledSince(themeId, symbol, since) {
+    const { undone } = state();
+    let last = null;
+    for (const r of load()) {
+      if (r.kind !== "theme.change" || r.themeId !== themeId || (r.by !== "owner" && r.by !== "session")) continue;
+      if (undone.has(r.id) || !(Date.parse(r.at) > Date.parse(since))) continue;
+      const turned = [...identityChanges(r.before, r.after), ...identitiesAdded(r.before, r.after)].find((x) => x.symbol === symbol);
+      if (turned) last = { at: r.at, by: r.by, to: turned.to };
+    }
+    return last;
+  }
+
+  // The example in use of the stock on the answer's line (where teach() keeps
+  // it), or null. Examples that cannot be read do not hold an adoption back.
+  function exampleOf(answer, symbol) {
+    try {
+      return teachingBook()?.inUse(answer.lineId).find((x) => x.symbol === symbol) ?? null;
+    } catch (error) {
+      log(`采纳身份时例子没读出来：${error?.message ?? error}`);
+      return null;
+    }
+  }
+
+  // What the owner is asked before the adoption overwrites what was settled, or null.
+  function overwrites({ answer, themeId, member, identity, against }) {
+    if (against) {
+      const why = against.why.replace(/[。．.]+$/u, "");
+      return `你 ${monthDay(beijingDate(against.at))} 教过：${against.identity}，因为${why}。改成${identity}的话，这条例子一起撤。还要改吗？`;
+    }
+    const settled = settledSince(themeId, member.symbol, answer.at);
+    if (!settled) return null;
+    const word = identityOf(settled.to);
+    // Taken off the list and put back since, say: there is nothing of the owner's left to overwrite.
+    if (word !== identityOf(member.role) || word === identityOf(identity)) return null;
+    const when = `${monthDay(beijingDate(settled.at))} ${BEIJING_CLOCK.format(new Date(settled.at))}`;
+    return `这份答案是 ${monthDay(answer.day)} 的，${settled.by === "session" ? "会话里" : "你"} ${when} ${word === null ? "已经把身份去掉了" : `已经定成${word}`}。还要改吗？`;
+  }
+
+  async function adoptNow({ themeId, symbol, identity, suffix = null, answerId, confirm = false }) {
     const { answer, theme } = answerAndTheme(answerId, themeId);
     const proposed = (answer.answer?.stocks ?? []).find((x) => x.symbol === symbol);
     if (!proposed || proposed.identity !== identity || (proposed.suffix ?? null) !== (suffix ?? null)) throw new RangeError(NOT_IN_ANSWER);
-    if (!membersOf(theme).some((x) => x.symbol === symbol)) throw new RangeError(NOT_ON_THEME);
-    const role = suffix ? `${identity}，${suffix}` : identity;
-    const swap = (list) => list.map((x) => (x.symbol === symbol ? { ...x, role } : x));
-    const next = { ...theme, cores: swap(theme.cores), followers: swap(theme.followers) };
+    const member = membersOf(theme).find((x) => x.symbol === symbol);
+    if (!member) throw new RangeError(NOT_ON_THEME);
+    const next = withMemberIdentity(theme, symbol, identity, suffix);
     if (sameTheme(next, theme)) return theme;
+    const example = exampleOf(answer, symbol);
+    const against = example && example.identity !== identity ? example : null;
+    if (confirm !== true) {
+      const question = overwrites({ answer, themeId, member, identity, against });
+      if (question) throw confirmNeeded(question);
+    }
     const m = meta(isoOf(now()), "owner", { run: answer.run, day: answer.day, why: ADOPT_WHY });
-    return (await writeTheme(theme, next, "role", m)).saved;
+    const { saved } = await writeTheme(theme, next, "role", m);
+    if (against) {
+      try {
+        teachingBook().void({ targetId: against.id, why: ADOPT_WHY });
+      } catch (error) {
+        log(`采纳了身份，原来的例子没撤成：${error?.message ?? error}`);
+      }
+    }
+    return saved;
+  }
+
+  // The book, for what cannot be done without it.
+  function openTeachings() {
+    let book = null;
+    try {
+      book = teachingBook();
+    } catch (error) {
+      log(`存原因的文件没读出来：${error?.message ?? error}`);
+    }
+    if (!book) throw teachingsUnread();
+    return book;
+  }
+
+  // What the model was shown in `run`, copied beside the examples (the run's
+  // folder goes after 45 days): the file's name, or null when there is none.
+  function keepEvidence(opId, run) {
+    try {
+      const evidence = evidenceOf(run) ?? null;
+      if (evidence === null) return null;
+      const file = `teach-${opId}.json`;
+      store.writeJson(file, evidence);
+      return file;
+    } catch (error) {
+      log(`例子的证据没抄下来：${error?.message ?? error}`);
+      return null;
+    }
+  }
+
+  // The list and the ledger first, then the evidence, then the example, which
+  // alone says the opId is done: the same opId again takes up what is missing.
+  async function teachNow({ opId, answerId, themeId, symbol, identity, why, by = "owner" }) {
+    const book = openTeachings();
+    const kept = book.byId(opId);
+    if (kept) {
+      const { record: example } = book.add({ ...kept, answerId, themeId, symbol, identity, why, by }); // throws when it says something else
+      if (book.isVoid(opId)) throw exampleVoided();
+      return { theme: themes.list().find((t) => t.id === themeId) ?? null, example, duplicate: true };
+    }
+    const { answer, theme } = answerAndTheme(answerId, themeId);
+    const member = membersOf(theme).find((x) => x.symbol === symbol);
+    if (!member) throw new RangeError(NOT_ON_THEME);
+    const changes = identityOf(member.role) !== identity;
+    const ledgerBy = by === "claude" ? "session" : "owner";
+    // An earlier try got as far as the ledger: only the example is missing,
+    // unless this says something else, or the list no longer has what it wrote.
+    const earlier = load().find((r) => r.kind === "theme.change" && r.teach === opId);
+    if (earlier) {
+      const same = earlier.themeId === themeId && earlier.why === why && earlier.by === ledgerBy && earlier.run === (answer.run ?? null) && earlier.day === answer.day &&
+        identityChanges(earlier.before, earlier.after).some((x) => x.symbol === symbol && identityOf(x.to) === identity);
+      if (!same) throw conflict();
+      if (changes) throw changedAfterTeach();
+    }
+    let saved = theme;
+    if (changes) {
+      const m = meta(isoOf(now()), ledgerBy, { run: answer.run, day: answer.day, why, teach: opId });
+      saved = (await writeTheme(theme, withMemberIdentity(theme, symbol, identity), "role", m)).saved;
+    }
+    const said = (answer.answer?.stocks ?? []).find((x) => x.symbol === symbol);
+    const fields = {
+      opId, by, lineId: answer.lineId, lineName: answer.lineName, themeId, symbol, name: member.name, day: answer.day, identity, why, answerId,
+      before: said ? { identity: said.identity, suffix: said.suffix ?? null } : null, evidenceFile: keepEvidence(opId, answer.run),
+    };
+    try {
+      return { theme: saved, example: book.add(fields).record, duplicate: false };
+    } catch (error) {
+      log(`定下身份的原因没存上：${error?.message ?? error}`);
+      throw exampleNotStored(changes || Boolean(earlier));
+    }
+  }
+
+  function voidTeachingNow(id) {
+    const book = openTeachings();
+    if (!book.byId(id)) throw new RangeError(NO_EXAMPLE);
+    book.void({ targetId: id, why: "你撤掉的" });
+    return { voided: true };
   }
 
   async function adoptIgnitionNow({ themeId, answerId }) {
@@ -1128,6 +1358,58 @@ export function createLineService({
     if (sameTheme(next, theme)) return theme;
     const m = meta(isoOf(now()), "owner", { run: answer.run, day: answer.day, why: ADOPT_WHY });
     return (await writeTheme(theme, next, "ignition", m)).saved;
+  }
+
+  // One theme saved by hand (`save` writes the list and gives the theme as
+  // saved) and its record, as one step: nothing else writes the theme between
+  // reading it before, the save and the record. The save stands without its record.
+  async function editThemeNow(id, save, by) {
+    const before = themes.list().find((t) => t.id === id) ?? null;
+    const after = await save();
+    try {
+      ownerEditedNow(before, after, by);
+    } catch (error) {
+      log(`改题材后账本没记上：${error?.message ?? error}`);
+    }
+    return after;
+  }
+
+  // The theme list was edited by hand and is saved already: only the ledger is
+  // written here. An agent's theme goes to the owner first: any later change
+  // of it would take the edited list for the agent's own last write (and a
+  // hand-over after the edit's record would keep the edit from being undone).
+  function ownerEditedNow(before, after, by) {
+    if (!before || sameTheme(before, after)) return;
+    const s = state();
+    const link = s.themes.get(after.id);
+    const lineId = lineOf(s, link?.lineId)?.id ?? null;
+    const last = s.last.get(after.id);
+    const at = isoOf(now());
+    const day = dayOfNow();
+    if (link?.owner === "agent" && (handEdited(after, before) || (last && handEdited(after, last)))) {
+      record({ kind: "theme.link", themeId: after.id, themeName: after.name, lineId, owner: "owner" }, meta(at, "rule", { why: HAND_EDITED_WHY, day }));
+    }
+    record({ kind: "theme.change", themeId: after.id, themeName: after.name, lineId, action: "edit", before, after }, meta(at, by, { why: EDIT_WHY[by], day }));
+    if (lineId) voidChanged(lineId, before, after, VOID_WHY[by]);
+  }
+
+  // A theme of the line went from `before` to `after`: void the line's examples
+  // of stocks now given another identity than the example's. A stock left
+  // without one (only a note, or off the list) keeps its example.
+  function voidChanged(lineId, before, after, why) {
+    const changed = [...identityChanges(before, after), ...identitiesAdded(before, after)];
+    if (changed.length === 0) return;
+    try {
+      const book = teachingBook();
+      if (!book) return;
+      const to = new Map(changed.map((x) => [x.symbol, identityOf(x.to)]));
+      for (const example of book.inUse(lineId)) {
+        const identity = to.get(example.symbol) ?? null;
+        if (identity !== null && identity !== example.identity) book.void({ targetId: example.id, why });
+      }
+    } catch (error) {
+      log(`改了身份，原来的例子没撤成：${error?.message ?? error}`);
+    }
   }
 
   async function undoNow(recordId) {
@@ -1142,10 +1424,24 @@ export function createLineService({
       const current = themes.list().find((t) => t.id === target.themeId) ?? null;
       if (!sameTheme(current, target.after)) throw new RangeError(CHANGED_SINCE);
       if (target.before === null) themes.remove(target.themeId);
-      // upsert keeps what an input leaves out: say outright that these were not there.
-      else await themes.upsert({ ignition: null, catalysts: [], reasonWords: [], ...target.before });
+      else await putBack(target.before, current);
     }
     append(planned.record);
+    if (target.teach) {
+      // Undone either way: an example never stored, or one that cannot be voided now, does not hold it back.
+      try {
+        teachingBook()?.void({ targetId: target.teach, why: UNDO_VOID_WHY });
+      } catch (error) {
+        log(`撤回了定下的身份，例子没撤成：${error?.message ?? error}`);
+      }
+    }
+    // An example taught when the list said it already has no tie to the change
+    // undone: it goes when the list put back says otherwise.
+    if (target.kind === "theme.change") {
+      const s = state();
+      const line = lineOf(s, s.themes.get(target.themeId)?.lineId);
+      if (line) voidChanged(line.id, target.after, target.before, UNDO_VOID_WHY);
+    }
   }
 
   function changes(date) {
@@ -1293,8 +1589,9 @@ export function createLineService({
      * round of it is queued or going, none waits for the day book, and no retry
      * of the close's naming or answers is pending (preflight S14).
      */
-    closeSettled: (date) =>
-      closedDays.has(date) && !closePending.has(date) && !waitTimers.has(date) && !failTimers.has(date) && !retrying.has(date),
+    closeSettled: (date) => closedDays.has(date) && !answersPending(date),
+    /** Whether a round that may still answer a line for `date` is to come or going, closed day or not (the board's cards). */
+    answersPending,
     // A merge recorded folds the themes that come to share a line at once (not at the next look).
     decide: (decisions, m) => serial(async () => {
       const result = decideNow(decisions, m);
@@ -1306,10 +1603,30 @@ export function createLineService({
       const at = isoOf(now());
       record({ kind: "theme.unlink", themeId, ...(typeof themeName === "string" ? { themeName } : {}) }, meta(at, "owner", { why: "你从名单删了这个题材。", day: dayOfNow() }));
     }),
+    /**
+     * A theme saved by hand (PUT /api/themes/:id), by "owner" or "session": `save` is
+     * called in turn and must not call this service. A new theme is not recorded.
+     * @returns {Promise<object>} what `save` gave; its error passes through, nothing recorded
+     */
+    editTheme: (id, save, by) => serial(() => editThemeNow(id, save, by)),
     /** @returns {Promise<{ applied: string[], proposals: string[] }>} record ids written; theme ids only proposed to */
     applyAnswer: (input) => serial(() => applyAnswerNow(input)),
-    /** The owner adopts one stock's proposed identity on one theme. @throws {RangeError} */
+    /**
+     * The owner adopts one stock's proposed identity on one theme. Without `confirm: true`
+     * it asks before overwriting what the owner settled after the answer, or taught.
+     * @throws {RangeError} for the page; else an Error with httpStatus and code (409 CONFIRM_NEEDED: the question)
+     */
     adopt: (input) => serial(() => adoptNow(input)),
+    /**
+     * The owner settles a stock's identity on a theme, with why, from a kept
+     * answer; `by` "claude" when Claude writes it down for the owner. The same opId
+     * again gives back what was kept, or finishes a try that stopped half way.
+     * @returns {Promise<{ theme: object|null, example: object, duplicate: boolean }>}
+     * @throws {RangeError} for the page; else an Error with httpStatus and code
+     */
+    teach: (input) => serial(() => teachNow(input)),
+    /** An example taken back; the list stays as it is. @throws {RangeError} when there is none */
+    voidTeaching: (id) => serial(() => voidTeachingNow(id)),
     /** The owner takes an answer's ignition and driver onto a theme. @throws {RangeError} */
     adoptIgnition: (input) => serial(() => adoptIgnitionNow(input)),
     undo: (recordId) => serial(() => undoNow(recordId)),

@@ -1,21 +1,26 @@
 // The frozen, numbered evidence one line's answer to "who leads" is written
 // from: the closed day's facts of its themes (market-board-service factsOf),
-// the kept flash headlines, the who-leads judgment and the owner's rules.
+// the kept flash headlines, the who-leads judgment, the owner's rules and the
+// examples they judged on this line.
 // Pure, apart from readWhoLeads (one file) and the archive asked through
 // answerNewsOf.
 //
 // The model sees short ids only (s1 a stock, e1 an event, n1 a headline, d1 a
-// candidate ignition day). What they stand for is kept on `hidden`, which is
+// candidate ignition day, r1 a rule, x1 an example). What they stand for is
+// kept on `hidden`, which is
 // not enumerable, so it never reaches JSON.stringify:
 //   hidden.stocks     Map s → symbol
 //   hidden.events     Map e → the event's lasting id ("date|symbol|kind")
 //   hidden.eventOf    Map e → { symbol, name, kind, id, date, fact, para }
 //   hidden.news       Map n → the flash as the archive gave it (with its url)
 //   hidden.candidates Map d → date
-// Never in the evidence: a member's role or short (the owner's identities),
-// a paragraph number, a link, holdings.
+//   hidden.rules      Map r → the rule's own id
+//   hidden.examples   Map x → the example's own id
+// Never in the evidence: an identity the owner gave no reason for (a member's
+// role or short), a note, a paragraph number, a link, holdings.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { MAX_EXAMPLES } from "./line-teachings.mjs";
 import { REPO_ROOT } from "./memory-book.mjs";
 
 export const MAX_NEWS_PER_DAY = 40;
@@ -55,6 +60,16 @@ export function judgmentForAnswer(file) {
   }));
   const gaps = list(file?.gaps).filter((gap) => isText(gap?.id) && isText(gap?.title)).map((gap) => ({ id: gap.id, title: gap.title }));
   return { groups, gaps };
+}
+
+/**
+ * Of the owner's rules (memory-service rules()), those of the who-leads
+ * judgment, and those the owner typed on the 记忆 tab, which names no judgment
+ * there: [{ id, text }]. One a session recorded without a judgment stays out.
+ */
+export function answerRulesOf(rules) {
+  const isForAnswer = (rule) => rule?.judgment === "who-leads" || (rule?.judgment === undefined && rule?.by === "owner");
+  return list(rules).filter((rule) => isForAnswer(rule) && typeof rule.text === "string").map(({ id, text }) => ({ id, text }));
 }
 
 // The members of a line's themes, deduped, the first theme's list first; each
@@ -130,8 +145,10 @@ export function answerNewsOf({ facts, date, find, words = [], nameOf = null }) {
  * { candidates: Map date → flashes, after: flashes } (answerNewsOf).
  * `judgment`: the who-leads file (or its stripped form). `previous`:
  * { day, answer: { stocks: [{ symbol, identity }], stage } } or null.
+ * `rules`: [{ id, text }]. `examples`: this line's own, newest first,
+ * [{ id, symbol, name, day, identity, why }]; MAX_EXAMPLES at most go in.
  */
-export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = null, judgment = null, rules = [], stageToday = null, previous = null }) {
+export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = null, judgment = null, rules = [], examples = [], stageToday = null, previous = null }) {
   const themes = list(facts);
   const lead = themes[0];
   if (!lead) throw new Error("buildAnswerEvidence: no facts");
@@ -206,6 +223,19 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
         news: refs(candidateNews.get(candidate.date) ?? []) };
     }) };
 
+  const hiddenRules = new Map();
+  const ruleList = list(rules).filter((rule) => isText(rule?.text)).map((rule, i) => {
+    const id = `r${i + 1}`;
+    hiddenRules.set(id, rule.id);
+    return { id, text: rule.text };
+  });
+  const hiddenExamples = new Map();
+  const exampleList = list(examples).slice(0, MAX_EXAMPLES).map((example, i) => {
+    const id = `x${i + 1}`;
+    hiddenExamples.set(id, example.id);
+    return { id, stock: stockIds.get(example.symbol) ?? null, name: example.name, date: example.day, identity: example.identity, why: example.why };
+  });
+
   const table = lead.table ?? { from: lead.from, rows: [], gains: [], columns: [] };
   const rows = list(table.rows);
   const stages = lead.stages instanceof Map ? lead.stages : new Map();
@@ -223,12 +253,13 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
     after: refs(afterNews),
     stages: rows.filter((row) => isText(stages.get(row.date))).map((row) => ({ date: row.date, stage: stages.get(row.date) })),
     judgment: judgmentForAnswer(judgment),
-    rules: list(rules).filter(isText),
+    examples: exampleList,
+    rules: ruleList,
     stageToday: isText(stageToday) ? stageToday : null,
     previous: previousOf(previous, stockIds),
   };
   Object.defineProperty(evidence, "hidden", {
-    value: { stocks: hiddenStocks, events: hiddenEvents, eventOf, news: hiddenNews, candidates: hiddenCandidates },
+    value: { stocks: hiddenStocks, events: hiddenEvents, eventOf, news: hiddenNews, candidates: hiddenCandidates, rules: hiddenRules, examples: hiddenExamples },
     enumerable: false,
   });
   return evidence;
@@ -281,15 +312,17 @@ export function newThingsToday(facts, date) {
 }
 
 /**
- * The lines to answer on `date`: those never answered and those with news
- * (any of their themes), most of the line's limit-ups first, `max` at most.
- * `entries`: [{ lineId, facts: ThemeFacts | ThemeFacts[], previous, lineUp }].
+ * The lines to answer on `date`: those that must be asked, those never
+ * answered and those with news (any of their themes); the ones that must
+ * first, then most of the line's limit-ups first, `max` at most.
+ * `entries`: [{ lineId, facts: ThemeFacts | ThemeFacts[], previous, lineUp, must?: true }].
  */
 export function pickLines(entries, date, max = MAX_LINES) {
   return list(entries)
     .map((entry, at) => ({ entry, at }))
-    .filter(({ entry }) => !entry?.previous || [].concat(entry.facts ?? []).some((facts) => newThingsToday(facts, date)))
-    .sort((a, b) => (finite(b.entry.lineUp) ? b.entry.lineUp : 0) - (finite(a.entry.lineUp) ? a.entry.lineUp : 0) || a.at - b.at)
+    .filter(({ entry }) => entry?.must === true || !entry?.previous || [].concat(entry.facts ?? []).some((facts) => newThingsToday(facts, date)))
+    .sort((a, b) => Number(b.entry.must === true) - Number(a.entry.must === true) ||
+      (finite(b.entry.lineUp) ? b.entry.lineUp : 0) - (finite(a.entry.lineUp) ? a.entry.lineUp : 0) || a.at - b.at)
     .slice(0, Math.max(0, max))
     .map(({ entry }) => entry.lineId);
 }

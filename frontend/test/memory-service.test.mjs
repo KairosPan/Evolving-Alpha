@@ -93,7 +93,7 @@ test("a rule recorded is in the next view, newest first; a void takes it out", (
   v = service.view();
   assert.deepEqual(v.rules.map((r) => r.id), [b.record.id]);
   // The rules alone, without the book.
-  assert.deepEqual(service.rules(), [{ id: b.record.id, recordedAt: v.rules[0].recordedAt, text: "第二条" }]);
+  assert.deepEqual(service.rules(), [{ id: b.record.id, recordedAt: v.rules[0].recordedAt, text: "第二条", by: "owner" }]);
   assert.equal(readFileSync(join(dir, "memory.jsonl"), "utf8").trim().split("\n").length, 3);
 });
 
@@ -193,6 +193,14 @@ test("a rule settling a gap marks it settled; a second is refused; a void opens 
   w = service.view().judgments[0];
   assert.equal(w.gaps.find((g) => g.id === "ice-point").status, "open");
   assert.equal(service.recordRule({ opId: OP4, ...settle, text: "换一句" }).duplicate, false);
+});
+
+test("the rules alone name who recorded them, and the judgment they belong to when they belong to one", () => {
+  const { service } = make(REPO_ROOT);
+  service.recordRule({ opId: OP1, text: "龙头要带出跟风。", by: "claude", judgment: "who-leads" });
+  service.recordRule({ opId: OP2, text: "退潮不接力。" });
+  assert.deepEqual(service.rules().map(({ text, by, judgment }) => [text, by, judgment]), [["退潮不接力。", "owner", undefined], ["龙头要带出跟风。", "claude", "who-leads"]]);
+  assert.ok(!("judgment" in service.rules()[0]));
 });
 
 test("a rule settling an ask shows in place of the ask; one naming only the judgment shows among the related rules", () => {

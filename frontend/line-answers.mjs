@@ -101,6 +101,17 @@ export function createAnswerBook({ store, now, newId }) {
       return ofDay.filter((r) => r.kind === "answer.failed").at(-1)?.reason ?? null;
     },
 
+    /** The line's newest failed round, or null; there may be an answer since. */
+    lastFailure(lineId) {
+      return records.filter((r) => r.kind === "answer.failed" && r.lineId === lineId).at(-1) ?? null;
+    },
+
+    /** On how many different days the line's round failed after `since` (ISO) and after its last answer. */
+    failedDays(lineId, since) {
+      const from = answers(lineId).reduce((last, r) => (r.at > last ? r.at : last), since);
+      return new Set(records.filter((r) => r.kind === "answer.failed" && r.lineId === lineId && r.at > from).map((r) => r.day)).size;
+    },
+
     /** The records (answers and failed rounds) of a day, in the order written. */
     ofDay(day) {
       return records.filter((r) => r.day === day);

@@ -18,6 +18,7 @@ import { MAX_REASON_WORDS, isReasonWord, noRoomReason } from "./themes-service.m
 import { leaderOrder } from "./strongest-service.mjs";
 
 export const QUIET_DAYS = 5;
+export const HAND_EDITED_WHY = "这个题材被你手工改过，agent 不再动它。";
 const MAX_CORES = 4;
 const MAX_FOLLOWERS = 20;
 // 领涨, not 龙头: 龙头 is the owner's to give (settled 2026-12-15).
@@ -118,7 +119,8 @@ function canon(value) {
   return value;
 }
 const pick = (theme) => canon(Object.fromEntries(COMPARED.map((k) => [k, theme[k] ?? null])));
-const handEdited = (theme, last) => JSON.stringify(pick(theme)) !== JSON.stringify(pick(last));
+/** Whether a theme is not as it was last written: any field compared (COMPARED) differs. */
+export const handEdited = (theme, last) => JSON.stringify(pick(theme)) !== JSON.stringify(pick(last));
 const membersOf = (theme) => [...(theme.cores ?? []), ...(theme.followers ?? [])];
 
 /** A theme's own words for the limit-up reasons (reasonWords), trimmed, each once. */
@@ -186,7 +188,7 @@ export function planThemeSync({ state, groups, themes, quiet, poolSource, lastUp
     haveTheme.add(line.id);
     const agent = link.owner === "agent";
     if (agent && state.last.get(theme.id) && handEdited(theme, state.last.get(theme.id))) {
-      push("handEdited", theme, line.id, null, "这个题材被你手工改过，agent 不再动它。");
+      push("handEdited", theme, line.id, null, HAND_EDITED_WHY);
       continue;
     }
     // The agent's theme as the owner's (2026-12-18): themes that come to share a line are folded by planThemeFold.

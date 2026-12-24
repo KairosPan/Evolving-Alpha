@@ -88,7 +88,7 @@ const LINE_RECENT_DAYS = 3;
 const LINE_MAX_STOCKS = 20;
 
 /**
- * The live lines (at most 8, the most tagged limit-ups on the last day read
+ * The live lines (at most `limit`, 8 unless given, the most tagged limit-ups on the last day read
  * first): [{ lineId, lineName, themeIds, lineUp, words, stocks, tagKeys, tags }].
  * `tagKeys`/`tags`: the line's bound tags (keys, and as written). `words`:
  * the name, the bound tags and the names of what the line limited up in its
@@ -97,7 +97,7 @@ const LINE_MAX_STOCKS = 20;
  * order of `themeLinks` (iterable of [themeId, { lineId }], the ledger's own
  * links by default). `records`: the kept day records by date; `dates` sorted.
  */
-export function liveLinesOf({ state, records, dates, themeLinks = state.themes }) {
+export function liveLinesOf({ state, records, dates, themeLinks = state.themes, limit = MAX_LIVE_LINES }) {
   const tagsOf = lineTagsOf(state);
   const themesOf = new Map();
   for (const [themeId, link] of themeLinks ?? []) {
@@ -130,5 +130,5 @@ export function liveLinesOf({ state, records, dates, themeLinks = state.themes }
     found.push({ lineId: line.id, lineName: line.name, themeIds: themesOf.get(line.id) ?? [], lineUp: read.at(-1)?.lineUp ?? 0, words, stocks,
       tagKeys: tags.map((item) => item.key), tags: tags.map((item) => item.tag), lineWords });
   }
-  return found.sort((a, b) => b.lineUp - a.lineUp).slice(0, MAX_LIVE_LINES);
+  return found.sort((a, b) => b.lineUp - a.lineUp).slice(0, limit);
 }

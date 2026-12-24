@@ -1292,10 +1292,31 @@ test("the model's 总龙 leads when the owner gave none", async () => {
   assert.equal(ruled.leadBy, "rule");
   // Only a failure today: no answer to show but the reason; no answerOf (or one that throws): no answer at all.
   const failedOnly = (await board(["龙头", "", "跟风"], { answerOf: () => ({ latest: null, failed: "模型这一轮超时了。" }) })).themes[0];
-  assert.deepEqual(failedOnly.answer, { latest: null, failedToday: "模型这一轮超时了。", alerts: [] });
+  assert.deepEqual(failedOnly.answer, { latest: null, failedToday: "模型这一轮超时了。", alerts: [], taught: [] });
   assert.equal(failedOnly.leadBy, "rule");
   assert.equal((await board(["龙头", "", "跟风"], { answerOf: null })).themes[0].answer, null);
   assert.equal((await board(["龙头", "", "跟风"], { answerOf: () => { throw new Error("坏了"); } })).themes[0].answer, null);
+});
+
+test("what the owner taught rides along, with no answer yet too", async () => {
+  const taught = [{ id: "x1", symbol: "sz002268", state: "waiting", cold: false, skipped: false }];
+  const passes = [];
+  const board = (got, themes = [DRAGON_THEME(["龙头", "", "跟风"])]) => setup({ themes, records: DRAGON_RECORDS, now: "2026-12-09T08:00:00Z",
+    answerOf: (themeId, date, pass) => { passes.push(pass); return got; } }).service;
+  const only = (await board({ latest: null, failed: null, taught }).snapshot()).themes[0];
+  assert.deepEqual(only.answer, { latest: null, failedToday: null, alerts: [], taught });
+  assert.equal(only.leadBy, "rule");
+  const both = (await board({ latest: MODEL_ANSWER, failed: null, taught }).snapshot()).themes[0];
+  assert.deepEqual([both.answer.latest.id, both.answer.taught], ["ans1", taught]);
+  assert.equal((await board({ latest: null, failed: null, taught: [] }).snapshot()).themes[0].answer, null);
+  assert.deepEqual((await board({ latest: MODEL_ANSWER, failed: null }).snapshot()).themes[0].answer.taught, []);
+  // One pass a snapshot, the same for every theme in it.
+  passes.length = 0;
+  const two = board(null, [DRAGON_THEME(["", "", ""]), { ...DRAGON_THEME(["", "", ""]), id: "again" }]);
+  await two.snapshot();
+  await two.snapshot();
+  assert.equal(passes.length, 4);
+  assert.ok(passes[0] && passes[0] === passes[1] && passes[2] === passes[3] && passes[1] !== passes[2]);
 });
 
 // ---- a line no theme is linked to (stage 2B task 14) ----

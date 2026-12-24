@@ -60,6 +60,9 @@ const THEME_SCOPE = "先后在同题材当天全部涨停里比";
 const TABLE_NOTE = "今天那一行盘中跟着涨停池更新，前面的日子收盘后定下来。";
 // The model's answer on a theme (stage 2B, the owner's sketch MainAnswer of 2026-12-15).
 const IDENTITY_NOTE = "实线是你定的，虚线是模型提的；依据是规则算出的事件，段落号跟着事件走";
+// The identities the owner can settle one of, as the model's answer words them (line-answer-contract.mjs, without 还看不出).
+const IDENTITY_WORDS = ["总龙", "前总龙", "龙头", "前龙头", "卡位", "补涨龙", "前补涨龙", "活口", "助攻", "跟风", "淘汰"];
+const TAUGHT_WAITS = "已经定下。下一次收盘后那一轮一起判。";
 const ADOPT_NOTE = "采纳只换这一只的身份，名单里别的不动；可以在复盘栏撤回。";
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
@@ -81,6 +84,12 @@ function clock(iso, seconds = false) {
   const date = new Date(iso ?? "");
   if (!Number.isFinite(date.getTime())) return "—";
   return new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}), hourCycle: "h23" }).format(date);
+}
+
+// Beijing month and day of an ISO instant, "12-23"; "" for none.
+function beijingDay(iso) {
+  const at = Date.parse(iso ?? "");
+  return Number.isFinite(at) ? new Date(at + 8 * 3600000).toISOString().slice(5, 10) : "";
 }
 
 const breadthText = (b) => {
@@ -236,6 +245,10 @@ function candles(name, all, range) {
 const answerOf = (theme) => (isText(theme?.answer?.latest?.id) && isText(theme.answer.latest.day) ? theme.answer.latest : null);
 // What the model proposes for a stock: its identity, and the host's suffix after a comma.
 const proposalText = (stock) => [stock.identity, stock.suffix].filter(isText).join("，");
+// Only a stock on the theme's list (a member, a leader or a follower the board sends) can be given an identity on it.
+const isListed = (theme, symbol) => [rowsOf(theme), theme.members, theme.leaders, theme.followers].some((items) => list(items).some((item) => item?.symbol === symbol));
+// An identity and a reason (spaces are none) before 定下 can be pressed.
+const canSettle = (draft) => !draft.sending && IDENTITY_WORDS.includes(draft.identity) && isText(draft.why);
 
 export function createMarketPage({
   onChange, toast, openModal, closeModal, getToken,
@@ -244,6 +257,7 @@ export function createMarketPage({
   editTheme = () => {},
   // The markup of a theme's entries from the news tab, or null to say the tab is not there.
   themeNews = null,
+  newOpId = () => crypto.randomUUID(),
 }) {
   // Keep the user's layout by theme ID, independent of the board's order and
   // of the open tables within each theme. New themes start expanded.
@@ -265,19 +279,21 @@ export function createMarketPage({
     igniting: false, // a 定为起爆日 save is out
     allEvents: null, // "themeId:symbol" of the stock whose 全部事件 is unfolded under its identity
     adopting: false, // an 采纳 or 采纳起爆日 is out
+    asks: {}, // "themeId:symbol" -> { answerId, message }: what the server asks before that 采纳
+    // "themeId:symbol" -> the 不对，我来定 form open on that stock: the answer it
+    // was opened on, what is typed, the opId of the try (kept until the words
+    // change, so a retry is the same operation), what the last try was told.
+    teaching: {},
+    voiding: false, // a 撤 is out
   };
   const history = new Map(); // code -> { bars, adjustment, at }
   const reads = {}; // kind -> the AbortController of the read of that kind still out
   let timer, boardId = 0, poolId = 0, historyId = 0, themesId = 0, dailyId = 0, dailyAt = 0;
   let historyFor = null, historyLoading = false, historyFailed = null;
-  // While an input method is composing in a driver box (pinyin before the
-  // character is chosen), a redraw would cancel it: it waits for the end.
-  let composing = false, redrawWaiting = false;
-  const changed = () => {
-    if (!state.active) return;
-    if (composing) redrawWaiting = true;
-    else onChange();
-  };
+  const changed = () => { if (state.active) onChange(); };
+  // The same for what the owner's own write brought back: it waits for less (createRedraw).
+  const answered = () => { if (state.active) onChange({ own: true }); };
+  let rereading = false; // the board read out, or the next, is the one after such a write
 
   // On a single column the chart follows the selected row in the list.
   const narrow = globalThis.matchMedia?.("(max-width: 970px)");
@@ -387,7 +403,8 @@ export function createMarketPage({
       if (!state.offline && !data?.calendarMissing && validDay(day)) {
         for (const row of data.indices) loadIndexTrend(row, day);
       }
-      changed();
+      (rereading ? answered : changed)();
+      rereading = false;
       schedule();
     }
     await pool;
@@ -396,6 +413,7 @@ export function createMarketPage({
   const poll = () => (state.active && !state.loading ? readBoard() : Promise.resolve());
   // After a save the read already out may predate it: it is aborted and read again.
   const reload = () => (state.active ? readBoard() : Promise.resolve());
+  const reread = () => { rereading = state.active; return reload(); };
   async function loadPool() {
     const id = ++poolId;
     changed();
@@ -465,9 +483,9 @@ export function createMarketPage({
     if (result?.ok) {
       Object.assign(state, { view: "mine", theme: id, symbol: null });
       toast(`已关注${name}。`);
-      reload();
+      reread();
     } else toast(result?.message ?? NOT_SAVED);
-    changed();
+    answered();
   }
   // 定为起爆日: the theme as saved goes back with the day and its driver (what
   // is left out the server keeps), then the board is read again.
@@ -493,14 +511,15 @@ export function createMarketPage({
       delete state.drivers[key];
       if (state.candidate === key) state.candidate = null;
       toast(`起爆日定在 ${md(date)}。`);
-      reload();
+      reread();
     } else toast(readFailed ? "题材名单暂时读不出来，稍后再试。" : !saved ? "没有这个题材了。" : result?.message ?? NOT_SAVED);
-    changed();
+    answered();
   }
   // 采纳 and 采纳起爆日: only the answer shown on this theme is sent, with the
   // theme and the stock; the identity, the day and the driver are the
   // server's to read from the answer it kept. Then the board is read again.
-  async function adopt(themeId, answerId, symbol = null) {
+  // The server may ask first (409 CONFIRM_NEEDED); `confirm` is the owner's yes.
+  async function adopt(themeId, answerId, symbol = null, confirm = false) {
     const answer = answerOf(themes().find((theme) => theme.id === themeId));
     if (!answer || answer.id !== answerId || state.adopting) return;
     const stock = symbol === null ? null : list(answer.stocks).find((item) => item?.symbol === symbol);
@@ -508,13 +527,68 @@ export function createMarketPage({
     state.adopting = true;
     changed();
     const url = `/api/lines/answers/${encodeURIComponent(answerId)}/${stock ? "adopt" : "ignition"}`;
-    const result = await writeJson("POST", url, stock ? { themeId, symbol } : { themeId }, { getToken }).catch(() => null);
+    const result = await writeJson("POST", url, stock ? { themeId, symbol, ...(confirm ? { confirm } : {}) } : { themeId }, { getToken }).catch(() => null);
     state.adopting = false;
-    if (result?.ok) {
+    const asked = result?.data?.error;
+    if (stock) delete state.asks[`${themeId}:${symbol}`];
+    if (stock && result?.status === 409 && asked?.code === "CONFIRM_NEEDED" && isText(asked.message)) {
+      // The whole question: `result.message` is cut at 200 characters.
+      state.asks[`${themeId}:${symbol}`] = { answerId, message: asked.message };
+    } else if (result?.ok) {
       toast(stock ? `${isText(stock.name) ? stock.name : symbol}采纳为${proposalText(stock)}。` : `起爆日定在 ${md(answer.ignition?.date)}。`);
-      reload();
+      reread();
     } else toast(result?.message ?? NOT_SAVED);
+    answered();
+  }
+  // 不对，我来定: the form on a stock of the answer shown, at the owner's identity.
+  // A theme without identities labels its leaders 龙头 by itself: nobody said it.
+  function openTeach(themeId, answerId, symbol) {
+    const theme = themes().find((item) => item.id === themeId);
+    const answer = answerOf(theme);
+    const stock = answer?.id === answerId ? list(answer.stocks).find((item) => item?.symbol === symbol) : null;
+    const key = `${themeId}:${symbol}`;
+    if (!stock || !isListed(theme, symbol) || state.teaching[key]) return;
+    const row = rowsOf(theme).find((item) => item.symbol === symbol);
+    state.teaching[key] = {
+      themeId, symbol, answerId, name: isText(stock.name) ? stock.name : symbol,
+      identity: theme.identities && IDENTITY_WORDS.includes(row?.short) ? row.short : "", why: "", opId: null, sending: false, note: "",
+    };
+    delete state.asks[key];
     changed();
+  }
+  // 定下: the identity and the reason, on the answer the form was opened on.
+  // The board is read again however it went: the list may have changed though
+  // the reason was not kept.
+  async function teach(themeId, symbol) {
+    const key = `${themeId}:${symbol}`;
+    const draft = state.teaching[key];
+    if (!draft || !canSettle(draft)) return;
+    draft.sending = true;
+    draft.opId ??= newOpId();
+    changed();
+    const { opId, answerId, identity } = draft;
+    const result = await writeJson("POST", "/api/lines/teach", { opId, answerId, themeId, symbol, identity, why: draft.why.trim() }, { getToken }).catch(() => null);
+    draft.sending = false;
+    if (result?.ok) {
+      delete state.teaching[key];
+      delete state.asks[key];
+      toast(TAUGHT_WAITS);
+    } else draft.note = result?.message ?? NOT_SAVED;
+    reread();
+    answered();
+  }
+  async function voidTaught(id) {
+    if (!isText(id) || state.voiding) return;
+    state.voiding = true;
+    changed();
+    const result = await writeJson("POST", `/api/lines/teach/${encodeURIComponent(id)}/void`, undefined, { getToken }).catch(() => null);
+    state.voiding = false;
+    if (result?.ok) {
+      state.asks = {}; // a question may speak of the example just taken back
+      toast("例子撤了，名单没动。");
+      reread();
+    } else toast(result?.message ?? NOT_SAVED);
+    answered();
   }
   // The editor gets the theme as saved, not the board's view of it. A read
   // replaced by a later click, or cut off by leaving the page, is dropped silently.
@@ -797,10 +871,66 @@ export function createMarketPage({
       (unclear.length ? `<p class="ans-after">${esc(`判法没说到的：${unclear.map((item) => item.text).join("；")}`)}</p>` : "") +
       "</div>";
   }
+  // The 不对，我来定 form open on a stock, or "".
+  function teachForm(theme, symbol) {
+    const draft = state.teaching[`${theme.id}:${symbol}`];
+    if (!draft) return "";
+    const ids = `data-theme-id="${esc(theme.id)}" data-symbol="${esc(symbol)}"`;
+    const field = (name) => `id="${esc(`teach-${name}-${theme.id}-${symbol}`)}" data-teach="${name}" ${ids}${draft.sending ? " disabled" : ""}`;
+    const options = (draft.identity ? "" : '<option value="" selected disabled>选一个</option>') +
+      IDENTITY_WORDS.map((word) => `<option value="${word}"${word === draft.identity ? " selected" : ""}>${word}</option>`).join("");
+    return `<div class="ans-form"><label>身份<select ${field("identity")}>${options}</select></label>` +
+      `<label class="ans-because">因为<input type="text" ${field("why")} value="${esc(draft.why)}" placeholder="一句话：为什么是它"></label>` +
+      `<button type="button" class="ans-adopt" data-market-page="teach" ${ids}${canSettle(draft) ? "" : " disabled"}>定下</button>` +
+      `<button type="button" class="ans-text" data-market-page="teach-close" ${ids}${draft.sending ? " disabled" : ""}>算了</button>` +
+      `${draft.note ? `<p class="ans-form-note">${esc(draft.note)}</p>` : ""}</div>`;
+  }
+  // What the server asks before this answer's 采纳 of a stock, or "".
+  function adoptAsk(theme, answer, symbol) {
+    const ask = state.asks[`${theme.id}:${symbol}`];
+    if (!ask || ask.answerId !== answer.id) return "";
+    const ids = `data-theme-id="${esc(theme.id)}" data-symbol="${esc(symbol)}" data-answer-id="${esc(answer.id)}"${state.adopting ? " disabled" : ""}`;
+    return `<div class="ans-ask"><p>${esc(ask.message)}</p><div><button type="button" class="ans-line" data-market-page="adopt-confirm" ${ids}>还是要改</button>` +
+      `<button type="button" class="ans-text" data-market-page="adopt-drop" ${ids}>不改了</button></div></div>`;
+  }
+  // Where an example stands, one line at most, as HTML. Judged, it speaks of
+  // the answer it was judged in, and only while that is the one shown.
+  function standing(item, answer) {
+    const reason = isText(item.reason) ? `：${esc(item.reason.trim().replace(/[。.]+$/, ""))}` : "";
+    if (item.state === "gaveUp") return "3 个交易日都没判成，不再自动试。例子照样每晚给它看。";
+    if (item.state === "failed") return `上一轮没判成${reason}。下一轮再试。`;
+    if (item.state === "judged") {
+      if (!isText(item.after?.identity)) return list(answer?.stocks).some((stock) => stock?.symbol === item.symbol) ? "" : "这一轮前排里没有这只，模型没答它。";
+      if (!answer || item.answerId !== answer.id) return "";
+      if (item.after.identity !== item.identity) return `教了以后模型还是提${esc(item.after.identity)}。名单按你定的，不受影响。`;
+      const chip = (said) => `<span class="ans-prop">${esc(proposalText(said))}</span>`;
+      return `${isText(item.before?.identity) ? `教之前 ${chip(item.before)} → ` : ""}教之后 ${chip(item.after)}`;
+    }
+    return item.cold ? "这条线这几天没动静，还没重判。" : item.skipped ? "上一轮没轮到，下一轮一起判。" : TAUGHT_WAITS;
+  }
+  const taughtOn = (theme) => list(theme.answer?.taught).filter((item) => isText(item?.id) && isText(item.symbol) && isText(item.why));
+  // Under a stock: what the owner taught of it, with 撤, and where that stands.
+  function taughtLines(theme, symbol) {
+    return taughtOn(theme).filter((item) => item.symbol === symbol).map((item) => {
+      const stands = standing(item, answerOf(theme));
+      return `<p class="ans-taught">你教过（<span class="n">${esc(beijingDay(item.at) || md(item.day))}</span>）：${esc(item.why)}` +
+        `${item.by === "claude" ? '<span class="ans-by">（Claude 代记）</span>' : ""}` +
+        `<button type="button" class="ans-text" data-market-page="teach-void" data-id="${esc(item.id)}"${state.voiding ? " disabled" : ""}>撤</button></p>` +
+        (stands ? `<p class="ans-res">${stands}</p>` : "");
+    }).join("");
+  }
+  // The same for a stock the answer shown does not speak of.
+  const outsideAnswer = (theme, symbol) => teachForm(theme, symbol) + taughtLines(theme, symbol);
+  // Taught stocks, and forms still open, with no row on the theme to stand under.
+  function strays(theme, shown) {
+    const names = new Map([...taughtOn(theme), ...Object.values(state.teaching).filter((draft) => draft.themeId === theme.id)]
+      .filter((item) => !shown.has(item.symbol)).map((item) => [item.symbol, isText(item.name) ? item.name : item.symbol]));
+    return [...names].map(([symbol, name]) => `<div class="ans-stock"><div class="ans-name"><strong>${esc(name)}</strong></div>${outsideAnswer(theme, symbol)}</div>`).join("");
+  }
   // One stock under 每只的身份: its name (it picks the stock for the daily K),
   // the owner's chip, the model's dashed one, the day since, then the same or
-  // 采纳; the basis the model chose, what to watch, and the stock's every
-  // event folded under 全部事件.
+  // 采纳, and 不对，我来定 with its form; what was taught of it; the basis the
+  // model chose, what to watch, and the stock's every event folded under 全部事件.
   // On a second line, what the old row showed: the evidence, the gain since the ignition and the track.
   function identityBlock(theme, answer, stock, dates, picked) {
     const row = rowsOf(theme).find((item) => item.symbol === stock.symbol) ?? null;
@@ -814,13 +944,13 @@ export function createMarketPage({
       mine = `<span class="ans-by">你定的</span><span class="role-pill is-${TONES.has(row.tone) ? row.tone : "plain"}">${esc(row.short)}</span>`;
     }
     const same = isText(row?.short) && row.short === stock.identity;
-    // Only a stock on the theme's list (a member, a leader or a follower the board sends) can be adopted onto it.
-    const onList = Boolean(row) || [theme.members, theme.leaders, theme.followers].some((items) => list(items).some((item) => item?.symbol === stock.symbol));
+    const onList = isListed(theme, stock.symbol);
     // 还看不出 is no identity: nothing to adopt.
     const unsure = stock.identity === "还看不出";
     const right = same ? '<span class="ans-same">和你定的一样</span>' : !onList ? '<span class="ans-same">不在这个题材的名单里</span>'
       : unsure ? ""
         : `<button type="button" class="ans-adopt" data-market-page="adopt" ${ids} data-answer-id="${esc(answer.id)}"${state.adopting ? " disabled" : ""}>采纳</button>`;
+    const own = onList ? `<button type="button" class="ans-text" data-market-page="teach-open" ${ids} data-answer-id="${esc(answer.id)}" aria-expanded="${Boolean(state.teaching[`${theme.id}:${stock.symbol}`])}">不对，我来定</button>` : "";
     const basis = list(stock.basis).filter((item) => isText(item?.date)).map((item) =>
       `<div class="ans-ev"><span class="n">${esc(md(item.date))}</span><span>${esc(item.name)}</span>` +
       `<span>${esc(isText(item.text) ? item.text : item.fact)}${isText(item.para) ? `<span class="ans-para">${esc(item.para)}</span>` : ""}</span></div>`).join("");
@@ -836,7 +966,8 @@ export function createMarketPage({
     const second = row && (facts || list(row.cells).length) ? `<div class="ans-track">${facts || "<small></small>"}${track(row, dates)}</div>` : "";
     return `<div class="ans-stock"><div class="ans-name"><button type="button" class="ans-pick${chosen ? " is-picked" : ""}" data-market-page="select" ${ids} aria-pressed="${chosen}"><strong>${esc(name)}</strong></button>` +
       `${mine}<span class="ans-by">模型提</span><span class="ans-prop">${esc(proposalText(stock))}</span>` +
-      `${isText(stock.since) ? `<span class="n ans-since">${esc(`${md(stock.since)} 起`)}</span>` : ""}${quote}<span class="ans-right">${right}</span></div>` + second +
+      `${isText(stock.since) ? `<span class="n ans-since">${esc(`${md(stock.since)} 起`)}</span>` : ""}${quote}<span class="ans-right">${right}${own}</span></div>` +
+      teachForm(theme, stock.symbol) + adoptAsk(theme, answer, stock.symbol) + taughtLines(theme, stock.symbol) + second +
       (basis ? `<div class="ans-basis">${basis}</div>` : "") +
       (isText(stock.watch) ? `<p class="ans-watch">${esc(`还要看：${stock.watch}`)}</p>` : "") +
       (same || !onList || unsure ? "" : `<p class="ans-note">${ADOPT_NOTE}</p>`) + all + "</div>";
@@ -925,7 +1056,8 @@ export function createMarketPage({
         (rows.length && answered.size ? `<p class="ans-rest">${esc(`另外 ${rows.length} 只照旧列在下面，模型没给${rows.length === 1 ? "它" : "它们"}提身份。`)}</p>` : "") : "") +
       (rows.length || theme.yours.length ? `<div class="stock-head"><span>名称</span><span>现价</span><span>涨跌幅</span>` +
         (tracked && rows.length ? `<div class="track-head"><div><span class="n">${esc(md(dates[0]))}</span><span>${esc(lastDay)}</span></div></div>` : "<span>备注</span>") + "</div>" : "") +
-      rows.map((row) => memberRow(theme, row, tracked ? dates : [], row.symbol === picked) + (row.symbol === picked ? detail : "")).join("") +
+      rows.map((row) => memberRow(theme, row, tracked ? dates : [], row.symbol === picked) + outsideAnswer(theme, row.symbol) + (row.symbol === picked ? detail : "")).join("") +
+      strays(theme, new Set([...answered, ...rows.map((row) => row.symbol)])) +
       theme.yours.map((row, i) => ownRow(row, theme, row.symbol === picked) + (i === ownIndex ? detail : "")).join("") +
       (picked ? "" : detail) + "</article>";
   }
@@ -1141,6 +1273,22 @@ export function createMarketPage({
     if (action === "ignite") ignite(themeId, date);
     if (action === "adopt" && isText(symbol)) adopt(themeId, el.dataset.answerId, symbol);
     if (action === "adopt-ignition") adopt(themeId, el.dataset.answerId);
+    if (isText(themeId) && isText(symbol)) {
+      const key = `${themeId}:${symbol}`;
+      const ask = state.asks[key];
+      if (action === "adopt-confirm" && ask) adopt(themeId, ask.answerId, symbol, true);
+      if (action === "adopt-drop") {
+        delete state.asks[key];
+        changed();
+      }
+      if (action === "teach-open") openTeach(themeId, el.dataset.answerId, symbol);
+      if (action === "teach") teach(themeId, symbol);
+      if (action === "teach-close" && !state.teaching[key]?.sending) {
+        delete state.teaching[key];
+        changed();
+      }
+    }
+    if (action === "teach-void") voidTaught(el.dataset.id);
     if (action === "all-events" && isText(themeId) && isText(symbol)) {
       const key = `${themeId}:${symbol}`;
       state.allEvents = state.allEvents === key ? null : key;
@@ -1158,33 +1306,33 @@ export function createMarketPage({
       editTheme(null);
     }
   });
-  // A driver being typed is kept so a redraw does not lose it; 定为起爆日 is
-  // let go of as soon as there is one, without a redraw under the caret.
-  // Nothing is stored while an input method composes; its end stores the
-  // text (Safari sends the last input before compositionend) and does the
-  // redraw that waited.
+  // A driver, or a reason on the 不对，我来定 form, is kept as it is typed so a
+  // redraw does not lose it; 定为起爆日 or 定下 is let go of as soon as there
+  // is one, without a redraw under the caret.
+  // Nothing is stored while an input method composes; its end stores the text
+  // (Safari sends the last input before compositionend). Redraws wait for that
+  // end in the shell (createRedraw in shell-ui.js).
   const typed = (event) => {
     const target = event.target;
-    if (!state.active || !target?.matches?.("[data-driver]")) return;
-    if (event.type === "compositionstart") {
-      composing = true;
-      return;
-    }
-    if (event.type === "input" && (event.isComposing || composing)) return;
-    const key = target.dataset.driver;
-    state.drivers[key] = String(target.value ?? "");
-    const button = target.closest?.(".cand-open")?.querySelector?.('[data-market-page="ignite"]');
-    if (button) button.disabled = !state.drivers[key].trim() || state.igniting;
-    if (event.type === "compositionend") {
-      composing = false;
-      if (redrawWaiting) {
-        redrawWaiting = false;
-        changed();
+    if (!state.active || !target?.matches?.("[data-driver], [data-teach]")) return;
+    if (event.type === "input" && event.isComposing) return;
+    const value = String(target.value ?? "");
+    const { driver: key, teach: field, themeId, symbol } = target.dataset;
+    if (field) {
+      const draft = state.teaching[`${themeId}:${symbol}`];
+      if (draft && !draft.sending && ["identity", "why"].includes(field) && draft[field] !== value) {
+        draft[field] = value;
+        draft.opId = null; // other words are another operation
+        const button = target.closest?.(".ans-form")?.querySelector?.('[data-market-page="teach"]');
+        if (button) button.disabled = !canSettle(draft);
       }
+    } else {
+      state.drivers[key] = value;
+      const button = target.closest?.(".cand-open")?.querySelector?.('[data-market-page="ignite"]');
+      if (button) button.disabled = !value.trim() || state.igniting;
     }
   };
   document.addEventListener("input", typed);
-  document.addEventListener("compositionstart", typed);
   document.addEventListener("compositionend", typed);
   // <details> toggles do not bubble, so this listens while capturing.
   document.addEventListener("toggle", (event) => {
@@ -1235,8 +1383,6 @@ export function createMarketPage({
       for (const kind of Object.keys(reads)) { reads[kind].abort(); delete reads[kind]; }
       state.loading = false;
       historyLoading = false;
-      composing = false;
-      redrawWaiting = false;
     },
   };
 }

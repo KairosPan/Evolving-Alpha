@@ -27,8 +27,10 @@ import { createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf,
 import { parseNeighborsSwitch } from "./line-neighbors.mjs";
 import { lineOf } from "./line-ledger.mjs";
 import { createAnswerBook } from "./line-answers.mjs";
-import { createAnswerer } from "./line-answerer.mjs";
-import { judgmentForAnswer, readWhoLeads } from "./line-answer-evidence.mjs";
+import { createAnswerer, isDirty } from "./line-answerer.mjs";
+import { IDENTITIES } from "./line-answer-contract.mjs";
+import { createTeachingBook, GIVE_UP_DAYS } from "./line-teachings.mjs";
+import { answerRulesOf, judgmentForAnswer, readWhoLeads } from "./line-answer-evidence.mjs";
 import { isRealDate } from "./line-naming.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createDayBook } from "./role-days.mjs";
@@ -98,8 +100,15 @@ const PLAN_ENTRY_ID_RE = /^v\d+-[bhs]\d{1,2}$/;
 const PLAN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PLAN_OP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,39}$/;
 const PLAN_MAX_WHY = 200;
-// A plan run's folder name.
-const PLAN_RUN_ID_RE = /^[A-Za-z0-9-]{1,80}$/;
+// The owner's identity for a stock, with why (POST /api/lines/teach).
+const TEACH_KEYS = ["opId", "answerId", "themeId", "symbol", "identity", "why"];
+const TEACH_IDENTITIES = IDENTITIES.filter((word) => word !== "还看不出");
+const TEACH_MAX_WHY = 200;
+// Room for the longest reason in emoji (one can take some 30 bytes).
+const TEACH_BODY_LIMIT = 16 * 1024;
+const graphemes = new Intl.Segmenter("zh", { granularity: "grapheme" });
+// A run's folder name (the plan's, the lines model's).
+const RUN_ID_RE = /^[A-Za-z0-9-]{1,80}$/;
 // Workbench API methods that never write; every other method needs the write guard.
 const READ_METHODS = new Set(["GET", "HEAD"]);
 const isPlainObject = (value) =>
@@ -158,6 +167,20 @@ function decisionsProblem(input) {
         return `${at}：新线的 catalyst 要是文字，pending 要是 true 或 false。`;
     }
   }
+  return null;
+}
+// What is wrong with a request to settle an identity, in words for the page, or null.
+function teachProblem(input) {
+  if (!isPlainObject(input) || Object.keys(input).some((key) => key !== "by" && !TEACH_KEYS.includes(key)) ||
+      TEACH_KEYS.some((key) => input[key] === undefined) || !["answerId", "themeId", "symbol"].every((key) => isFilledText(input[key])))
+    return `定身份要带 ${TEACH_KEYS.join("、")}，另外只能带 by。`;
+  // A UUID in lower case: the evidence file is named after it.
+  if (typeof input.opId !== "string" || !UUID_RE.test(input.opId)) return "操作标识不对，刷新页面后再试。";
+  if (!TEACH_IDENTITIES.includes(input.identity)) return `身份只能是：${TEACH_IDENTITIES.join("、")}。`;
+  if (!isFilledText(input.why)) return "写一句为什么。";
+  if ([...graphemes.segment(input.why.trim())].length > TEACH_MAX_WHY) return `原因最多 ${TEACH_MAX_WHY} 个字。`;
+  if (isDirty(input.why) || /https?:|www\./i.test(input.why)) return "原因里不要写段落号或链接，写了那条线晚上就不会问模型。";
+  if (input.by !== undefined && input.by !== "owner" && input.by !== "claude") return "by 只能是 owner 或 claude。";
   return null;
 }
 // Request bodies: invalid UTF-8 throws. ignoreBOM keeps a leading BOM in the
@@ -635,15 +658,46 @@ export function createWorkbenchServer({
     const rules = typeof memory.rules === "function" ? memory.rules() : memory.view().rules;
     return (rules ?? []).map((rule) => rule?.text).filter((text) => typeof text === "string");
   };
+  // What the answerer reads of them: those of the who-leads judgment and those the owner typed without naming one, with their ids.
+  const answerRules = async () => {
+    const memory = memoryService();
+    return answerRulesOf(typeof memory.rules === "function" ? memory.rules() : memory.view().rules);
+  };
   // The names of the stocks on each line's themes (merges followed), for the
   // namer: the theme list as the owner keeps it, nothing of the holdings.
   const namerMembers = (state) => lineMembersOf(themesService().list(), state);
   // The "who leads" answers, one a line a day, in the data directory.
   const answerBook = () => (answers ??= createAnswerBook({ store: workbenchStore(), now, newId: randomUUID }));
+  // The owner's judged examples, in the data directory. Throws while the file
+  // cannot be read, and is tried again at the next use: only what needs the
+  // examples stops, never the lines service.
+  let teachings = null;
+  const teachingBook = () =>
+    (teachings ??= createTeachingBook({ store: workbenchStore(), now, newId: randomUUID, lineOf: (id) => lineOf(lineService().state(), id)?.id }));
+  // What the lines model was shown in `run`, or null when it is not there (its
+  // folder goes after 45 days). A file that is there but cannot be read throws.
+  const lineEvidenceOf = (run) => {
+    if (typeof run !== "string" || !RUN_ID_RE.test(run)) return null;
+    let text;
+    try {
+      text = readFileSync(join(linesRunDir, run, "evidence.json"), "utf8");
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      throw error;
+    }
+    const evidence = JSON.parse(text);
+    if (!isPlainObject(evidence)) throw new Error("evidence.json 里不是一个对象");
+    return evidence;
+  };
   // The stage the last key look of a day judged, from the look log.
   const stageOfDay = (date) => closingOf(readLooks(workbenchStore(), date).records)?.stage ?? null;
+  // The live lines as of `date`: the day records up to it; the first 8 unless `limit` is given.
+  const liveLinesOn = (date, limit) => {
+    const records = new Map([...roleDayBook().days()].filter(([day]) => day <= date));
+    return liveLinesOf({ state: lineService().state(), records, dates: [...records.keys()].sort(), limit });
+  };
   // The answerer of a closed day: the board's facts, the kept flashes, the
-  // who-leads judgment and the owner's rules; nothing of the holdings. Only
+  // who-leads judgment, the owner's rules and examples; nothing of the holdings. Only
   // while LUNHUI_LINES_MODEL is not off.
   const lineAnswerer = () => createAnswerer({
     model: lineModelService(),
@@ -654,13 +708,11 @@ export function createWorkbenchServer({
     book: answerBook,
     archive: { find: (query) => flashArchive().find(query) },
     judgment: () => readWhoLeads(),
-    rules: namerRules,
+    rules: answerRules,
+    teachings: teachingBook,
     stageOf: stageOfDay,
-    // The live lines as of `date`: the day records up to it.
-    liveLines: (date) => {
-      const records = new Map([...roleDayBook().days()].filter(([day]) => day <= date));
-      return liveLinesOf({ state: lineService().state(), records, dates: [...records.keys()].sort() });
-    },
+    liveLines: (date) => liveLinesOn(date),
+    allLiveLines: (date) => liveLinesOn(date, Infinity),
     wordsOf: (themeId) => themesService().list().find((theme) => theme.id === themeId)?.reasonWords ?? [],
     nameOf: (symbol, date) => roleDayBook().days().get(date)?.up?.[symbol]?.n ?? null,
     // The closed day must be in the day book with its reasons before any model is asked.
@@ -718,6 +770,7 @@ export function createWorkbenchServer({
     return (lines = createLineService({
       store: workbenchStore(), themes: themesService(), reasons: lineReasons(), dayBook: roleDayBook(),
       now, log: (line) => console.log(line), namer, answers: answerBook(),
+      teachings: teachingBook, evidenceOf: lineEvidenceOf,
       answerer: linesModelOn() ? lineAnswerer() : null,
       wide: linesNeighborsOn(),
       // The day's new words after the close, for the closing round (the run before the morning's).
@@ -832,11 +885,72 @@ export function createWorkbenchServer({
   // closed day the answer round ran for, when it did and has no answer that
   // day; null without a line. Keyed on that day, not the board's today, so the
   // failure stays shown in the next session until a newer answer or round.
-  function boardAnswerOf(themeId) {
+  // With them, the owner's examples of the line (taughtOn).
+  function boardAnswerOf(themeId, today, pass = {}) {
     const line = boardLineOf(themeId);
     if (!line) return null;
     const book = answerBook();
-    return { latest: book.latest(line.id), failed: book.failedLastRound(line.id) };
+    return { latest: book.latest(line.id), failed: book.failedLastRound(line.id), taught: taughtOn(line.id, book, pass) };
+  }
+  // The board is asked often: what is wrong with a part is said once, and again only after it went well.
+  const taughtFaults = new Map();
+  const taughtFault = (part, error) => {
+    const fault = String(error?.message ?? error);
+    if (taughtFaults.get(part) !== fault) console.error(`${part}：${fault}`);
+    taughtFaults.set(part, fault);
+  };
+  const UNREAD = "行情栏没带上所有者教的例子";
+  const UNPLACED = "例子是没动静还是没轮到，没算出来";
+  // The line's examples and where each stands, for its card; [] while they
+  // cannot be read (one try a board: `pass`).
+  function taughtOn(lineId, book, pass) {
+    if (pass.unread) return [];
+    let taught;
+    try {
+      taught = teachingBook().view(lineId).map((example) => standingOf(example, lineId, book));
+      taughtFaults.delete(UNREAD);
+    } catch (error) {
+      pass.unread = true;
+      taughtFault(UNREAD, error);
+      return [];
+    }
+    const day = book.lastDay();
+    const passed = day === null ? [] : taught.filter((item) => item.state === "waiting" && book.ofDay(day).some((round) => round.at > item.at));
+    if (passed.length) {
+      if (pass.live === undefined) pass.live = liveIdsAfter(day);
+      if (pass.live) for (const item of passed) item[pass.live.has(lineId) ? "skipped" : "cold"] = true;
+    }
+    return taught;
+  }
+  // An example as the card shows it, the line's failed rounds counted in.
+  function standingOf(example, lineId, book) {
+    const item = { ...example, cold: false, skipped: false };
+    const failure = book.lastFailure(lineId);
+    // A round stopped before the model is noted in the answer book alone.
+    if (["waiting", "failed"].includes(item.state) && failure !== null && failure.at > item.at) {
+      // The answerer no longer puts such a line first (line-answerer.mjs examplesFor).
+      if (book.failedDays(lineId, item.at) >= GIVE_UP_DAYS) item.state = "gaveUp";
+      else if (book.failedLastRound(lineId) !== null) item.state = "failed";
+      if (item.state !== "waiting") item.reason = failure.reason;
+    }
+    // An older failure's reason stays in the book once the example is judged.
+    if (!["failed", "gaveUp"].includes(item.state)) item.reason = null;
+    return item;
+  }
+  // The ids of every line live on `day`, once its answer round is over: a
+  // waiting example's line had no turn (`skipped`) when it is one of them, and
+  // was not live (`cold`) when not. Null when that cannot be said: the round is
+  // still to come or going, the day book lacks the day, or a fault.
+  function liveIdsAfter(day) {
+    try {
+      const pending = lineService().answersPending?.(day) === true;
+      const live = pending || roleDayBook().reasonsOf(day) === null ? null : new Set(liveLinesOn(day, Infinity).map((line) => line.lineId));
+      taughtFaults.delete(UNPLACED);
+      return live;
+    } catch (error) {
+      taughtFault(UNPLACED, error);
+      return null;
+    }
   }
   function boardLineOf(themeId) {
     try {
@@ -1047,7 +1161,7 @@ export function createWorkbenchServer({
   function evidenceWordsOf(version) {
     const none = { lineNames: {}, owners: {} };
     const run = version?.run;
-    if (!isFilled(run) || !PLAN_RUN_ID_RE.test(run)) return none;
+    if (!isFilled(run) || !RUN_ID_RE.test(run)) return none;
     if (evidenceWordsByRun.has(run)) return evidenceWordsByRun.get(run);
     const words = { lineNames: {}, owners: {} };
     try {
@@ -1133,7 +1247,7 @@ export function createWorkbenchServer({
     if (!answer) throw notFound("没有这份答案，刷新页面后再试。");
     return answer;
   };
-  // An adoption by the lines service: its reasons for refusing are 400s.
+  // An adoption or a settled identity by the lines service: its reasons for refusing are 400s.
   const adoptThrough = async (adopt) => {
     try {
       return await adopt();
@@ -1593,18 +1707,19 @@ export function createWorkbenchServer({
     {
       // The owner adopts one stock's identity from a kept answer onto one
       // theme: the identity and its suffix are the answer's, never the page's.
+      // `confirm: true` goes on after a 409 CONFIRM_NEEDED.
       path: /^\/api\/lines\/answers\/([^/]+)\/adopt$/,
       methods: {
         POST: async (req, res, [answerId]) => {
           const input = await body(req);
-          if (!isPlainObject(input) || Object.keys(input).some((key) => key !== "themeId" && key !== "symbol") ||
-              !isFilled(input.themeId) || !isFilled(input.symbol))
+          if (!isPlainObject(input) || Object.keys(input).some((key) => !["themeId", "symbol", "confirm"].includes(key)) ||
+              !isFilled(input.themeId) || !isFilled(input.symbol) || (input.confirm !== undefined && input.confirm !== true))
             throw badRequest("采纳只带题材编号和股票代码，身份照那份答案里的。");
           const answer = keptAnswer(answerId);
           const proposed = (answer.answer?.stocks ?? []).find((stock) => stock?.symbol === input.symbol);
           if (!proposed) throw badRequest("这份答案里没有这只股票的这个身份。");
           json(res, 200, { theme: await adoptThrough(() => lineService().adopt({
-            themeId: input.themeId, symbol: input.symbol, identity: proposed.identity, suffix: proposed.suffix ?? null, answerId: answer.id,
+            themeId: input.themeId, symbol: input.symbol, identity: proposed.identity, suffix: proposed.suffix ?? null, answerId: answer.id, confirm: input.confirm === true,
           })) });
         },
       },
@@ -1619,6 +1734,34 @@ export function createWorkbenchServer({
             throw badRequest("写起爆日只带题材编号，日子和驱动照那份答案里的。");
           const answer = keptAnswer(answerId);
           json(res, 200, { theme: await adoptThrough(() => lineService().adoptIgnition({ themeId: input.themeId, answerId: answer.id })) });
+        },
+      },
+    },
+    {
+      // The owner settles a stock's identity on one theme, with why: the list
+      // changes at once and the reason is kept as an example for the model.
+      // The same opId again is answered with what was kept.
+      path: /^\/api\/lines\/teach$/,
+      methods: {
+        POST: async (req, res) => {
+          const input = await body(req, TEACH_BODY_LIMIT);
+          const problem = teachProblem(input);
+          if (problem) throw badRequest(problem);
+          const result = await adoptThrough(() => lineService().teach({ ...input, why: input.why.trim(), by: input.by ?? "owner" }));
+          json(res, result.duplicate ? 200 : 201, result);
+        },
+      },
+    },
+    {
+      // Takes an example back; the list stays. Takes no body, like DELETE.
+      path: /^\/api\/lines\/teach\/([^/]+)\/void$/,
+      methods: {
+        POST: async (req, res, [id]) => {
+          if (await hasBody(req)) {
+            res.setHeader("Connection", "close");
+            throw badRequest("撤例子不用带内容。");
+          }
+          json(res, 200, await adoptThrough(() => lineService().voidTeaching(pathPart(id))));
         },
       },
     },
@@ -1682,20 +1825,32 @@ export function createWorkbenchServer({
     {
       // PUT and DELETE write one whole theme, so repeating them changes
       // nothing and they take no opId. The path names the theme.
+      // A PUT may say who edits (?by=session; the owner when left out).
       path: /^\/api\/themes\/(.+)$/,
+      query: { PUT: ["by"] },
       methods: {
-        PUT: async (req, res, [id]) => {
+        PUT: async (req, res, [id], query) => {
           if (!THEME_ID_RE.test(id)) throw badRequest("题材编号不对，刷新页面后再试。");
+          const by = query.get("by") ?? "owner";
+          if (by !== "owner" && by !== "session") throw badRequest("by 只能是 owner 或 session。");
           const input = await body(req);
           if (!isPlainObject(input) || Object.keys(input).some((key) => !THEME_KEYS.includes(key)))
             throw badRequest(`保存题材只能带这些内容：${THEME_KEYS.join("、")}。`);
           if (input.id !== undefined && input.id !== id)
             throw badRequest("请求里的题材编号和地址里的不一样，刷新页面后再试。");
+          const save = () => themesService().upsert({ ...input, id });
+          // The lines service saves and records in one turn; without it the theme is still saved.
+          let service = null;
+          try {
+            service = lineService();
+          } catch (error) {
+            console.error(`改题材后账本没记上：${error?.message ?? error}`);
+          }
           let theme;
           try {
-            theme = await themesService().upsert({ ...input, id });
+            theme = typeof service?.editTheme === "function" ? await service.editTheme(id, save, by) : await save();
           } catch (error) {
-            // The service's reason is written for the page; pass it through.
+            // The themes service's reason is written for the page; pass it through.
             if (error instanceof RangeError) throw badRequest(error.message);
             throw error;
           }
@@ -1883,9 +2038,10 @@ export function createWorkbenchServer({
           res.end();
           return;
         }
-        // A route that takes a query names its keys, each given once at most.
-        if (url.search && (!route.query || [...url.searchParams.keys()].some((key) => !route.query.includes(key) || url.searchParams.getAll(key).length > 1)))
-          throw badRequest(route.query ? `这个接口的查询参数只能是 ${route.query.join("、")}，各一个。` : "这个接口不带查询参数。");
+        // A route that takes a query names its keys (for every method, or by method), each given once at most.
+        const queryKeys = Array.isArray(route.query) ? route.query : route.query?.[req.method] ?? null;
+        if (url.search && (!queryKeys || [...url.searchParams.keys()].some((key) => !queryKeys.includes(key) || url.searchParams.getAll(key).length > 1)))
+          throw badRequest(queryKeys ? `这个接口的查询参数只能是 ${queryKeys.join("、")}，各一个。` : "这个接口不带查询参数。");
         const write = !READ_METHODS.has(req.method);
         if (write && !guardWrite(req, "x-workbench-token")) {
           json(res, 403, {

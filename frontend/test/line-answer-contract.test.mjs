@@ -634,23 +634,30 @@ test("resolveAnswer turns short ids back into lasting ids, headlines and dates",
     { kind: "none", date: null, driver: null, notFound: true, news: [] });
 });
 
-test("the hint says the format, the checks and the rules that are not checked", () => {
+test("the hint says the format and the checks, whose word goes first and how to read the evidence", () => {
   for (const word of [...IDENTITIES, ...STAGES, ...SUFFIXES]) assert.ok(ANSWER_HINT.includes(word), word);
-  for (const phrase of ["notFound", "kept", "只用给你的证据", "还要看", "一字", "回踩", "半活口", "回流", "50 亿", "冰点", "这条线，不是全市场", "领涨",
-    "所有者", "160", "120", "60", "最先上板", "大跌还能板", "退潮"]) assert.ok(ANSWER_HINT.includes(phrase), phrase);
+  for (const phrase of ["notFound", "kept", "只用给你的证据", "还要看", "这条线，不是全市场", "160", "120", "60", "最先上板", "大跌还能板", "退潮"])
+    assert.ok(ANSWER_HINT.includes(phrase), phrase);
+  // These were tried on the model as they stand (the design of 2026-12-24, 4.5): not a word of them is to change.
+  for (const paragraph of [
+    "谁说了算：examples（所有者判过的例子，有就看）最大，其次是 rules（所有者的规矩）；judgment（判法）是底子，跟前两样对不上的地方，以前两样为准。",
+    "怎么看证据：断板事件的原文里写着模式栏那天判的阶段；“有助攻”里点名的，是赶在它封回之前先封板的，不算它带出来的；reasons 是同花顺写的每次涨停的原因；没有流通市值时，不拿市值下结论。",
+    "规矩要看的东西证据里看不出来，不等于没有：先照看得出的写，再在“还要看”里写明没看出什么。上一份答案写过的不要照抄，按今天的证据答。",
+    "所有者判过的例子在 examples：每个写着哪只票、哪天、判成什么、因为什么。要学的是“因为什么”这层道理：这条线上别的票有同样的情形，照同样的道理判。例子里这只票今天怎么答，看那条原因今天还成不成立：还成立，就照它答，后来又涨又跌也不改；原因讲的是那天的走势、后来变了，才按今天的证据答。例子里的股票不在这条线上时，回答里不写它的名字。",
+  ]) assert.ok(ANSWER_HINT.split("\n").includes(paragraph), paragraph);
   assert.doesNotMatch(ANSWER_HINT, /https?:\/\//);
 });
 
+// The owner's judging rules are kept in the memory tab and the judgment, not a second time in the hint.
 // The owner, 2026-12-23: the highest board alone is no 龙头; it takes limit-ups
 // brought out behind it, or news. 首开股份, in the robots' theme by a stake alone, is 跟风.
-test("the hint and the judgment ask the same of a 龙头, and call a stock tied by a stake alone 跟风", () => {
+test("the judging rules are in the judgment, not in the hint", () => {
+  for (const phrase of ["照这些读", "一字加速", "半活口", "回流", "50 亿", "冰点", "领涨", "身位最高", "新闻刺激", "占一样", "参股", "主营", "身位再高"])
+    assert.ok(!ANSWER_HINT.includes(phrase), phrase);
   const items = readWhoLeads().groups.flatMap((group) => group.items);
   const textOf = (id) => items.find((item) => item.id === id).text;
-  for (const text of [ANSWER_HINT, textOf("role-day-leader")]) for (const word of ["身位最高", "跟风涨停", "新闻刺激", "占一样"]) assert.ok(text.includes(word), word);
-  for (const text of [ANSWER_HINT, textOf("role-follower")]) for (const word of ["参股", "主营", "身位再高"]) assert.ok(text.includes(word), word);
-  // Where the model reads the stake, and what 有助攻 is not.
-  assert.match(ANSWER_HINT, /reasons/);
-  assert.match(ANSWER_HINT, /“有助攻”[^。]*不算它带出来的/);
+  for (const word of ["身位最高", "跟风涨停", "新闻刺激", "占一样"]) assert.ok(textOf("role-day-leader").includes(word), word);
+  for (const word of ["参股", "主营", "身位再高"]) assert.ok(textOf("role-follower").includes(word), word);
 });
 
 test("a catalyst's date must be the date of a headline it cites", () => {
@@ -705,4 +712,14 @@ test("a sentence copied from the format example is refused", () => {
     put(answer);
     refused(() => validateAnswer(answer, evidence), "TEXT", /格式示例/);
   }
+});
+
+test("the stock of an example that is not on this line cannot be named", () => {
+  const evidence = evidenceOf();
+  const example = { date: "2026-12-10", identity: "跟风", why: "没带出别人" };
+  evidence.examples = [{ id: "x1", stock: null, name: "首开股份", ...example }, { id: "x2", stock: "s1", name: "电科网安", ...example }];
+  assert.ok(validateAnswer(good(evidence), evidence), "one on the line can");
+  const named = good(evidence);
+  named.stocks[3].watch = "像首开股份那样再看";
+  refused(() => validateAnswer(named, evidence), "TEXT", /首开股份/);
 });

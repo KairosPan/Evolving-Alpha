@@ -9,6 +9,7 @@
 // SCHEMA | REFERENCE | TEXT | RULE, whose message says what to change.
 import { checkPlain, onlyKeys, parseModelJson, refuse, textIn } from "./line-naming.mjs";
 import { EXAMPLE_TEXT, IDENTITIES } from "./line-answer-contract.mjs";
+import { DEFAULT_ROLE_WORDS } from "./role-identity.mjs";
 import { checkRules } from "./paper-exits.mjs";
 import { inScope, limitPrices } from "./exchange-rules.mjs";
 import { STAGE_TO_MODE } from "./mode-words.js";
@@ -45,8 +46,6 @@ const SWITCHED_EXITS = new Set(["open", "auction"]);
 const EXIT_NAMES = Object.freeze({ open: "开盘卖", auction: "竞价卖", at: "到点卖" });
 // Order statuses (paper-view) of a buy still in the market.
 const RESTING = new Set(["挂着", "排队中", "在竞价里", "部分成交", "压着"]);
-// Roles a theme writes by itself; they are not the owner's identity (preflight S9).
-const DEFAULT_ROLES = new Set(["同题材观察", "同题材 / 行业观察", "领涨", "龙头"]);
 
 const CONDITION_PARAMS = Object.freeze({
   openChange: ["min", "max"], oneWord: ["is"], auctionAmount: ["minWan"], auctionSeal: ["minWan"],
@@ -478,7 +477,7 @@ const NEGATED_BEFORE = ["不是", "非", "不"];
 function ownerRole(text) {
   if (!isText(text)) return null;
   const role = text.trim();
-  if (!role || DEFAULT_ROLES.has(role)) return null;
+  if (!role || DEFAULT_ROLE_WORDS.has(role)) return null;
   const found = [];
   for (const word of IDENTITIES) {
     for (let at = role.indexOf(word); at >= 0; at = role.indexOf(word, at + 1)) found.push({ at, end: at + word.length, identity: word });

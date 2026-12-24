@@ -1465,7 +1465,11 @@ main > [data-market-page-review] {
      <p class="ans-ign"><strong>11-30 起爆</strong>：…<span class="ans-by">你定的</span></p><p class="ans-after">之后：…</p></div>
    <div class="lad-head ans-head"><h2>每只的身份</h2><span>…</span></div>
    <div class="ans-stock"><div class="ans-name"><button class="ans-pick"><strong>电科网安</strong></button><span class="ans-by">你定的</span><span class="role-pill is-solid">总龙</span>
-       <span class="ans-by">模型提</span><span class="ans-prop">总龙，已断板</span><span class="n ans-since">12-09 起</span><span class="ans-right">…</span></div>
+       <span class="ans-by">模型提</span><span class="ans-prop">总龙，已断板</span><span class="n ans-since">12-09 起</span>
+       <span class="ans-right"><button class="ans-adopt">采纳</button><button class="ans-text">不对，我来定</button></span></div>
+     <div class="ans-form"><label>身份<select></select></label><label class="ans-because">因为<input></label><button class="ans-adopt">定下</button><button class="ans-text">算了</button><p class="ans-form-note">…</p></div>
+     <div class="ans-ask"><p>…还要改吗？</p><div><button class="ans-line">还是要改</button><button class="ans-text">不改了</button></div></div>
+     <p class="ans-taught">你教过（<span class="n">12-23</span>）：…<button class="ans-text">撤</button></p><p class="ans-res">…</p>
      <div class="ans-basis"><div class="ans-ev"><span class="n">12-08</span><span>卡位</span><span>…<span class="ans-para">P0803</span></span></div></div>
      <p class="ans-watch">还要看：…</p><button class="ans-all">全部事件（14 条）▸</button></div> */
 .ans-failed {
@@ -1589,6 +1593,9 @@ main > [data-market-page-review] {
   font-variant-numeric: tabular-nums;
 }
 .ans-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-left: auto;
 }
 /* The second line of an answered stock: the old row's evidence and its track. */
@@ -1612,10 +1619,102 @@ main > [data-market-page-review] {
   min-height: 38px;
   padding: 4px 18px;
   border-radius: 999px;
-  background: var(--ink);
-  color: var(--bg);
+  background: var(--accent);
+  color: var(--on-accent);
   font-size: 14px;
   font-weight: 600;
+}
+.ans-text {
+  min-height: 38px;
+  padding: 4px 6px;
+  color: var(--accent);
+  font-size: 14px;
+}
+.ans-line {
+  min-height: 38px;
+  padding: 4px 16px;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: var(--bg);
+  font-size: 14px;
+}
+.ans-form {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--panel);
+}
+.ans-form > label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.ans-form > .ans-because {
+  flex: 1 1 320px;
+}
+.ans-form :is(select, input) {
+  width: 100%;
+  min-height: 40px;
+  padding: 4px 12px;
+  border: 1.5px solid var(--ink3);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 15px;
+}
+.ans-form > .ans-adopt:disabled {
+  background: var(--line);
+  color: var(--ink2);
+  opacity: 1;
+}
+.ans-form-note {
+  flex-basis: 100%;
+  color: var(--warn);
+  font-size: 14px;
+}
+.ans-ask {
+  margin-top: 12px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 15px;
+}
+.ans-ask > p {
+  overflow-wrap: anywhere;
+}
+.ans-ask > div {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.ans-taught {
+  margin: 8px 0 0;
+  color: var(--ink2);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.ans-taught > .ans-by {
+  margin-left: 0;
+}
+.ans-taught > .ans-text {
+  min-height: 32px;
+  font-size: 13px;
+}
+.ans-res {
+  margin: 4px 0 0;
+  font-size: 15px;
+}
+/* Under a row the answer does not name, the last line keeps clear of the next row. */
+.theme-group > :is(.ans-res, .ans-taught:not(:has(+ .ans-res))) {
+  padding-bottom: 12px;
 }
 .ans-basis {
   margin-top: 8px;

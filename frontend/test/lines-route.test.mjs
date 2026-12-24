@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLineService } from "../line-service.mjs";
 import { createWorkbenchServer } from "../server.mjs";
+import { createMemoryService } from "../memory-service.mjs";
 import { createThemesService } from "../themes-service.mjs";
 import { createStore } from "../workbench-store.mjs";
 
@@ -335,12 +336,12 @@ const KEPT_ANSWER = { v: 1, id: "a1", at: "2026-12-07T08:00:00.000Z", kind: "ans
   facts: { from: "2026-12-01", ignition: null, columns: [] } };
 const FAILED_ANSWER = { v: 1, id: "f1", at: "2026-12-07T08:01:00.000Z", kind: "answer.failed", lineId: "L2", lineName: null, day: "2026-12-07", run: null, themeIds: [], reason: "模型这一轮超时了。" };
 
-async function answersServer(t) {
+async function answersServer(t, { answer = KEPT_ANSWER, ...options } = {}) {
   const store = await tempStore(t);
-  store.appendLine("line-answers.jsonl", KEPT_ANSWER);
+  store.appendLine("line-answers.jsonl", answer);
   store.appendLine("line-answers.jsonl", FAILED_ANSWER);
   const themes = createThemesService({ store, seed: QUANTUM_SEED, resolveNames: async () => new Map() });
-  const served = await serve(t, { store, themes, lineModel: fakeModel(), now: MONDAY_EVENING });
+  const served = await serve(t, { store, themes, lineModel: fakeModel(), now: MONDAY_EVENING, ...options });
   const roles = () => [...themes.list()[0].cores, ...themes.list()[0].followers].map((m) => `${m.symbol}:${m.role}`);
   return { ...served, store, themes, roles };
 }
@@ -442,6 +443,37 @@ test("the server hands an answerer to its line service only while the model is o
   assert.ok((await ran("on")).includes("answer"), "with the model on, the close asks for answers");
   const off = await ran("off");
   assert.ok(!off.includes("answer"), "with the model off, no answerer is handed over");
+});
+
+test("the answerer the server builds reads the who-leads rules and the owner's own with their ids, and the line's examples", async (t) => {
+  const saved = process.env.LUNHUI_LINES_MODEL;
+  t.after(() => (saved === undefined ? delete process.env.LUNHUI_LINES_MODEL : (process.env.LUNHUI_LINES_MODEL = saved)));
+  process.env.LUNHUI_LINES_MODEL = "on";
+  t.mock.method(console, "log", () => {});
+  const store = await tempStore(t);
+  const entry = { v: 1, at: "2026-12-07T01:00:00.000Z", by: "owner", run: null, why: "", evidence: [] };
+  store.appendLine("lines.jsonl", { ...entry, id: "k1", kind: "line.create", line: { id: "L1", name: "新题材", catalyst: "", events: [], links: [], pending: false } });
+  store.appendLine("teachings.jsonl", { v: 1, kind: "example", id: "x-1", opId: "x-1", at: entry.at, by: "owner", lineId: "L1", lineName: "新题材", themeId: "q", symbol: "sz000555", name: "名0", day: "2026-12-04",
+    identity: "跟风", why: "没带出别人", answerId: "a0", before: null, evidenceFile: null });
+  const cache = await tempStore(t);
+  const up = Object.fromEntries(CANDIDATE_POOL.stocks.map((stock) => [stock.symbol, { s: stock.streak, b: 0, f: stock.firstSealTime, l: stock.firstSealTime, t: "换手板", n: stock.name, r: "新题材" }]));
+  const kept = { up, broken: [], down: [], totals: { up: 3, broken: 0, down: 0 }, truncated: false, reasons: true, facts: true };
+  cache.writeJson("role-days.json", { v: 1, asked: 0, days: { "2026-12-04": kept, "2026-12-07": kept } });
+  const asked = [];
+  const lineModel = { ...fakeModel(), request: async (input) => { asked.push(input); return { status: "skipped", reason: "模型关着。" }; } };
+  // The real service, as the 记忆 tab and a session write to it.
+  const memory = createMemoryService({ store: await tempStore(t) });
+  const opId = (n) => `00000000-0000-4000-8000-00000000000${n}`;
+  memory.recordRule({ opId: opId(1), text: "会话记的，没写哪条判法", by: "claude" });
+  const who = memory.recordRule({ opId: opId(2), text: "龙头要带出跟风（P0321）", by: "claude", judgment: "who-leads" }).record.id;
+  const typed = memory.recordRule({ opId: opId(3), text: "只靠参股沾边的不算龙头", stages: ["不分阶段"], by: "owner" }).record.id;
+  const { call } = await serve(t, { store, cache, lineModel, memory, poolFetchers: { up: async () => CANDIDATE_POOL, market: NO_POOLS.market }, now: MONDAY_EVENING });
+  assert.equal((await call("POST", "/api/review/run")).status, 200);
+  const answer = () => asked.find((input) => input.kind === "answer")?.evidence;
+  for (let i = 0; i < 100 && !answer(); i++) await new Promise((res) => setTimeout(res, 10));
+  assert.deepEqual(answer()?.rules, [{ id: "r1", text: "只靠参股沾边的不算龙头" }, { id: "r2", text: "龙头要带出跟风" }]);
+  assert.deepEqual(["r1", "r2"].map((id) => answer().hidden.rules.get(id)), [typed, who]);
+  assert.deepEqual(answer().examples.map((x) => [x.id, x.name, x.why]), [["x1", "名0", "没带出别人"]]);
 });
 
 // ---- decisions of the owner and of agent sessions ----
@@ -598,4 +630,392 @@ test("POST /api/lines/decisions: the owner or a session may bind a word by the w
   assert.equal(bad.status, 400);
   const other = await post({ by: "owner", decisions: [{ kind: "tag.generic", tag: "JEPA", match: "word", why: "x" }] });
   assert.equal(other.status, 400);
+});
+
+// 2026-12-24: a save in the edit box is told to the lines ledger.
+async function themesRoute(t, lines) {
+  const store = await tempStore(t);
+  const q = { id: "q", name: "量子", description: "", index: null, cores: [{ symbol: "sz000001", name: "平安银行", role: "龙头" }], followers: [], universeNote: "" };
+  const themes = createThemesService({ store, seed: [q], resolveNames: async () => new Map() });
+  const { call } = await serve(t, { store, themes, lines, lineModel: fakeModel() });
+  const put = (path, change = {}) => call("PUT", path, { headers: JSON_HEADERS, body: JSON.stringify({ ...q, ...change }) });
+  return { q, themes, call, put };
+}
+
+test("PUT /api/themes/:id tells the lines service what was edited and by whom", async (t) => {
+  const told = [];
+  let list = null;
+  const { q, themes, call, put } = await themesRoute(t, { ...fakeLines(), editTheme: async (id, save, by) => {
+    const before = list().find((x) => x.id === id) ?? null;
+    const after = await save();
+    told.push([before, after, by]);
+    return after;
+  } });
+  list = themes.list;
+  assert.equal((await put("/api/themes/q", { name: "量子一" })).status, 200);
+  assert.equal((await put("/api/themes/q?by=session", { name: "量子二" })).status, 200);
+  assert.equal((await put("/api/themes/q?by=owner", { name: "量子三" })).status, 200);
+  assert.deepEqual(told.map(([before, after, by]) => [before.name, after.name, by]), [["量子", "量子一", "owner"], ["量子一", "量子二", "session"], ["量子二", "量子三", "owner"]]);
+  assert.deepEqual(told[0][0], q);
+  assert.equal((await put("/api/themes/new", { id: "new", name: "新的" })).status, 200);
+  assert.equal(told.at(-1)[0], null);
+  for (const path of ["/api/themes/q?by=model", "/api/themes/q?by=", "/api/themes/q?by=owner&by=session", "/api/themes/q?who=owner"])
+    assert.equal((await put(path, { name: "不该存" })).status, 400, path);
+  assert.equal((await call("DELETE", "/api/themes/q?by=session")).status, 400);
+  assert.equal(themes.list().find((x) => x.id === "q").name, "量子三");
+  assert.equal(told.length, 4);
+  // A save the list refuses is the page's 400, with the list's reason.
+  const refused = await put("/api/themes/q", { cores: [] });
+  assert.deepEqual([refused.status, refused.data.error.message], [400, "龙头要有 1 到 4 只。"]);
+  assert.equal(told.length, 4);
+});
+
+test("a theme is saved with a lines service that takes no edits, or none at all", async (t) => {
+  const { themes, put } = await themesRoute(t, fakeLines());
+  assert.equal((await put("/api/themes/q", { name: "量子一" })).status, 200);
+  assert.equal(themes.list()[0].name, "量子一");
+
+  const logged = [];
+  t.mock.method(console, "error", (...args) => logged.push(args.join(" ")));
+  const store = await tempStore(t);
+  const { readLines } = store;
+  store.readLines = (name) => { if (name === "line-answers.jsonl") throw new Error("答案本读不了"); return readLines(name); };
+  const own = createThemesService({ store, seed: QUANTUM_SEED, resolveNames: async () => new Map() });
+  const { call } = await serve(t, { store, themes: own, lineModel: fakeModel() });
+  const saved = await call("PUT", "/api/themes/q", { headers: JSON_HEADERS, body: JSON.stringify({ ...QUANTUM_SEED[0], name: "量子二" }) });
+  assert.equal(saved.status, 200);
+  assert.equal(own.list()[0].name, "量子二");
+  assert.ok(logged.some((line) => line.includes("答案本读不了")));
+});
+
+// ---- the owner settles an identity (POST /api/lines/teach) ----
+
+const OP = "0b8f6a52-6c1d-4e7a-9f30-2d5c8e1b7a44";
+const opId = (n) => `0b8f6a52-6c1d-4e7a-9f30-${String(n).padStart(12, "0")}`;
+const TEACH = { opId: OP, answerId: "a1", themeId: "q", symbol: "sz000002", identity: "活口", why: "分歧里只有它没断" };
+
+async function teachServer(t, options = {}) {
+  const tmp = await mkdtemp(join(tmpdir(), "lines-runs-"));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const linesRunDir = join(tmp, "runs");
+  const all = await answersServer(t, { linesRunDir, ...options });
+  const post = (input, path = "/api/lines/teach") => all.call("POST", path, { headers: JSON_HEADERS, body: JSON.stringify(input) });
+  const examples = () => all.store.readLines("teachings.jsonl").records;
+  return { ...all, linesRunDir, post, examples };
+}
+
+test("POST /api/lines/teach settles the identity and keeps the reason with the run's evidence", async (t) => {
+  const { post, roles, examples, store, linesRunDir } = await teachServer(t);
+  await mkdir(join(linesRunDir, "run1"), { recursive: true });
+  await writeFile(join(linesRunDir, "run1", "evidence.json"), JSON.stringify({ v: 1, date: "2026-12-07" }));
+  const done = await post({ ...TEACH, why: `  ${TEACH.why}\u3000` });
+  assert.equal(done.status, 201);
+  assert.deepEqual(roles(), ["sz000001:龙头", "sz000002:活口"]);
+  assert.deepEqual([done.data.theme.id, done.data.duplicate], ["q", false]);
+  assert.deepEqual(done.data.example, examples()[0]);
+  const { id, by, why, before, evidenceFile } = done.data.example;
+  assert.deepEqual({ id, by, why, before, evidenceFile }, { id: OP, by: "owner", why: TEACH.why, before: { identity: "补涨龙", suffix: "已断板" }, evidenceFile: `teach-${OP}.json` });
+  assert.deepEqual(store.readJson(evidenceFile, null), { v: 1, date: "2026-12-07" });
+  const again = await post(TEACH);
+  assert.deepEqual([again.status, again.data.duplicate, examples().length], [200, true, 1]);
+  const other = await post({ ...TEACH, why: "别的原因" });
+  assert.deepEqual([other.status, other.data.error.code], [409, "OPERATION_CONFLICT"]);
+
+  const path = `/api/lines/teach/${OP}/void`;
+  const voided = await post(undefined, path);
+  assert.deepEqual([voided.status, voided.data], [200, { voided: true }]);
+  assert.deepEqual(roles(), ["sz000001:龙头", "sz000002:活口"], "the list stays");
+  assert.equal((await post(undefined, path)).status, 200);
+  assert.equal((await post({}, path)).status, 400);
+  const late = await post(TEACH);
+  assert.deepEqual([late.status, late.data.error], [409, { code: "OPERATION_CONFLICT", message: "这条例子已经撤了，刷新页面后再试。" }]);
+  const missing = await post(undefined, `/api/lines/teach/${opId(9)}/void`);
+  assert.deepEqual([missing.status, missing.data.error.message], [400, "没有这条例子，刷新页面后再试。"]);
+  assert.equal((await post(undefined, "/api/lines/teach/%ZZ/void")).status, 400);
+});
+
+test("a teach needs the token, from this page", async (t) => {
+  const { call, roles, examples } = await teachServer(t);
+  for (const path of ["/api/lines/teach", `/api/lines/teach/${OP}/void`]) {
+    const body = path.endsWith("void") ? undefined : JSON.stringify(TEACH);
+    assert.equal((await call("POST", path, { token: null, headers: JSON_HEADERS, body })).status, 403);
+    assert.equal((await call("POST", path, { headers: { ...JSON_HEADERS, Origin: "https://example.com" }, body })).status, 403);
+    assert.deepEqual([(await call("GET", path)).status, (await call("GET", path)).allow], [405, "POST"]);
+  }
+  assert.deepEqual([roles(), examples()], [["sz000001:龙头", "sz000002:跟风"], []]);
+});
+
+test("a teach is refused with what is wrong in it, and nothing changes", async (t) => {
+  const { post, roles, examples } = await teachServer(t);
+  const BAD_IDENTITY = "身份只能是：总龙、前总龙、龙头、前龙头、卡位、补涨龙、前补涨龙、活口、助攻、跟风、淘汰。";
+  const BAD_OP = "操作标识不对，刷新页面后再试。";
+  const DIRTY = "原因里不要写段落号或链接，写了那条线晚上就不会问模型。";
+  for (const [change, message] of [
+    [{ more: 1 }], [{ why: undefined }], [{ opId: undefined }], [{ symbol: undefined }], [{ themeId: "" }], [{ answerId: 7 }],
+    [{ opId: "op1" }, BAD_OP], [{ opId: OP.toUpperCase() }, BAD_OP], [{ opId: 7 }, BAD_OP], [{ opId: `${OP}\n` }, BAD_OP],
+    [{ identity: "还看不出" }, BAD_IDENTITY], [{ identity: "妖股" }, BAD_IDENTITY], [{ identity: ["跟风"] }, BAD_IDENTITY],
+    [{ why: " \u3000\n " }, "写一句为什么。"], [{ why: "" }, "写一句为什么。"], [{ why: 7 }, "写一句为什么。"],
+    [{ why: "字".repeat(201) }, "原因最多 200 个字。"], [{ why: "👨‍👩‍👧‍👦".repeat(201) }, "原因最多 200 个字。"],
+    [{ why: "见 P0402" }, DIRTY], [{ why: "看https://a.b" }, DIRTY], [{ why: "看HTTP://a.b" }, DIRTY], [{ why: "看www.a.b" }, DIRTY],
+    [{ by: "session" }, "by 只能是 owner 或 claude。"], [{ by: null }, "by 只能是 owner 或 claude。"],
+    [{ answerId: "nope" }, "没有这份答案，刷新页面后再试。"], [{ symbol: "sh600000" }, "这个题材里没有这只股票。"],
+  ]) {
+    const refused = await post({ ...TEACH, ...change });
+    assert.equal(refused.status, 400, JSON.stringify(change));
+    if (message) assert.equal(refused.data.error.message, message);
+  }
+  assert.equal((await post([])).status, 400);
+  assert.deepEqual([roles(), examples()], [["sz000001:龙头", "sz000002:跟风"], []]);
+});
+
+test("a reason of 200 characters is taken, whatever they are made of", async (t) => {
+  const { post, examples } = await teachServer(t);
+  const whys = ["字".repeat(200), "🚀".repeat(200), "❤️".repeat(200), "👨‍👩‍👧‍👦".repeat(200), `他说"<b>龙头</b>"&'🚀'`];
+  for (const [i, why] of whys.entries()) assert.equal((await post({ ...TEACH, opId: opId(i), why, by: "claude" })).status, 201, why.slice(0, 4));
+  assert.deepEqual(examples().map((r) => [r.why, r.by]), whys.map((why) => [why, "claude"]));
+});
+
+test("a run id that is no folder name reads no evidence", async (t) => {
+  for (const run of ["../outside", "..", "a/b", null]) {
+    const { post, examples, linesRunDir } = await teachServer(t, { answer: { ...KEPT_ANSWER, run } });
+    // A file is there for every path these would make.
+    for (const at of [join(linesRunDir, ".."), join(linesRunDir, "../outside"), join(linesRunDir, "a/b"), join(linesRunDir, "null")]) {
+      await mkdir(at, { recursive: true });
+      await writeFile(join(at, "evidence.json"), "{}");
+    }
+    assert.equal((await post(TEACH)).status, 201);
+    assert.equal(examples()[0].evidenceFile, null, String(run));
+  }
+});
+
+test("evidence that is there but cannot be read is logged; none there is not", async (t) => {
+  const logged = [];
+  t.mock.method(console, "log", (...args) => logged.push(args.join(" ")));
+  const said = () => logged.filter((line) => line.includes("例子的证据没抄下来")).length;
+  const { post, examples, linesRunDir } = await teachServer(t);
+  assert.equal((await post(TEACH)).status, 201);
+  assert.equal(said(), 0);
+  await mkdir(join(linesRunDir, "run1"), { recursive: true });
+  for (const [i, text] of ['{"v":1', "[]"].entries()) {
+    await writeFile(join(linesRunDir, "run1", "evidence.json"), text);
+    assert.equal((await post({ ...TEACH, opId: opId(i) })).status, 201);
+    assert.equal(said(), i + 1, text);
+  }
+  assert.deepEqual(examples().map((r) => r.evidenceFile), [null, null, null]);
+});
+
+test("a file of examples that cannot be read stops only the teaching, until it can", async (t) => {
+  const logged = [];
+  t.mock.method(console, "log", (...args) => logged.push(args.join(" ")));
+  const { post, call, store, roles, examples } = await teachServer(t);
+  const { readLines } = store;
+  store.readLines = (name) => { if (name === "teachings.jsonl") throw new Error("EACCES"); return readLines(name); };
+  for (const refused of [await post(TEACH), await post(undefined, `/api/lines/teach/${OP}/void`)])
+    assert.deepEqual([refused.status, refused.data.error], [503, { code: "TEACHINGS_UNREADABLE", message: "存原因的文件读不出来，什么都没改，稍后再试。" }]);
+  assert.deepEqual(roles(), ["sz000001:龙头", "sz000002:跟风"]);
+  assert.ok(logged.some((line) => line.includes("EACCES")));
+  assert.equal((await call("GET", "/api/lines")).status, 200);
+  assert.equal((await call("PUT", "/api/themes/q", { headers: JSON_HEADERS, body: JSON.stringify({ ...QUANTUM_SEED[0], name: "量子一" }) })).status, 200);
+  store.readLines = readLines;
+  assert.equal((await post(TEACH)).status, 201);
+  assert.equal(examples().length, 1);
+});
+
+test("a PUT that gives a taught stock another identity voids its example", async (t) => {
+  const { post, call, store, themes, examples } = await teachServer(t);
+  for (const record of [
+    { v: 1, id: "k1", at: "2026-12-07T01:00:00.000Z", by: "owner", run: null, why: "", evidence: [], kind: "line.create", line: { id: "L1", name: "量子", catalyst: "", events: [], links: [], pending: false } },
+    { v: 1, id: "k2", at: "2026-12-07T01:00:00.000Z", by: "owner", run: null, why: "", evidence: [], kind: "theme.link", themeId: "q", lineId: "L1", lineName: "量子", owner: "owner", before: null },
+  ]) store.appendLine("lines.jsonl", record);
+  assert.equal((await post(TEACH)).status, 201);
+  const [theme] = themes.list();
+  const put = (role) => call("PUT", "/api/themes/q", { headers: JSON_HEADERS, body: JSON.stringify({ ...theme, followers: [{ ...theme.followers[0], role }] }) });
+  assert.equal((await put("活口，换了备注")).status, 200);
+  assert.equal(examples().length, 1);
+  assert.equal((await put("淘汰")).status, 200);
+  assert.deepEqual(examples().slice(1).map((r) => [r.kind, r.targetId]), [["void", OP]]);
+});
+
+test("adopting over a taught identity answers 409 until it is confirmed", async (t) => {
+  const { post, store, roles, examples } = await teachServer(t);
+  for (const record of [
+    { v: 1, id: "k1", at: "2026-12-07T01:00:00.000Z", by: "owner", run: null, why: "", evidence: [], kind: "line.create", line: { id: "L1", name: "量子", catalyst: "", events: [], links: [], pending: false } },
+    { v: 1, id: "k2", at: "2026-12-07T01:00:00.000Z", by: "owner", run: null, why: "", evidence: [], kind: "theme.link", themeId: "q", lineId: "L1", lineName: "量子", owner: "owner", before: null },
+  ]) store.appendLine("lines.jsonl", record);
+  assert.equal((await post(TEACH)).status, 201);
+  const adopt = (more = {}) => post({ themeId: "q", symbol: "sz000002", ...more }, "/api/lines/answers/a1/adopt");
+  const asked = await adopt();
+  assert.deepEqual([asked.status, asked.data.error],
+    [409, { code: "CONFIRM_NEEDED", message: "你 12-07 教过：活口，因为分歧里只有它没断。改成补涨龙的话，这条例子一起撤。还要改吗？" }]);
+  for (const confirm of ["yes", "true", false, null, 1]) assert.equal((await adopt({ confirm })).status, 400, String(confirm));
+  assert.deepEqual([roles()[1], examples().length], ["sz000002:活口", 1]);
+  const done = await adopt({ confirm: true });
+  assert.deepEqual([done.status, done.data.theme.id, roles()[1]], [200, "q", "sz000002:补涨龙，已断板"]);
+  assert.deepEqual(examples().slice(1).map((r) => [r.kind, r.targetId]), [["void", OP]]);
+});
+
+// ---- what the owner taught, on the board ----
+
+const TAUGHT = { v: 1, kind: "example", id: "x1", opId: "x1", at: "2026-12-07T10:00:00.000Z", by: "owner", lineId: "L1", lineName: "量子", themeId: "q", symbol: "sz000002", name: "万科Ａ", day: "2026-12-07",
+  identity: "活口", why: "分歧里只有它没断", answerId: "a1", before: { identity: "补涨龙", suffix: "已断板" }, evidenceFile: null };
+const LATER = "2026-12-08T08:00:00.000Z"; // after the example was taught
+const roundOf = (lineId, more = {}) => ({ ...FAILED_ANSWER, id: `${lineId}-${more.day ?? "2026-12-08"}`, lineId, day: "2026-12-08", at: LATER, ...more });
+const failedOn = (id, day) => ({ v: 1, kind: "failed", id, at: `${day}T08:00:00.000Z`, day, exampleId: "x1", run: null, reason: "步数用完了。" });
+
+// A board of 量子 on line L1 and 光伏 on L2, with what the books hold.
+async function taughtBoard(t, { taught = [TAUGHT], rounds = [KEPT_ANSWER], alive = [], unreadable = false, noDay = false, more = {} } = {}) {
+  const store = await tempStore(t);
+  for (const record of taught) store.appendLine("teachings.jsonl", record);
+  for (const record of rounds) store.appendLine("line-answers.jsonl", record);
+  const { readLines } = store;
+  const broken = { on: unreadable };
+  let reads = 0;
+  store.readLines = (name) => {
+    if (name === "teachings.jsonl") reads += 1;
+    if (broken.on && name === "teachings.jsonl") throw new Error("例子本读不了");
+    return readLines(name);
+  };
+  const cache = await tempStore(t);
+  const up = Object.fromEntries(alive.flatMap((name, k) => (["量子", "光伏"].includes(name) ? [1, 2, 3] : [1, 2, 3, 4]).map((i) => [`sz0005${k}${i}`, { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: `名${k}${i}`, r: name }])));
+  const kept = (up) => ({ up, broken: [], down: [], totals: { up: Object.keys(up).length, broken: 0, down: 0 }, truncated: false, reasons: true, facts: true });
+  // Both lines were alive long before; 12-09 comes after the last round and says nothing about it.
+  const later = Object.fromEntries(["量子", "光伏"].flatMap((name, k) => [1, 2, 3].map((i) => [`sz0006${k}${i}`, { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: `后${k}${i}`, r: name }])));
+  cache.writeJson("role-days.json", { v: 1, asked: 0, days: { ...(noDay ? {} : { "2026-12-08": kept(up) }), "2026-12-07": kept(later), "2026-12-09": kept(later) } });
+  const themes = createThemesService({ store, resolveNames: async () => new Map(),
+    seed: [QUANTUM_SEED[0], { ...QUANTUM_SEED[0], id: "g", name: "光伏" }, { ...QUANTUM_SEED[0], id: "n", name: "没挂线" }] });
+  const line = (id, name) => [id, { id, name, catalyst: "", events: [], links: [], pending: false, mergedInto: null }];
+  const lines = new Map([line("L1", "量子"), line("L2", "光伏"), ...alive.filter((name) => !["量子", "光伏"].includes(name)).map((name) => line(name, name))]);
+  // liveLinesOf is the one that goes through every line.
+  let walked = 0;
+  const { values } = lines;
+  lines.values = () => { walked += 1; if (broken.live) throw new Error("线走不动"); return values.call(lines); };
+  const state = { lines, tags: new Map(), themes: new Map([["q", { lineId: "L1", owner: "owner" }], ["g", { lineId: "L2", owner: "owner" }]]) };
+  const { call } = await serve(t, { store, cache, themes, lines: { ...fakeLines(), state: () => state, ...more }, lineModel: fakeModel(), now: () => new Date("2026-12-08T12:00:00Z") });
+  const board = async () => {
+    walked = 0;
+    reads = 0;
+    const got = await call("GET", "/api/market/board");
+    assert.equal(got.status, 200);
+    return Object.fromEntries(got.data.themes.map((theme) => [theme.id, theme.answer]));
+  };
+  return { board, walked: () => walked, reads: () => reads, broken };
+}
+const stands = ({ state, reason, cold, skipped }) => ({ state, reason, cold, skipped });
+
+test("the board says what was taught on a theme's line; [] on another", async (t) => {
+  const { board, walked } = await taughtBoard(t, { rounds: [KEPT_ANSWER, FAILED_ANSWER] });
+  const { q, g, n } = await board();
+  const { id, symbol, name, day, at, by, identity, why, before } = TAUGHT;
+  assert.deepEqual(q.taught, [{ id, symbol, name, day, at, by, identity, why, before, after: null, answerId: null, state: "waiting", reason: null, cold: false, skipped: false }]);
+  assert.equal(q.latest.id, "a1");
+  assert.deepEqual([g.latest, g.taught, n], [null, [], null]);
+  assert.equal(walked(), 0, "no round since: nothing to ask the live lines for");
+});
+
+test("an example on a line with no answer and no failure is sent all the same", async (t) => {
+  const { board } = await taughtBoard(t, { rounds: [] });
+  const { q, g } = await board();
+  assert.deepEqual([q.latest, q.failedToday, q.taught.map((x) => x.id)], [null, null, ["x1"]]);
+  assert.equal(g, null);
+});
+
+test("a round since the example that left the line out: cold when it was not live that day, skipped when it was", async (t) => {
+  const cold = await taughtBoard(t, { rounds: [KEPT_ANSWER, roundOf("L2")], alive: ["光伏"] });
+  assert.deepEqual(stands((await cold.board()).q.taught[0]), { state: "waiting", reason: null, cold: true, skipped: false });
+  const skipped = await taughtBoard(t, { rounds: [KEPT_ANSWER, roundOf("L2")], alive: ["光伏", "量子"] });
+  assert.deepEqual(stands((await skipped.board()).q.taught[0]), { state: "waiting", reason: null, cold: false, skipped: true });
+});
+
+test("while the day's answer round is still queued or going, a line without its turn is neither", async (t) => {
+  let going = true;
+  const asked = [];
+  const { board, walked } = await taughtBoard(t, { rounds: [roundOf("L2")], alive: ["光伏", "量子"],
+    more: { answersPending: (date) => { asked.push(date); return going; } } });
+  assert.deepEqual(stands((await board()).q.taught[0]), { state: "waiting", reason: null, cold: false, skipped: false });
+  assert.deepEqual([asked, walked()], [["2026-12-08"], 0]);
+  going = false;
+  assert.equal((await board()).q.taught[0].skipped, true);
+});
+
+test("a live line past the eighth is skipped, not cold", async (t) => {
+  const crowd = Array.from({ length: 8 }, (_, i) => `机器人${"甲乙丙丁戊己庚辛"[i]}`);
+  const { board } = await taughtBoard(t, { rounds: [roundOf("L2")], alive: ["光伏", ...crowd, "量子"] });
+  assert.deepEqual(stands((await board()).q.taught[0]), { state: "waiting", reason: null, cold: false, skipped: true });
+});
+
+test("a round of a day the day book does not hold says neither", async (t) => {
+  const { board } = await taughtBoard(t, { rounds: [roundOf("L2")], noDay: true });
+  assert.deepEqual(stands((await board()).q.taught[0]), { state: "waiting", reason: null, cold: false, skipped: false });
+});
+
+test("a fault in working out cold or skipped keeps the examples, said once", async (t) => {
+  const logged = [];
+  t.mock.method(console, "error", (...args) => logged.push(args.join(" ")));
+  const other = { ...TAUGHT, id: "x2", opId: "x2", lineId: "L2", themeId: "g" };
+  const { board, walked, broken } = await taughtBoard(t, { taught: [TAUGHT, other], rounds: [roundOf("L9")], alive: ["量子"] });
+  broken.live = true;
+  for (let i = 0; i < 2; i++) {
+    const { q, g } = await board();
+    assert.deepEqual([...q.taught, ...g.taught].map((x) => [x.id, x.cold, x.skipped]), [["x1", false, false], ["x2", false, false]]);
+    assert.equal(walked(), 1, "not tried again for the next theme");
+  }
+  assert.equal(logged.filter((line) => line.includes("线走不动")).length, 1);
+  broken.live = false;
+  assert.equal((await board()).q.taught[0].skipped, true);
+});
+
+test("the live lines are read once a board, and only for an example that waits", async (t) => {
+  const other = { ...TAUGHT, id: "x2", opId: "x2", lineId: "L2", themeId: "g" };
+  const more = { ...TAUGHT, id: "x3", opId: "x3", symbol: "sz000001" };
+  const two = await taughtBoard(t, { taught: [TAUGHT, more, other], rounds: [roundOf("L9")], alive: ["量子"] });
+  const { q, g } = await two.board();
+  assert.deepEqual([...q.taught, ...g.taught].map((x) => [x.id, x.cold, x.skipped]), [["x3", false, true], ["x1", false, true], ["x2", true, false]]);
+  assert.equal(two.walked(), 1);
+  const judged = { v: 1, kind: "judged", id: "j1", at: LATER, exampleId: "x1", run: "run2", answerId: "a2", after: { identity: "活口", suffix: null } };
+  // A failure before it was judged is over: its reason is not sent.
+  const done = await taughtBoard(t, { taught: [TAUGHT, failedOn("f1", "2026-12-07"), judged], rounds: [roundOf("L2")] });
+  const [item] = (await done.board()).q.taught;
+  assert.deepEqual([stands(item), item.after, item.answerId], [{ state: "judged", reason: null, cold: false, skipped: false }, { identity: "活口", suffix: null }, "a2"]);
+  assert.equal(done.walked(), 0);
+});
+
+test("a round of the line that failed since the example says so with its reason", async (t) => {
+  // Stopped before the model: the failure is in the answer book alone.
+  const { board, walked } = await taughtBoard(t, { rounds: [KEPT_ANSWER, roundOf("L1", { reason: "证据里带了段落号。" })] });
+  assert.deepEqual(stands((await board()).q.taught[0]), { state: "failed", reason: "证据里带了段落号。", cold: false, skipped: false });
+  assert.equal(walked(), 0);
+  // One that failed before the example was taught is not about it.
+  const before = await taughtBoard(t, { rounds: [roundOf("L1", { day: "2026-12-07", at: "2026-12-07T08:00:00.000Z" })] });
+  assert.deepEqual(stands((await before.board()).q.taught[0]), { state: "waiting", reason: null, cold: false, skipped: false });
+  // The example's own failure keeps its reason.
+  const own = await taughtBoard(t, { taught: [TAUGHT, failedOn("f1", "2026-12-08")], rounds: [KEPT_ANSWER] });
+  assert.deepEqual(stands((await own.board()).q.taught[0]), { state: "failed", reason: "步数用完了。", cold: false, skipped: false });
+});
+
+test("a line whose rounds failed on three days since is given up, with the last reason", async (t) => {
+  const failures = ["2026-12-08", "2026-12-09", "2026-12-10"].map((day, i) => roundOf("L1", { day, at: `${day}T08:00:00.000Z`, reason: `第 ${i + 1} 次。` }));
+  // The last round ran for another line alone: this one is no longer forced.
+  const { board, walked } = await taughtBoard(t, { rounds: [KEPT_ANSWER, ...failures, roundOf("L2", { day: "2026-12-11", at: "2026-12-11T08:00:00.000Z" })] });
+  assert.deepEqual(stands((await board()).q.taught[0]), { state: "gaveUp", reason: "第 3 次。", cold: false, skipped: false });
+  assert.equal(walked(), 0);
+  // Failed once with the model, twice before it.
+  const mixed = await taughtBoard(t, { taught: [TAUGHT, failedOn("f1", "2026-12-08")], rounds: failures });
+  assert.deepEqual(stands((await mixed.board()).q.taught[0]), { state: "gaveUp", reason: "第 3 次。", cold: false, skipped: false });
+  // Given up in the example's own records.
+  const own = await taughtBoard(t, { taught: [TAUGHT, ...["2026-12-08", "2026-12-09", "2026-12-10"].map((day, i) => failedOn(`f${i}`, day))], rounds: [KEPT_ANSWER] });
+  assert.deepEqual(stands((await own.board()).q.taught[0]), { state: "gaveUp", reason: "步数用完了。", cold: false, skipped: false });
+});
+
+test("examples that cannot be read leave the board without them, said once until they can", async (t) => {
+  const logged = [];
+  t.mock.method(console, "error", (...args) => logged.push(args.join(" ")));
+  const { board, reads, broken } = await taughtBoard(t, { unreadable: true });
+  for (let i = 0; i < 2; i++) {
+    const { q } = await board();
+    assert.deepEqual([q.latest.id, q.taught], ["a1", []]);
+    assert.equal(reads(), 1, "one read a board, not one a theme");
+  }
+  assert.equal(logged.filter((line) => line.includes("例子本读不了")).length, 1);
+  broken.on = false;
+  assert.deepEqual((await board()).q.taught.map((x) => x.id), ["x1"]);
 });

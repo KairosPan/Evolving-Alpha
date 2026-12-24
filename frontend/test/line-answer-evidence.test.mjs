@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  MAX_AFTER_NEWS, MAX_EVENTS, MAX_NEWS_PER_DAY, MAX_REASONS, answerNewsOf, buildAnswerEvidence, judgmentForAnswer, newThingsToday, pickLines, readWhoLeads,
+  MAX_AFTER_NEWS, MAX_EVENTS, MAX_NEWS_PER_DAY, MAX_REASONS, answerNewsOf, answerRulesOf, buildAnswerEvidence, judgmentForAnswer, newThingsToday, pickLines, readWhoLeads,
 } from "../line-answer-evidence.mjs";
 
 const DATES = ["2026-11-26", "2026-11-27", "2026-11-30", "2026-12-01", "2026-12-02"];
@@ -49,7 +49,7 @@ const flash = (id, time, title) => ({ id, time, title, url: `https://example.tes
 const base = (over = {}) => ({
   date: "2026-12-02", at: "2026-12-02T20:30:00+08:00", lineId: "line-q", lineName: "量子科技",
   facts: [facts()], news: { candidates: new Map(), after: [] }, judgment: { groups: [], gaps: [] },
-  rules: ["主升期里高标断了、赚钱效应还在，是回踩。"], stageToday: "发酵", previous: null, ...over,
+  rules: [{ id: "rule-a", text: "主升期里高标断了、赚钱效应还在，是回踩。" }], stageToday: "发酵", previous: null, ...over,
 });
 
 test("evidence never carries a role, a paragraph or a link", () => {
@@ -69,7 +69,7 @@ test("evidence never carries a role, a paragraph or a link", () => {
   assert.ok(!text.includes("http"));
   assert.ok(!/"(role|short|para|url)"/.test(text));
   assert.deepEqual(Object.keys(evidence), ["v", "date", "at", "lineId", "lineName", "stocks", "table", "events", "ignition", "news", "after",
-    "stages", "judgment", "rules", "stageToday", "previous"]);
+    "stages", "judgment", "examples", "rules", "stageToday", "previous"]);
   assert.equal(evidence.v, 1);
   assert.deepEqual(evidence.news, [{ id: "n1", time: "2026-12-01 09:00", title: "量子通信新规发布" }]);
   assert.deepEqual(evidence.after, ["n1"]);
@@ -239,8 +239,33 @@ test("stages, the judgment and the previous answer go in plain", () => {
   assert.deepEqual(evidence.judgment, { groups: [{ title: "每种身份怎么认", items: [{ id: "who-dragon", tag: "总龙", text: "总龙是……" }] }], gaps: [{ id: "broken-board", title: "断板怎么读" }] });
   assert.deepEqual(evidence.previous, { date: "2026-12-01", identities: [{ stock: "s1", identity: "总龙" }], stage: "还在走" });
   assert.equal(evidence.stageToday, "发酵");
-  assert.deepEqual(evidence.rules, ["主升期里高标断了、赚钱效应还在，是回踩。"]);
+  assert.deepEqual(evidence.rules, [{ id: "r1", text: "主升期里高标断了、赚钱效应还在，是回踩。" }]);
   assert.equal(buildAnswerEvidence(base()).previous, null);
+});
+
+const example = (n, over = {}) => ({ id: `example-${n}`, symbol: "sh603232", name: "格尔软件", day: "2026-12-01", identity: "跟风", why: `因为 ${n}`, ...over });
+
+test("the rules and the owner's examples go in under short ids; what they stand for stays outside", () => {
+  const evidence = buildAnswerEvidence(base({
+    rules: [{ id: "rule-a", text: "第一条" }, { id: "rule-b", text: " " }, { id: "rule-c", text: "第三条" }],
+    examples: [example(1), example(2, { symbol: "sz999999", name: "不在这条线上" })],
+  }));
+  assert.deepEqual(evidence.rules, [{ id: "r1", text: "第一条" }, { id: "r2", text: "第三条" }]);
+  assert.deepEqual([...evidence.hidden.rules], [["r1", "rule-a"], ["r2", "rule-c"]]);
+  assert.deepEqual(evidence.examples, [
+    { id: "x1", stock: "s2", name: "格尔软件", date: "2026-12-01", identity: "跟风", why: "因为 1" },
+    { id: "x2", stock: null, name: "不在这条线上", date: "2026-12-01", identity: "跟风", why: "因为 2" },
+  ]);
+  assert.deepEqual([...evidence.hidden.examples], [["x1", "example-1"], ["x2", "example-2"]]);
+  assert.doesNotMatch(JSON.stringify(evidence), /example-\d|rule-[abc]|hidden/);
+});
+
+test("no examples is an empty list, and of more than twelve the newest stay", () => {
+  assert.deepEqual(buildAnswerEvidence(base()).examples, []);
+  // Newest first, as the examples are kept.
+  const evidence = buildAnswerEvidence(base({ examples: Array.from({ length: 14 }, (_, i) => example(14 - i)) }));
+  assert.deepEqual([...evidence.hidden.examples.values()], Array.from({ length: 12 }, (_, i) => `example-${14 - i}`));
+  assert.equal(evidence.examples.length, 12);
 });
 
 test("the who-leads judgment file reads, and stripped it has no paragraph", () => {
@@ -282,6 +307,13 @@ test("no more than eight lines", () => {
   const entries = Array.from({ length: 11 }, (_, i) => ({ lineId: `l${i}`, facts: [facts()], previous: null, lineUp: i }));
   assert.deepEqual(pickLines(entries, "2026-12-02"), ["l10", "l9", "l8", "l7", "l6", "l5", "l4", "l3"]);
   assert.equal(pickLines(entries, "2026-12-02", 2).length, 2);
+});
+
+test("a line that must be asked is picked without news, before the others, within the eight", () => {
+  const quiet = facts({ members: facts().members.map((m) => ({ ...m, days: DATES.map((d) => day(d)) })) });
+  const entries = Array.from({ length: 11 }, (_, i) => ({ lineId: `l${i}`, facts: [facts()], previous: null, lineUp: 20 + i }));
+  const must = { lineId: "taught", facts: quiet, previous: { day: "2026-12-01" }, lineUp: 0, must: true };
+  assert.deepEqual(pickLines([...entries, must], "2026-12-02"), ["taught", "l10", "l9", "l8", "l7", "l6", "l5", "l4"]);
 });
 
 test("a quantum-sized line stays well under the runner's input cap", () => {
@@ -330,4 +362,13 @@ test("trimming keeps the ignition day's lead events and drops plain first boards
 test("a gap after a sealed day is no new thing", () => {
   const members = facts().members.map((m, i) => ({ ...m, days: DATES.map((d) => (i === 0 && d === "2026-12-01" ? up(d, 1) : i === 0 && d === "2026-12-02" ? day(d, { known: false }) : day(d))) }));
   assert.equal(newThingsToday(facts({ members }), "2026-12-02"), false);
+});
+
+test("the answer reads the who-leads rules, and those the owner typed without naming a judgment, with their ids", () => {
+  assert.deepEqual(answerRulesOf([
+    { id: "a", recordedAt: "x", text: "龙头要带出跟风", by: "claude", judgment: "who-leads" }, { id: "b", text: "退潮不接力", by: "owner" },
+    { id: "c", text: "别的判法", by: "owner", judgment: "turning-point" }, { id: "d", by: "owner", judgment: "who-leads" }, null,
+    { id: "e", text: "会话记的", by: "claude" }, { id: "f", text: "不知道谁记的" }, { id: "g", text: "首开是跟风", by: "owner", judgment: "who-leads" }, { id: "h", by: "owner" },
+  ]), [{ id: "a", text: "龙头要带出跟风" }, { id: "b", text: "退潮不接力" }, { id: "g", text: "首开是跟风" }]);
+  assert.deepEqual(answerRulesOf(undefined), []);
 });

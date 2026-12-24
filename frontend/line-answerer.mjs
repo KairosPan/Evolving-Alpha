@@ -14,15 +14,21 @@
 //      its facts from board.lineFactsOf (the pools alone), when the board has
 //      it; lines already answered that day are left out; pickLines keeps
 //      those with news (8 at most, the lines without a theme counted alike).
+//      A line with an example of the owner's not judged yet is asked without
+//      news, before the others, also when it is live but past liveLines' cap
+//      (allLiveLines); it takes one of the 8 places.
 //   4. One line at a time: a headline or a limit-up reason with a paragraph
-//      number or a link is dropped (and so is such a rule, for every line), then evidence →
+//      number or a link is dropped (so is such an example, and such a rule, for every line), then evidence →
 //      model.request → resolveAnswer → book.add
-//      → lines.applyAnswer. A line whose turn failed is noted with book.fail;
+//      → lines.applyAnswer. The examples the model was given are marked
+//      judged, or failed when it did not come through (not when it was never
+//      asked). A line whose turn failed is noted with book.fail;
 //      an error in one line is caught and the loop goes on. When the model
 //      turns a request down (cap reached, busy, switched off), the round stops
 //      and the lines left are skipped, not failed.
 import { MAX_LINES, answerNewsOf, buildAnswerEvidence, judgmentForAnswer, pickLines } from "./line-answer-evidence.mjs";
 import { resolveAnswer } from "./line-answer-contract.mjs";
+import { GIVE_UP_DAYS, MAX_EXAMPLES } from "./line-teachings.mjs";
 
 export const ANSWERED_TODAY = "这条线这一天已经有答案了。";
 export const DIRTY_EVIDENCE = "证据里混进了段落号或链接";
@@ -45,7 +51,7 @@ const PARA_GROUP = new RegExp(String.raw`[（(]\s*${PARA}(?:\s*[、，,；;]\s*$
 // A run of bare citations (two of them joined by 、), with a separator before it and the space around it.
 const PARA_RE = new RegExp(PARA);
 // Text the model must never see: a paragraph number or a link.
-const isDirty = (text) => PARA_RE.test(text) || /https?:/.test(text);
+export const isDirty = (text) => PARA_RE.test(text) || /https?:/.test(text);
 const PARA_BARE = new RegExp(String.raw`(\s*)(?:[、，,；;]\s*)?${PARA}(?:\s*[、，,；;]\s*${PARA})*(\s*)`, "g");
 export function withoutParas(text) {
   return text
@@ -65,8 +71,10 @@ export function withoutParas(text) {
  *   book: answer book (line-answers.mjs) | (() => that),
  *   archive: { find(query) } | null,
  *   judgment: who-leads file (raw or stripped) | (() => that),
- *   rules: () => string[] | Promise<string[]>,
+ *   rules: () => [{ id, text }] | Promise<that>,
+ *   teachings?: the owner's examples (line-teachings.mjs) | (() => that) | null,
  *   stageOf: (date) => string | null,
+ *   allLiveLines?: (date) => that too, without its cap, for the lines an example of the owner's waits on,
  *   liveLines: (date) => [{ lineId, lineName, themeIds, lineUp, words?, stocks?: Map, tagKeys?, tags?, lineWords? }],
  *   wordsOf?: (themeId) => string[],          // the theme's reasonWords, for the news search
  *   nameOf?: (symbol, date) => string | null, // a limit-up's name off the day book
@@ -77,7 +85,7 @@ export function withoutParas(text) {
  */
 export function createAnswerer({
   model, board, lines, book, archive = null, judgment = null, rules = () => [], stageOf = () => null,
-  liveLines, wordsOf = () => [], nameOf = null, log = () => {},
+  teachings = null, liveLines, allLiveLines = null, wordsOf = () => [], nameOf = null, log = () => {},
   dayBook = null, dayWaitMs = DAY_WAIT_MS, dayPollMs = DAY_POLL_MS, sleep = realSleep, clock = () => Date.now(),
 }) {
   const say = (line) => {
@@ -135,14 +143,60 @@ export function createAnswerer({
   async function gatherRules() {
     try {
       // A rule left with nothing but its citations is dropped; so is one that still carries a paragraph number or a link.
-      return list(await rules()).filter(isText).map(withoutParas).filter(isText).filter((rule) => {
-        if (!isDirty(rule)) return true;
-        say(`答案用的规矩去掉了一条带段落号或链接的：${rule}`);
+      return list(await rules()).filter((rule) => isText(rule?.text)).map(({ id, text }) => ({ id, text: withoutParas(text) })).filter(({ text }) => {
+        if (!isText(text)) return false;
+        if (!isDirty(text)) return true;
+        say(`答案用的规矩去掉了一条带段落号或链接的：${text}`);
         return false;
       });
     } catch (error) {
       say(`答案用的规矩没取到：${messageOf(error)}`);
       return [];
+    }
+  }
+
+  // The line's examples the model is shown (newest first), and whether one of
+  // them must be judged. One that is never shown could never be, so it does not
+  // count; nor does one whose line has failed on GIVE_UP_DAYS days since: a
+  // round that never reached the model leaves no record on the example. Examples that cannot be read leave the line without them.
+  function examplesFor({ lineId, lineName }, tell) {
+    try {
+      const kept = value(teachings);
+      if (!kept) return { shown: [], must: false };
+      const shown = list(kept.inUse(lineId)).filter((example) => {
+        if (![example.name, example.identity, example.why].some((text) => isDirty(String(text ?? "")))) return true;
+        tell(`答案的证据去掉了一条带段落号或链接的例子（${lineName}，${example.name}）：${example.why}`);
+        return false;
+      }).slice(0, MAX_EXAMPLES);
+      const pending = new Set(kept.pending(lineId).map((example) => example.id));
+      return { shown, must: shown.some((example) => pending.has(example.id) && value(book).failedDays(lineId, example.at) < GIVE_UP_DAYS) };
+    } catch (error) {
+      tell(`例子没读到，这一轮不带例子：${messageOf(error)}`);
+      return { shown: [], must: false };
+    }
+  }
+
+  // The live lines past the cap of `live` that an example must be judged on.
+  function forcedPast(live, date, tell) {
+    if (typeof allLiveLines !== "function" || !teachings) return [];
+    try {
+      const known = new Set(live.map((line) => line?.lineId));
+      return list(allLiveLines(date)).filter((line) => isText(line?.lineId) && !known.has(line.lineId) && examplesFor(line, tell).must);
+    } catch (error) {
+      tell(`前 8 条以外的线没读到，教过的线可能轮不到：${messageOf(error)}`);
+      return [];
+    }
+  }
+
+  // Put on record how the round went for the examples in `evidence`, those judged before left alone.
+  function markExamples({ lineId, lineName }, evidence, mark) {
+    const given = new Set(evidence.hidden.examples.values());
+    if (!given.size) return;
+    try {
+      const kept = value(teachings);
+      for (const { id, state } of kept.view(lineId)) if (given.has(id) && state !== "judged") mark(kept, id);
+    } catch (error) {
+      say(`例子判没判的这一笔没记上（${lineName}）：${messageOf(error)}`);
     }
   }
 
@@ -245,7 +299,10 @@ export function createAnswerer({
     }), lineName);
     const evidence = buildAnswerEvidence({
       date, at, lineId, lineName, facts: themes.map((facts) => cleanReasons(facts, lineName)), news,
-      judgment: shared.judgment, rules: shared.rules, stageToday: shared.stageToday,
+      judgment: shared.judgment, rules: shared.rules,
+      // Read again now: the lines before this one took minutes, and the owner may have taught or voided one since.
+      examples: examplesFor(entry, shared.tell).shown,
+      stageToday: shared.stageToday,
       // The model's own earlier answer goes in even with the owner's roles taken out.
       previous: entry.previous,
     });
@@ -260,14 +317,20 @@ export function createAnswerer({
     if (reply?.status !== "done") {
       const reason = isText(reply?.reason) ? reply.reason : ERRORED;
       say(`答案这一轮没出来（${lineName}）：${reason}`);
+      if (reply?.status === "failed") markExamples(entry, evidence, (kept, exampleId) => kept.failed({ exampleId, day: date, run: reply.run, reason }));
       return fail(lineId, date, reply?.run, reason);
     }
     const resolved = resolveAnswer(reply.output, evidence);
     const lead = themes[0];
     // Filed under the day asked, not the day the model ran.
-    value(book).add({
+    const record = value(book).add({
       lineId, lineName, day: date, run: reply.run, themeIds, resolved,
       evidenceSummary: { from: lead.from, ignition: lead.ignition ?? null, columns: list(lead.columns).map(({ symbol, name }) => ({ symbol, name })) },
+    });
+    const symbolOf = new Map(evidence.examples.map((example) => [evidence.hidden.examples.get(example.id), evidence.hidden.stocks.get(example.stock)]));
+    markExamples(entry, evidence, (kept, exampleId) => {
+      const said = list(resolved.stocks).find((stock) => stock.symbol === symbolOf.get(exampleId));
+      kept.judged({ exampleId, run: reply.run, answerId: record.id, after: said ? { identity: said.identity, suffix: said.suffix ?? null } : null });
     });
     try {
       // No theme, nothing written to a theme and nothing proposed: only the line's ignition and catalyst.
@@ -298,9 +361,17 @@ export function createAnswerer({
         say(`答案这轮没用上模型：${ready?.reason ?? "模型用不了。"}`);
         return [];
       }
+      // The examples are read more than once a line: what is wrong with them is said once a round.
+      const told = new Set();
+      const tell = (line) => {
+        if (told.has(line)) return;
+        told.add(line);
+        say(line);
+      };
       let facts, live;
       try {
         live = list(liveLines(date));
+        live = [...live, ...forcedPast(live, date, tell)];
         facts = list(await board.factsOf({ date, stripRoles, proposedDragonOf: proposedDragonsOf(live, date) }));
       } catch (error) {
         say(`答案这轮没取到行情的事实：${messageOf(error)}`);
@@ -337,10 +408,10 @@ export function createAnswerer({
           const own = byLine.get(line.lineId);
           const themes = own?.length ? own : [themelessFacts(line, date)].filter(Boolean);
           if (!themes.length) continue;
+          const named = { lineId: line.lineId, lineName: isText(line.lineName) ? line.lineName : themes[0].line.name };
           entries.push({
-            lineId: line.lineId,
-            lineName: isText(line.lineName) ? line.lineName : themes[0].line.name,
-            themes, live: line, lineUp: line.lineUp,
+            ...named, themes, live: line, lineUp: line.lineUp,
+            ...(examplesFor(named, tell).must ? { must: true } : {}),
             previous: previousOf(line.lineId, date),
           });
         }
@@ -350,7 +421,7 @@ export function createAnswerer({
       }
       // A line tried earlier today (it failed) already has its place; a new one takes one of the room left.
       let fresh = 0;
-      const picked = pickLines(entries.map((entry) => ({ lineId: entry.lineId, facts: entry.themes, previous: entry.previous, lineUp: entry.lineUp })), date)
+      const picked = pickLines(entries.map((entry) => ({ lineId: entry.lineId, facts: entry.themes, previous: entry.previous, lineUp: entry.lineUp, must: entry.must })), date)
         .filter((lineId) => done.has(lineId) || (fresh < room && ++fresh));
       if (!picked.length) return results;
 
@@ -364,7 +435,7 @@ export function createAnswerer({
       }
       let stageToday = null;
       try { stageToday = stageOf(date) ?? null; } catch { /* no stage */ }
-      const shared = { judgment: judgmentText, rules: await gatherRules(), stageToday };
+      const shared = { judgment: judgmentText, rules: await gatherRules(), stageToday, tell };
 
       const byId = new Map(entries.map((entry) => [entry.lineId, entry]));
       let stopped = null;

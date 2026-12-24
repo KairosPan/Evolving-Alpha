@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { TABS, placeholderPage, renderInto, renderShell, routeFromHash } from "../shell-ui.js";
+import { readFile } from "node:fs/promises";
+import { TABS, createRedraw, placeholderPage, renderInto, renderShell, routeFromHash } from "../shell-ui.js";
 
 const shell = (options = {}) => renderShell({ tab: "holdings", phaseLabel: "盘中", clock: "10:42", pageHtml: "<p>页</p>", theme: "light", ...options });
 
@@ -254,4 +255,251 @@ test("the window scroll comes back after the markup is replaced, and is left alo
   const still = fakeDocument({ scrollY: 300, jump: false });
   renderInto(still.root, FORM, still.doc);
   assert.deepEqual(still.scrolls, []);
+});
+
+// ---- createRedraw: background redraws wait for an open identity list and for pinyin ----
+
+// Events go through the document's capture listeners, the page's own (`page`,
+// on the document), then the window's, as in a browser. Time moves by hand.
+function redrawFixture() {
+  const capture = new Map(), bubble = new Map(), timers = new Map();
+  const into = (map) => ({ addEventListener: (type, fn, options) => { assert.equal(Boolean(options), map === capture); map.set(type, [...(map.get(type) ?? []), fn]); } });
+  let draws = 0, page = () => {}, clock = 0, last = 0;
+  const redraw = createRedraw({
+    draw: () => draws++, doc: into(capture), view: into(bubble), now: () => clock,
+    timers: { setTimeout: (fn, ms) => { timers.set(++last, { fn, at: clock + ms }); return last; }, clearTimeout: (id) => timers.delete(id) },
+  });
+  const control = (identity) => ({
+    isConnected: true, open: undefined, matches(selector) {
+      if (selector === ":open") {
+        if (this.open === undefined) throw new SyntaxError("unknown pseudo-class");
+        return this.open;
+      }
+      return identity;
+    },
+  });
+  const fire = (type, target, extra = {}) => {
+    const event = { type, target, ...extra };
+    for (const fn of capture.get(type) ?? []) fn(event);
+    page(event);
+    for (const fn of bubble.get(type) ?? []) fn(event);
+  };
+  const pass = (ms) => {
+    for (const until = clock + ms; ;) {
+      const due = [...timers].filter(([, timer]) => timer.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) { clock = until; return; }
+      timers.delete(due[0]);
+      clock = due[1].at;
+      due[1].fn();
+    }
+  };
+  return { redraw, fire, pass, select: control(true), box: control(false), other: control(false), timers, get draws() { return draws; }, set page(fn) { page = fn; } };
+}
+
+test("with nothing in the way a redraw is synchronous", () => {
+  const f = redrawFixture();
+  f.redraw.request();
+  assert.equal(f.draws, 1);
+  // A control that is only focused, or another select, holds nothing.
+  f.fire("pointerdown", f.other);
+  f.redraw.request();
+  assert.equal(f.draws, 2);
+});
+
+for (const [name, start] of [["the mouse", (f) => f.fire("pointerdown", f.select)], ["a key", (f) => f.fire("keydown", f.select, { key: "ArrowDown" })]]) {
+  for (const [ending, end] of [["change", (f) => f.fire("change", f.select)], ["blur", (f) => f.fire("focusout", f.select)], ["Escape", (f) => f.fire("keydown", f.select, { key: "Escape" })]]) {
+    test(`polls wait while the identity list opened with ${name}; its ${ending} draws once, and the next poll draws`, () => {
+      const f = redrawFixture();
+      start(f);
+      f.redraw.request();
+      f.redraw.request();
+      f.pass(29000);
+      assert.equal(f.draws, 0);
+      end(f);
+      assert.equal(f.draws, 1);
+      f.redraw.request();
+      assert.equal(f.draws, 2, "still focused after a pick: nothing is held");
+      f.pass(60000);
+      assert.deepEqual([f.draws, f.timers.size], [2, 0]);
+    });
+  }
+}
+
+test("nothing waited: an ending draws nothing", () => {
+  const f = redrawFixture();
+  f.fire("pointerdown", f.select);
+  f.fire("change", f.select);
+  f.pass(1000);
+  assert.equal(f.draws, 0);
+});
+
+test("a list seen open is held for as long as it is open, then let go", () => {
+  const f = redrawFixture();
+  f.select.open = false;
+  f.fire("pointerdown", f.select);
+  f.redraw.request();
+  f.pass(300);
+  f.select.open = true;
+  f.pass(120000);
+  assert.equal(f.draws, 0);
+  f.select.open = false;
+  f.pass(200);
+  assert.deepEqual([f.draws, f.timers.size], [1, 0]);
+});
+
+test("a list never seen open is let go after 30 s: closed proves nothing where no list was ever seen open", () => {
+  for (const open of [undefined, false]) {
+    const f = redrawFixture();
+    f.select.open = open;
+    f.fire("pointerdown", f.select);
+    f.redraw.request();
+    f.pass(29000);
+    assert.equal(f.draws, 0);
+    f.pass(1100);
+    assert.deepEqual([f.draws, f.timers.size], [1, 0]);
+    // A key held down is one press, not a new half minute each time it repeats.
+    f.fire("keydown", f.select, { key: "Enter" });
+    f.redraw.request();
+    for (let i = 0; i < 31; i++) { f.fire("keydown", f.select, { key: "Enter", repeat: true }); f.pass(1000); }
+    assert.equal(f.draws, 2);
+  }
+});
+
+test("once a list was seen open this visit, one still closed a second after the press is let go", () => {
+  const f = redrawFixture();
+  f.select.open = false;
+  f.fire("pointerdown", f.select);
+  f.select.open = true;
+  f.pass(200);
+  f.select.open = false;
+  f.fire("change", f.select);
+  // Enter on the select, focused and closed after the pick, opens nothing.
+  f.fire("keydown", f.select, { key: "Enter" });
+  f.redraw.request();
+  f.pass(800);
+  assert.equal(f.draws, 0, "it may still be opening");
+  f.pass(300);
+  assert.deepEqual([f.draws, f.timers.size], [1, 0]);
+  // Another list, drawn since, that does open is held past both limits.
+  const next = { ...f.select, open: false };
+  f.fire("pointerdown", next);
+  f.redraw.request();
+  f.pass(500);
+  next.open = true;
+  f.pass(60000);
+  assert.equal(f.draws, 1);
+});
+
+test("a press that opens no list holds nothing: another button, or a select that is disabled", () => {
+  for (const [disabled, type, extra] of [[false, "pointerdown", { button: 2 }], [false, "pointerdown", { button: 1 }], [true, "pointerdown", { button: 0 }], [true, "keydown", { key: "Enter" }]]) {
+    const f = redrawFixture();
+    f.select.disabled = disabled;
+    f.fire(type, f.select, extra);
+    f.redraw.request();
+    assert.equal(f.draws, 1, JSON.stringify([disabled, type, extra]));
+  }
+});
+
+test("what the person's own write brings back waits for no limit, only for a list seen open or for pinyin", () => {
+  const f = redrawFixture();
+  f.fire("pointerdown", f.select);
+  f.redraw.request();
+  f.redraw.request({ own: true });
+  assert.deepEqual([f.draws, f.timers.size], [1, 0]);
+  f.select.open = true;
+  f.fire("pointerdown", f.select);
+  f.redraw.request({ own: true });
+  assert.equal(f.draws, 1);
+  f.select.open = false;
+  f.pass(200);
+  assert.equal(f.draws, 2);
+  f.fire("compositionstart", f.box);
+  f.redraw.request({ own: true });
+  assert.equal(f.draws, 2);
+  f.fire("compositionend", f.box);
+  assert.equal(f.draws, 3);
+});
+
+test("a redraw from any page waits for pinyin; its end draws once, after the page kept the text", () => {
+  const f = redrawFixture();
+  let kept = "", drawn = null;
+  f.page = (event) => { if (event.type === "compositionend") { kept = "抗"; assert.equal(f.draws, 0); drawn = kept; } };
+  f.fire("compositionstart", f.box);
+  f.redraw.request(); // the news page's poll, say
+  f.redraw.request();
+  f.pass(60000);
+  assert.equal(f.draws, 0);
+  f.fire("compositionend", f.box);
+  assert.deepEqual([f.draws, drawn], [1, "抗"]);
+});
+
+test("a control that is gone, with no event to say so, holds nothing", () => {
+  for (const hold of ["select", "box"]) {
+    const f = redrawFixture();
+    const start = () => f.fire(hold === "select" ? "pointerdown" : "compositionstart", f[hold]);
+    start();
+    f.redraw.request();
+    f[hold].isConnected = false;
+    f.pass(200);
+    assert.equal(f.draws, 1, "the redraw that waited");
+    f[hold].isConnected = true;
+    start();
+    f[hold].isConnected = false;
+    f.redraw.request();
+    assert.equal(f.draws, 2, "the next one");
+  }
+});
+
+test("a tab change draws at once and lets go of the hold", () => {
+  const f = redrawFixture();
+  f.fire("compositionstart", f.box);
+  f.redraw.request();
+  f.redraw.now();
+  assert.equal(f.draws, 1);
+  f.redraw.request();
+  assert.equal(f.draws, 2);
+  f.pass(1000);
+  assert.deepEqual([f.draws, f.timers.size], [2, 0]);
+});
+
+test("a click elsewhere is the person's own: what it draws is not held, and drawn once", () => {
+  const f = redrawFixture();
+  f.page = (event) => { if (event.type === "click") f.redraw.request(); };
+  f.fire("pointerdown", f.select);
+  f.fire("click", f.select);
+  assert.equal(f.draws, 0, "the click that opened the list");
+  f.fire("click", f.other);
+  assert.equal(f.draws, 1);
+  f.pass(1000);
+  assert.equal(f.draws, 1);
+});
+
+test("a press on a button is not lost to the redraw that waited: the blur draws after the click", () => {
+  const f = redrawFixture();
+  const seen = [];
+  f.page = (event) => { if (event.type === "click") seen.push(f.draws); };
+  f.fire("pointerdown", f.select);
+  f.redraw.request();
+  f.fire("pointerdown", f.other);
+  f.fire("focusout", f.select);
+  assert.equal(f.draws, 0, "the button under the pointer is still there");
+  f.fire("pointerup", f.other);
+  f.fire("click", f.other);
+  assert.deepEqual([seen, f.draws], [[0], 1]);
+  // A press whose end never comes holds it a second at most.
+  f.fire("pointerdown", f.select);
+  f.redraw.request();
+  f.fire("pointerdown", f.other);
+  f.fire("focusout", f.select);
+  f.pass(1200);
+  assert.equal(f.draws, 2);
+});
+
+test("app.js: every page's onChange goes through the hold; what the person does draws at once", async () => {
+  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+  const made = [...app.matchAll(/= create(?!Redraw|ThemeEditor)\w+\(\{([^\n]*)/g)].map((m) => m[1]);
+  assert.equal(made.length, 7);
+  for (const options of made) assert.match(options, /onChange: redraw\.request\b/);
+  assert.match(app.slice(app.indexOf('"hashchange"')), /redraw\.now\(\);\n  window\.scrollTo/);
+  assert.equal(app.match(/\brenderInto\(/g).length, 1);
 });

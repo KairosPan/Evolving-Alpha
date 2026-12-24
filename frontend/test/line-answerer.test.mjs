@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createAnswerer } from "../line-answerer.mjs";
 import { createAnswerBook } from "../line-answers.mjs";
+import { createTeachingBook } from "../line-teachings.mjs";
 
 const DATE = "2026-12-02";
 const DATES = ["2026-11-26", "2026-11-27", "2026-11-30", "2026-12-01", DATE];
@@ -55,7 +56,7 @@ function memoryStore() {
 }
 
 // Lines l1..lN, each with one theme t1..tN; `extra` themes are added as given.
-function setup({ count = 2, ready = { ok: true }, request = null, extra = [], liveExtra = {}, rules = ["主升期里高标断了是回踩。"], now = () => new Date("2026-12-02T21:00:00+08:00"), book: givenBook = null, lineFactsOf = null, moreLive = [], find = null, deps = {} } = {}) {
+function setup({ count = 2, ready = { ok: true }, request = null, extra = [], liveExtra = {}, rules = [{ id: "rule-1", text: "主升期里高标断了是回踩。" }], now = () => new Date("2026-12-02T21:00:00+08:00"), book: givenBook = null, lineFactsOf = null, moreLive = [], find = null, deps = {} } = {}) {
   const calls = { factsOf: [], lineFactsOf: [], liveLines: [], requests: [], applied: [], find: 0, rules: 0, judgment: 0, logs: [] };
   const ids = Array.from({ length: count }, (_, i) => i + 1);
   const board = {
@@ -273,7 +274,7 @@ test("evidence carrying a paragraph number or a link is not sent", async () => {
 test("a headline or a rule with a paragraph number or a link is dropped, logged, and the line still answered", async () => {
   const { answerer, calls, store } = setup({
     count: 1,
-    rules: ["照这一条来，见 https://example.test/x", "主升期里高标断了是回踩。"],
+    rules: [{ id: "rule-1", text: "照这一条来，见 https://example.test/x" }, { id: "rule-2", text: "主升期里高标断了是回踩。" }],
     find: () => [
       { id: "f1", time: "2026-12-01 08:30", title: "l1 新规发布", url: "https://example.test/f1" },
       { id: "f2", time: "2026-12-01 09:30", title: "l1 详见 http://example.test/f2", url: "https://example.test/f2" },
@@ -284,7 +285,8 @@ test("a headline or a rule with a paragraph number or a link is dropped, logged,
   assert.deepEqual(results.map((r) => [r.lineId, r.status]), [["l1", "done"]]);
   assert.equal(calls.requests.length, 1);
   assert.deepEqual(calls.requests[0].news.map((item) => item.title), ["l1 新规发布"]);
-  assert.deepEqual(calls.requests[0].rules, ["主升期里高标断了是回踩。"]);
+  assert.deepEqual(calls.requests[0].rules, [{ id: "r1", text: "主升期里高标断了是回踩。" }]);
+  assert.equal(calls.requests[0].hidden.rules.get("r1"), "rule-2");
   assert.equal(calls.logs.filter((line) => line.includes("带段落号或链接")).length, 3);
   assert.deepEqual(store.lines.map((r) => r.kind), ["answer"]);
 });
@@ -351,13 +353,13 @@ test("the answer waits for the day book and goes on once the day lands", async (
 test("paragraph numbers in the owner's rules are stripped, not a reason to fail", async () => {
   const { answerer, calls, store } = setup({
     count: 1,
-    rules: ["回踩不换方向（P0403）。", "活口分两种(P0183)，先看谁回流（P0341、P0342）。", "照 P0187、P0188 看身位。", "（P0001）", "TOP2024 这种不是段落号。"],
+    rules: ["回踩不换方向（P0403）。", "活口分两种(P0183)，先看谁回流（P0341、P0342）。", "照 P0187、P0188 看身位。", "（P0001）", "TOP2024 这种不是段落号。"].map((text, i) => ({ id: `rule-${i + 1}`, text })),
   });
   const results = await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
   assert.deepEqual(results.map((r) => [r.lineId, r.status]), [["l1", "done"]]);
   assert.equal(calls.requests.length, 1);
   // Between two words one space stays; a word that only ends in P and four digits is not a citation.
-  assert.deepEqual(calls.requests[0].rules, ["回踩不换方向。", "活口分两种，先看谁回流。", "照 看身位。", "TOP2024 这种不是段落号。"]);
+  assert.deepEqual(calls.requests[0].rules.map((rule) => rule.text), ["回踩不换方向。", "活口分两种，先看谁回流。", "照 看身位。", "TOP2024 这种不是段落号。"]);
   assert.doesNotMatch(JSON.stringify(calls.requests[0]), /(?<![A-Za-z0-9])P\d{4}/);
   assert.deepEqual(store.lines.map((r) => r.kind), ["answer"]);
 });
@@ -427,4 +429,238 @@ test("a line whose theme was taken off the list is answered from the pools", asy
   assert.deepEqual(calls.lineFactsOf.map((input) => input.line.id), ["l2"]);
   assert.deepEqual(book.ofDay(DATE).find((r) => r.lineId === "l2").themeIds, []);
   assert.deepEqual(calls.applied.find((input) => input.lineId === "l2").themes, []);
+});
+
+// ---- the owner's rules and examples ----
+
+test("a rule keeps its id when its citations are taken out", async () => {
+  const { answerer, calls } = setup({
+    count: 1,
+    rules: [{ id: "rule-a", text: "主升期里高标断了是回踩（P0321）" }, { id: "rule-b", text: "（P0001）" }, { id: "rule-c", text: "退潮不接力。" }],
+  });
+  await answerer.answer({ date: DATE, at: "2026-12-02T20:30:00+08:00" });
+  const [evidence] = calls.requests;
+  assert.deepEqual(evidence.rules, [{ id: "r1", text: "主升期里高标断了是回踩" }, { id: "r2", text: "退潮不接力。" }]);
+  assert.equal(evidence.hidden.rules.get("r1"), "rule-a");
+  assert.equal(evidence.hidden.rules.get("r2"), "rule-c", "the one dropped does not shift the rest");
+});
+
+// A book of examples: each taught in the order given, on the day before DATE.
+function examplesOf(...taught) {
+  const store = memoryStore();
+  let n = 0;
+  const book = createTeachingBook({ store, now: () => new Date("2026-12-02T09:00:00+08:00"), newId: () => `j${++n}` });
+  for (const over of taught) book.add({
+    by: "owner", lineName: over.lineId, themeId: "t1", name: "某只", day: "2026-12-01", identity: "跟风", why: "没带出别人", answerId: "old", before: null, evidenceFile: null, ...over,
+  });
+  return { book, store, kinds: (kind) => store.lines.filter((record) => record.kind === kind) };
+}
+const L1_FIRST = { opId: "x-l1", lineId: "l1", symbol: "sz000011", name: "l1甲" };
+const ASK = { date: DATE, at: "2026-12-02T20:30:00+08:00" };
+
+test("only this line's examples are given", async () => {
+  const examples = examplesOf(L1_FIRST, { opId: "x-l2", lineId: "l2", symbol: "sz000099", name: "别处" });
+  const { answerer, calls } = setup({ count: 3, deps: { teachings: () => examples.book } });
+  await answerer.answer(ASK);
+  const given = new Map(calls.requests.map((evidence) => [evidence.lineId, evidence]));
+  assert.deepEqual(given.get("l1").examples, [{ id: "x1", stock: "s1", name: "l1甲", date: "2026-12-01", identity: "跟风", why: "没带出别人" }]);
+  assert.equal(given.get("l1").hidden.examples.get("x1"), "x-l1");
+  assert.deepEqual(given.get("l2").examples.map((x) => [x.id, x.stock, x.name]), [["x1", null, "别处"]]);
+  assert.deepEqual(given.get("l3").examples, []);
+});
+
+// A line answered the day before, with nothing new on DATE.
+function quietLine() {
+  const members = [{ symbol: "sz990001", name: "静甲", short: "", days: DATES.map((d) => day(d)) }, { symbol: "sz990002", name: "静乙", short: "", days: DATES.map((d) => day(d)) }];
+  const store = memoryStore();
+  let n = 0;
+  const book = createAnswerBook({ store, now: () => new Date("2026-12-02T21:00:00+08:00"), newId: () => `a${++n}` });
+  book.add({ lineId: "quiet", lineName: "quiet", day: "2026-12-01", run: "r0", themeIds: ["tq"], resolved: { stocks: [], stage: { pick: "还在走", events: [] } }, evidenceSummary: {} });
+  return {
+    book, store,
+    extra: [({ stripRoles }) => themeFacts({ themeId: "tq", lineId: "quiet", stripRoles, members })],
+    moreLive: [{ lineId: "quiet", lineName: "quiet", themeIds: ["tq"], lineUp: 0, words: [], stocks: new Map() }],
+  };
+}
+const QUIET = { opId: "x-q", lineId: "quiet", symbol: "sz990001", name: "静甲" };
+
+test("a live line past the eighth is asked only when an example waits on it; still eight a night", async () => {
+  const live = Array.from({ length: 9 }, (_, i) => ({ lineId: `l${i + 1}`, lineName: `l${i + 1}`, themeIds: [`t${i + 1}`], lineUp: 20 - i, words: [], stocks: new Map() }));
+  const asked = async (deps) => {
+    const { answerer, calls } = setup({ count: 9, deps: { liveLines: () => live.slice(0, 8), allLiveLines: () => live, ...deps } });
+    await answerer.answer(ASK);
+    return { lines: calls.requests.map((evidence) => evidence.lineId), logs: calls.logs };
+  };
+  const ninth = examplesOf({ ...L1_FIRST, opId: "x-l9", lineId: "l9" });
+  assert.deepEqual((await asked({ teachings: () => ninth.book })).lines, ["l9", "l1", "l2", "l3", "l4", "l5", "l6", "l7"]);
+  const capped = ["l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8"];
+  // Judged now, and with no examples at all: the eight as before.
+  assert.equal(ninth.kinds("judged").length, 1);
+  assert.deepEqual((await asked({ teachings: () => ninth.book })).lines, capped);
+  assert.deepEqual((await asked({})).lines, capped);
+  // The longer list that cannot be read leaves the eight.
+  const broken = await asked({ teachings: () => ninth.book, allLiveLines: () => { throw new Error("坏了"); } });
+  assert.deepEqual(broken.lines, capped);
+  assert.ok(broken.logs.some((line) => line.includes("坏了")));
+});
+
+test("a line with an example not judged yet is asked without news, first", async () => {
+  const examples = examplesOf(QUIET);
+  const { answerer, calls } = setup({ count: 9, ...quietLine(), deps: { teachings: () => examples.book } });
+  await answerer.answer(ASK);
+  assert.deepEqual(calls.requests.map((evidence) => evidence.lineId), ["quiet", "l1", "l2", "l3", "l4", "l5", "l6", "l7"]);
+  // Judged, it waits for news like any other; so does one with no example.
+  assert.equal(examples.kinds("judged").length, 1);
+  for (const teachings of [() => examples.book, null]) {
+    const later = setup({ count: 1, ...quietLine(), deps: { teachings } });
+    await later.answerer.answer(ASK);
+    assert.deepEqual(later.calls.requests.map((evidence) => evidence.lineId), ["l1"]);
+  }
+});
+
+test("a line answered today is not asked again for a new example", async () => {
+  const examples = examplesOf();
+  const { answerer, calls } = setup({ count: 1, deps: { teachings: () => examples.book } });
+  await answerer.answer(ASK);
+  examples.book.add({ ...L1_FIRST, by: "owner", lineName: "l1", themeId: "t1", day: DATE, identity: "跟风", why: "没带出别人", answerId: "a1" });
+  assert.deepEqual((await answerer.answer(ASK)).map((r) => r.status), ["skipped"]);
+  assert.equal(calls.requests.length, 1);
+  assert.equal(examples.book.pending("l1").length, 1);
+});
+
+test("an answer marks the examples it was given as judged", async () => {
+  const examples = examplesOf(L1_FIRST, { opId: "x-gone", lineId: "l1", symbol: "sz000099", name: "不在了" }, { opId: "x-old", lineId: "l1", symbol: "sz000012", name: "l1乙" });
+  examples.book.judged({ exampleId: "x-old", run: "r0", answerId: "a0", after: null });
+  const { answerer, book } = setup({ count: 1, deps: { teachings: () => examples.book } });
+  await answerer.answer(ASK);
+  const record = book.latest("l1");
+  assert.deepEqual(examples.kinds("judged").slice(1).map(({ exampleId, run, answerId, after }) => ({ exampleId, run, answerId, after })), [
+    { exampleId: "x-gone", run: "run-1", answerId: record.id, after: null },
+    { exampleId: "x-l1", run: "run-1", answerId: record.id, after: { identity: "还看不出", suffix: null } },
+  ]);
+});
+
+test("an example taught while the model runs is left for the next round", async () => {
+  const examples = examplesOf(L1_FIRST);
+  const { answerer } = setup({ count: 1, deps: { teachings: () => examples.book }, request: (evidence) => {
+    examples.book.add({ opId: "x-new", by: "owner", lineId: "l1", lineName: "l1", themeId: "t1", symbol: "sz000012", name: "l1乙", day: "2026-12-01", identity: "淘汰", why: "掉队了", answerId: "old" });
+    return { status: "done", run: "run-1", output: answerFor(evidence) };
+  } });
+  await answerer.answer(ASK);
+  assert.deepEqual(examples.book.pending("l1").map((x) => x.id), ["x-new"]);
+});
+
+test("a round the model did not come through marks a failure", async () => {
+  const examples = examplesOf(L1_FIRST);
+  const failing = setup({ count: 1, deps: { teachings: () => examples.book }, request: () => ({ status: "failed", run: "run-x", reason: "模型这一轮超时了。" }) });
+  await failing.answerer.answer(ASK);
+  assert.deepEqual(examples.kinds("failed").map(({ exampleId, day: on, run, reason }) => ({ exampleId, on, run, reason })),
+    [{ exampleId: "x-l1", on: DATE, run: "run-x", reason: "模型这一轮超时了。" }]);
+  assert.deepEqual(examples.book.pending("l1").map((x) => x.id), ["x-l1"], "asked again the next night");
+  assert.equal(examples.kinds("judged").length, 0);
+});
+
+test("a round that never started marks nothing", async () => {
+  const dirty = ({ stripRoles }) => ({ ...themeFacts({ themeId: "t1", lineId: "l1", prefix: "00001", stripRoles }), ignition: { date: "2026-11-30", driver: "见 https://example.test/x" } });
+  const live = [{ lineId: "l1", lineName: "l1", themeIds: ["t1"], lineUp: 20, words: [], stocks: new Map() }];
+  for (const [label, options, status] of [
+    ["cap", { count: 1, request: () => ({ status: "skipped", reason: "今天答案已经跑满 12 次。" }) }, "skipped"],
+    ["busy", { count: 1, request: () => ({ status: "skipped", reason: "正忙。", busy: true }) }, "skipped"],
+    ["dirty", { count: 0, extra: [dirty], moreLive: live }, "failed"],
+  ]) {
+    const examples = examplesOf(L1_FIRST);
+    const { answerer } = setup({ ...options, deps: { teachings: () => examples.book } });
+    assert.deepEqual((await answerer.answer(ASK)).map((r) => r.status), [status], label);
+    assert.deepEqual(examples.store.lines.map((record) => record.kind), ["example"], label);
+  }
+});
+
+test("a teaching book that throws does not stop the round", async () => {
+  const unreadable = setup({ count: 2, deps: { teachings: () => { throw new Error("EACCES"); } } });
+  assert.deepEqual((await unreadable.answerer.answer(ASK)).map((r) => r.status), ["done", "done"]);
+  assert.deepEqual(unreadable.calls.requests.map((evidence) => evidence.examples), [[], []]);
+  assert.ok(unreadable.calls.logs.some((line) => line.includes("EACCES")));
+  assert.ok(unreadable.book.has("l1", DATE));
+
+  const examples = examplesOf(L1_FIRST);
+  examples.store.appendLine = () => { throw new Error("ENOSPC"); };
+  const unwritable = setup({ count: 1, deps: { teachings: () => examples.book } });
+  assert.deepEqual((await unwritable.answerer.answer(ASK)).map((r) => r.status), ["done"]);
+  assert.ok(unwritable.book.has("l1", DATE));
+  assert.equal(unwritable.calls.applied.length, 1);
+  assert.ok(unwritable.calls.logs.some((line) => line.includes("ENOSPC")));
+});
+
+test("an example with a paragraph number is dropped, the line is still asked", async () => {
+  const examples = examplesOf({ ...L1_FIRST, why: "照 P0403 讲是跟风" }, { opId: "x-link", lineId: "l1", symbol: "sz000099", name: "别处", why: "见 https://example.test/x" },
+    { opId: "x-ok", lineId: "l1", symbol: "sz000012", name: "l1乙" });
+  const { answerer, calls } = setup({ count: 1, deps: { teachings: () => examples.book } });
+  assert.deepEqual((await answerer.answer(ASK)).map((r) => r.status), ["done"]);
+  assert.deepEqual([...calls.requests[0].hidden.examples.values()], ["x-ok"]);
+  assert.equal(calls.logs.filter((line) => line.includes("例子") && line.includes("带段落号或链接")).length, 2, "each said once");
+  assert.deepEqual(examples.kinds("judged").map((record) => record.exampleId), ["x-ok"]);
+});
+
+test("an example the model cannot be shown does not have its line asked without news", async () => {
+  const examples = examplesOf({ ...QUIET, why: "照 P0403 讲是跟风" });
+  const { answerer, calls } = setup({ count: 1, ...quietLine(), deps: { teachings: () => examples.book } });
+  await answerer.answer(ASK);
+  assert.deepEqual(calls.requests.map((evidence) => evidence.lineId), ["l1"]);
+});
+
+test("a line whose rounds fail three days running is no longer asked first for its example", async () => {
+  const nights = ["2026-11-30", "2026-12-01", DATE];
+  for (const failing of ["dirty", "throws"]) {
+    const examples = examplesOf({ ...QUIET, day: "2026-11-27" });
+    const [{ at: taught }] = examples.store.lines;
+    let clock = new Date(taught);
+    const night = async (n, over = {}) => {
+      clock = new Date(Date.parse(taught) + n * 86_400_000);
+      const quiet = quietLine();
+      if (failing === "dirty") {
+        const [make] = quiet.extra;
+        quiet.extra = [(input) => ({ ...make(input), ignition: { date: "2026-11-30", driver: "见 https://example.test/x" } })];
+      }
+      const run = setup({ count: 0, ...quiet, book, deps: { teachings: () => examples.book }, request: () => { throw new Error("boom"); }, ...over });
+      return { results: await run.answerer.answer({ ...ASK, date: nights[n - 1] ?? DATE }), calls: run.calls };
+    };
+    const store = memoryStore();
+    let n = 0;
+    const book = createAnswerBook({ store, now: () => clock, newId: () => `a${++n}` });
+    book.add({ lineId: "quiet", lineName: "quiet", day: "2026-11-27", run: "r0", themeIds: ["tq"], resolved: { stocks: [], stage: { pick: "还在走", events: [] } }, evidenceSummary: {} });
+    for (const i of [1, 2, 3]) assert.deepEqual((await night(i)).results.map((r) => [r.lineId, r.status]), [["quiet", "failed"]], `${failing}, night ${i}`);
+    assert.deepEqual((await night(4)).results, [], `${failing}, the fourth night: nothing new on the line`);
+    assert.deepEqual(examples.store.lines.map((record) => record.kind), ["example"], "nothing extra on record");
+    if (failing === "throws") {
+      // Asked for news of its own, the line still has the example.
+      const sealed = [{ symbol: "sz990001", name: "静甲", short: "", days: DATES.map((d) => (d === DATE ? up(d, 1) : day(d))) }, { symbol: "sz990002", name: "静乙", short: "", days: DATES.map((d) => day(d)) }];
+      const { calls } = await night(4, { extra: [({ stripRoles }) => themeFacts({ themeId: "tq", lineId: "quiet", stripRoles, members: sealed })] });
+      assert.deepEqual(calls.requests.map((evidence) => evidence.examples.length), [1]);
+    }
+  }
+});
+
+test("an example voided or taught while an earlier line is asked is seen by the later line", async () => {
+  // Both lines have one to be judged; l1 has more limit-ups, so it is asked first.
+  const examples = examplesOf(L1_FIRST, { opId: "x-void", lineId: "l2", symbol: "sz000021", name: "l2甲" });
+  const { answerer, calls } = setup({ count: 2, deps: { teachings: () => examples.book }, request: (evidence, n) => {
+    if (n === 1) {
+      examples.book.void({ targetId: "x-void", why: "撤了" });
+      examples.book.add({ opId: "x-new", by: "owner", lineId: "l2", lineName: "l2", themeId: "t2", symbol: "sz000022", name: "l2乙", day: "2026-12-01", identity: "淘汰", why: "掉队了", answerId: "old" });
+    }
+    return { status: "done", run: `run-${n}`, output: answerFor(evidence) };
+  } });
+  await answerer.answer(ASK);
+  assert.deepEqual(calls.requests.map((evidence) => [evidence.lineId, ...evidence.hidden.examples.values()]), [["l1", "x-l1"], ["l2", "x-new"]]);
+});
+
+test("an answer that came but could not be stored leaves the example pending", async () => {
+  const examples = examplesOf(L1_FIRST);
+  const { answerer, book, store } = setup({ count: 1, deps: { teachings: () => examples.book } });
+  const append = store.appendLine;
+  store.appendLine = (file, record) => { if (record.kind === "answer") throw new Error("ENOSPC"); return append(file, record); };
+  assert.deepEqual((await answerer.answer(ASK)).map((r) => r.status), ["failed"]);
+  assert.equal(book.has("l1", DATE), false);
+  assert.deepEqual(examples.store.lines.map((record) => record.kind), ["example"]);
+  assert.deepEqual(examples.book.pending("l1").map((x) => x.id), ["x-l1"]);
 });
