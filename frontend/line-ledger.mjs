@@ -14,6 +14,8 @@
 // `origin` (from meta.origin, only when whole): what the decision came out
 // of, { kind: "newWord", word, record } for a new word after the close
 // (record: the new-words.jsonl run's id).
+// `teach` (from meta.teach, a non-empty string): the owner's judged example
+// (teachings.jsonl) the record was written for.
 // The ten decision kinds and what their records add:
 //   line.create   { line: { id, name, catalyst, events, links, pending } }
 //   line.rename   { lineId, name, before: { name, pending } }
@@ -38,7 +40,9 @@
 //     Not undone here: a deleted theme comes back by being put on the list.
 //   theme.change  { themeId, themeName?, lineId, action, before, after }   (whole theme objects or null)
 //     action: create, rename, members, append, retire (the rules); role (the
-//     owner adopted an identity); ignition (an answer's ignition and catalysts)
+//     owner adopted an identity); ignition (an answer's ignition and catalysts);
+//     edit (the list edited by hand, by the owner or a session; `lineId` null
+//     when the theme is linked to no line, and undoing it makes no link)
 // A folded line carries `ignition`: the date (YYYY-MM-DD) or null. Once a line
 // has one, only the owner moves it; anyone else undoes it first.
 // Line ids in records are the surviving line (merges followed). Only these
@@ -66,7 +70,7 @@ const KINDS = new Set(["line.create", "line.rename", "line.catalyst", "line.igni
 const BY = new Set(["rule", "model", "owner", "session"]);
 const AGENTS = new Set(["model", "session"]);
 const OWNERS = new Set(["agent", "owner"]);
-const ACTIONS = new Set(["create", "rename", "members", "append", "retire", "role", "ignition"]);
+const ACTIONS = new Set(["create", "rename", "members", "append", "retire", "role", "ignition", "edit"]);
 
 const FIXED_TAG = "这个标签的归属你撤回过，agent 不能再改。";
 const FIXED_MERGE = "这两条线你拆开过，agent 不能再并。";
@@ -298,9 +302,13 @@ function applyUndo(s, t) {
     }
     case "theme.change": {
       const now = s.themes.get(t.themeId);
+      if (t.action === "edit" && !now) {
+        s.last.set(t.themeId, clone(t.before));
+        return;
+      }
       // Undoing what the rules did hands the theme to the owner; undoing an
-      // adoption or an answer's ignition leaves it with whoever kept it.
-      const kept = (t.action === "role" || t.action === "ignition") && now ? now.owner : "owner";
+      // adoption, an answer's ignition or a hand edit leaves it with whoever kept it.
+      const kept = (t.action === "role" || t.action === "ignition" || t.action === "edit") && now ? now.owner : "owner";
       s.themes.set(t.themeId, { lineId: now ? now.lineId : t.lineId ?? null, owner: kept });
       s.last.set(t.themeId, clone(t.before));
       if (kept === "owner") s.fixedThemes.add(t.themeId);
@@ -338,6 +346,7 @@ function baseOf(meta) {
     why: typeof meta.why === "string" ? meta.why : "", evidence: cleanStrings(meta.evidence),
     ...(typeof meta.day === "string" && DAY_RE.test(meta.day) ? { day: meta.day } : {}),
     ...(isOrigin(meta.origin) ? { origin: { kind: meta.origin.kind, word: meta.origin.word, record: meta.origin.record } } : {}),
+    ...(isId(meta.teach) ? { teach: meta.teach } : {}),
   };
 }
 

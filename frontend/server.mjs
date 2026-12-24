@@ -1676,22 +1676,33 @@ export function createWorkbenchServer({
     {
       // PUT and DELETE write one whole theme, so repeating them changes
       // nothing and they take no opId. The path names the theme.
+      // A PUT may say who edits (?by=session; the owner when left out).
       path: /^\/api\/themes\/(.+)$/,
+      query: { PUT: ["by"] },
       methods: {
-        PUT: async (req, res, [id]) => {
+        PUT: async (req, res, [id], query) => {
           if (!THEME_ID_RE.test(id)) throw badRequest("题材编号不对，刷新页面后再试。");
+          const by = query.get("by") ?? "owner";
+          if (by !== "owner" && by !== "session") throw badRequest("by 只能是 owner 或 session。");
           const input = await body(req);
           if (!isPlainObject(input) || Object.keys(input).some((key) => !THEME_KEYS.includes(key)))
             throw badRequest(`保存题材只能带这些内容：${THEME_KEYS.join("、")}。`);
           if (input.id !== undefined && input.id !== id)
             throw badRequest("请求里的题材编号和地址里的不一样，刷新页面后再试。");
+          const service = themesService();
+          const before = service.list().find((theme) => theme.id === id) ?? null;
           let theme;
           try {
-            theme = await themesService().upsert({ ...input, id });
+            theme = await service.upsert({ ...input, id });
           } catch (error) {
             // The service's reason is written for the page; pass it through.
             if (error instanceof RangeError) throw badRequest(error.message);
             throw error;
+          }
+          try {
+            await lineService().ownerEdited?.(before, theme, by);
+          } catch (error) {
+            console.error(`改题材后账本没记上：${error?.message ?? error}`);
           }
           json(res, 200, { theme });
         },
@@ -1877,9 +1888,10 @@ export function createWorkbenchServer({
           res.end();
           return;
         }
-        // A route that takes a query names its keys, each given once at most.
-        if (url.search && (!route.query || [...url.searchParams.keys()].some((key) => !route.query.includes(key) || url.searchParams.getAll(key).length > 1)))
-          throw badRequest(route.query ? `这个接口的查询参数只能是 ${route.query.join("、")}，各一个。` : "这个接口不带查询参数。");
+        // A route that takes a query names its keys (for every method, or by method), each given once at most.
+        const queryKeys = Array.isArray(route.query) ? route.query : route.query?.[req.method] ?? null;
+        if (url.search && (!queryKeys || [...url.searchParams.keys()].some((key) => !queryKeys.includes(key) || url.searchParams.getAll(key).length > 1)))
+          throw badRequest(queryKeys ? `这个接口的查询参数只能是 ${queryKeys.join("、")}，各一个。` : "这个接口不带查询参数。");
         const write = !READ_METHODS.has(req.method);
         if (write && !guardWrite(req, "x-workbench-token")) {
           json(res, 403, {

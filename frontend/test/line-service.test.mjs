@@ -10,6 +10,7 @@ import { createLineService } from "../line-service.mjs";
 import { createNamer } from "../line-model.mjs";
 import { buildNamingEvidence, validateNaming } from "../line-naming.mjs";
 import { createAnswerBook } from "../line-answers.mjs";
+import { createTeachingBook } from "../line-teachings.mjs";
 
 const NOW = "2026-12-14T03:00:00.000Z";
 const T1 = "2026-12-14T02:00:00.000Z";
@@ -2102,4 +2103,193 @@ test("an afternoon restart before the day's review leaves the close to closeDay:
   answering.resolve();
   await lines.settled();
   assert.equal(lines.closeSettled(DATE), true);
+});
+
+// --- A hand edit of a theme's list (2026-12-24) ---------------------------------
+
+const HAND_WHY = "这个题材被你手工改过，agent 不再动它。";
+const ROBOT = {
+  ...theme("robot", "机器人", ["sh600797"]),
+  cores: [{ symbol: "sh600376", name: "首开股份", role: "前龙头，参股宇树" }, { symbol: "sh600797", name: "浙大网新", role: "龙头" }],
+  followers: [{ symbol: "sz000409", name: "云鼎科技", role: "同题材观察" }],
+};
+const listedAs = (themes, id) => themes.list().find((x) => x.id === id);
+// What the page does: the list saved first, then the ledger told.
+async function edit({ themes, lines }, id, change, by = "owner") {
+  const before = listedAs(themes, id);
+  const after = await themes.upsert({ ...structuredClone(before), ...change(structuredClone(before)) });
+  await lines.ownerEdited(before, after, by);
+  return { before, after };
+}
+const withRole = (symbol, role) => (x) => ({ cores: x.cores.map((m) => (m.symbol === symbol ? { ...m, role } : m)), followers: x.followers.map((m) => (m.symbol === symbol ? { ...m, role } : m)) });
+
+// The agent's own theme, made by a look.
+async function agentTheme(t, options) {
+  const all = await setup(t, options);
+  await namedLine(all.lines);
+  await all.lines.look({ date: DATE, stocks: POOL, at: T1 });
+  assert.equal(all.lines.state().themes.get("line-l1").owner, "agent");
+  return all;
+}
+
+test("an owner's edit of an owner's theme is recorded and can be undone", async (t) => {
+  const all = await setup(t, { seed: [ROBOT] });
+  const { lines, themes, records } = all;
+  await lines.bootstrap();
+  const count = records().length;
+  const { before, after } = await edit(all, "robot", (x) => ({
+    ...withRole("sh600376", "跟风，参股宇树")(x), description: "新说明", reasonWords: ["机器人"],
+    ignition: { date: "2026-12-10", driver: "发布会" }, catalysts: [{ date: "2026-12-11", text: "订单" }],
+  }));
+  assert.equal(records().length, count + 1);
+  const made = records().at(-1);
+  assert.deepEqual([made.kind, made.action, made.by, made.why, made.day], ["theme.change", "edit", "owner", "你在编辑框里改的", DATE]);
+  assert.equal(made.lineId, lines.state().themes.get("robot").lineId);
+  assert.deepEqual([made.before, made.after], [before, after]);
+  assert.deepEqual(lines.state().last.get("robot"), after);
+  assert.equal(lines.changes(DATE).find((c) => c.id === made.id).canUndo, true);
+  await lines.undo(made.id);
+  assert.deepEqual(listedAs(themes, "robot"), before);
+  assert.equal(lines.state().themes.get("robot").owner, "owner");
+});
+
+test("undoing an edit takes away the sources it added", async (t) => {
+  const all = await setup(t, { seed: [ROBOT] });
+  await all.lines.bootstrap();
+  await edit(all, "robot", () => ({ sources: [{ label: "公告", url: "https://example.com/a" }] }));
+  await all.lines.undo(all.records().at(-1).id);
+  assert.deepEqual(listedAs(all.themes, "robot").sources ?? [], []);
+});
+
+test("an edit of a theme no line is linked to is recorded, and undone without a link", async (t) => {
+  const all = await setup(t, { seed: [ROBOT] });
+  const { before } = await edit(all, "robot", () => ({ name: "人形机器人" }));
+  assert.equal(all.records().length, 1);
+  assert.equal(all.records()[0].lineId, null);
+  await all.lines.undo(all.records()[0].id);
+  assert.deepEqual(listedAs(all.themes, "robot"), before);
+  assert.equal(all.lines.state().themes.has("robot"), false);
+});
+
+test("a hand edit of an agent's theme hands it over at once, and is still undoable", async (t) => {
+  await t.test("an adoption and a look later it is still the owner's", async (t) => {
+    const all = await agentTheme(t);
+    const { lines, themes, records, answers } = all;
+    await edit(all, "line-l1", (x) => ({ followers: x.followers.slice(1), description: "我的说明" }));
+    const [link, made] = records().slice(-2);
+    assert.deepEqual([link.kind, link.by, link.owner, link.why], ["theme.link", "rule", "owner", HAND_WHY]);
+    assert.deepEqual([made.kind, made.action], ["theme.change", "edit"]);
+    const { symbol } = listedAs(themes, "line-l1").cores[0];
+    const { id: answerId } = answers.add({ lineId: "l1", lineName: "国产算力", day: DATE, run: "run1", themeIds: ["line-l1"], evidenceSummary: {}, resolved: { ...RESOLVED, stocks: [{ symbol, identity: "总龙", suffix: null }] } });
+    await lines.adopt({ themeId: "line-l1", symbol, identity: "总龙", answerId });
+    const mine = listedAs(themes, "line-l1");
+    const higher = POOL.map((s) => (s.symbol === "sh603496" ? { ...s, streak: 6 } : s));
+    await lines.look({ date: DATE, stocks: higher, at: T2 });
+    assert.equal(lines.state().themes.get("line-l1").owner, "owner");
+    const now = listedAs(themes, "line-l1");
+    assert.deepEqual([now.cores, now.description], [mine.cores, "我的说明"]);
+  });
+  await t.test("the edit is undone, the theme stays the owner's", async (t) => {
+    const all = await agentTheme(t);
+    const { before } = await edit(all, "line-l1", (x) => ({ cores: [...x.cores].reverse() }));
+    await all.lines.undo(all.records().at(-1).id);
+    assert.deepEqual(listedAs(all.themes, "line-l1"), before);
+    assert.equal(all.lines.state().themes.get("line-l1").owner, "owner");
+    await all.lines.look({ date: DATE, stocks: POOL, at: T2 });
+    assert.equal(all.lines.state().themes.get("line-l1").owner, "owner");
+  });
+  await t.test("an edit of what the hand-edit check does not compare leaves it the agent's, undone too", async (t) => {
+    const all = await agentTheme(t);
+    await edit(all, "line-l1", () => ({ reasonWords: ["算力"] }));
+    assert.equal(all.lines.state().themes.get("line-l1").owner, "agent");
+    await all.lines.undo(all.records().at(-1).id);
+    assert.equal(all.lines.state().themes.get("line-l1").owner, "agent");
+  });
+  await t.test("an earlier edit nobody recorded is not hidden by this one", async (t) => {
+    const all = await agentTheme(t);
+    await all.themes.upsert({ ...listedAs(all.themes, "line-l1"), description: "没记上的手改" });
+    await edit(all, "line-l1", () => ({ reasonWords: ["算力"] }));
+    assert.equal(all.lines.state().themes.get("line-l1").owner, "owner");
+  });
+});
+
+test("an edit that changes nothing, or a new theme, records nothing", async (t) => {
+  const all = await setup(t, { seed: [ROBOT] });
+  await all.lines.bootstrap();
+  const count = all.records().length;
+  await edit(all, "robot", () => ({}));
+  const made = await all.themes.upsert(theme("fresh", "新题材", ["sh600126"]));
+  await all.lines.ownerEdited(null, made, "owner");
+  await all.lines.ownerEdited(undefined, made, "owner");
+  assert.equal(all.records().length, count);
+});
+
+async function taught(t, { teachings, log } = {}) {
+  let book = null;
+  const deps = { teachings: { inUse: (id) => (teachings ?? book).inUse(id), void: (x) => (teachings ?? book).void(x) } };
+  const all = await setup(t, { seed: [ROBOT], deps, log });
+  let n = 0;
+  book = createTeachingBook({ store: all.store, now: () => NOW, newId: () => `void${++n}` });
+  await all.lines.bootstrap();
+  const lineId = all.lines.state().themes.get("robot").lineId;
+  book.add({ opId: "op1", by: "owner", lineId, lineName: "机器人", themeId: "robot", symbol: "sh600376", name: "首开股份", day: DATE, identity: "跟风", why: "只靠间接持股", answerId: "a1" });
+  const inUse = () => book.inUse(lineId).map((x) => x.id);
+  return { ...all, inUse };
+}
+
+test("an edit that changes a taught stock's identity voids its example", async (t) => {
+  for (const [what, change, stays] of [
+    ["another identity", withRole("sh600376", "龙头，参股宇树"), false],
+    ["only the note", withRole("sh600376", "前龙头，换了备注"), true],
+    ["another stock", withRole("sh600797", "前龙头"), true],
+    ["the example's own identity", withRole("sh600376", "跟风，参股宇树"), true],
+    ["taken off the list", (x) => ({ cores: x.cores.slice(1) }), true],
+    ["no identity any more", withRole("sh600376", "同题材观察"), true],
+  ]) {
+    await t.test(what, async (t) => {
+      const all = await taught(t);
+      await edit(all, "robot", change);
+      assert.deepEqual(all.inUse(), stays ? ["op1"] : []);
+      assert.equal(all.records().at(-1).action, "edit");
+    });
+  }
+});
+
+test("an example that cannot be voided is logged, and the edit stands", async (t) => {
+  const logged = [];
+  const teachings = { inUse: () => [{ id: "op1", symbol: "sh600376", identity: "跟风" }], void: () => { throw new Error("磁盘满了"); } };
+  const all = await taught(t, { teachings, log: (text) => logged.push(text) });
+  await edit(all, "robot", withRole("sh600376", "龙头"));
+  assert.equal(all.records().at(-1).action, "edit");
+  assert.ok(logged.some((text) => text.includes("磁盘满了")), logged.join("\n"));
+});
+
+test("a session's edit says so", async (t) => {
+  const all = await setup(t, { seed: [ROBOT] });
+  await all.lines.bootstrap();
+  await edit(all, "robot", () => ({ name: "人形机器人" }), "session");
+  const made = all.records().at(-1);
+  assert.deepEqual([made.by, made.why], ["session", "会话里改的"]);
+});
+
+test("the changes list says what a hand edit changed", async (t) => {
+  const drop = (symbol) => (x) => ({ cores: x.cores.filter((m) => m.symbol !== symbol), followers: x.followers.filter((m) => m.symbol !== symbol) });
+  const add = { symbol: "sh600126", name: "杭钢股份", role: "同题材观察" };
+  for (const [change, text] of [
+    [withRole("sh600376", "跟风，参股宇树"), "题材“机器人”手工改过：首开股份 前龙头 → 跟风"],
+    [withRole("sz000409", "跟风"), "题材“机器人”手工改过：云鼎科技 同题材观察 → 跟风"],
+    [(x) => ({ followers: [add] }), "题材“机器人”手工改过：加 杭钢股份；去 云鼎科技"],
+    [drop("sz000409"), "题材“机器人”手工改过：去 云鼎科技"],
+    [() => ({ name: "人形机器人" }), "题材“人形机器人”手工改过：改名 机器人 → 人形机器人"],
+    [() => ({ description: "新说明" }), "题材“机器人”手工改过：改了内容"],
+    [withRole("sh600376", "前龙头，换了备注"), "题材“机器人”手工改过：改了内容"],
+    [(x) => ({ cores: [...x.cores].reverse() }), "题材“机器人”手工改过：改了内容"],
+    [(x) => ({ ...withRole("sh600376", "跟风")(x), followers: [add], name: "人形", description: "新说明" }),
+      "题材“人形”手工改过：首开股份 前龙头 → 跟风；加 杭钢股份；去 云鼎科技；改名 机器人 → 人形；改了内容"],
+  ]) {
+    const all = await setup(t, { seed: [ROBOT] });
+    await all.lines.bootstrap();
+    await edit(all, "robot", change);
+    assert.equal(all.lines.changes(DATE).at(-1).text, text);
+  }
 });

@@ -532,3 +532,21 @@ test("a theme unlinked is no longer linked, is kept as deleted by whom, and cann
   assert.equal(foldLedger(back).removed.has("t1"), false);
   assert.equal(foldLedger(back).themes.get("t1").owner, "owner");
 });
+
+test("teach is kept on a record", () => {
+  const s = foldLedger(twoLines());
+  const plan = (teach) => planDecision(s, { kind: "theme.change", themeId: "t1", lineId: "l1", action: "role", before: { id: "t1" }, after: { id: "t1" } }, meta(3, { by: "owner", teach })).record;
+  assert.equal(plan("op-1").teach, "op-1");
+  for (const bad of [undefined, null, "", 7, {}]) assert.equal(Object.hasOwn(plan(bad), "teach"), false);
+});
+
+test("undoing an edit of a theme no line is linked to makes no link", () => {
+  const edit = { kind: "theme.change", themeId: "t1", lineId: null, action: "edit", before: { id: "t1", name: "旧" }, after: { id: "t1", name: "新" } };
+  let r = apply([], edit, meta(1, { by: "owner" }));
+  assert.equal(foldLedger(r).last.get("t1").name, "新");
+  r = undo(r, "r1", meta(2, { by: "owner" }));
+  const s = foldLedger(r);
+  assert.equal(s.themes.has("t1"), false);
+  assert.equal(s.fixedThemes.has("t1"), false);
+  assert.equal(s.last.get("t1").name, "旧");
+});

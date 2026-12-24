@@ -599,3 +599,39 @@ test("POST /api/lines/decisions: the owner or a session may bind a word by the w
   const other = await post({ by: "owner", decisions: [{ kind: "tag.generic", tag: "JEPA", match: "word", why: "x" }] });
   assert.equal(other.status, 400);
 });
+
+// 2026-12-24: a save in the edit box is told to the lines ledger.
+async function themesRoute(t, lines) {
+  const store = await tempStore(t);
+  const q = { id: "q", name: "量子", description: "", index: null, cores: [{ symbol: "sz000001", name: "平安银行", role: "龙头" }], followers: [], universeNote: "" };
+  const themes = createThemesService({ store, seed: [q], resolveNames: async () => new Map() });
+  const { call } = await serve(t, { store, themes, lines, lineModel: fakeModel() });
+  const put = (path, change = {}) => call("PUT", path, { headers: JSON_HEADERS, body: JSON.stringify({ ...q, ...change }) });
+  return { q, themes, call, put };
+}
+
+test("PUT /api/themes/:id tells the lines service what was edited and by whom", async (t) => {
+  const told = [];
+  const { q, themes, call, put } = await themesRoute(t, { ...fakeLines(), ownerEdited: async (...args) => { told.push(args); } });
+  assert.equal((await put("/api/themes/q", { name: "量子一" })).status, 200);
+  assert.equal((await put("/api/themes/q?by=session", { name: "量子二" })).status, 200);
+  assert.equal((await put("/api/themes/q?by=owner", { name: "量子三" })).status, 200);
+  assert.deepEqual(told.map(([before, after, by]) => [before.name, after.name, by]), [["量子", "量子一", "owner"], ["量子一", "量子二", "session"], ["量子二", "量子三", "owner"]]);
+  assert.deepEqual(told[0][0], q);
+  assert.equal((await put("/api/themes/new", { id: "new", name: "新的" })).status, 200);
+  assert.equal(told.at(-1)[0], null);
+  for (const path of ["/api/themes/q?by=model", "/api/themes/q?by=", "/api/themes/q?by=owner&by=session", "/api/themes/q?who=owner"])
+    assert.equal((await put(path, { name: "不该存" })).status, 400, path);
+  assert.equal((await call("DELETE", "/api/themes/q?by=session")).status, 400);
+  assert.equal(themes.list().find((x) => x.id === "q").name, "量子三");
+  assert.equal(told.length, 4);
+});
+
+test("a save whose record fails is still saved, and logged", async (t) => {
+  const logged = [];
+  t.mock.method(console, "error", (...args) => logged.push(args.join(" ")));
+  const { themes, put } = await themesRoute(t, { ...fakeLines(), ownerEdited: async () => { throw new TypeError("账本坏了"); } });
+  assert.equal((await put("/api/themes/q", { name: "量子一" })).status, 200);
+  assert.equal(themes.list()[0].name, "量子一");
+  assert.ok(logged.some((line) => line.includes("账本坏了")));
+});

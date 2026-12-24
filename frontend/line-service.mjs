@@ -36,10 +36,11 @@ import { randomUUID } from "node:crypto";
 import { LEDGER_FILE, ROUND_WHY, foldLedger, lineOf, planDecision, planUndo, tagKey } from "./line-ledger.mjs";
 import { groupByLines, meetsNamingBar, lineCounts } from "./line-groups.mjs";
 import { pickRound, unboundTagsOf, handKeysOf, tagsOfGroup } from "./line-neighbors.mjs";
-import { QUIET_DAYS, planThemeSync, themeForLine, wordsOf } from "./line-themes.mjs";
+import { HAND_EDITED_WHY, QUIET_DAYS, handEdited, planThemeSync, themeForLine, wordsOf } from "./line-themes.mjs";
 import { newWordTheme } from "./new-word-theme.mjs";
 import { noRoomReason } from "./themes-service.mjs";
-import { withIdentity } from "./role-identity.mjs";
+import { identityOf, withIdentity } from "./role-identity.mjs";
+import { shortRole } from "./role-tracks.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
 import { newWordCandidates } from "./new-word-candidates.mjs";
@@ -78,6 +79,8 @@ const NO_IGNITION = "这份答案没有起爆日和驱动。";
 const ANSWER_WHY = "模型答“谁是龙头”";
 const isNewWordOrigin = (r) => r?.origin?.kind === "newWord" && typeof r.origin.word === "string" && r.origin.word !== "";
 const ADOPT_WHY = "你采纳了模型的提议";
+const EDIT_WHY = Object.freeze({ owner: "你在编辑框里改的", session: "会话里改的" });
+const VOID_WHY = Object.freeze({ owner: "你在编辑框里改了它的身份", session: "会话里改了它的身份" });
 
 const BEIJING_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
 const beijingDate = (iso) => {
@@ -115,6 +118,34 @@ const membersOf = (theme) => [...(theme?.cores ?? []), ...(theme?.followers ?? [
 const names = (members) => members.map((m) => m.name).join("、");
 const monthDay = (date) => (typeof date === "string" ? date.slice(5) : "");
 
+// The stocks on both lists whose identity word is not the same: [{ symbol, name, from, to }], roles whole.
+function identityChanges(before, after) {
+  const had = new Map(membersOf(before).map((m) => [m.symbol, m.role]));
+  return membersOf(after)
+    .filter((m) => had.has(m.symbol) && identityOf(had.get(m.symbol)) !== identityOf(m.role))
+    .map((m) => ({ symbol: m.symbol, name: m.name, from: had.get(m.symbol), to: m.role }));
+}
+
+// What a hand edit changed: identities, who came and went, the name; anything
+// else (a note, the order, the words) only as changed content.
+function editText(before, after) {
+  const word = (role) => (identityOf(role) ?? shortRole(role)) || "没写身份";
+  const turned = identityChanges(before, after);
+  const had = new Set(membersOf(before).map((m) => m.symbol));
+  const has = new Set(membersOf(after).map((m) => m.symbol));
+  const added = membersOf(after).filter((m) => !had.has(m.symbol));
+  const gone = membersOf(before).filter((m) => !has.has(m.symbol));
+  const said = new Set(turned.map((x) => x.symbol));
+  const stayed = (list) => (list ?? []).filter((m) => had.has(m.symbol) && has.has(m.symbol)).map((m) => (said.has(m.symbol) ? { ...m, role: null } : m));
+  const rest = (theme) => ({ ...theme, name: null, cores: stayed(theme?.cores), followers: stayed(theme?.followers) });
+  const parts = turned.map((x) => `${x.name} ${word(x.from)} → ${word(x.to)}`);
+  if (added.length) parts.push(`加 ${names(added)}`);
+  if (gone.length) parts.push(`去 ${names(gone)}`);
+  if (before?.name !== after?.name) parts.push(`改名 ${before?.name} → ${after?.name}`);
+  if (parts.length === 0 || !sameTheme(rest(before), rest(after))) parts.push("改了内容");
+  return parts.join("；");
+}
+
 function themeChangeText(r) {
   const name = r.after?.name ?? r.before?.name ?? r.themeName ?? r.themeId;
   switch (r.action) {
@@ -144,6 +175,7 @@ function themeChangeText(r) {
       const date = r.after?.ignition?.date;
       return date && date !== r.before?.ignition?.date ? `题材“${name}”的起爆日写成 ${monthDay(date)}` : `题材“${name}”的催化更新了`;
     }
+    case "edit": return `题材“${name}”手工改过：${editText(r.before, r.after)}`;
     default: return `题材“${name}”改了`;
   }
 }
@@ -184,6 +216,8 @@ function textOf(r, byId) {
  *   (reasonsOf, days) or null; namer: { name(input) } or null (Task 10);
  *   askTimeoutMs: how long a look waits for an ask of the day's reasons;
  *   answers: the answer book (line-answers.mjs, byId) or null, for adopt();
+ *   teachings: the owner's judged examples (line-teachings.mjs) or null: a
+ *   hand edit that gives a stock another identity voids its example;
  *   answerer: { answer({ date, at }) } (line-answerer.mjs) or null: after each
  *   close, once its naming call has ended (named or not, and with nothing to
  *   name), the closed day is answered; settled() waits for it too. An answer
@@ -217,6 +251,7 @@ export function createLineService({
   namer = null,
   askTimeoutMs = ASK_TIMEOUT_MS,
   answers = null,
+  teachings = null,
   answerer = null,
   inSession = (at) => getWorkbenchPhase(at).phase === "mid",
   answerRetryMs = ANSWER_RETRY_MS,
@@ -291,7 +326,7 @@ export function createLineService({
     chain = result.catch(() => {});
     return result;
   };
-  const meta = (at, by, extra = {}) => ({ id: newId(), at, by, run: extra.run ?? null, why: extra.why ?? "", evidence: extra.evidence ?? [], day: extra.day, origin: extra.origin });
+  const meta = (at, by, extra = {}) => ({ id: newId(), at, by, run: extra.run ?? null, why: extra.why ?? "", evidence: extra.evidence ?? [], day: extra.day, origin: extra.origin, teach: extra.teach });
   // A line id short enough that its theme id (line-<id>) stays within 32 characters.
   const shortId = () => String(newId()).replaceAll("-", "").slice(0, 12);
 
@@ -1130,6 +1165,39 @@ export function createLineService({
     return (await writeTheme(theme, next, "ignition", m)).saved;
   }
 
+  // The theme list was edited by hand and is saved already: only the ledger is
+  // written here. An agent's theme goes to the owner first: any later change
+  // of it would take the edited list for the agent's own last write (and a
+  // hand-over after the edit's record would keep the edit from being undone).
+  function ownerEditedNow(before, after, by) {
+    if (!before || sameTheme(before, after)) return;
+    const s = state();
+    const link = s.themes.get(after.id);
+    const lineId = lineOf(s, link?.lineId)?.id ?? null;
+    const last = s.last.get(after.id);
+    const at = isoOf(now());
+    const day = dayOfNow();
+    if (link?.owner === "agent" && (handEdited(after, before) || (last && handEdited(after, last)))) {
+      record({ kind: "theme.link", themeId: after.id, themeName: after.name, lineId, owner: "owner" }, meta(at, "rule", { why: HAND_EDITED_WHY, day }));
+    }
+    record({ kind: "theme.change", themeId: after.id, themeName: after.name, lineId, action: "edit", before, after }, meta(at, by, { why: EDIT_WHY[by], day }));
+    if (teachings && lineId) voidChanged(lineId, identityChanges(before, after), by);
+  }
+
+  // The line's examples of stocks now given another identity than the example's.
+  // A stock left without one (only a note, or off the list) keeps its example.
+  function voidChanged(lineId, changed, by) {
+    try {
+      const to = new Map(changed.map((x) => [x.symbol, identityOf(x.to)]));
+      for (const example of teachings.inUse(lineId)) {
+        const identity = to.get(example.symbol) ?? null;
+        if (identity !== null && identity !== example.identity) teachings.void({ targetId: example.id, why: VOID_WHY[by] });
+      }
+    } catch (error) {
+      log(`改了身份，原来的例子没撤成：${error?.message ?? error}`);
+    }
+  }
+
   async function undoNow(recordId) {
     const all = load();
     // Filed under the day of the record it undoes, so the two are shown together.
@@ -1143,7 +1211,7 @@ export function createLineService({
       if (!sameTheme(current, target.after)) throw new RangeError(CHANGED_SINCE);
       if (target.before === null) themes.remove(target.themeId);
       // upsert keeps what an input leaves out: say outright that these were not there.
-      else await themes.upsert({ ignition: null, catalysts: [], reasonWords: [], ...target.before });
+      else await themes.upsert({ ignition: null, catalysts: [], reasonWords: [], ...(current?.sources ? { sources: [] } : {}), ...target.before });
     }
     append(planned.record);
   }
@@ -1306,6 +1374,8 @@ export function createLineService({
       const at = isoOf(now());
       record({ kind: "theme.unlink", themeId, ...(typeof themeName === "string" ? { themeName } : {}) }, meta(at, "owner", { why: "你从名单删了这个题材。", day: dayOfNow() }));
     }),
+    /** A theme saved by hand (PUT /api/themes/:id), as it was (null: a new one, not recorded) and is; by "owner" or "session". */
+    ownerEdited: (before, after, by) => serial(() => ownerEditedNow(before, after, by)),
     /** @returns {Promise<{ applied: string[], proposals: string[] }>} record ids written; theme ids only proposed to */
     applyAnswer: (input) => serial(() => applyAnswerNow(input)),
     /** The owner adopts one stock's proposed identity on one theme. @throws {RangeError} */
