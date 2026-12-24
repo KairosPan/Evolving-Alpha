@@ -42,7 +42,7 @@ function manualTime(start) {
         if (due.length === 0) break;
         const [id, t] = due[0];
         pending.delete(id);
-        at = t.due;
+        at = Math.max(at, t.due); // one the clock was set past fires late, as after a sleep
         t.fn();
       }
       at = end;
@@ -69,6 +69,7 @@ async function setup(t, { runPlan, configure = async () => CONFIG, enabled = tru
     store, directory, lane, enabled, configure,
     runPlan: async (input) => { calls.push(input); return runPlan ? runPlan(input, calls.length, time) : { output: OUTPUT }; },
     now: time.now,
+    timers: time.timers,
     newId: () => `run-${++n}`,
     log: (line) => logs.push(line),
   });
@@ -299,6 +300,33 @@ test("off, or no login: skipped with why", async (t) => {
   assert.throws(() => parsePlanModelSwitch("yes"), { message: "LUNHUI_PLAN_MODEL 只能写 on 或 off。" });
 });
 
+test("a run the machine slept through is stopped at the wake and tried again; a long one is left alone", async (t) => {
+  const waiting = (input) => new Promise((_, reject) => input.signal.addEventListener("abort", () => reject(failure("ABORTED"))));
+  const { model, calls, store, time } = await setup(t, { runPlan: (input, n) => (n === 1 ? waiting(input) : { output: OUTPUT }) });
+  const asked = model.request({ ...MIDDAY, evidence: evidenceOf("midday") });
+  await until(() => calls.length === 1);
+  time.advance(20 * 60_000); // twenty minutes of thinking, awake
+  await settle();
+  assert.equal(calls[0].signal.aborted, false);
+  time.set(new Date(time.now().getTime() + 14 * 60_000)); // the lid was closed
+  time.advance(10_000);
+  assert.equal(calls[0].signal.aborted, true);
+  assert.deepEqual(await asked, { status: "done", run: "run-2", output: OUTPUT });
+  assert.deepEqual(store.readLines(PLAN_RUNS_FILE).records.map((r) => [r.run, r.ok, r.code]), [["run-1", false, "HARNESS_TIMEOUT"], ["run-2", true, null]]);
+  // Its watch ends with it.
+  assert.equal(time.pending(), 0);
+});
+
+test("the auction round is not tried again, asleep or not", async (t) => {
+  const waiting = (input) => new Promise((_, reject) => input.signal.addEventListener("abort", () => reject(failure("ABORTED"))));
+  const { model, calls, time } = await setup(t, { start: beijing("09:25:35"), runPlan: waiting });
+  const asked = model.request({ ...AUCTION, evidence: evidenceOf("auction") });
+  await until(() => calls.length === 1);
+  time.set(beijing("09:28:30"));
+  time.advance(10_000);
+  assert.deepEqual([(await asked).status, calls.length], ["failed", 1]);
+});
+
 test("each run gets its own directory under .runtime/plans and a line in plan-model-runs.jsonl", async (t) => {
   const { model, calls, store, directory, time } = await setup(t, { runPlan: (input, n) => { if (n === 1) throw failure("HARNESS_BUDGET_EXCEEDED"); return { output: OUTPUT }; } });
   // An old run directory goes; a recent one stays.
@@ -309,7 +337,7 @@ test("each run gets its own directory under .runtime/plans and a line in plan-mo
   const bookIds = ["P0480"];
   assert.equal((await model.request({ ...MIDDAY, evidence: evidenceOf("midday"), auctionOn: false, bookIds })).status, "done");
   assert.deepEqual(calls.map((c) => c.runDirectory), [join(directory, "run-1"), join(directory, "run-2")]);
-  assert.deepEqual(Object.keys(calls[0]).sort(), ["auctionOn", "bookIds", "evidence", "model", "runDirectory", "timeoutMs"]);
+  assert.deepEqual(Object.keys(calls[0]).sort(), ["auctionOn", "bookIds", "evidence", "model", "runDirectory", "signal", "timeoutMs"]);
   assert.equal(calls[0].model, "gpt-6.3-astra");
   assert.equal(calls[0].auctionOn, false);
   assert.equal(calls[0].bookIds, bookIds);

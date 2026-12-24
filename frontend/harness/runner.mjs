@@ -31,6 +31,9 @@ const readWhole = (tokens) =>
 const READ_TOKENS = 80000;
 // A plan's evidence may run to 512 KB (plan-evidence.mjs): the most the CLI hands over at once.
 const PLAN_READ_TOKENS = 131072;
+// How long an uncapped turn's accepted submission waits for the closing reply (2 s as a rule, 29 s
+// at most in 46 runs). Without one it is taken all the same: waiting on would lose the round.
+const CLOSING_MS = 30_000;
 const privateWrite = (path, text) => writeFile(path, text, { mode: 0o600, flag: "wx" });
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
@@ -53,7 +56,7 @@ async function createPrivateRun(runDirectory, inputs, maxBytes = MAX_INPUT_BYTES
 
 // The client owns tool state. The CLI gets values only, never paths or write access.
 // A validated submission stays in memory until the runtime confirms completion.
-function prepareTools({ reads, submit }) {
+function prepareTools({ reads, submit }, accepted = () => {}) {
   const seen = new Set();
   let submission;
   const guard = (exec) => {
@@ -86,6 +89,7 @@ function prepareTools({ reads, submit }) {
         const body = JSON.stringify(submit.validate(raw), null, 2) + "\n";
         if (Buffer.byteLength(body) > MAX_OUTPUT_BYTES) throw new Error("Output exceeds the byte budget.");
         submission = body;
+        accepted();
       } catch (error) {
         const { category, message } = submit.feedback(error);
         throw Object.assign(fail("INVALID_ANALYSIS", message), { category });
@@ -103,19 +107,32 @@ function prepareTools({ reads, submit }) {
 // tokens, 330 s) was thrown away whole (2026-12-21).
 async function runTurn({ directory, preset, options, invoke, validate, uncapped = false }) {
   const { signal, onEvent, onWorkerStarted, timeoutMs = 180000 } = options;
-  const { tools, getSubmission } = prepareTools(preset);
-  const startedAt = new Date().toISOString();
-  const result = await invoke({
-    directory,
-    instructions: preset.instructions + readWhole(uncapped ? PLAN_READ_TOKENS : READ_TOKENS),
-    task: preset.task,
-    tools,
-    ...(uncapped ? { uncapped } : { maxSteps: MAX_STEPS, maxToolCalls: MAX_TOOL_CALLS }),
-    timeoutMs,
-    signal,
-    onEvent,
-    onWorkerStarted,
+  const closing = new AbortController();
+  let wait = null;
+  const { tools, getSubmission } = prepareTools(preset, () => {
+    if (uncapped) wait = setTimeout(() => closing.abort(), CLOSING_MS);
   });
+  const startedAt = new Date().toISOString();
+  let result;
+  try {
+    result = await invoke({
+      directory,
+      instructions: preset.instructions + readWhole(uncapped ? PLAN_READ_TOKENS : READ_TOKENS),
+      task: preset.task,
+      tools,
+      ...(uncapped ? { uncapped } : { maxSteps: MAX_STEPS, maxToolCalls: MAX_TOOL_CALLS }),
+      timeoutMs,
+      signal: uncapped ? AbortSignal.any([closing.signal, ...(signal ? [signal] : [])]) : signal,
+      onEvent,
+      onWorkerStarted,
+    });
+  } catch (error) {
+    // Ended by the host's own wait after an accepted submission: the turn's work is done.
+    if (!closing.signal.aborted || signal?.aborted || !error?.result?.sessionId) throw error;
+    result = { ...error.result, exitCode: 0, turnEnd: "completed", metrics: { ...error.result.metrics, submitted: true }, closingReply: false };
+  } finally {
+    clearTimeout(wait);
+  }
   const { sessionId, turnEnd, exitCode, metrics, events } = result;
   const submission = getSubmission();
   if (signal?.aborted) throw fail("ABORTED", "Research run was cancelled.");
@@ -140,6 +157,7 @@ async function runTurn({ directory, preset, options, invoke, validate, uncapped 
     completedAt: new Date().toISOString(),
     steps: metrics.steps,
     toolCalls: metrics.toolCalls,
+    ...(result.closingReply === false ? { closingReply: false } : {}),
   };
   await privateWrite(join(directory, "harness.json"), JSON.stringify(harness, null, 2));
   await privateWrite(join(directory, `${preset.submit.field}.json`), submission);

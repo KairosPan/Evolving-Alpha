@@ -11,8 +11,9 @@
 // run, a retry included. It has all the time left to its deadline when it gets
 // the lane (the owner, 2026-12-24: no limits; one plan took 330 s to write on
 // 2026-12-21 and the 180 s it then had threw it away); under 1 s it does not
-// run. A dead connection does not eat the round: the CLI gives up on a silent
-// stream by itself and asks again. A failed run is
+// run. A run the machine slept through has a dead connection and would wait on
+// it till the deadline: it is stopped at the wake, as a run out of time. A
+// failed run is
 // tried once more when the round allows it (`retry`; never the auction
 // round), the cap allows it and there is still a second left to the
 // deadline. Each try gets its own run id and directory (directory/<run>/,
@@ -38,6 +39,8 @@ export const PLAN_COUNT_FILE = "plan-model.json";
 export const PLAN_RUNS_FILE = "plan-model-runs.jsonl";
 export const MAX_PLAN_RUNS = 7;
 const MIN_TIMEOUT_MS = 1000;
+// The clock looked at this often during a run; further apart than SLEPT_MS, the machine slept (runs lived through naps of 28 s).
+const WATCH_MS = 10_000, SLEPT_MS = 120_000;
 const OFF = "预案的模型关着。";
 const FULL = `今天预案已经跑满 ${MAX_PLAN_RUNS} 轮。`;
 const TAKEN = "模型一直被占着。";
@@ -70,6 +73,7 @@ export function createPlanModel({
   configure = loadAnalysisConfiguration,
   runPlan = runHarnessPlan,
   now = () => new Date(),
+  timers = globalThis,
   newId = randomUUID,
   keepDays = 45,
   log = () => {},
@@ -143,11 +147,22 @@ export function createPlanModel({
       return { uncounted: true };
     }
     const run = String(newId());
+    const slept = new AbortController();
+    let seen = now().getTime(), watch = null;
+    const look = () => {
+      const at = now().getTime();
+      if (at - seen > SLEPT_MS) return slept.abort();
+      seen = at;
+      watch = timers.setTimeout(look, WATCH_MS);
+      watch?.unref?.();
+    };
+    look();
     try {
       const result = await runPlan({
         evidence,
         runDirectory: join(directory, run),
         timeoutMs,
+        signal: slept.signal,
         model: config.runtime?.model,
         auctionOn,
         bookIds,
@@ -156,12 +171,14 @@ export function createPlanModel({
       note(round, evidence, run, ok ? null : "HARNESS_INCOMPLETE", timeoutMs);
       return ok ? { run, output: result.output } : { run, error: { code: "HARNESS_INCOMPLETE", retry: true } };
     } catch (error) {
-      const raw = typeof error?.code === "string" ? error.code : null;
+      const raw = slept.signal.aborted ? "HARNESS_TIMEOUT" : typeof error?.code === "string" ? error.code : null;
       const code = Object.hasOwn(safeErrors, raw) ? raw : "HARNESS_FAILED";
       log(`预案的模型这一轮没成（${run}） ${raw ?? code}`);
       note(round, evidence, run, code, timeoutMs);
       // Only what the model run itself went through is tried again: the harness and the check of its plan.
       return { run, error: { code, retry: retried(raw) } };
+    } finally {
+      if (watch !== null) timers.clearTimeout(watch);
     }
   }
 
