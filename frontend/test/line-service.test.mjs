@@ -2045,6 +2045,31 @@ test("closeSettled is false before the close round, false while answers are pend
   assert.equal(lines.closeSettled("2026-12-15"), false, "another day was not closed");
 });
 
+test("answersPending: a round of the date queued, going or to be tried again, whether or not the day closed", async (t) => {
+  const timers = manualTimers();
+  const gate = deferred();
+  let tries = 0;
+  const answerer = { answer: async () => {
+    tries += 1;
+    if (tries === 1) { await gate.promise; return [{ lineId: null, status: "waiting", reason: "还没进日线本" }]; }
+    return tries === 2 ? [failedAnswer] : [{ lineId: "l1", status: "done", run: "r1" }];
+  } };
+  const { lines } = await setup(t, { answerer, timers, now: EVENING });
+  assert.equal(lines.answersPending(DATE), false, "nothing asked, the day not closed");
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  assert.equal(lines.answersPending(DATE), true, "going");
+  assert.equal(lines.answersPending("2026-12-15"), false, "another day");
+  gate.resolve();
+  await lines.settled();
+  assert.equal(lines.answersPending(DATE), true, "waiting for the day book");
+  timers.fire();
+  await lines.settled();
+  assert.equal(lines.answersPending(DATE), true, "a failed line is to be asked again");
+  timers.fire();
+  await lines.settled();
+  assert.equal(lines.answersPending(DATE), false);
+});
+
 test("closeSettled without an answerer is true once closeDay ran", async (t) => {
   const { lines } = await setup(t, { now: EVENING });
   assert.equal(lines.closeSettled(DATE), false);

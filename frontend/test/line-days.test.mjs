@@ -73,6 +73,9 @@ test("the live lines: their themes, today's limit-ups first, eight at most", () 
   assert.deepEqual(found[0].words, ["量子", "抗量子密码", "量子0", "量子1", "量子2", "量子3"]);
   assert.equal(found[0].stocks.get("q0"), "量子0");
   assert.ok(!found.some((item) => item.lineId === "l-b" || item.lineId === "l-c"), "not live, or merged");
+  const all = liveLinesOf({ state, records, dates: ["2026-12-01", "2026-12-02"], limit: Infinity });
+  assert.equal(all.length, 10, "every live line when asked without the cap");
+  assert.deepEqual(all.slice(0, 8), found);
   // The theme links can be given in the theme list's order.
   const ordered = liveLinesOf({ state, records, dates: ["2026-12-01", "2026-12-02"], themeLinks: [["quantum2", { lineId: "l-c" }], ["quantum", { lineId: "l-a" }]] });
   assert.deepEqual(ordered[0].themeIds, ["quantum2", "quantum"]);

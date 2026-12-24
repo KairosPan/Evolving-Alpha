@@ -687,10 +687,10 @@ export function createWorkbenchServer({
   };
   // The stage the last key look of a day judged, from the look log.
   const stageOfDay = (date) => closingOf(readLooks(workbenchStore(), date).records)?.stage ?? null;
-  // The live lines as of `date`: the day records up to it.
-  const liveLinesOn = (date) => {
+  // The live lines as of `date`: the day records up to it; the first 8 unless `limit` is given.
+  const liveLinesOn = (date, limit) => {
     const records = new Map([...roleDayBook().days()].filter(([day]) => day <= date));
-    return liveLinesOf({ state: lineService().state(), records, dates: [...records.keys()].sort() });
+    return liveLinesOf({ state: lineService().state(), records, dates: [...records.keys()].sort(), limit });
   };
   // The answerer of a closed day: the board's facts, the kept flashes, the
   // who-leads judgment, the owner's rules and examples; nothing of the holdings. Only
@@ -707,7 +707,8 @@ export function createWorkbenchServer({
     rules: answerRules,
     teachings: teachingBook,
     stageOf: stageOfDay,
-    liveLines: liveLinesOn,
+    liveLines: (date) => liveLinesOn(date),
+    allLiveLines: (date) => liveLinesOn(date, Infinity),
     wordsOf: (themeId) => themesService().list().find((theme) => theme.id === themeId)?.reasonWords ?? [],
     nameOf: (symbol, date) => roleDayBook().days().get(date)?.up?.[symbol]?.n ?? null,
     // The closed day must be in the day book with its reasons before any model is asked.
@@ -887,43 +888,64 @@ export function createWorkbenchServer({
     const book = answerBook();
     return { latest: book.latest(line.id), failed: book.failedLastRound(line.id), taught: taughtOn(line.id, book, pass) };
   }
-  // The board is asked often: what is wrong is said once, and again only after it went well.
-  let taughtFault = null;
+  // The board is asked often: what is wrong with a part is said once, and again only after it went well.
+  const taughtFaults = new Map();
+  const taughtFault = (part, error) => {
+    const fault = String(error?.message ?? error);
+    if (taughtFaults.get(part) !== fault) console.error(`${part}：${fault}`);
+    taughtFaults.set(part, fault);
+  };
+  const UNREAD = "行情栏没带上所有者教的例子";
+  const UNPLACED = "例子是没动静还是没轮到，没算出来";
   // The line's examples and where each stands, for its card; [] while they
-  // cannot be read. `cold`: a round ran since, and the line was not live on its
-  // day. `skipped`: it was, and still had no turn.
+  // cannot be read (one try a board: `pass`).
   function taughtOn(lineId, book, pass) {
+    if (pass.unread) return [];
+    let taught;
     try {
-      const examples = teachingBook().view(lineId);
-      const failure = book.lastFailure(lineId);
-      const failedNow = failure !== null && book.failedLastRound(lineId) !== null;
-      const day = book.lastDay();
-      const taught = examples.map((example) => {
-        const item = { ...example, cold: false, skipped: false };
-        const since = failure !== null && failure.at > example.at;
-        // A round stopped before the model is noted in the answer book alone.
-        if (["waiting", "failed"].includes(item.state) && since) {
-          // The answerer no longer puts such a line first (line-answerer.mjs examplesFor).
-          if (book.failedDays(lineId, example.at) >= GIVE_UP_DAYS) item.state = "gaveUp";
-          else if (failedNow) item.state = "failed";
-          if (item.state !== "waiting") item.reason = failure.reason;
-        }
-        if (item.state === "waiting" && day !== null && book.ofDay(day).some((round) => round.at > example.at)) {
-          pass.live ??= new Set(liveLinesOn(day).map((line) => line.lineId));
-          item.skipped = pass.live.has(lineId);
-          item.cold = !item.skipped;
-        }
-        // An older failure's reason stays in the book once the example is judged.
-        if (!["failed", "gaveUp"].includes(item.state)) item.reason = null;
-        return item;
-      });
-      taughtFault = null;
-      return taught;
+      taught = teachingBook().view(lineId).map((example) => standingOf(example, lineId, book));
+      taughtFaults.delete(UNREAD);
     } catch (error) {
-      const fault = String(error?.message ?? error);
-      if (fault !== taughtFault) console.error(`行情栏没带上所有者教的例子：${fault}`);
-      taughtFault = fault;
+      pass.unread = true;
+      taughtFault(UNREAD, error);
       return [];
+    }
+    const day = book.lastDay();
+    const passed = day === null ? [] : taught.filter((item) => item.state === "waiting" && book.ofDay(day).some((round) => round.at > item.at));
+    if (passed.length) {
+      if (pass.live === undefined) pass.live = liveIdsAfter(day);
+      if (pass.live) for (const item of passed) item[pass.live.has(lineId) ? "skipped" : "cold"] = true;
+    }
+    return taught;
+  }
+  // An example as the card shows it, the line's failed rounds counted in.
+  function standingOf(example, lineId, book) {
+    const item = { ...example, cold: false, skipped: false };
+    const failure = book.lastFailure(lineId);
+    // A round stopped before the model is noted in the answer book alone.
+    if (["waiting", "failed"].includes(item.state) && failure !== null && failure.at > item.at) {
+      // The answerer no longer puts such a line first (line-answerer.mjs examplesFor).
+      if (book.failedDays(lineId, item.at) >= GIVE_UP_DAYS) item.state = "gaveUp";
+      else if (book.failedLastRound(lineId) !== null) item.state = "failed";
+      if (item.state !== "waiting") item.reason = failure.reason;
+    }
+    // An older failure's reason stays in the book once the example is judged.
+    if (!["failed", "gaveUp"].includes(item.state)) item.reason = null;
+    return item;
+  }
+  // The ids of every line live on `day`, once its answer round is over: a
+  // waiting example's line had no turn (`skipped`) when it is one of them, and
+  // was not live (`cold`) when not. Null when that cannot be said: the round is
+  // still to come or going, the day book lacks the day, or a fault.
+  function liveIdsAfter(day) {
+    try {
+      const pending = lineService().answersPending?.(day) === true;
+      const live = pending || roleDayBook().reasonsOf(day) === null ? null : new Set(liveLinesOn(day, Infinity).map((line) => line.lineId));
+      taughtFaults.delete(UNPLACED);
+      return live;
+    } catch (error) {
+      taughtFault(UNPLACED, error);
+      return null;
     }
   }
   function boardLineOf(themeId) {

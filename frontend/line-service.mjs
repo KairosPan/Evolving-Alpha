@@ -418,6 +418,9 @@ export function createLineService({
     if (n > 0) closePending.set(date, n);
     else closePending.delete(date);
   };
+  // Whether a naming or answer round of `date` is queued or going, waits for
+  // the day book, or is to be tried again.
+  const answersPending = (date) => closePending.has(date) || waitTimers.has(date) || failTimers.has(date) || retrying.has(date);
   function startAnswering(before, { date, at }, waits = 0) {
     if (!answerer) return;
     if (waitTimers.has(date)) {
@@ -1577,8 +1580,9 @@ export function createLineService({
      * round of it is queued or going, none waits for the day book, and no retry
      * of the close's naming or answers is pending (preflight S14).
      */
-    closeSettled: (date) =>
-      closedDays.has(date) && !closePending.has(date) && !waitTimers.has(date) && !failTimers.has(date) && !retrying.has(date),
+    closeSettled: (date) => closedDays.has(date) && !answersPending(date),
+    /** Whether a round that may still answer a line for `date` is to come or going, closed day or not (the board's cards). */
+    answersPending,
     // A merge recorded folds the themes that come to share a line at once (not at the next look).
     decide: (decisions, m) => serial(async () => {
       const result = decideNow(decisions, m);

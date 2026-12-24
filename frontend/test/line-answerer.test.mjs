@@ -484,6 +484,26 @@ function quietLine() {
 }
 const QUIET = { opId: "x-q", lineId: "quiet", symbol: "sz990001", name: "静甲" };
 
+test("a live line past the eighth is asked only when an example waits on it; still eight a night", async () => {
+  const live = Array.from({ length: 9 }, (_, i) => ({ lineId: `l${i + 1}`, lineName: `l${i + 1}`, themeIds: [`t${i + 1}`], lineUp: 20 - i, words: [], stocks: new Map() }));
+  const asked = async (deps) => {
+    const { answerer, calls } = setup({ count: 9, deps: { liveLines: () => live.slice(0, 8), allLiveLines: () => live, ...deps } });
+    await answerer.answer(ASK);
+    return { lines: calls.requests.map((evidence) => evidence.lineId), logs: calls.logs };
+  };
+  const ninth = examplesOf({ ...L1_FIRST, opId: "x-l9", lineId: "l9" });
+  assert.deepEqual((await asked({ teachings: () => ninth.book })).lines, ["l9", "l1", "l2", "l3", "l4", "l5", "l6", "l7"]);
+  const capped = ["l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8"];
+  // Judged now, and with no examples at all: the eight as before.
+  assert.equal(ninth.kinds("judged").length, 1);
+  assert.deepEqual((await asked({ teachings: () => ninth.book })).lines, capped);
+  assert.deepEqual((await asked({})).lines, capped);
+  // The longer list that cannot be read leaves the eight.
+  const broken = await asked({ teachings: () => ninth.book, allLiveLines: () => { throw new Error("坏了"); } });
+  assert.deepEqual(broken.lines, capped);
+  assert.ok(broken.logs.some((line) => line.includes("坏了")));
+});
+
 test("a line with an example not judged yet is asked without news, first", async () => {
   const examples = examplesOf(QUIET);
   const { answerer, calls } = setup({ count: 9, ...quietLine(), deps: { teachings: () => examples.book } });

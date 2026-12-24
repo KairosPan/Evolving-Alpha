@@ -15,7 +15,8 @@
 //      it; lines already answered that day are left out; pickLines keeps
 //      those with news (8 at most, the lines without a theme counted alike).
 //      A line with an example of the owner's not judged yet is asked without
-//      news, before the others.
+//      news, before the others, also when it is live but past liveLines' cap
+//      (allLiveLines); it takes one of the 8 places.
 //   4. One line at a time: a headline or a limit-up reason with a paragraph
 //      number or a link is dropped (so is such an example, and such a rule, for every line), then evidence →
 //      model.request → resolveAnswer → book.add
@@ -73,6 +74,7 @@ export function withoutParas(text) {
  *   rules: () => [{ id, text }] | Promise<that>,
  *   teachings?: the owner's examples (line-teachings.mjs) | (() => that) | null,
  *   stageOf: (date) => string | null,
+ *   allLiveLines?: (date) => that too, without its cap, for the lines an example of the owner's waits on,
  *   liveLines: (date) => [{ lineId, lineName, themeIds, lineUp, words?, stocks?: Map, tagKeys?, tags?, lineWords? }],
  *   wordsOf?: (themeId) => string[],          // the theme's reasonWords, for the news search
  *   nameOf?: (symbol, date) => string | null, // a limit-up's name off the day book
@@ -83,7 +85,7 @@ export function withoutParas(text) {
  */
 export function createAnswerer({
   model, board, lines, book, archive = null, judgment = null, rules = () => [], stageOf = () => null,
-  teachings = null, liveLines, wordsOf = () => [], nameOf = null, log = () => {},
+  teachings = null, liveLines, allLiveLines = null, wordsOf = () => [], nameOf = null, log = () => {},
   dayBook = null, dayWaitMs = DAY_WAIT_MS, dayPollMs = DAY_POLL_MS, sleep = realSleep, clock = () => Date.now(),
 }) {
   const say = (line) => {
@@ -171,6 +173,18 @@ export function createAnswerer({
     } catch (error) {
       tell(`例子没读到，这一轮不带例子：${messageOf(error)}`);
       return { shown: [], must: false };
+    }
+  }
+
+  // The live lines past the cap of `live` that an example must be judged on.
+  function forcedPast(live, date, tell) {
+    if (typeof allLiveLines !== "function" || !teachings) return [];
+    try {
+      const known = new Set(live.map((line) => line?.lineId));
+      return list(allLiveLines(date)).filter((line) => isText(line?.lineId) && !known.has(line.lineId) && examplesFor(line, tell).must);
+    } catch (error) {
+      tell(`前 8 条以外的线没读到，教过的线可能轮不到：${messageOf(error)}`);
+      return [];
     }
   }
 
@@ -347,9 +361,17 @@ export function createAnswerer({
         say(`答案这轮没用上模型：${ready?.reason ?? "模型用不了。"}`);
         return [];
       }
+      // The examples are read more than once a line: what is wrong with them is said once a round.
+      const told = new Set();
+      const tell = (line) => {
+        if (told.has(line)) return;
+        told.add(line);
+        say(line);
+      };
       let facts, live;
       try {
         live = list(liveLines(date));
+        live = [...live, ...forcedPast(live, date, tell)];
         facts = list(await board.factsOf({ date, stripRoles, proposedDragonOf: proposedDragonsOf(live, date) }));
       } catch (error) {
         say(`答案这轮没取到行情的事实：${messageOf(error)}`);
@@ -363,13 +385,6 @@ export function createAnswerer({
         if (!byLine.has(lineId)) byLine.set(lineId, []);
         byLine.get(lineId).push(item);
       }
-      // The examples are read twice a line: what is wrong with them is said once a round.
-      const told = new Set();
-      const tell = (line) => {
-        if (told.has(line)) return;
-        told.add(line);
-        say(line);
-      };
       const keep = Array.isArray(only) ? new Set(only) : null;
       const results = [];
       const entries = [];
