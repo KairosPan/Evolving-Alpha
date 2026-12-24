@@ -291,6 +291,9 @@ export function createMarketPage({
   let timer, boardId = 0, poolId = 0, historyId = 0, themesId = 0, dailyId = 0, dailyAt = 0;
   let historyFor = null, historyLoading = false, historyFailed = null;
   const changed = () => { if (state.active) onChange(); };
+  // The same for what the owner's own write brought back: it waits for less (createRedraw).
+  const answered = () => { if (state.active) onChange({ own: true }); };
+  let rereading = false; // the board read out, or the next, is the one after such a write
 
   // On a single column the chart follows the selected row in the list.
   const narrow = globalThis.matchMedia?.("(max-width: 970px)");
@@ -400,7 +403,8 @@ export function createMarketPage({
       if (!state.offline && !data?.calendarMissing && validDay(day)) {
         for (const row of data.indices) loadIndexTrend(row, day);
       }
-      changed();
+      (rereading ? answered : changed)();
+      rereading = false;
       schedule();
     }
     await pool;
@@ -409,6 +413,7 @@ export function createMarketPage({
   const poll = () => (state.active && !state.loading ? readBoard() : Promise.resolve());
   // After a save the read already out may predate it: it is aborted and read again.
   const reload = () => (state.active ? readBoard() : Promise.resolve());
+  const reread = () => { rereading = state.active; return reload(); };
   async function loadPool() {
     const id = ++poolId;
     changed();
@@ -478,9 +483,9 @@ export function createMarketPage({
     if (result?.ok) {
       Object.assign(state, { view: "mine", theme: id, symbol: null });
       toast(`已关注${name}。`);
-      reload();
+      reread();
     } else toast(result?.message ?? NOT_SAVED);
-    changed();
+    answered();
   }
   // 定为起爆日: the theme as saved goes back with the day and its driver (what
   // is left out the server keeps), then the board is read again.
@@ -506,9 +511,9 @@ export function createMarketPage({
       delete state.drivers[key];
       if (state.candidate === key) state.candidate = null;
       toast(`起爆日定在 ${md(date)}。`);
-      reload();
+      reread();
     } else toast(readFailed ? "题材名单暂时读不出来，稍后再试。" : !saved ? "没有这个题材了。" : result?.message ?? NOT_SAVED);
-    changed();
+    answered();
   }
   // 采纳 and 采纳起爆日: only the answer shown on this theme is sent, with the
   // theme and the stock; the identity, the day and the driver are the
@@ -531,9 +536,9 @@ export function createMarketPage({
       state.asks[`${themeId}:${symbol}`] = { answerId, message: asked.message };
     } else if (result?.ok) {
       toast(stock ? `${isText(stock.name) ? stock.name : symbol}采纳为${proposalText(stock)}。` : `起爆日定在 ${md(answer.ignition?.date)}。`);
-      reload();
+      reread();
     } else toast(result?.message ?? NOT_SAVED);
-    changed();
+    answered();
   }
   // 不对，我来定: the form on a stock of the answer shown, at the owner's identity.
   function openTeach(themeId, answerId, symbol) {
@@ -568,8 +573,8 @@ export function createMarketPage({
       delete state.asks[key];
       toast(TAUGHT_WAITS);
     } else draft.note = result?.message ?? NOT_SAVED;
-    reload();
-    changed();
+    reread();
+    answered();
   }
   async function voidTaught(id) {
     if (!isText(id) || state.voiding) return;
@@ -580,9 +585,9 @@ export function createMarketPage({
     if (result?.ok) {
       state.asks = {}; // a question may speak of the example just taken back
       toast("例子撤了，名单没动。");
-      reload();
+      reread();
     } else toast(result?.message ?? NOT_SAVED);
-    changed();
+    answered();
   }
   // The editor gets the theme as saved, not the board's view of it. A read
   // replaced by a later click, or cut off by leaving the page, is dropped silently.

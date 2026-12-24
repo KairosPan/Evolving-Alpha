@@ -313,7 +313,7 @@ for (const [name, start] of [["the mouse", (f) => f.fire("pointerdown", f.select
       start(f);
       f.redraw.request();
       f.redraw.request();
-      f.pass(60000);
+      f.pass(29000);
       assert.equal(f.draws, 0);
       end(f);
       assert.equal(f.draws, 1);
@@ -333,19 +333,91 @@ test("nothing waited: an ending draws nothing", () => {
   assert.equal(f.draws, 0);
 });
 
-test("a list closed without a change, or a pick of the same word: seen where the browser tells", () => {
+test("a list seen open is held for as long as it is open, then let go", () => {
   const f = redrawFixture();
   f.select.open = false;
   f.fire("pointerdown", f.select);
   f.redraw.request();
-  f.pass(1000);
-  assert.equal(f.draws, 0, "not seen open yet: not taken for closed");
+  f.pass(300);
   f.select.open = true;
-  f.pass(5000);
+  f.pass(120000);
   assert.equal(f.draws, 0);
   f.select.open = false;
   f.pass(200);
+  assert.deepEqual([f.draws, f.timers.size], [1, 0]);
+});
+
+test("a list never seen open is let go after 30 s: closed proves nothing where no list was ever seen open", () => {
+  for (const open of [undefined, false]) {
+    const f = redrawFixture();
+    f.select.open = open;
+    f.fire("pointerdown", f.select);
+    f.redraw.request();
+    f.pass(29000);
+    assert.equal(f.draws, 0);
+    f.pass(1100);
+    assert.deepEqual([f.draws, f.timers.size], [1, 0]);
+    // A key held down is one press, not a new half minute each time it repeats.
+    f.fire("keydown", f.select, { key: "Enter" });
+    f.redraw.request();
+    for (let i = 0; i < 31; i++) { f.fire("keydown", f.select, { key: "Enter", repeat: true }); f.pass(1000); }
+    assert.equal(f.draws, 2);
+  }
+});
+
+test("once a list was seen open this visit, one still closed a second after the press is let go", () => {
+  const f = redrawFixture();
+  f.select.open = false;
+  f.fire("pointerdown", f.select);
+  f.select.open = true;
+  f.pass(200);
+  f.select.open = false;
+  f.fire("change", f.select);
+  // Enter on the select, focused and closed after the pick, opens nothing.
+  f.fire("keydown", f.select, { key: "Enter" });
+  f.redraw.request();
+  f.pass(800);
+  assert.equal(f.draws, 0, "it may still be opening");
+  f.pass(300);
+  assert.deepEqual([f.draws, f.timers.size], [1, 0]);
+  // Another list, drawn since, that does open is held past both limits.
+  const next = { ...f.select, open: false };
+  f.fire("pointerdown", next);
+  f.redraw.request();
+  f.pass(500);
+  next.open = true;
+  f.pass(60000);
   assert.equal(f.draws, 1);
+});
+
+test("a press that opens no list holds nothing: another button, or a select that is disabled", () => {
+  for (const [disabled, type, extra] of [[false, "pointerdown", { button: 2 }], [false, "pointerdown", { button: 1 }], [true, "pointerdown", { button: 0 }], [true, "keydown", { key: "Enter" }]]) {
+    const f = redrawFixture();
+    f.select.disabled = disabled;
+    f.fire(type, f.select, extra);
+    f.redraw.request();
+    assert.equal(f.draws, 1, JSON.stringify([disabled, type, extra]));
+  }
+});
+
+test("what the person's own write brings back waits for no limit, only for a list seen open or for pinyin", () => {
+  const f = redrawFixture();
+  f.fire("pointerdown", f.select);
+  f.redraw.request();
+  f.redraw.request({ own: true });
+  assert.deepEqual([f.draws, f.timers.size], [1, 0]);
+  f.select.open = true;
+  f.fire("pointerdown", f.select);
+  f.redraw.request({ own: true });
+  assert.equal(f.draws, 1);
+  f.select.open = false;
+  f.pass(200);
+  assert.equal(f.draws, 2);
+  f.fire("compositionstart", f.box);
+  f.redraw.request({ own: true });
+  assert.equal(f.draws, 2);
+  f.fire("compositionend", f.box);
+  assert.equal(f.draws, 3);
 });
 
 test("a redraw from any page waits for pinyin; its end draws once, after the page kept the text", () => {

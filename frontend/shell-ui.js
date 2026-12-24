@@ -138,6 +138,10 @@ const OPENING_KEYS = new Set([" ", "Enter", "ArrowDown", "ArrowUp", "F4"]);
 const HOLD_CHECK_MS = 100;
 // A press whose pointerup never comes (a native list took it, say) counts this long.
 const PRESS_MS = 1000;
+// How long a list not seen open is held after the press: in a browser that has
+// said "open" of one this visit, and in one that has not (it may never say so).
+const OPENS_WITHIN_MS = 1000;
+const UNSEEN_LIST_MS = 30_000;
 // Whether a list is open now, or null where the browser cannot say.
 function isOpen(el) {
   try { return el.matches(":open"); } catch { return null; }
@@ -150,23 +154,26 @@ function isOpen(el) {
  * lost), or the identity list open (it would shut before a pick). Then one
  * draw waits for the end: compositionend; for the list its change, Escape, a
  * click elsewhere, or closing without a pick where the browser tells; for both
- * the control losing focus or leaving the document. now() draws whatever is
- * held and lets go of it, for what the person does.
+ * the control losing focus or leaving the document. A press may open no list,
+ * so one not seen open is let go after a time. now() draws whatever is held
+ * and lets go of it, for what the person does. request({ own: true }), for
+ * what their own write brings back, waits only for a list seen open or for
+ * the input method, never for one of those times.
  *
  * Endings are heard on `view` (the window), after the pages' own listeners on
  * the document: a page keeps the text before the draw reads it.
  */
 export function createRedraw({ draw, doc = globalThis.document, view = globalThis.window, timers = globalThis, now: time = Date.now }) {
-  let hold = null; // { el, list, seenOpen }: the control that must not be replaced
+  let hold = null; // { el, list, seenOpen, at }: the control that must not be replaced
   let pending = false, pressedAt = null, timer = null;
+  let tellsOpen = false; // a list was seen open this visit
 
   function holding() {
     if (hold?.el.isConnected === false) hold = null;
     if (hold?.list) {
       const open = isOpen(hold.el);
-      // Closed counts only once it was seen open: it opens a moment after the press.
-      if (open) hold.seenOpen = true;
-      else if (open === false && hold.seenOpen) hold = null;
+      if (open) hold.seenOpen = tellsOpen = true;
+      else if (hold.seenOpen || time() - hold.at >= (tellsOpen ? OPENS_WITHIN_MS : UNSEEN_LIST_MS)) hold = null;
     }
     return hold !== null;
   }
@@ -185,13 +192,14 @@ export function createRedraw({ draw, doc = globalThis.document, view = globalThi
     timer = null;
     draw();
   }
-  function request() {
+  function request({ own = false } = {}) {
+    if (holding() && own && hold.list && !hold.seenOpen) hold = null;
     if (!holding() && !(pending && pressing())) return now();
     pending = true;
     settle();
   }
   function take(el, list) {
-    hold = { el, list, seenOpen: false };
+    hold = { el, list, seenOpen: false, at: time() };
     settle();
   }
   function release(event) {
@@ -203,7 +211,7 @@ export function createRedraw({ draw, doc = globalThis.document, view = globalThi
   doc.addEventListener("pointerdown", (event) => {
     if (event.target?.matches?.(IDENTITY_SELECT)) {
       pressedAt = null;
-      take(event.target, true);
+      if (!event.button && !event.target.disabled) take(event.target, true);
     } else pressedAt = time();
   }, true);
   // A click elsewhere is the person's own doing: nothing it draws is held.
@@ -212,7 +220,8 @@ export function createRedraw({ draw, doc = globalThis.document, view = globalThi
     if (hold?.el !== event.target) hold = null;
   }, true);
   doc.addEventListener("keydown", (event) => {
-    if (OPENING_KEYS.has(event.key) && event.target?.matches?.(IDENTITY_SELECT)) take(event.target, true);
+    // A key held down repeats: that is still the one press.
+    if (!event.repeat && OPENING_KEYS.has(event.key) && event.target?.matches?.(IDENTITY_SELECT) && !event.target.disabled) take(event.target, true);
   }, true);
   view.addEventListener("click", settle);
   view.addEventListener("pointerup", () => {

@@ -1338,7 +1338,7 @@ test("what the table, the candidates and the alerts carry is text", async (t) =>
 // Has the page's redraws go through the shell's hold, as app.js does: its listeners come after the page's.
 const heldBy = (draw) => {
   let redraw = null;
-  return { options: { onChange: () => (redraw ? redraw.request() : draw()) },
+  return { options: { onChange: (how) => (redraw ? redraw.request(how) : draw()) },
     attach: () => { redraw = createRedraw({ draw, doc: globalThis.document, view: globalThis.document,
       timers: { setTimeout: (fn, ms) => setTimeout(fn, ms).unref(), clearTimeout } }); } };
 };
@@ -1850,6 +1850,44 @@ test("a poll while the identity list is open waits for the pick; the pick, its f
   assert.ok(draws > before + 1);
   // Both fields go by an id that stays the same, which renderInto puts focus and caret back by (shell-ui.test.mjs).
   for (const name of ["identity", "why"]) assert.equal(g.html().split(`id="teach-${name}-quantum-sz002017"`).length, 2);
+});
+
+test("the answer to 定下, 采纳 or 撤, and the board read after it, are drawn though a list pressed meanwhile is held", async (t) => {
+  const other = { teach: "identity", themeId: "quantum", symbol: "sz002268" };
+  const refused = () => httpError(409, { error: { code: "OPERATION_CONFLICT", message: "别的冲突。" } });
+  for (const act of ["teach", "adopt", "teach-void"]) {
+    for (const reply of [() => ({ theme: { id: "quantum" }, voided: true }), refused]) {
+      let draws = 0, answerIt;
+      const hold = heldBy(() => draws++);
+      const g = await teachPage(t, { answer: answerOf({ taught: [taughtOf()] }), options: hold.options, post: () => new Promise((resolve) => { answerIt = resolve; }) });
+      hold.attach();
+      g.open();
+      g.type(WHY, REASON);
+      g.click(act, act === "teach-void" ? { id: uuid(9) } : { ...STOCK, answerId: "ans-1" });
+      await settle();
+      assert.equal(g.posts.length, 1, act);
+      // The board's answer is kept back, to be told apart from the write's.
+      const fetching = globalThis.fetch;
+      let boardIt = null;
+      globalThis.fetch = (url, o) => (url === "/api/market/board" ? new Promise((resolve) => { boardIt = () => resolve(fetching(url, o)); }) : fetching(url, o));
+      g.type(other, "总龙", "pointerdown");
+      let before = draws;
+      answerIt(reply()); await settle();
+      assert.ok(draws > before, `${act}: its answer`);
+      if (boardIt) {
+        g.type(other, "总龙", "pointerdown");
+        before = draws;
+        boardIt(); await settle();
+        assert.ok(draws > before, `${act}: the board after it`);
+      }
+      // A poll still waits.
+      globalThis.fetch = fetching;
+      g.type(other, "总龙", "pointerdown");
+      before = draws;
+      await g.page.refresh(); await settle();
+      assert.equal(draws, before, `${act}: a poll`);
+    }
+  }
 });
 
 test("an adoption the server asks about: its question on the card, then 还是要改 or 不改了", async (t) => {
