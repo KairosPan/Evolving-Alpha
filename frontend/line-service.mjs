@@ -39,6 +39,7 @@ import { pickRound, unboundTagsOf, handKeysOf, tagsOfGroup } from "./line-neighb
 import { QUIET_DAYS, planThemeSync, themeForLine, wordsOf } from "./line-themes.mjs";
 import { newWordTheme } from "./new-word-theme.mjs";
 import { noRoomReason } from "./themes-service.mjs";
+import { withIdentity } from "./role-identity.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
 import { newWordCandidates } from "./new-word-candidates.mjs";
@@ -1112,8 +1113,7 @@ export function createLineService({
     const proposed = (answer.answer?.stocks ?? []).find((x) => x.symbol === symbol);
     if (!proposed || proposed.identity !== identity || (proposed.suffix ?? null) !== (suffix ?? null)) throw new RangeError(NOT_IN_ANSWER);
     if (!membersOf(theme).some((x) => x.symbol === symbol)) throw new RangeError(NOT_ON_THEME);
-    const role = suffix ? `${identity}，${suffix}` : identity;
-    const swap = (list) => list.map((x) => (x.symbol === symbol ? { ...x, role } : x));
+    const swap = (list) => list.map((x) => (x.symbol === symbol ? { ...x, role: withIdentity(x.role, identity, suffix) } : x));
     const next = { ...theme, cores: swap(theme.cores), followers: swap(theme.followers) };
     if (sameTheme(next, theme)) return theme;
     const m = meta(isoOf(now()), "owner", { run: answer.run, day: answer.day, why: ADOPT_WHY });

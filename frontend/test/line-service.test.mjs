@@ -1369,6 +1369,15 @@ test("adopt changes one member's role and nothing else", async (t) => {
   assert.deepEqual(themeOf(themes, "line-l1"), after);
 });
 
+test("adopt keeps the note after the identity", async (t) => {
+  const { lines, themes, answerId } = await answerSetup(t);
+  const theme = themeOf(themes, "line-l1");
+  const noted = (m) => (m.symbol === "sh600797" ? { ...m, role: "用户关注核心 · 科创板" } : m);
+  await themes.upsert({ ...theme, cores: theme.cores.map(noted), followers: theme.followers.map(noted) });
+  await lines.adopt({ themeId: "line-l1", symbol: "sh600797", identity: "总龙", suffix: null, answerId });
+  assert.equal(themeOf(themes, "line-l1").cores.find((m) => m.symbol === "sh600797").role, "总龙，用户关注核心 · 科创板");
+});
+
 test("after adopt the rules do not take an agent theme for hand-edited", async (t) => {
   const { lines, themes, answerId } = await answerSetup(t);
   await lines.adopt({ themeId: "line-l1", symbol: "sh600797", identity: "总龙", suffix: null, answerId });

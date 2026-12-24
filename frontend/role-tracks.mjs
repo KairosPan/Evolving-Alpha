@@ -50,7 +50,7 @@ const IDENTITY_WORDS = ["龙", "中军", "前排", "后排", "助攻", "跟风",
 // identity of the book, unless it is the default role of its slot.
 const ANSWER_IDENTITIES = new Set(["总龙", "前总龙", "龙头", "前龙头", "卡位", "补涨龙", "前补涨龙", "活口", "助攻", "跟风", "淘汰"]);
 const MAX_SHORT = 6;
-const SEPARATOR = /[，,；;。.（(：:、\s/|]/;
+export const SEPARATOR = /[，,；;。.（(：:、\s/|]/;
 // Days before the window read only to count a board run that began earlier.
 const LEAD_DAYS = 25;
 // Volume against the day before that counts as 放量.
