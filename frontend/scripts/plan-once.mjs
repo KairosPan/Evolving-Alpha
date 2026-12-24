@@ -10,7 +10,7 @@
 // there, and the evidence of the round is built as the server builds it.
 //
 //   node scripts/plan-once.mjs --data <dir> --cache <dir> --date <目标交易日> \
-//     --round close|pre|auction|midday --work <dir> [--tape <file>] (--dry | --yes)
+//     --round close|pre|auction|midday --work <dir> [--tape <file>] [--pools <file>] (--dry | --yes)
 //
 // --work: a new or empty directory is filled with fresh copies; one this
 //         script left is reused as it is (the plans it took stay in its copy,
@@ -20,6 +20,9 @@
 //         opens), and the newest book of each stock up to then is its quote
 //         (the auction and midday rounds read it as the book, as the server
 //         reads Tencent's: the members' numbers of today come from it).
+// --pools: the limit-up and 炸板 pools of the day's last look, as the server
+//         hands them to the midday round: { date, at, members: [{ symbol,
+//         name, streak }], brokenMembers: [symbol] }.
 // --dry:  builds the evidence, writes it into --work, prints its size, its
 //         ids, and the two reading tools' size and an estimated token count
 //         (preflight S18); no model.
@@ -60,7 +63,7 @@ import { createThemesService } from "../themes-service.mjs";
 import { createStore } from "../workbench-store.mjs";
 import { readTapeFile } from "./replay-tape.mjs";
 
-const USAGE = "用法：node scripts/plan-once.mjs --data <数据目录> --cache <缓存目录> --date <目标交易日> --round close|pre|auction|midday --work <工作目录> [--tape <带子文件>] (--dry | --yes)";
+const USAGE = "用法：node scripts/plan-once.mjs --data <数据目录> --cache <缓存目录> --date <目标交易日> --round close|pre|auction|midday --work <工作目录> [--tape <带子文件>] [--pools <看盘涨停池文件>] (--dry | --yes)";
 const LUNHUI_DIR = join(REPO_ROOT, "references", "lunhui");
 // What a plan round reads; never trades.jsonl or the holdings.
 const DATA_FILES = ["themes.json", "lines.jsonl", "line-answers.jsonl", "memory.jsonl", "paper-account.jsonl", "paper-settings.jsonl", "paper-plans.jsonl"];
@@ -76,7 +79,7 @@ export function parseArgs(argv) {
     const flag = argv[i];
     if (flag === "--yes") args.yes = true;
     else if (flag === "--dry") args.dry = true;
-    else if (["--data", "--cache", "--date", "--round", "--work", "--tape"].includes(flag)) {
+    else if (["--data", "--cache", "--date", "--round", "--work", "--tape", "--pools"].includes(flag)) {
       const value = argv[++i];
       if (value === undefined) throw new RangeError(`${flag} 后面要跟一个值`);
       args[flag.slice(2)] = value;
@@ -222,7 +225,7 @@ export function roundStart(round, date) {
   return { day, at };
 }
 
-function buildServices({ dataDir, cacheDir, now, log, market }) {
+function buildServices({ dataDir, cacheDir, now, log, market, pools }) {
   const store = createStore({ dir: dataDir });
   const cache = createStore({ dir: cacheDir });
   const themes = createThemesService({ store });
@@ -272,7 +275,8 @@ function buildServices({ dataDir, cacheDir, now, log, market }) {
   const reader = createPlanEvidenceReader({
     store: () => store, board: () => board, themes: () => themes, answers: () => answers, account: () => account,
     flashes: () => archive, memory: () => memory, executor: () => executor, plans: () => plans, market: () => market,
-    books: (symbols) => market.books(symbols), lastHooks: () => lastHooks, whoLeads: () => readWhoLeads(), judgmentOf: judgmentForAnswer, lunhuiDir: LUNHUI_DIR, log,
+    books: (symbols) => market.books(symbols), lastHooks: () => lastHooks, dayRecords: () => dayBook.days(), lookPools: () => pools,
+    whoLeads: () => readWhoLeads(), judgmentOf: judgmentForAnswer, lunhuiDir: LUNHUI_DIR, log,
   });
   return { store, account, executor, plans, reader };
 }
@@ -322,7 +326,8 @@ async function runRound(args, { root, dataDir, cacheDir, day, at, auctionOn, tap
   const now = () => new Date(fixed ?? startMs + (Date.now() - wallStart));
   const log = (line) => print(`  [日志] ${line}`);
   const market = tape ? tapeQuotes(tape.lines, startMs) : offline.market;
-  const services = buildServices({ dataDir, cacheDir, now, log, market });
+  const pools = args.pools ? JSON.parse(readFileSync(args.pools, "utf8")) : null;
+  const services = buildServices({ dataDir, cacheDir, now, log, market, pools });
   for (const line of fed) {
     const look = lookOf(line);
     fixed = look.at.getTime();

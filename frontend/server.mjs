@@ -475,6 +475,9 @@ export function createWorkbenchServer({
       ledger: evolutionLedger,
       ...(evolution === undefined ? {} : { evolution }),
     }));
+  // The last key board look's pools, for the plan's midday round: a look's record keeps
+  // its members only at the close. Gone after a restart; the round then says so.
+  let lookPools = null;
   // Every look goes through the cycle service and the Eastmoney gate; a
   // complete key look is handed to the mode, which switches a plan in force.
   const marketLooks = () =>
@@ -483,6 +486,7 @@ export function createWorkbenchServer({
       judge: (record) => modeService().judge(record), current: (date) => modeService().modeNow(date), now, getPhase,
       // While the tape records, a key look's limit-up and 炸板 pools join the tape list (limit-ups first).
       seen: (record, { members, brokenMembers }) => {
+        if (members) lookPools = { date: record.date, at: record.at, members, brokenMembers: brokenMembers ?? [] };
         if (paperWatch && paperTapeOn) paperWatcher().addToTape([...(members ?? []), ...(brokenMembers ?? [])]);
       },
     }));
@@ -1013,6 +1017,8 @@ export function createWorkbenchServer({
       market: () => market,
       books: planBooks,
       lastHooks: () => lastHooks,
+      dayRecords: () => roleDayBook().days(),
+      lookPools: () => lookPools,
       whoLeads: () => readWhoLeads(),
       judgmentOf: judgmentForAnswer,
       lunhuiDir: LUNHUI_DIR,

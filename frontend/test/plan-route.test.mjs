@@ -347,6 +347,30 @@ test("evidence too big even trimmed fails the round on record", async (t) => {
   assert.deepEqual([record.kind, record.id, record.round, record.ok, record.code], ["round", `${TARGET}:close:1`, "close", false, "EVIDENCE_TOO_BIG"]);
 });
 
+test("the midday round reads the market's limit-ups: the kept pools of the closed days and the 11:30 look's own", async (t) => {
+  // Monday 2026-12-21, 11:31 Beijing: the 11:30 look is due and taken when the server starts.
+  const now = () => new Date("2026-12-21T03:31:00Z");
+  const up = (n, s) => ({ s, b: 0, f: 93500, l: 93500, t: "换手板", n, r: "旅游", o: 10, a: 1e8, c: 5e9 });
+  const roleDays = { fill: () => {}, days: () => new Map([["2026-12-18", { up: { sz000573: up("粤宏远Ａ", 5) }, broken: [], down: [], totals: { up: 1, broken: 0, down: 0 }, reasons: true }]]) };
+  const snapshot = { date: "2026-12-21", basis: "live", waitingOpen: false, phase: "mid", limitUp: { count: 1, maxHeight: 6 }, notes: [], reading: { stage: "发酵", because: "赚钱效应。" } };
+  const cycle = { look: async () => ({ snapshot, complete: true, missing: [], members: [{ symbol: "sz000573", name: "粤宏远Ａ", streak: 6, industry: "房地产" }], brokenMembers: ["sh601222"] }), coolingUntil: () => null };
+  const { server } = await start(t, {
+    store: createStore({ dir: tempDir(t, "plan-ups-server-") }), paper: fakeAccount(), board, cycle, roleDays, keyLooks: true, now, planModel: stubPlanModel(),
+    market: { quotes: async (symbols) => ({ quotes: symbols.map((symbol) => ({ symbol, name: symbol, last: 10, previousClose: 9.5, quotedAt: "2026-12-21T11:30:00+08:00", quality: "live" })) }) },
+  });
+  const { planEvidence } = workbenchInternalsForTests(server);
+  let e = await planEvidence("midday", TARGET, "2026-12-21T11:35:00+08:00");
+  for (let i = 0; i < 50 && e.limitUps.stocks.length < 2; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    e = await planEvidence("midday", TARGET, "2026-12-21T11:35:00+08:00");
+  }
+  assert.deepEqual(e.limitUps.stocks.map((s) => [s.id, s.symbol, s.days.length]), [["U1", "sz000573", 1], ["U2", "sh601222", 0]]);
+  assert.equal(e.stocks.sz000573.prevCloseCents, 950);
+  assert.equal(e.missing.includes("今天上午的涨停池"), false);
+  // The other rounds read the closed day's alone.
+  assert.deepEqual((await planEvidence("pre", TARGET, "2026-12-21T08:55:00+08:00")).limitUps.stocks.map((s) => s.symbol), ["sz000573"]);
+});
+
 test("the line model and the plan model share one lane", async (t) => {
   withEnv(t, "LUNHUI_PLAN_MODEL", "on");
   withEnv(t, "LUNHUI_LINES_MODEL", "on");
