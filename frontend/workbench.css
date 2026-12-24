@@ -1712,6 +1712,10 @@ main > [data-market-page-review] {
   margin: 4px 0 0;
   font-size: 15px;
 }
+/* Under a row the answer does not name, the last line keeps clear of the next row. */
+.theme-group > :is(.ans-res, .ans-taught:not(:has(+ .ans-res))) {
+  padding-bottom: 12px;
+}
 .ans-basis {
   margin-top: 8px;
 }
