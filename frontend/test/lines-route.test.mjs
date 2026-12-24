@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLineService } from "../line-service.mjs";
@@ -335,12 +335,12 @@ const KEPT_ANSWER = { v: 1, id: "a1", at: "2026-12-07T08:00:00.000Z", kind: "ans
   facts: { from: "2026-12-01", ignition: null, columns: [] } };
 const FAILED_ANSWER = { v: 1, id: "f1", at: "2026-12-07T08:01:00.000Z", kind: "answer.failed", lineId: "L2", lineName: null, day: "2026-12-07", run: null, themeIds: [], reason: "模型这一轮超时了。" };
 
-async function answersServer(t) {
+async function answersServer(t, { answer = KEPT_ANSWER, ...options } = {}) {
   const store = await tempStore(t);
-  store.appendLine("line-answers.jsonl", KEPT_ANSWER);
+  store.appendLine("line-answers.jsonl", answer);
   store.appendLine("line-answers.jsonl", FAILED_ANSWER);
   const themes = createThemesService({ store, seed: QUANTUM_SEED, resolveNames: async () => new Map() });
-  const served = await serve(t, { store, themes, lineModel: fakeModel(), now: MONDAY_EVENING });
+  const served = await serve(t, { store, themes, lineModel: fakeModel(), now: MONDAY_EVENING, ...options });
   const roles = () => [...themes.list()[0].cores, ...themes.list()[0].followers].map((m) => `${m.symbol}:${m.role}`);
   return { ...served, store, themes, roles };
 }
@@ -654,4 +654,136 @@ test("a theme is saved with a lines service that takes no edits, or none at all"
   assert.equal(saved.status, 200);
   assert.equal(own.list()[0].name, "量子二");
   assert.ok(logged.some((line) => line.includes("答案本读不了")));
+});
+
+// ---- the owner settles an identity (POST /api/lines/teach) ----
+
+const OP = "0b8f6a52-6c1d-4e7a-9f30-2d5c8e1b7a44";
+const opId = (n) => `0b8f6a52-6c1d-4e7a-9f30-${String(n).padStart(12, "0")}`;
+const TEACH = { opId: OP, answerId: "a1", themeId: "q", symbol: "sz000002", identity: "活口", why: "分歧里只有它没断" };
+
+async function teachServer(t, options = {}) {
+  const tmp = await mkdtemp(join(tmpdir(), "lines-runs-"));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const linesRunDir = join(tmp, "runs");
+  const all = await answersServer(t, { linesRunDir, ...options });
+  const post = (input, path = "/api/lines/teach") => all.call("POST", path, { headers: JSON_HEADERS, body: JSON.stringify(input) });
+  const examples = () => all.store.readLines("teachings.jsonl").records;
+  return { ...all, linesRunDir, post, examples };
+}
+
+test("POST /api/lines/teach settles the identity and keeps the reason with the run's evidence", async (t) => {
+  const { post, roles, examples, store, linesRunDir } = await teachServer(t);
+  await mkdir(join(linesRunDir, "run1"), { recursive: true });
+  await writeFile(join(linesRunDir, "run1", "evidence.json"), JSON.stringify({ v: 1, date: "2026-12-07" }));
+  const done = await post({ ...TEACH, why: `  ${TEACH.why}\u3000` });
+  assert.equal(done.status, 201);
+  assert.deepEqual(roles(), ["sz000001:龙头", "sz000002:活口"]);
+  assert.deepEqual([done.data.theme.id, done.data.duplicate], ["q", false]);
+  assert.deepEqual(done.data.example, examples()[0]);
+  const { id, by, why, before, evidenceFile } = done.data.example;
+  assert.deepEqual({ id, by, why, before, evidenceFile }, { id: OP, by: "owner", why: TEACH.why, before: { identity: "补涨龙", suffix: "已断板" }, evidenceFile: `teach-${OP}.json` });
+  assert.deepEqual(store.readJson(evidenceFile, null), { v: 1, date: "2026-12-07" });
+  const again = await post(TEACH);
+  assert.deepEqual([again.status, again.data.duplicate, examples().length], [200, true, 1]);
+  const other = await post({ ...TEACH, why: "别的原因" });
+  assert.deepEqual([other.status, other.data.error.code], [409, "OPERATION_CONFLICT"]);
+
+  const path = `/api/lines/teach/${OP}/void`;
+  const voided = await post(undefined, path);
+  assert.deepEqual([voided.status, voided.data], [200, { voided: true }]);
+  assert.deepEqual(roles(), ["sz000001:龙头", "sz000002:活口"], "the list stays");
+  assert.equal((await post(undefined, path)).status, 200);
+  assert.equal((await post({}, path)).status, 400);
+  const late = await post(TEACH);
+  assert.deepEqual([late.status, late.data.error], [409, { code: "OPERATION_CONFLICT", message: "这条例子已经撤了，刷新页面后再试。" }]);
+  const missing = await post(undefined, `/api/lines/teach/${opId(9)}/void`);
+  assert.deepEqual([missing.status, missing.data.error.message], [400, "没有这条例子，刷新页面后再试。"]);
+  assert.equal((await post(undefined, "/api/lines/teach/%ZZ/void")).status, 400);
+});
+
+test("a teach needs the token, from this page", async (t) => {
+  const { call, roles, examples } = await teachServer(t);
+  for (const path of ["/api/lines/teach", `/api/lines/teach/${OP}/void`]) {
+    const body = path.endsWith("void") ? undefined : JSON.stringify(TEACH);
+    assert.equal((await call("POST", path, { token: null, headers: JSON_HEADERS, body })).status, 403);
+    assert.equal((await call("POST", path, { headers: { ...JSON_HEADERS, Origin: "https://example.com" }, body })).status, 403);
+    assert.deepEqual([(await call("GET", path)).status, (await call("GET", path)).allow], [405, "POST"]);
+  }
+  assert.deepEqual([roles(), examples()], [["sz000001:龙头", "sz000002:跟风"], []]);
+});
+
+test("a teach is refused with what is wrong in it, and nothing changes", async (t) => {
+  const { post, roles, examples } = await teachServer(t);
+  const BAD_IDENTITY = "身份只能是：总龙、前总龙、龙头、前龙头、卡位、补涨龙、前补涨龙、活口、助攻、跟风、淘汰。";
+  const BAD_OP = "操作标识不对，刷新页面后再试。";
+  const DIRTY = "原因里不要写段落号或链接，写了那条线晚上就不会问模型。";
+  for (const [change, message] of [
+    [{ more: 1 }], [{ why: undefined }], [{ opId: undefined }], [{ symbol: undefined }], [{ themeId: "" }], [{ answerId: 7 }],
+    [{ opId: "op1" }, BAD_OP], [{ opId: OP.toUpperCase() }, BAD_OP], [{ opId: 7 }, BAD_OP], [{ opId: `${OP}\n` }, BAD_OP],
+    [{ identity: "还看不出" }, BAD_IDENTITY], [{ identity: "妖股" }, BAD_IDENTITY], [{ identity: ["跟风"] }, BAD_IDENTITY],
+    [{ why: " \u3000\n " }, "写一句为什么。"], [{ why: "" }, "写一句为什么。"], [{ why: 7 }, "写一句为什么。"],
+    [{ why: "字".repeat(201) }, "原因最多 200 个字。"], [{ why: "👨‍👩‍👧‍👦".repeat(201) }, "原因最多 200 个字。"],
+    [{ why: "见 P0402" }, DIRTY], [{ why: "看https://a.b" }, DIRTY], [{ why: "看HTTP://a.b" }, DIRTY], [{ why: "看www.a.b" }, DIRTY],
+    [{ by: "session" }, "by 只能是 owner 或 claude。"], [{ by: null }, "by 只能是 owner 或 claude。"],
+    [{ answerId: "nope" }, "没有这份答案，刷新页面后再试。"], [{ symbol: "sh600000" }, "这个题材里没有这只股票。"],
+  ]) {
+    const refused = await post({ ...TEACH, ...change });
+    assert.equal(refused.status, 400, JSON.stringify(change));
+    if (message) assert.equal(refused.data.error.message, message);
+  }
+  assert.equal((await post([])).status, 400);
+  assert.deepEqual([roles(), examples()], [["sz000001:龙头", "sz000002:跟风"], []]);
+});
+
+test("a reason of 200 characters is taken, whatever they are made of", async (t) => {
+  const { post, examples } = await teachServer(t);
+  const whys = ["字".repeat(200), "🚀".repeat(200), "❤️".repeat(200), "👨‍👩‍👧‍👦".repeat(200), `他说"<b>龙头</b>"&'🚀'`];
+  for (const [i, why] of whys.entries()) assert.equal((await post({ ...TEACH, opId: opId(i), why, by: "claude" })).status, 201, why.slice(0, 4));
+  assert.deepEqual(examples().map((r) => [r.why, r.by]), whys.map((why) => [why, "claude"]));
+});
+
+test("a run id that is no folder name reads no evidence", async (t) => {
+  for (const run of ["../outside", "..", "a/b", null]) {
+    const { post, examples, linesRunDir } = await teachServer(t, { answer: { ...KEPT_ANSWER, run } });
+    // A file is there for every path these would make.
+    for (const at of [join(linesRunDir, ".."), join(linesRunDir, "../outside"), join(linesRunDir, "a/b"), join(linesRunDir, "null")]) {
+      await mkdir(at, { recursive: true });
+      await writeFile(join(at, "evidence.json"), "{}");
+    }
+    assert.equal((await post(TEACH)).status, 201);
+    assert.equal(examples()[0].evidenceFile, null, String(run));
+  }
+});
+
+test("a file of examples that cannot be read stops only the teaching, until it can", async (t) => {
+  const logged = [];
+  t.mock.method(console, "log", (...args) => logged.push(args.join(" ")));
+  const { post, call, store, roles, examples } = await teachServer(t);
+  const { readLines } = store;
+  store.readLines = (name) => { if (name === "teachings.jsonl") throw new Error("EACCES"); return readLines(name); };
+  for (const refused of [await post(TEACH), await post(undefined, `/api/lines/teach/${OP}/void`)])
+    assert.deepEqual([refused.status, refused.data.error], [503, { code: "TEACHINGS_UNREADABLE", message: "存原因的文件读不出来，什么都没改，稍后再试。" }]);
+  assert.deepEqual(roles(), ["sz000001:龙头", "sz000002:跟风"]);
+  assert.ok(logged.some((line) => line.includes("EACCES")));
+  assert.equal((await call("GET", "/api/lines")).status, 200);
+  assert.equal((await call("PUT", "/api/themes/q", { headers: JSON_HEADERS, body: JSON.stringify({ ...QUANTUM_SEED[0], name: "量子一" }) })).status, 200);
+  store.readLines = readLines;
+  assert.equal((await post(TEACH)).status, 201);
+  assert.equal(examples().length, 1);
+});
+
+test("a PUT that gives a taught stock another identity voids its example", async (t) => {
+  const { post, call, store, themes, examples } = await teachServer(t);
+  for (const record of [
+    { v: 1, id: "k1", at: "2026-12-07T01:00:00.000Z", by: "owner", run: null, why: "", evidence: [], kind: "line.create", line: { id: "L1", name: "量子", catalyst: "", events: [], links: [], pending: false } },
+    { v: 1, id: "k2", at: "2026-12-07T01:00:00.000Z", by: "owner", run: null, why: "", evidence: [], kind: "theme.link", themeId: "q", lineId: "L1", lineName: "量子", owner: "owner", before: null },
+  ]) store.appendLine("lines.jsonl", record);
+  assert.equal((await post(TEACH)).status, 201);
+  const [theme] = themes.list();
+  const put = (role) => call("PUT", "/api/themes/q", { headers: JSON_HEADERS, body: JSON.stringify({ ...theme, followers: [{ ...theme.followers[0], role }] }) });
+  assert.equal((await put("活口，换了备注")).status, 200);
+  assert.equal(examples().length, 1);
+  assert.equal((await put("淘汰")).status, 200);
+  assert.deepEqual(examples().slice(1).map((r) => [r.kind, r.targetId]), [["void", OP]]);
 });

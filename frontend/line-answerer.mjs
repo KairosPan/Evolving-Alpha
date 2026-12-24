@@ -45,7 +45,7 @@ const PARA_GROUP = new RegExp(String.raw`[（(]\s*${PARA}(?:\s*[、，,；;]\s*$
 // A run of bare citations (two of them joined by 、), with a separator before it and the space around it.
 const PARA_RE = new RegExp(PARA);
 // Text the model must never see: a paragraph number or a link.
-const isDirty = (text) => PARA_RE.test(text) || /https?:/.test(text);
+export const isDirty = (text) => PARA_RE.test(text) || /https?:/.test(text);
 const PARA_BARE = new RegExp(String.raw`(\s*)(?:[、，,；;]\s*)?${PARA}(?:\s*[、，,；;]\s*${PARA})*(\s*)`, "g");
 export function withoutParas(text) {
   return text

@@ -27,7 +27,9 @@ import { createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf,
 import { parseNeighborsSwitch } from "./line-neighbors.mjs";
 import { lineOf } from "./line-ledger.mjs";
 import { createAnswerBook } from "./line-answers.mjs";
-import { createAnswerer } from "./line-answerer.mjs";
+import { createAnswerer, isDirty } from "./line-answerer.mjs";
+import { IDENTITIES } from "./line-answer-contract.mjs";
+import { createTeachingBook } from "./line-teachings.mjs";
 import { judgmentForAnswer, readWhoLeads } from "./line-answer-evidence.mjs";
 import { isRealDate } from "./line-naming.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
@@ -98,8 +100,15 @@ const PLAN_ENTRY_ID_RE = /^v\d+-[bhs]\d{1,2}$/;
 const PLAN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PLAN_OP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,39}$/;
 const PLAN_MAX_WHY = 200;
-// A plan run's folder name.
-const PLAN_RUN_ID_RE = /^[A-Za-z0-9-]{1,80}$/;
+// The owner's identity for a stock, with why (POST /api/lines/teach).
+const TEACH_KEYS = ["opId", "answerId", "themeId", "symbol", "identity", "why"];
+const TEACH_IDENTITIES = IDENTITIES.filter((word) => word !== "还看不出");
+const TEACH_MAX_WHY = 200;
+// Room for the longest reason in emoji (one can take some 30 bytes).
+const TEACH_BODY_LIMIT = 16 * 1024;
+const graphemes = new Intl.Segmenter("zh", { granularity: "grapheme" });
+// A run's folder name (the plan's, the lines model's).
+const RUN_ID_RE = /^[A-Za-z0-9-]{1,80}$/;
 // Workbench API methods that never write; every other method needs the write guard.
 const READ_METHODS = new Set(["GET", "HEAD"]);
 const isPlainObject = (value) =>
@@ -158,6 +167,20 @@ function decisionsProblem(input) {
         return `${at}：新线的 catalyst 要是文字，pending 要是 true 或 false。`;
     }
   }
+  return null;
+}
+// What is wrong with a request to settle an identity, in words for the page, or null.
+function teachProblem(input) {
+  if (!isPlainObject(input) || Object.keys(input).some((key) => key !== "by" && !TEACH_KEYS.includes(key)) ||
+      TEACH_KEYS.some((key) => input[key] === undefined) || !["answerId", "themeId", "symbol"].every((key) => isFilledText(input[key])))
+    return `定身份要带 ${TEACH_KEYS.join("、")}，另外只能带 by。`;
+  // A UUID in lower case: the evidence file is named after it.
+  if (typeof input.opId !== "string" || !UUID_RE.test(input.opId)) return "操作标识不对，刷新页面后再试。";
+  if (!TEACH_IDENTITIES.includes(input.identity)) return `身份只能是：${TEACH_IDENTITIES.join("、")}。`;
+  if (!isFilledText(input.why)) return "写一句为什么。";
+  if ([...graphemes.segment(input.why.trim())].length > TEACH_MAX_WHY) return `原因最多 ${TEACH_MAX_WHY} 个字。`;
+  if (isDirty(input.why) || /https?:|www\./i.test(input.why)) return "原因里不要写段落号或链接，写了那条线晚上就不会问模型。";
+  if (input.by !== undefined && input.by !== "owner" && input.by !== "claude") return "by 只能是 owner 或 claude。";
   return null;
 }
 // Request bodies: invalid UTF-8 throws. ignoreBOM keeps a leading BOM in the
@@ -636,6 +659,22 @@ export function createWorkbenchServer({
   const namerMembers = (state) => lineMembersOf(themesService().list(), state);
   // The "who leads" answers, one a line a day, in the data directory.
   const answerBook = () => (answers ??= createAnswerBook({ store: workbenchStore(), now, newId: randomUUID }));
+  // The owner's judged examples, in the data directory. Throws while the file
+  // cannot be read, and is tried again at the next use: only what needs the
+  // examples stops, never the lines service.
+  let teachings = null;
+  const teachingBook = () =>
+    (teachings ??= createTeachingBook({ store: workbenchStore(), now, newId: randomUUID, lineOf: (id) => lineOf(lineService().state(), id)?.id }));
+  // What the lines model was shown in `run`, or null (its folder goes after 45 days).
+  const lineEvidenceOf = (run) => {
+    if (typeof run !== "string" || !RUN_ID_RE.test(run)) return null;
+    try {
+      const evidence = JSON.parse(readFileSync(join(linesRunDir, run, "evidence.json"), "utf8"));
+      return isPlainObject(evidence) ? evidence : null;
+    } catch {
+      return null;
+    }
+  };
   // The stage the last key look of a day judged, from the look log.
   const stageOfDay = (date) => closingOf(readLooks(workbenchStore(), date).records)?.stage ?? null;
   // The answerer of a closed day: the board's facts, the kept flashes, the
@@ -714,6 +753,7 @@ export function createWorkbenchServer({
     return (lines = createLineService({
       store: workbenchStore(), themes: themesService(), reasons: lineReasons(), dayBook: roleDayBook(),
       now, log: (line) => console.log(line), namer, answers: answerBook(),
+      teachings: teachingBook, evidenceOf: lineEvidenceOf,
       answerer: linesModelOn() ? lineAnswerer() : null,
       wide: linesNeighborsOn(),
       // The day's new words after the close, for the closing round (the run before the morning's).
@@ -1041,7 +1081,7 @@ export function createWorkbenchServer({
   function evidenceWordsOf(version) {
     const none = { lineNames: {}, owners: {} };
     const run = version?.run;
-    if (!isFilled(run) || !PLAN_RUN_ID_RE.test(run)) return none;
+    if (!isFilled(run) || !RUN_ID_RE.test(run)) return none;
     if (evidenceWordsByRun.has(run)) return evidenceWordsByRun.get(run);
     const words = { lineNames: {}, owners: {} };
     try {
@@ -1127,7 +1167,7 @@ export function createWorkbenchServer({
     if (!answer) throw notFound("没有这份答案，刷新页面后再试。");
     return answer;
   };
-  // An adoption by the lines service: its reasons for refusing are 400s.
+  // An adoption or a settled identity by the lines service: its reasons for refusing are 400s.
   const adoptThrough = async (adopt) => {
     try {
       return await adopt();
@@ -1613,6 +1653,34 @@ export function createWorkbenchServer({
             throw badRequest("写起爆日只带题材编号，日子和驱动照那份答案里的。");
           const answer = keptAnswer(answerId);
           json(res, 200, { theme: await adoptThrough(() => lineService().adoptIgnition({ themeId: input.themeId, answerId: answer.id })) });
+        },
+      },
+    },
+    {
+      // The owner settles a stock's identity on one theme, with why: the list
+      // changes at once and the reason is kept as an example for the model.
+      // The same opId again is answered with what was kept.
+      path: /^\/api\/lines\/teach$/,
+      methods: {
+        POST: async (req, res) => {
+          const input = await body(req, TEACH_BODY_LIMIT);
+          const problem = teachProblem(input);
+          if (problem) throw badRequest(problem);
+          const result = await adoptThrough(() => lineService().teach({ ...input, why: input.why.trim(), by: input.by ?? "owner" }));
+          json(res, result.duplicate ? 200 : 201, result);
+        },
+      },
+    },
+    {
+      // Takes an example back; the list stays. Takes no body, like DELETE.
+      path: /^\/api\/lines\/teach\/([^/]+)\/void$/,
+      methods: {
+        POST: async (req, res, [id]) => {
+          if (await hasBody(req)) {
+            res.setHeader("Connection", "close");
+            throw badRequest("撤例子不用带内容。");
+          }
+          json(res, 200, await adoptThrough(() => lineService().voidTeaching(pathPart(id))));
         },
       },
     },

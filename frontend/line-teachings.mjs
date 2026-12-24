@@ -25,7 +25,7 @@ const isDay = (value) => typeof value === "string" && isRealDate(value);
 const READABLE = {
   example: (r) => [r.id, r.lineId, r.symbol, r.identity, r.why].every(isText) && isDay(r.day),
   judged: (r) => isText(r.exampleId),
-  failed: (r) => isText(r.exampleId) && isDay(r.day),
+  failed: (r) => isText(r.exampleId) && isDay(r.day) && isText(r.reason) && r.reason.trim() !== "",
   settled: (r) => isText(r.exampleId),
   void: (r) => isText(r.targetId),
 };
@@ -38,15 +38,18 @@ const conflict = () =>
   Object.assign(new Error("这个操作标识已经用过，内容不一样。"), { httpStatus: 409, code: "OPERATION_CONFLICT" });
 
 /**
- * @param {{ store: object, now: () => number|string|Date, newId: () => string, lineOf?: (id: string) => string }} deps
+ * @param {{ store: object, now: () => number|string|Date, newId: () => string, lineOf?: (id: string) => string|null|undefined }} deps
  * `lineOf` gives the line a merged line went into (itself when not merged); it
- * is asked on every read, so examples follow a merge that comes later.
+ * is asked on every read, so examples follow a merge that comes later. A line
+ * it does not know stands for itself.
  */
 export function createTeachingBook({ store, now, newId, lineOf = (id) => id }) {
   const examples = new Map(); // id → example, in the order written
   const judged = new Map(); // example id → its newest "judged"
   const failures = new Map(); // example id → its "failed" records
   const voided = new Set();
+  // Two lines it knows nothing of must not come out the same.
+  const resolved = (id) => lineOf(id) ?? id;
 
   const keep = (r) => {
     if (r.kind === "example") examples.set(r.id, r);
@@ -76,10 +79,10 @@ export function createTeachingBook({ store, now, newId, lineOf = (id) => id }) {
   // The newest example of each stock is picked before the voided ones are left
   // out: voiding it must not bring back the one it took the place of.
   const inUse = (lineId) => {
-    const line = lineOf(lineId);
+    const line = resolved(lineId);
     const newest = new Map();
     for (const r of [...examples.values()].reverse()) {
-      if (lineOf(r.lineId) === line && !newest.has(r.symbol)) newest.set(r.symbol, r);
+      if (resolved(r.lineId) === line && !newest.has(r.symbol)) newest.set(r.symbol, r);
     }
     return [...newest.values()].filter((r) => !voided.has(r.id));
   };
@@ -98,6 +101,9 @@ export function createTeachingBook({ store, now, newId, lineOf = (id) => id }) {
 
     /** The example kept under `id`, voided or not; null when there is none. */
     byId: (id) => examples.get(id) ?? null,
+
+    /** Whether the example under `id` was voided. */
+    isVoid: (id) => voided.has(id),
 
     /** The line's examples not voided, one a stock, newest first. */
     inUse,

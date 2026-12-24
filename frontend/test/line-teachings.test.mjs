@@ -98,6 +98,29 @@ test("an example follows its line when lines are merged", () => {
   assert.deepEqual(ids(book.inUse("b")), ["op3"]);
 });
 
+test("a line lineOf does not know is only itself", () => {
+  for (const none of [null, undefined]) {
+    const book = open(memoryStore(), { lineOf: (id) => (id === "a" ? "b" : none) });
+    book.add(example("op1", { lineId: "gone1" }));
+    book.add(example("op2", { lineId: "gone2" }));
+    book.add(example("op3", { lineId: "a" }));
+    assert.deepEqual(ids(book.inUse("gone1")), ["op1"]);
+    assert.deepEqual(ids(book.inUse("gone2")), ["op2"]);
+    assert.deepEqual(book.inUse("gone3"), []);
+    assert.deepEqual(ids(book.inUse("b")), ["op3"]);
+  }
+});
+
+test("a voided example says so", () => {
+  const store = memoryStore();
+  const book = open(store);
+  book.add(example("op1"));
+  assert.deepEqual([book.isVoid("op1"), book.isVoid("nope")], [false, false]);
+  book.void({ targetId: "op1", why: "撤" });
+  assert.equal(book.isVoid("op1"), true);
+  assert.equal(open(store).isVoid("op1"), true);
+});
+
 test("an example of another line is not given", () => {
   const book = open();
   book.add(example("op1"));
@@ -121,7 +144,8 @@ test("the same opId twice is one record", () => {
 });
 
 test("failures count by day", () => {
-  const book = open();
+  const store = memoryStore();
+  const book = open(store);
   book.add(example("op1"));
   const fail = (day, reason) => book.failed({ exampleId: "op1", day, run: null, reason });
   for (let i = 0; i < 5; i += 1) fail("2026-12-22", `第 ${i + 1} 次`);
@@ -130,13 +154,16 @@ test("failures count by day", () => {
   fail("2026-12-23", "超时");
   assert.deepEqual(ids(book.pending("a")), ["op1"]);
   fail("2026-12-24", "没答上");
-  assert.deepEqual(book.pending("a"), []);
-  assert.deepEqual([book.view("a")[0].state, book.view("a")[0].reason], ["gaveUp", "没答上"]);
-  assert.deepEqual(ids(book.inUse("a")), ["op1"]);
+  for (const b of [book, open(store)]) {
+    assert.deepEqual(b.pending("a"), []);
+    assert.deepEqual([b.view("a")[0].state, b.view("a")[0].reason], ["gaveUp", "没答上"]);
+    assert.deepEqual(ids(b.inUse("a")), ["op1"]);
+  }
 });
 
 test("judged once is not pending", () => {
-  const book = open();
+  const store = memoryStore();
+  const book = open(store);
   book.add(example("op1"));
   assert.deepEqual(book.view("a"), [{
     id: "op1", symbol: "sh600376", name: "首开股份", day: "2026-12-22", at: AT, by: "owner", identity: "跟风",
@@ -148,7 +175,10 @@ test("judged once is not pending", () => {
   const [row] = book.view("a");
   assert.deepEqual([row.state, row.after, row.answerId], ["judged", null, "ans-2"]);
   book.judged({ exampleId: "op1", run: "r2", answerId: "ans-3", after: { identity: "跟风", suffix: null } });
-  assert.deepEqual([book.view("a")[0].after, book.view("a")[0].answerId], [{ identity: "跟风", suffix: null }, "ans-3"]);
+  for (const b of [book, open(store)]) {
+    assert.deepEqual(b.pending("a"), []);
+    assert.deepEqual([b.view("a")[0].after, b.view("a")[0].answerId], [{ identity: "跟风", suffix: null }, "ans-3"]);
+  }
 });
 
 test("a damaged line is skipped and counted", () => {
@@ -158,9 +188,11 @@ test("a damaged line is skipped and counted", () => {
     { v: 1, kind: "whatever", id: "x", at: AT },
     { v: 1, kind: "example", at: AT, ...example("op2") },
     { v: 1, kind: "settled", id: "s", at: AT, exampleId: "op2", choice: "only", ruleId: null, voided: [] },
+    { v: 1, kind: "failed", id: "f1", at: AT, day: "2026-12-23", exampleId: "op2", run: null },
+    { v: 1, kind: "failed", id: "f2", at: AT, day: "2026-12-23", exampleId: "op2", run: null, reason: " " },
   ]);
   const book = open(store);
-  assert.equal(book.damaged(), 2);
+  assert.equal(book.damaged(), 4);
   assert.deepEqual(ids(book.inUse("a")), ["op2"]);
   assert.equal(book.view("a")[0].state, "waiting");
 });
@@ -177,6 +209,8 @@ test("a record the file could not read back is refused, not written", () => {
   assert.throws(() => book.add(example("op1", { day: "2026-02-30" })), TypeError);
   book.add(example("op1"));
   assert.throws(() => book.failed({ exampleId: "op1", day: "今天", run: null, reason: "x" }), TypeError);
+  for (const reason of [undefined, null, "", "  ", 7])
+    assert.throws(() => book.failed({ exampleId: "op1", day: "2026-12-22", run: null, reason }), TypeError);
   assert.throws(() => book.judged({ exampleId: "nope", run: "r", answerId: "x", after: null }), RangeError);
   assert.throws(() => book.failed({ exampleId: "nope", day: "2026-12-22", run: null, reason: "x" }), RangeError);
   assert.equal(store.lines.length, 1);
