@@ -1,6 +1,6 @@
 // One line's "who leads" answer, by hand, on COPIES of the owner's files: the
-// theme list, the lines ledger, the rules, the looks, the kept day records and
-// the kept daily bars are copied into a temporary directory (the given
+// theme list, the lines ledger, the rules, the taught examples, the looks, the
+// kept day records and the kept daily bars are copied into a temporary directory (the given
 // directories are only read), the services are built on the copies with no
 // source behind them (no quote, no pool, no daily-bar read: the bars are the
 // copied daily-bars.json), the clock is that day 21:00 Beijing, and the
@@ -8,7 +8,8 @@
 // out (stripRoles). Without --yes nothing is sent to the model.
 //
 //   node scripts/who-leads-once.mjs --data ~/.lunhui/workbench --cache ~/.lunhui/workbench-cache \
-//     --date 2026-12-14 --theme quantum [--no-ignition] [--headlines <手工标题.json>] [--work <dir>] (--dry | --yes)
+//     --date 2026-12-14 --theme quantum [--no-ignition] [--headlines <手工标题.json>] [--work <dir>] \
+//     [--teach <例子.json>] [--drop-rule <字样>]... [--rule <一句话>] [--judgment <判法.json>] (--dry | --yes)
 //
 // The copies also hold the kept flash archive (flash-*.json); --headlines adds to it.
 // --work:        the working directory to use. A new or empty one is filled with
@@ -17,6 +18,15 @@
 // --no-ignition: the copy of the theme loses its ignition (and its catalysts).
 // --headlines:   handmade headlines ({ items: [{ date, title, url? }] }) are
 //                written into the copy's flash archive, each at its day 09:00.
+// --teach:       one example or a list of them, { themeId?, symbol, name, day,
+//                identity, why }, kept in the copy on the line of its theme
+//                (themeId left out: --theme).
+// --drop-rule:   voids, in the copy, every rule in use that has these words; may
+//                be given more than once. Words no rule has: exit code 2.
+// --rule:        records one rule of the who-leads judgment in the copy.
+// --judgment:    another who-leads judgment file in place of the repo's.
+// --teach, --drop-rule and --rule are refused on a --work dir left by an earlier
+// run: they would be recorded twice.
 // --dry:         builds the evidence the model would get, writes it into the
 //                temporary directory and stops.
 // --yes:         asks the model once (the real line model, counted in the copy).
@@ -25,45 +35,91 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readd
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { createFlashArchive } from "../flash-archive.mjs";
-import { answerRulesOf, readWhoLeads } from "../line-answer-evidence.mjs";
+import { answerRulesOf, judgmentForAnswer, readWhoLeads } from "../line-answer-evidence.mjs";
 import { createAnswerBook } from "../line-answers.mjs";
-import { createAnswerer } from "../line-answerer.mjs";
+import { IDENTITIES } from "../line-answer-contract.mjs";
+import { createAnswerer, isDirty } from "../line-answerer.mjs";
 import { lineTagsOf, liveLinesOf } from "../line-days.mjs";
 import { lineOf } from "../line-ledger.mjs";
 import { createLineModel, parseLinesModelSwitch } from "../line-model.mjs";
+import { isRealDate } from "../line-naming.mjs";
 import { createLineService } from "../line-service.mjs";
+import { createTeachingBook, TEACHINGS_FILE } from "../line-teachings.mjs";
 import { closingOf, readLooks } from "../look-log.mjs";
 import { isKnownTradingDate } from "../market-calendar.mjs";
 import { createMarketBoardService } from "../market-board-service.mjs";
+import { normalizeRule } from "../memory-rules.mjs";
 import { createMemoryService } from "../memory-service.mjs";
 import { createDayBook } from "../role-days.mjs";
 import { createThemesService } from "../themes-service.mjs";
 import { createStore } from "../workbench-store.mjs";
 
-const USAGE = "用法：node scripts/who-leads-once.mjs --data <数据目录> --cache <缓存目录> --date YYYY-MM-DD --theme <题材编号> [--no-ignition] [--headlines <手工标题.json>] [--work <工作目录>] (--dry | --yes)";
-const DATA_FILES = ["themes.json", "lines.jsonl", "memory.jsonl"];
+const USAGE = "用法：node scripts/who-leads-once.mjs --data <数据目录> --cache <缓存目录> --date YYYY-MM-DD --theme <题材编号> [--no-ignition] [--headlines <手工标题.json>] [--work <工作目录>] [--teach <例子.json>] [--drop-rule <字样>]... [--rule <一句话>] [--judgment <判法.json>] (--dry | --yes)";
+const DATA_FILES = ["themes.json", "lines.jsonl", "memory.jsonl", TEACHINGS_FILE];
 const LOOKS_RE = /^looks-\d{4}-\d{2}-\d{2}\.jsonl$/;
 const CACHE_FILES = ["role-days.json", "daily-bars.json"];
 const FLASH_RE = /^flash-\d{4}-\d{2}-\d{2}\.json$/;
 const HANDMADE_NOTE = "手工标题：下面这些快讯是手工整理进副本的（不是工作台存下的快讯），时间一律写成那天 09:00。";
 const NO_SOURCE = "验收脚本不接行情源。";
 
+const LESSON_KEYS = ["symbol", "name", "day", "identity", "why"];
+const TAUGHT_IDENTITIES = IDENTITIES.filter((word) => word !== "还看不出");
+const isFilled = (value) => typeof value === "string" && value.trim() !== "";
+
+function readJsonOf(flag, path) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new RangeError(`${flag} 的文件读不了（${path}）：${error.message}`);
+  }
+}
+
+// The examples of --teach, checked as the page's are (server.mjs teachProblem).
+function readLessons(path) {
+  const saved = readJsonOf("--teach", path);
+  const lessons = Array.isArray(saved) ? saved : [saved];
+  if (!lessons.length) throw new RangeError("--teach 的文件里一条例子都没有。");
+  for (const [i, lesson] of lessons.entries()) {
+    const at = `--teach 第 ${i + 1} 条`;
+    if (lesson === null || typeof lesson !== "object" || Object.keys(lesson).some((key) => key !== "themeId" && !LESSON_KEYS.includes(key)) ||
+        !LESSON_KEYS.every((key) => isFilled(lesson[key])) || (lesson.themeId !== undefined && !isFilled(lesson.themeId)))
+      throw new RangeError(`${at}要带 ${LESSON_KEYS.join("、")}，另外只能带 themeId，都是文字。`);
+    if (!isRealDate(lesson.day)) throw new RangeError(`${at}的 day 要是 YYYY-MM-DD。`);
+    if (!TAUGHT_IDENTITIES.includes(lesson.identity)) throw new RangeError(`${at}的身份只能是：${TAUGHT_IDENTITIES.join("、")}。`);
+    // The answerer would leave such an example out.
+    if ([lesson.name, lesson.why].some(isDirty)) throw new RangeError(`${at}里不要写段落号或链接。`);
+  }
+  return lessons;
+}
+
+function readJudgment(path) {
+  const file = readJsonOf("--judgment", path);
+  if (file?.id !== "who-leads" || !judgmentForAnswer(file).groups.some((group) => group.items.length))
+    throw new RangeError(`--judgment 的文件不是“谁是龙头”的判法（${path}）。`);
+  return file;
+}
+
 function parseArgs(argv) {
-  const args = { yes: false, dry: false, noIgnition: false };
+  const args = { yes: false, dry: false, noIgnition: false, dropRules: [], lessons: [] };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === "--yes") args.yes = true;
     else if (flag === "--dry") args.dry = true;
     else if (flag === "--no-ignition") args.noIgnition = true;
-    else if (["--data", "--cache", "--date", "--theme", "--headlines", "--work"].includes(flag)) {
+    else if (["--data", "--cache", "--date", "--theme", "--headlines", "--work", "--teach", "--drop-rule", "--rule", "--judgment"].includes(flag)) {
       const value = argv[++i];
       if (value === undefined) throw new RangeError(`${flag} 后面要跟一个值`);
-      args[flag.slice(2)] = value;
+      if (flag === "--drop-rule") args.dropRules.push(value);
+      else args[flag.slice(2)] = value;
     } else throw new RangeError(`不认识的参数：${flag}`);
   }
   for (const need of ["data", "cache", "date", "theme"]) if (!args[need]) throw new RangeError(`缺 --${need}`);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(args.date) || isKnownTradingDate(args.date) !== true) throw new RangeError("--date 要是交易日历里的一个交易日。");
   if (args.yes && args.dry) throw new RangeError("--yes 和 --dry 只能选一个。");
+  if (!args.dropRules.every(isFilled)) throw new RangeError("--drop-rule 后面要写规矩里的字样。");
+  if (args.teach !== undefined) args.lessons = readLessons(args.teach);
+  if (args.rule !== undefined) args.newRule = normalizeRule({ opId: randomUUID(), text: args.rule, by: "claude", note: "验收脚本记在副本里的", judgment: "who-leads" });
+  if (args.judgment !== undefined) args.judgmentFile = readJudgment(args.judgment);
   return args;
 }
 
@@ -130,6 +186,8 @@ function workDirectory(args) {
     if (!stamp) throw new RangeError(`--work ${root} 不是空的，也不是这个脚本留下的工作目录。`);
     if (stamp.data !== sources.data || stamp.cache !== sources.cache)
       throw new RangeError(`--work ${root} 是从别的源目录复制的（${stamp.data}、${stamp.cache}），不接着用。`);
+    if (args.lessons.length || args.dropRules.length || args.newRule)
+      throw new RangeError(`--work ${root} 是上一次留下的，再用 --teach、--drop-rule、--rule 会重复记。换一个新目录。`);
     return { root, reused: true };
   }
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -218,6 +276,45 @@ function printEvidence(evidence, facts) {
     }
   }
   console.log(`事件 ${evidence.events.length} 条；标题 ${evidence.news.length} 条（起爆之后 ${evidence.after.length} 条）；规矩 ${evidence.rules.length} 条；那天模式栏的阶段：${evidence.stageToday ?? "没有"}；上一次的答案：${evidence.previous ? evidence.previous.date : "没有"}`);
+}
+
+// The last lines of a run: what it was given of the owner's, and what it took.
+function printTotals(evidence, { ms = null, tries = 0 } = {}) {
+  console.log(`证据里的例子 ${evidence.examples.length} 条${evidence.examples.length ? "：" : ""}`);
+  for (const x of evidence.examples) console.log(`  ${x.id} ${x.name} ${x.date} ${x.identity}：${x.why}${x.stock ? "" : "（这只不在表的列里）"}`);
+  console.log(`规矩 ${evidence.rules.length} 条`);
+  console.log(tries ? `用时 ${(ms / 1000).toFixed(1)} 秒，重试 ${tries - 1} 次` : "用时：没调模型");
+}
+
+// The switches that change the copy: --drop-rule, --rule, --teach. Everything
+// is looked up before anything is written. `lineOfTheme`: a theme's line or null.
+// What cannot be done is thrown as a RangeError.
+function changeCopy(args, { memory, teachings, lineOfTheme }) {
+  const inUse = memory.rules();
+  const dropped = new Map();
+  for (const words of args.dropRules) {
+    const found = inUse.filter((rule) => rule.text.includes(words));
+    if (!found.length) throw new RangeError(`--drop-rule：在用的规矩里没有一条带“${words}”。`);
+    for (const rule of found) dropped.set(rule.id, rule);
+  }
+  const lessons = args.lessons.map((lesson) => {
+    const themeId = lesson.themeId ?? args.theme;
+    const line = lineOfTheme(themeId);
+    if (!line) throw new RangeError(`--teach：“${themeId}”在线的账本里没有线，例子没处放。`);
+    return { ...lesson, themeId, lineId: line.id, lineName: line.name };
+  });
+  if (args.newRule) {
+    memory.recordRule(args.newRule);
+    console.log(`副本里记了一条规矩：${args.newRule.text}`);
+  }
+  for (const { id, text, judgment } of dropped.values()) {
+    memory.voidRule(id, { opId: randomUUID() });
+    console.log(`副本里作废了：${text}${judgment === "who-leads" ? "" : "（它不是“谁是龙头”的规矩，本来就不进证据）"}`);
+  }
+  for (const lesson of lessons) {
+    teachings.add({ ...lesson, opId: randomUUID(), by: "claude", answerId: null, before: null, evidenceFile: null });
+    console.log(`副本里教了一条（${lesson.themeId}，线 ${lesson.lineId} ${lesson.lineName}）：${lesson.name} ${lesson.day} ${lesson.identity}：${lesson.why}`);
+  }
 }
 
 function printComparison(resolved, example) {
@@ -337,6 +434,15 @@ async function run(args, { root, dataDir, cacheDir }) {
     process.exitCode = 1;
     return;
   }
+  const teachings = createTeachingBook({ store, now, newId: randomUUID, lineOf: (id) => lineOf(lines.state(), id)?.id });
+  try {
+    changeCopy(args, { memory, teachings, lineOfTheme: boardLineOf });
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    console.error(error.message);
+    process.exitCode = 2;
+    return;
+  }
   console.log(`题材：${theme.id} ${theme.name}；线：${line.id} ${line.name}（${line.owner === "agent" ? "agent 管" : "所有者管"}）；日期 ${date}，时钟定在北京 21:00；身份去掉了（stripRoles）`);
 
   const realBoard = createMarketBoardService({
@@ -406,10 +512,11 @@ async function run(args, { root, dataDir, cacheDir }) {
   const rules = answerRulesOf(memory.rules());
   const withParas = rules.filter(({ text }) => /P\d{4}/.test(text)).length;
   if (withParas) console.log(`规矩 ${rules.length} 条里有 ${withParas} 条带段落号，答案员会去掉段落号再给模型。`);
-  const judgment = readWhoLeads();
+  const judgment = args.judgmentFile ?? readWhoLeads();
+  if (args.judgmentFile) console.log(`判法换成了：${args.judgment}`);
   const answerer = createAnswerer({
     model, board, lines, book: answers, archive, judgment,
-    rules: () => rules,
+    rules: () => rules, teachings,
     stageOf, liveLines,
     wordsOf: (themeId) => themes.list().find((item) => item.id === themeId)?.reasonWords ?? [],
     nameOf: (symbol, day) => dayBook.days().get(day)?.up?.[symbol]?.n ?? null,
@@ -427,6 +534,7 @@ async function run(args, { root, dataDir, cacheDir }) {
   printEvidence(seen.evidence, seen.facts);
   console.log(`证据写在：${join(root, "evidence.json")}${notes.length ? `（旁边 evidence-note.txt 写明了手工标题）` : ""}`);
   if (args.dry) {
+    printTotals(seen.evidence);
     console.log("只建了证据，没调模型；加 --yes 会调一次模型。");
     return;
   }
@@ -448,7 +556,11 @@ async function run(args, { root, dataDir, cacheDir }) {
   appendFileSync(join(root, "calls.jsonl"), `${JSON.stringify(call)}\n`, { mode: 0o600 });
   console.log(`这一次：${call.status}${call.reason ? `（${call.reason}）` : ""}；试了 ${call.tries} 次；用了 ${call.ms === null ? "?" : (call.ms / 1000).toFixed(1)} 秒、${call.steps ?? "?"} 步、${call.toolCalls ?? "?"} 次工具调用（记在 ${join(root, "calls.jsonl")}）`);
   if (runDir) console.log(`这一轮的目录：${runDir}`);
-  if (reply?.status !== "done") return;
+  const took = { ms: seen.ms, tries: seen.tries.length };
+  if (reply?.status !== "done") {
+    printTotals(seen.evidence, took);
+    return;
+  }
   let raw = null;
   try { raw = readFileSync(join(runDir, "output.json"), "utf8"); } catch { /* not written */ }
   console.log("模型答的（原样）：");
@@ -457,6 +569,7 @@ async function run(args, { root, dataDir, cacheDir }) {
   console.log("核过之后的样子：");
   console.log(JSON.stringify(stored?.answer ?? null, null, 2));
   printComparison(stored?.answer, judgment.example);
+  printTotals(seen.evidence, took);
 }
 
 main(process.argv.slice(2)).catch((error) => {
