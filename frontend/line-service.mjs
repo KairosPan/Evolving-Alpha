@@ -1219,14 +1219,11 @@ export function createLineService({
     return last;
   }
 
-  // The example in use of the stock on the theme's line, or null. Examples that
-  // cannot be read do not hold an adoption back.
-  function exampleOf(themeId, symbol) {
-    const s = state();
-    const lineId = lineOf(s, s.themes.get(themeId)?.lineId)?.id ?? null;
-    if (!lineId) return null;
+  // The example in use of the stock on the answer's line (where teach() keeps
+  // it), or null. Examples that cannot be read do not hold an adoption back.
+  function exampleOf(answer, symbol) {
     try {
-      return teachingBook()?.inUse(lineId).find((x) => x.symbol === symbol) ?? null;
+      return teachingBook()?.inUse(answer.lineId).find((x) => x.symbol === symbol) ?? null;
     } catch (error) {
       log(`采纳身份时例子没读出来：${error?.message ?? error}`);
       return null;
@@ -1234,28 +1231,32 @@ export function createLineService({
   }
 
   // What the owner is asked before the adoption overwrites what was settled, or null.
-  function overwrites({ answer, themeId, symbol, identity, against }) {
+  function overwrites({ answer, themeId, member, identity, against }) {
     if (against) {
       const why = against.why.replace(/[。．.]+$/u, "");
       return `你 ${monthDay(beijingDate(against.at))} 教过：${against.identity}，因为${why}。改成${identity}的话，这条例子一起撤。还要改吗？`;
     }
-    const settled = settledSince(themeId, symbol, answer.at);
-    if (!settled || identityOf(settled.to) === identityOf(identity)) return null;
+    const settled = settledSince(themeId, member.symbol, answer.at);
+    if (!settled) return null;
+    const word = identityOf(settled.to);
+    // Taken off the list and put back since, say: there is nothing of the owner's left to overwrite.
+    if (word !== identityOf(member.role) || word === identityOf(identity)) return null;
     const when = `${monthDay(beijingDate(settled.at))} ${BEIJING_CLOCK.format(new Date(settled.at))}`;
-    return `这份答案是 ${monthDay(answer.day)} 的，${settled.by === "session" ? "会话里" : "你"} ${when} 已经定成${identityWord(settled.to)}。还要改吗？`;
+    return `这份答案是 ${monthDay(answer.day)} 的，${settled.by === "session" ? "会话里" : "你"} ${when} ${word === null ? "已经把身份去掉了" : `已经定成${word}`}。还要改吗？`;
   }
 
   async function adoptNow({ themeId, symbol, identity, suffix = null, answerId, confirm = false }) {
     const { answer, theme } = answerAndTheme(answerId, themeId);
     const proposed = (answer.answer?.stocks ?? []).find((x) => x.symbol === symbol);
     if (!proposed || proposed.identity !== identity || (proposed.suffix ?? null) !== (suffix ?? null)) throw new RangeError(NOT_IN_ANSWER);
-    if (!membersOf(theme).some((x) => x.symbol === symbol)) throw new RangeError(NOT_ON_THEME);
+    const member = membersOf(theme).find((x) => x.symbol === symbol);
+    if (!member) throw new RangeError(NOT_ON_THEME);
     const next = withMemberIdentity(theme, symbol, identity, suffix);
     if (sameTheme(next, theme)) return theme;
-    const example = exampleOf(themeId, symbol);
+    const example = exampleOf(answer, symbol);
     const against = example && example.identity !== identity ? example : null;
     if (confirm !== true) {
-      const question = overwrites({ answer, themeId, symbol, identity, against });
+      const question = overwrites({ answer, themeId, member, identity, against });
       if (question) throw confirmNeeded(question);
     }
     const m = meta(isoOf(now()), "owner", { run: answer.run, day: answer.day, why: ADOPT_WHY });

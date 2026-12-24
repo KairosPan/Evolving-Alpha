@@ -2769,6 +2769,14 @@ test("an identity the owner changed after the answer is asked about before an ad
     await all.lines.undo(all.records().at(-1).id);
     await assert.rejects(all.lines.adopt(PROPOSED), asks("这份答案是 12-11 的，你 12-15 01:05 已经定成淘汰。还要改吗？"));
   });
+  await t.test("an identity taken away, and still away, is said as that", async (t) => {
+    for (const [by, who] of [["owner", "你"], ["session", "会话里"]]) for (const role of ["同题材观察", "参股宇树"]) {
+      const all = await teachSetup(t);
+      all.state.now = LATER;
+      await edit(all, "robot", withRole("sh600376", role), by);
+      await assert.rejects(all.lines.adopt(PROPOSED), asks(`这份答案是 12-11 的，${who} 12-15 14:16 已经把身份去掉了。还要改吗？`));
+    }
+  });
   await t.test("adopting an earlier answer is the owner's change too", async (t) => {
     const all = await teachSetup(t);
     const { id } = all.answers.add({ lineId: all.lineId, lineName: "机器人", day: "2026-12-14", run: "run2", themeIds: ["robot"], evidenceSummary: {},
@@ -2799,6 +2807,18 @@ test("an adoption against a taught example asks, whenever it was taught, and tak
     all.state.now = LATER;
     await all.teach({ why: "只靠间接持股宇树。" });
     await assert.rejects(all.lines.adopt(PROPOSED), asks(sentence.replace("12-14", "12-15")));
+  });
+  await t.test("a theme with no link: the example of the answer's line still asks, and goes", async (t) => {
+    const all = await teachSetup(t);
+    all.answers.add({ lineId: "loose", lineName: "散线", day: "2026-12-11", run: "run1", themeIds: ["loose"], evidenceSummary: {},
+      resolved: { ...RESOLVED, stocks: [{ symbol: "sh600376", identity: "前龙头", suffix: "已断板" }] } });
+    await all.themes.upsert({ ...ROBOT, id: "loose", name: "散题材" });
+    assert.equal(all.lines.state().themes.has("loose"), false);
+    const on = { answerId: "answer2", themeId: "loose" };
+    await all.teach(on);
+    await assert.rejects(all.lines.adopt({ ...PROPOSED, ...on }), asks(sentence));
+    await all.lines.adopt({ ...PROPOSED, ...on, confirm: true });
+    assert.deepEqual(voids(all).map((r) => r.targetId), ["op1"]);
   });
   await t.test("a confirmed adoption the ledger did not take leaves the example", async (t) => {
     const all = await teachSetup(t);
@@ -2854,6 +2874,14 @@ test("an adoption that overwrites nothing of the owner's does not ask", async (t
     await all.teach({ symbol: "sz000409" });
     await adopts(all);
     assert.deepEqual(voids(all), []);
+  });
+  await t.test("what was settled no longer stands: taken off, and back with a default role", async (t) => {
+    const all = await later(t);
+    const was = listedAs(all.themes, "robot");
+    await edit(all, "robot", withRole("sh600376", "跟风"));
+    await edit(all, "robot", (x) => ({ cores: x.cores.filter((m) => m.symbol !== "sh600376") }));
+    await edit(all, "robot", () => ({ cores: was.cores.map((m) => (m.symbol === "sh600376" ? { ...m, role: "龙头" } : m)) }));
+    await adopts(all, "前龙头，已断板");
   });
   await t.test("only the note", async (t) => {
     const all = await later(t);
