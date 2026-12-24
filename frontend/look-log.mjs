@@ -59,6 +59,18 @@ export function closingOf(records) {
 }
 
 /**
+ * A closed day's limit-up pool as its complete close look kept it: { total: the
+ * source's own count, stocks: [{ symbol, name, streak, industry }] }; null
+ * without one, and when some of its boards could not be counted.
+ */
+export function closePoolOf(records) {
+  const close = records.findLast((record) => record.keyTime === "15:00" && record.complete === true && Array.isArray(record.members));
+  const { count: total, streakGaps = 0 } = close?.snapshot?.limitUp ?? {}, stocks = close?.members ?? [];
+  const whole = Number.isSafeInteger(total) && streakGaps === 0 && stocks.length > 0 && stocks.every((stock) => typeof stock?.symbol === "string" && Number.isSafeInteger(stock.streak));
+  return whole ? { total, stocks } : null;
+}
+
+/**
  * The mode a day opens with: the closing judgment of the nearest earlier
  * trading day that has one. A day that judged nothing (no records, or none
  * complete) changes nothing, so the search goes on back, at most `maxDays`.

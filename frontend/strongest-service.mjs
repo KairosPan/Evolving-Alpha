@@ -87,9 +87,10 @@ function checkedPool(pool) {
  * The day's limit-up pool grouped by industry, for the quote date the
  * trading calendar expects. At most one upstream request per window (60 s
  * while the session is open, 300 s otherwise), counted from when the request
- * starts, whatever its outcome or date; concurrent callers share the request
- * in flight. When the trading day turns inside a window, the previous day's
- * result is shown as stale until the window passes.
+ * starts, whatever its outcome or date (a look asks again after a failure, see
+ * snapshot); concurrent callers share the request in flight. When the trading
+ * day turns inside a window, the previous day's result is shown as stale until
+ * the window passes.
  *
  * snapshot() never throws:
  * { date, state: "ok" | "empty" | "stale" | "unavailable", receivedAt, sourceDate, source, streakGaps?, total, truncated, groups, message }
@@ -137,15 +138,18 @@ export function createStrongestService({
     ({ date, state: "unavailable", receivedAt: null, sourceDate: null, source: null, total: 0, truncated: false, groups: [], message });
 
   // `maxAgeMs`: a caller that needs fresh figures asks again once the last
-  // request is that old, whatever the window.
-  async function snapshot({ maxAgeMs } = {}) {
+  // request is that old, whatever the window. `retryFailed` (a look: one in ten
+  // minutes) asks again at once when that request failed, however recent: it may
+  // have been another caller's while the sources still cooled. Not for a caller
+  // that comes every few seconds.
+  async function snapshot({ maxAgeMs, retryFailed = false } = {}) {
     try {
       const time = clock();
       const session = getMarketSessionImpl(new Date(time));
       const date = session?.expectedQuoteDate;
       if (!validDate(date)) return unavailable(null, NO_CALENDAR);
       const windowMs = Number.isFinite(maxAgeMs) && maxAgeMs > 0 ? maxAgeMs : session.isOpen === true ? openTtlMs : closedTtlMs;
-      if (!inFlight && time - requestedAt >= windowMs) {
+      if (!inFlight && (time - requestedAt >= windowMs || (retryFailed && lastFailed))) {
         requestedAt = time;
         inFlight = request(date).finally(() => { inFlight = null; });
       }

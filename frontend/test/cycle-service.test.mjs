@@ -23,7 +23,7 @@ const pastPool = (total, heights, quoteDate = "2026-12-07") => ({
 });
 const quote = (symbol, changePercent, amountCny, quality = "current") => ({ symbol, changePercent, amountCny, quality });
 
-function setup({ pools = {}, past = {}, snap = todaySnap(), quotes, gate } = {}) {
+function setup({ pools = {}, past = {}, snap = todaySnap(), quotes, gate, keptPool } = {}) {
   let clock = MID;
   const calls = { down: 0, broken: 0, yesterday: 0, up: [], strongest: [] };
   const state = { pools: { down: { total: 42, quoteDate: "2026-12-07" }, broken: { total: 23, quoteDate: "2026-12-07" },
@@ -32,6 +32,7 @@ function setup({ pools = {}, past = {}, snap = todaySnap(), quotes, gate } = {})
   const service = createCycleService({
     now: () => new Date(clock),
     gate,
+    keptPool,
     strongest: { snapshot: async (options) => { calls.strongest.push(options); return structuredClone(state.snap); } },
     market: { quotes: async () => quotes ?? ({ cache: { state: "fresh" }, quotes: [quote("sh000001", -0.5, 7.3e11), quote("sz399001", -0.95, 8.4e11), quote("sz399006", -2.25, 3.8e11)] }) },
     fetchPoolImpl: async (kind, ymd) => {
@@ -201,11 +202,12 @@ test("while Eastmoney is cooling the snapshot says until when", async () => {
 // ---- the day the figures are for, and what 高低切 needs ----
 
 const AUCTION = Date.parse("2026-12-08T09:21:00+08:00");
-function auctionSetup({ kept = false, start = kept ? "2026-12-08T09:10:00+08:00" : null } = {}) {
+function auctionSetup({ kept = false, start = kept ? "2026-12-08T09:10:00+08:00" : null, keptPool } = {}) {
   let clock = start ? Date.parse(start) : AUCTION;
   const calls = { down: 0, broken: 0, yesterday: 0, up: [], strongest: 0 };
   const service = createCycleService({
     now: () => new Date(clock),
+    keptPool,
     strongest: { snapshot: async () => { calls.strongest++; return structuredClone(todaySnap()); } },
     market: { quotes: async () => ({ quotes: [] }) },
     fetchPoolImpl: async (kind, day) => {
@@ -328,7 +330,7 @@ test("a look asks every pool once, waits for the past days, and says it got ever
   assert.equal(complete, true);
   assert.deepEqual(missing, []);
   assert.deepEqual([calls.down, calls.broken, calls.yesterday], [1, 1, 1]);
-  assert.deepEqual(calls.strongest, [{ maxAgeMs: 60000 }]);
+  assert.deepEqual(calls.strongest, [{ maxAgeMs: 60000, retryFailed: true }]);
   assert.equal(snapshot.reading.stage, "退潮");
   assert.ok(snapshot.history.every((day) => !day.missing), "the past days are in this look, not the next");
   assert.equal(members.length, 7);
@@ -382,6 +384,69 @@ test("a look says when a past day is missing", async () => {
   const look = await service.look();
   assert.equal(look.complete, false);
   assert.deepEqual(look.missing, ["前几天的最高板"]);
+});
+
+// ---- the past days after a restart ----
+
+const closeOf = (total, streaks) => ({ total, stocks: streaks.map((streak, i) => ({ symbol: `sh60000${i}`, name: `票${i}`, streak, industry: "通信" })) });
+const CLOSES = { "2026-12-04": closeOf(37, [7, 2, 1]), "2026-12-03": closeOf(40, [6, 1]), "2026-12-02": closeOf(45, [5]), "2026-12-01": closeOf(30, [4]) };
+
+test("the past days are read from the closes the workbench kept, nothing asked", async () => {
+  const { service, calls } = setup({ keptPool: (date) => CLOSES[date] ?? null });
+  const { snapshot, complete } = await service.look();
+  assert.equal(complete, true);
+  assert.deepEqual(calls.up, []);
+  assert.deepEqual(snapshot.history, [
+    { date: "2026-12-04", limitUp: 37, maxHeight: 7 }, { date: "2026-12-03", limitUp: 40, maxHeight: 6 },
+    { date: "2026-12-02", limitUp: 45, maxHeight: 5 }, { date: "2026-12-01", limitUp: 30, maxHeight: 4 }]);
+  assert.equal(snapshot.reading.stage, "退潮");
+  // 高低切 needs the previous day's whole pool: it is there too.
+  assert.deepEqual(snapshot.highLow.high.map(({ symbol, name, streak, industry }) => [symbol, name, streak, industry]), [["sh600000", "票0", 7, "通信"]]);
+});
+
+test("a look says how many of the day's boards the second source could not count, and nothing when it counted all", async () => {
+  assert.equal((await setup({ snap: todaySnap({ source: "ths", streakGaps: 2 }) }).service.look()).snapshot.limitUp.streakGaps, 2);
+  for (const over of [{}, { source: "ths", streakGaps: 0 }]) assert.equal("streakGaps" in (await setup({ snap: todaySnap(over) }).service.look()).snapshot.limitUp, false);
+});
+
+test("the page has them at its first read, today's pool obtained or not", async () => {
+  for (const snap of [todaySnap(), { state: "unavailable", date: null, groups: [] }]) {
+    const { service, calls } = setup({ snap, keptPool: (date) => CLOSES[date] ?? null });
+    assert.deepEqual((await service.snapshot()).history.map((day) => day.maxHeight), [7, 6, 5, 4]);
+    assert.deepEqual(calls.up, []);
+  }
+});
+
+test("only a day without a kept close is asked for; closes that cannot be read are none", async () => {
+  const one = setup({ keptPool: (date) => (date === "2026-12-02" ? null : CLOSES[date]) });
+  assert.equal((await one.service.look()).complete, true);
+  assert.deepEqual(one.calls.up, ["20261202"]);
+  const broken = setup({ keptPool: () => { throw new Error("disk"); } });
+  assert.equal((await broken.service.look()).complete, true);
+  assert.deepEqual(broken.calls.up, ["20261204", "20261203", "20261202", "20261201"]);
+});
+
+test("from 9:15 to 9:30 the data day's own pool is still asked: a kept close has no seal times for its leaders", async () => {
+  const { service, calls } = auctionSetup({ keptPool: (date) => ({ "2026-12-07": closeOf(51, [4]), ...CLOSES })[date] ?? null });
+  const snap = await service.snapshot();
+  assert.deepEqual(calls.up, ["20261207"]);
+  assert.equal(snap.limitUp.count, 51);
+  assert.deepEqual(snap.history.map((day) => day.maxHeight), [7, 6, 5, 4]);
+});
+
+test("a look asks again for a past day that failed for the page a moment ago; the page waits its ten minutes", async () => {
+  const { service, calls, state, tick } = setup({ past: { "20261203": new Error("cooling") } });
+  await service.snapshot();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  state.past["20261203"] = pastPool(40, [6, 1]);
+  const asked = () => calls.up.filter((day) => day === "20261203").length;
+  tick(200_000);
+  state.snap = todaySnap({ receivedAt: new Date(MID + 200_000).toISOString() });
+  await service.snapshot();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(asked(), 1);
+  assert.equal((await service.look()).complete, true);
+  assert.equal(asked(), 2);
 });
 
 test("coolingUntil is the gate's", () => {

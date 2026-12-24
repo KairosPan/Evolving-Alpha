@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendLook, closingOf, foldLooks, lookDates, lookFile, marketOn, openingOf, readLooks } from "../look-log.mjs";
+import { appendLook, closePoolOf, closingOf, foldLooks, lookDates, lookFile, marketOn, openingOf, readLooks } from "../look-log.mjs";
 import { createStore } from "../workbench-store.mjs";
 
 const fresh = () => createStore({ dir: join(mkdtempSync(join(tmpdir(), "wb-looks-")), "data") });
@@ -77,6 +77,24 @@ test("the market's mode on a day: today's last judged key look, else the carried
   appendLook(store, rec({ date: "2026-12-07", clock: "10:00", stage: "退潮" }));
   assert.deepEqual([marketOn(store, "2026-12-07").mode, marketOn(store, "2026-12-07").carried], ["RETREAT", false]);
   assert.equal(marketOn(fresh(), "2026-12-07"), null);
+});
+
+test("a closed day's limit-up pool is its complete close look's: the source's count and the stocks kept", () => {
+  const members = [{ symbol: "sh600001", name: "甲", streak: 5, industry: "通信" }, { symbol: "sz000002", name: null, streak: 1, industry: "其他" }];
+  const snapshot = { limitUp: { count: 3 } }; // the source's own count holds stocks the workbench does not quote
+  const close = rec({ clock: "15:00", snapshot, members });
+  assert.deepEqual(closePoolOf([rec({ clock: "10:00", snapshot }), rec({ clock: "15:00", complete: false }), close]), { total: 3, stocks: members });
+  const not = {
+    "no look": [],
+    "the close did not get everything": [rec({ clock: "15:00", complete: false, snapshot, members })],
+    "another key look's": [rec({ clock: "14:30", snapshot, members })],
+    "no stocks kept": [rec({ clock: "15:00", snapshot })],
+    "an empty list": [rec({ clock: "15:00", snapshot, members: [] })],
+    "no count": [rec({ clock: "15:00", snapshot: null, members })],
+    "boards known to be short": [rec({ clock: "15:00", snapshot: { limitUp: { count: 3, streakGaps: 1 } }, members })],
+    "a stock without its boards": [rec({ clock: "15:00", snapshot, members: [members[0], { symbol: "sz000002", streak: null }] })],
+  };
+  for (const [why, records] of Object.entries(not)) assert.equal(closePoolOf(records), null, why);
 });
 
 test("attempts of one key time fold into one row; manual looks are each a row; changed marks a new mode", () => {
