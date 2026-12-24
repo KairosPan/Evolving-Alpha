@@ -9,6 +9,7 @@ import { validateAnswer } from "../line-answer-contract.mjs";
 import { linesPreset } from "./lines-plugin.mjs";
 import { answerPreset } from "./answer-plugin.mjs";
 import { ROUNDS, validatePlan } from "../plan-contract.mjs";
+import { MAX_EVIDENCE_BYTES } from "../plan-evidence.mjs";
 import { planPreset } from "./plan-plugin.mjs";
 
 const MAX_INPUT_BYTES = 256 * 1024;
@@ -25,21 +26,19 @@ const MAX_TOOL_CALLS = 10;
 // How to read in one response: the script's first line may raise the cut (the
 // inputs are 256 KiB at most, so this covers them whole). With this line the
 // same 38 KB line took four responses (2026-12-17).
-const READ_WHOLE = '\n读取工具返回的内容很长，默认只显示前一万个 token，其余会被截掉。经 exec 读取时，在脚本第一行写 // @exec: {"max_output_tokens": 80000}，把两份内容一次完整输出，不要分几次翻页。';
-// A plan turn writes conditional buys: one writing response took about 11,000
-// output tokens (9,500 of them reasoning) and 330 s (2026-12-21), over the
-// runtime's default 8,192 a response and the 180 s the other turns get. Only
-// the plan turn gets the larger cap and up to 600 s; the round's deadline still
-// bounds the time it is given (plan-model.mjs).
-const TURN_TIMEOUT_MS = 180000, PLAN_TIMEOUT_MS = 600000, PLAN_STEP_OUTPUT_TOKENS = 32768;
+const readWhole = (tokens) =>
+  `\n读取工具返回的内容很长，默认只显示前一万个 token，其余会被截掉。经 exec 读取时，在脚本第一行写 // @exec: {"max_output_tokens": ${tokens}}，把两份内容一次完整输出，不要分几次翻页。`;
+const READ_TOKENS = 80000;
+// A plan's evidence may run to 512 KB (plan-evidence.mjs): the most the CLI hands over at once.
+const PLAN_READ_TOKENS = 131072;
 const privateWrite = (path, text) => writeFile(path, text, { mode: 0o600, flag: "wx" });
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
-async function createPrivateRun(runDirectory, inputs) {
+async function createPrivateRun(runDirectory, inputs, maxBytes = MAX_INPUT_BYTES) {
   if (typeof runDirectory !== "string" || !runDirectory)
     throw fail("INVALID_RUN_DIRECTORY", "A new private run directory is required.");
   const bytes = Object.values(inputs).reduce((sum, text) => sum + Buffer.byteLength(text), 0);
-  if (bytes > MAX_INPUT_BYTES) throw fail("INVALID_CONTEXT", "Research input exceeds the byte budget.");
+  if (bytes > maxBytes) throw fail("INVALID_CONTEXT", "Research input exceeds the byte budget.");
   const directory = resolve(runDirectory);
   await mkdir(dirname(directory), { recursive: true, mode: 0o700 });
   try {
@@ -98,19 +97,21 @@ function prepareTools({ reads, submit }) {
   return { tools, getSubmission: () => submission };
 }
 
-async function runTurn({ directory, preset, options, invoke, validate, maxStepOutputTokens }) {
-  const { signal, onEvent, onWorkerStarted, timeoutMs = TURN_TIMEOUT_MS } = options;
+// `uncapped`: no cap on how much the model writes, how many responses it takes or how often it
+// calls a tool; only timeoutMs ends the turn (codex-runtime.mjs). The plan's turn is (2026-12-24,
+// the owner: no limits): with the caps, a plan of conditional buys (one response of 11,000 output
+// tokens, 330 s) was thrown away whole (2026-12-21).
+async function runTurn({ directory, preset, options, invoke, validate, uncapped = false }) {
+  const { signal, onEvent, onWorkerStarted, timeoutMs = 180000 } = options;
   const { tools, getSubmission } = prepareTools(preset);
   const startedAt = new Date().toISOString();
   const result = await invoke({
     directory,
-    instructions: preset.instructions + READ_WHOLE,
+    instructions: preset.instructions + readWhole(uncapped ? PLAN_READ_TOKENS : READ_TOKENS),
     task: preset.task,
     tools,
-    maxSteps: MAX_STEPS,
-    maxToolCalls: MAX_TOOL_CALLS,
+    ...(uncapped ? { uncapped } : { maxSteps: MAX_STEPS, maxToolCalls: MAX_TOOL_CALLS }),
     timeoutMs,
-    ...(maxStepOutputTokens === undefined ? {} : { maxStepOutputTokens }),
     signal,
     onEvent,
     onWorkerStarted,
@@ -121,8 +122,8 @@ async function runTurn({ directory, preset, options, invoke, validate, maxStepOu
   if (!sessionId || exitCode !== 0 || turnEnd !== "completed" || !metrics?.submitted || !submission)
     throw fail("HARNESS_INCOMPLETE", "Codex did not complete a validated submission.");
   if (
-    !Number.isSafeInteger(metrics.steps) || metrics.steps < 1 || metrics.steps > MAX_STEPS ||
-    !Number.isSafeInteger(metrics.toolCalls) || metrics.toolCalls < tools.length || metrics.toolCalls > MAX_TOOL_CALLS
+    !Number.isSafeInteger(metrics.steps) || metrics.steps < 1 || (!uncapped && metrics.steps > MAX_STEPS) ||
+    !Number.isSafeInteger(metrics.toolCalls) || metrics.toolCalls < tools.length || (!uncapped && metrics.toolCalls > MAX_TOOL_CALLS)
   ) throw fail("HARNESS_BUDGET_EXCEEDED", "Codex did not satisfy the research budget.");
 
   // Recheck with the caller's evidence, independently of the tool's private copy.
@@ -145,10 +146,10 @@ async function runTurn({ directory, preset, options, invoke, validate, maxStepOu
   return { output, harness, events };
 }
 
-function checkTurnInputs({ model = CODEX_RUNTIME.model, timeoutMs = TURN_TIMEOUT_MS, signal }, maxTimeoutMs = TURN_TIMEOUT_MS) {
+function checkTurnInputs({ model = CODEX_RUNTIME.model, timeoutMs = 180000, signal }, uncapped = false) {
   if (model !== CODEX_RUNTIME.model) throw fail("INVALID_MODEL", "Unsupported Codex model selection.");
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > maxTimeoutMs)
-    throw fail("INVALID_TIMEOUT", `Research deadline must be between 1 and ${maxTimeoutMs / 1000} seconds.`);
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || (!uncapped && timeoutMs > 180000))
+    throw fail("INVALID_TIMEOUT", "Research deadline must be between 1 and 180 seconds.");
   if (signal?.aborted) throw fail("ABORTED", "Research run was cancelled.");
 }
 
@@ -248,7 +249,7 @@ export async function runHarnessAnswer(options, invoke = runCodexTurn) {
 }
 
 export async function runHarnessPlan(options, invoke = runCodexTurn) {
-  checkTurnInputs(options, PLAN_TIMEOUT_MS);
+  checkTurnInputs(options, true);
   const { evidence, runDirectory, auctionOn = true, bookIds } = options;
   if (
     !evidence ||
@@ -262,14 +263,14 @@ export async function runHarnessPlan(options, invoke = runCodexTurn) {
   const round = evidence.round;
   // The whole evidence is kept with the run (rules too); the non-enumerable ids stay with the
   // caller's object, which both the tool and the host check use.
-  const directory = await createPrivateRun(runDirectory, { "evidence.json": JSON.stringify(evidence) });
+  const directory = await createPrivateRun(runDirectory, { "evidence.json": JSON.stringify(evidence) }, MAX_EVIDENCE_BYTES);
   const result = await runTurn({
     directory,
     preset: planPreset(evidence, { round, auctionOn, bookIds }),
     options,
     invoke,
     validate: (raw) => validatePlan(raw, evidence, { round, auctionOn, bookIds }),
-    maxStepOutputTokens: PLAN_STEP_OUTPUT_TOKENS,
+    uncapped: true,
   });
   return { ...result, artifacts: { directory } };
 }

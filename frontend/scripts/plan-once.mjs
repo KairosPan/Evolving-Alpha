@@ -340,7 +340,7 @@ async function runRound(args, { root, dataDir, cacheDir, day, at, auctionOn, tap
   const reads = planPreset(evidence, { round, auctionOn, bookIds }).reads;
   const readBytes = reads.map(([, , text]) => Buffer.byteLength(text));
   const tokens = reads.map(([, , text]) => estimateTokens(text));
-  print(`证据 ${kb(evidence.size.bytes)}（这一轮的预算 ${kb(evidence.size.budget)}${evidence.size.over ? "，超了" : ""}）；编号 ${evidence.ids.size} 个；股票 ${Object.keys(evidence.stocks).length} 只`);
+  print(`证据 ${kb(evidence.size.bytes)}（超过 ${kb(evidence.size.budget)} 才裁${evidence.size.over ? "，裁完还超" : ""}）；编号 ${evidence.ids.size} 个；股票 ${Object.keys(evidence.stocks).length} 只`);
   print(`两个工具读的：${reads.map(([name], i) => `${name} ${kb(readBytes[i])}、约 ${tokens[i]} token`).join("；")}；合计 ${kb(readBytes[0] + readBytes[1])}、约 ${tokens[0] + tokens[1]} token（粗估：汉字 1.5、其余 3.5 个字符 1）`);
   if (Object.keys(evidence.trimmed).length) print(`裁掉的：${Object.entries(evidence.trimmed).map(([k, n]) => `${k} ${n}`).join("、")}`);
   if (evidence.missing.length) print(`没读到的：${evidence.missing.join("、")}`);

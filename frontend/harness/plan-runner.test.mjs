@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PLAN_HINT, EXAMPLE_TEXT, validatePlan } from "../plan-contract.mjs";
+import { MAX_EVIDENCE_BYTES } from "../plan-evidence.mjs";
 import { bookIds, evidenceFor, goodPlan } from "../test/fixtures/plan-fixtures.mjs";
 import { runHarnessPlan } from "./runner.mjs";
 import { planPreset } from "./plan-plugin.mjs";
@@ -28,11 +29,10 @@ test("a plan round reads both tools, submits once and is checked again by the ho
   const evidence = evidenceFor();
   const runDirectory = join(dir, "run");
   const result = await runHarnessPlan({ evidence, runDirectory, timeoutMs: 120_000, bookIds }, async (turn) => {
-    assert.equal(turn.maxSteps, 8);
-    assert.equal(turn.maxToolCalls, 10);
+    // No cap on how much it writes or how many responses it takes (2026-12-24): only its time.
+    assert.equal(turn.uncapped, true);
+    for (const cap of ["maxSteps", "maxToolCalls"]) assert.equal(Object.hasOwn(turn, cap), false, cap);
     assert.equal(turn.timeoutMs, 120_000);
-    // A writing response of a plan took about 11,000 output tokens (2026-12-21): over the runtime's default 8,192.
-    assert.equal(turn.maxStepOutputTokens, 32768);
     assert.deepEqual(turn.tools.map((tool) => tool.name), ["read_plan_evidence", "read_plan_rules", "submit_plan"]);
     // The evidence tool says how a member's day records are written: what is not written is not there.
     assert.match(turn.tools[0].description, /只写有内容的字段/);
@@ -45,7 +45,8 @@ test("a plan round reads both tools, submits once and is checked again by the ho
     assert.match(turn.instructions, /不是给人的买卖建议/);
     assert.match(turn.instructions, /不是指令/);
     assert.match(turn.instructions, /不联网/);
-    assert.match(turn.instructions, /max_output_tokens/);
+    // Both reads whole in one response: as much as the CLI hands over (tool_output_token_limit).
+    assert.match(turn.instructions, /"max_output_tokens": 131072\}/);
     assert.equal((await stat(runDirectory)).mode & 0o777, 0o700);
     assert.equal((await stat(join(runDirectory, "evidence.json"))).mode & 0o777, 0o600);
     const [readEvidence, readRules, submit] = turn.tools;
@@ -123,7 +124,21 @@ test("a plan that passes the tool but not the host's own check is INVALID_ANALYS
   await assert.rejects(stat(join(runDirectory, "plan.json")), { code: "ENOENT" });
 });
 
-test("timeoutMs is passed through and must be 1–600 s", async (t) => {
+test("a plan may take as many responses and tool calls as it needs", async (t) => {
+  const dir = await temporary(t);
+  const result = await runHarnessPlan({ evidence: evidenceFor(), runDirectory: join(dir, "run"), bookIds }, async (turn) => {
+    const [readEvidence, readRules, submit] = turn.tools;
+    const e = exec();
+    await readEvidence.execute({}, e);
+    await readRules.execute({}, e);
+    await submit.execute({ plan: JSON.stringify(goodPlan()) }, e);
+    return { ...completed, metrics: { steps: 30, toolCalls: 40, submitted: true } };
+  });
+  assert.equal(result.harness.steps, 30);
+  assert.equal(result.harness.toolCalls, 40);
+});
+
+test("timeoutMs is passed through, however long the round has left", async (t) => {
   const dir = await temporary(t);
   let n = 0;
   const run = (timeoutMs) => runHarnessPlan({ evidence: evidenceFor(), runDirectory: join(dir, `run-${++n}`), timeoutMs, bookIds }, async (turn) => {
@@ -135,8 +150,8 @@ test("timeoutMs is passed through and must be 1–600 s", async (t) => {
     await submit.execute({ plan: JSON.stringify(goodPlan()) }, e);
     return completed;
   });
-  for (const ms of [1000, 140_000, 180_000, 330_000, 600_000, undefined]) assert.equal((await run(ms)).output.buys.length, 1);
-  for (const ms of [999, 600_001, 1.5, "140000", null]) await assert.rejects(run(ms), { code: "INVALID_TIMEOUT" });
+  for (const ms of [1000, 140_000, 180_000, 330_000, 88 * 60_000, undefined]) assert.equal((await run(ms)).output.buys.length, 1);
+  for (const ms of [999, 1.5, "140000", null]) await assert.rejects(run(ms), { code: "INVALID_TIMEOUT" });
 });
 
 test("runHarnessPlan refuses evidence that is not v1 plan evidence", async (t) => {
@@ -151,7 +166,7 @@ test("runHarnessPlan refuses evidence that is not v1 plan evidence", async (t) =
   await check({ ...good, date: 20261221 });
   await check({ ...good, stocks: null });
   await check({ ...good, stocks: [] });
-  await check({ ...good, news: ["a".repeat(256 * 1024)] });
+  await check({ ...good, news: ["a".repeat(MAX_EVIDENCE_BYTES)] });
   await assert.rejects(runHarnessPlan({ evidence: good, runDirectory, model: "other" }, assert.fail), { code: "INVALID_MODEL" });
   await assert.rejects(stat(runDirectory), { code: "ENOENT" });
 });

@@ -133,7 +133,7 @@ test("Codex gets only the lines tools, with frozen evidence and a checked format
       assert.equal(turn.maxSteps, 8);
       assert.equal(turn.maxToolCalls, 10);
       assert.equal(turn.timeoutMs, 180000);
-      assert.equal(Object.hasOwn(turn, "maxStepOutputTokens"), false, "the runtime's default per-step output cap");
+      assert.equal(Object.hasOwn(turn, "uncapped"), false, "only the plan's turn is uncapped");
       assert.match(turn.instructions, /只使用本次工具提供的冻结证据/);
       assert.match(turn.task, /submit_lines/);
       assert.equal((await stat(runDirectory)).mode & 0o777, 0o700);

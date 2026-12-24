@@ -120,7 +120,7 @@ for (const [mode, code, options] of [
   });
 }
 
-test("a turn may raise its per-step output cap, up to 32768; the default stays 8192", async (t) => {
+test("an uncapped turn is ended by its time, not by how long its responses are or how many it takes", async (t) => {
   const { run, directory } = await scenario(t, "long");
   let n = 0;
   const fresh = async () => {
@@ -128,13 +128,30 @@ test("a turn may raise its per-step output cap, up to 32768; the default stays 8
     await mkdir(dir, { mode: 0o700 });
     return dir;
   };
+  // 11,000 output tokens a response: over the 8,192 every other turn gets.
   await assert.rejects(run({ directory: await fresh() }), { code: "HARNESS_BUDGET_EXCEEDED" });
-  await assert.rejects(run({ directory: await fresh(), maxStepOutputTokens: 10999 }), { code: "HARNESS_BUDGET_EXCEEDED" });
-  const result = await run({ directory: await fresh(), maxStepOutputTokens: 32768 });
+  const result = await run({ directory: await fresh(), uncapped: true, maxSteps: undefined, maxToolCalls: undefined });
   assert.equal(result.submitted, true);
   assert.equal(result.usage.outputTokens, 22000);
-  for (const cap of [0, 32769, 1.5, "32768", null])
-    await assert.rejects(run({ directory: await fresh(), maxStepOutputTokens: cap }), { code: "INVALID_PRESET" });
+  // A turn's own caps mean nothing beside it, and it is a plain yes or no.
+  assert.equal((await run({ directory: await fresh(), uncapped: true, maxSteps: 1, maxToolCalls: 1 })).metrics.steps, 2);
+  for (const uncapped of [1, "true", null]) await assert.rejects(run({ directory: await fresh(), uncapped }), { code: "INVALID_PRESET" });
+  // Without it a turn still needs its caps.
+  await assert.rejects(run({ directory: await fresh(), maxSteps: undefined }), { code: "INVALID_PRESET" });
+});
+
+test("an uncapped turn takes a hundred responses at most, so one gone in circles still ends", async (t) => {
+  const { run } = await scenario(t, "circles");
+  await assert.rejects(run({ uncapped: true, maxSteps: undefined, maxToolCalls: undefined, timeoutMs: 60_000 }), { code: "HARNESS_BUDGET_EXCEEDED" });
+});
+
+test("only an uncapped turn may be given more than 600 s, and its time still ends it", async (t) => {
+  const { run, directory } = await scenario(t, "hang");
+  await assert.rejects(run({ timeoutMs: 600_001 }), { code: "INVALID_TIMEOUT" });
+  for (const timeoutMs of [999, 2 ** 31, 1.5]) await assert.rejects(run({ uncapped: true, timeoutMs }), { code: "INVALID_TIMEOUT" });
+  const dir = join(directory, "timed");
+  await mkdir(dir, { mode: 0o700 });
+  await assert.rejects(run({ directory: dir, uncapped: true, timeoutMs: 1000 }), { code: "HARNESS_TIMEOUT" });
 });
 
 test("a failed PID write prevents any task from being sent", async (t) => {

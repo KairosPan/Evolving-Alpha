@@ -16,12 +16,11 @@ import { previousTradingDates } from "./market-calendar.mjs";
 import { cardStages } from "./memory-book.mjs";
 import { ANY_STAGE, MEMORY_STAGES } from "./mode-words.js";
 import { ACCOUNT_FILE, foldAccount } from "./paper-ledger.mjs";
-import { MAX_CLOSED, MAX_CLOSES, MAX_LINES, MAX_NEWS, TODAY_ROUNDS, bookParagraphs, buildPlanEvidence, keptMembers, planCodes } from "./plan-evidence.mjs";
+import { MAX_CLOSED, MAX_CLOSES, TODAY_ROUNDS, bookParagraphs, buildPlanEvidence, planCodes, rankedMembers } from "./plan-evidence.mjs";
 import { SYMBOL as STOCK_CODE } from "./plan-contract.mjs";
 import { inForce } from "./plan-ledger.mjs";
 
-// At most this many stocks' last closes asked a reading; the news of this many calendar days.
-export const PLAN_MAX_STOCKS = 80;
+// The news of this many calendar days.
 export const PLAN_NEWS_DAYS = 3;
 const QUOTES_A_CALL = 20;
 
@@ -216,7 +215,7 @@ export function createPlanEvidenceReader({
   }
 
   // The lines of the closed day `date`: its themes with a line, the most
-  // limit-ups that day first, one theme a line, eight at most; each member with
+  // limit-ups that day first, one theme a line; each member with
   // the owner's identity (the theme member's role), the model's (the line's
   // last answer) and the rules' (the lead is "领涨"). The board's facts read
   // nothing of the holdings.
@@ -229,7 +228,7 @@ export function createPlanEvidenceReader({
     const taken = new Set();
     const out = [];
     for (const f of (Array.isArray(facts) ? facts : []).filter((f) => isText(f?.line?.id)).sort((a, b) => limitUps(b) - limitUps(a))) {
-      if (taken.has(f.line.id) || out.length >= MAX_LINES) continue;
+      if (taken.has(f.line.id)) continue;
       taken.add(f.line.id);
       const answer = answers().latest(f.line.id);
       const said = new Map((answer?.answer?.stocks ?? []).map((stock) => [stock.symbol, stock.identity]));
@@ -317,7 +316,7 @@ export function createPlanEvidenceReader({
     const view = await read("账户", () => account().view(), null);
     const closed = await read("了结", () => foldAccount(store().readLines(ACCOUNT_FILE).records).closed.slice(-MAX_CLOSED), []);
 
-    // News: the kept flashes of the last three days naming a line, a tag, a member or a stock the account holds.
+    // News: every kept flash of the last three days naming a line, a tag, a member or a stock the account holds.
     const words = new Set();
     for (const line of lines) {
       words.add(line.name);
@@ -326,7 +325,7 @@ export function createPlanEvidenceReader({
     }
     for (const position of view?.positions ?? []) words.add(position.name);
     const news = await read("消息", () => flashes().find({
-      dates: calendarDaysTo(today, PLAN_NEWS_DAYS), words: [...words].filter(isText), max: MAX_NEWS, newest: true,
+      dates: calendarDaysTo(today, PLAN_NEWS_DAYS), words: [...words].filter(isText), max: Infinity,
     }).map(({ time, title }) => ({ time, title })), []);
 
     // The rules: the owner's in full, the who-leads judgment, the cards of the stage now and either side, the book.
@@ -366,18 +365,17 @@ export function createPlanEvidenceReader({
 
     // Every stock in the evidence, with its last close before the target day:
     // the close round's from the quotes after the close; the others' from the
-    // account's book of today, else the quotes (prevCloseOfQuote). 80 at most
-    // asked, what matters first: the account's positions and orders, the
-    // auction's watched stocks, every code the last version names; then the
-    // members the evidence keeps (plan-evidence keptMembers) that are in the
-    // account's scope, every line's first, then every line's second…; then the
-    // last closed trades' codes; then the owner's voided codes; then the kept
-    // members out of scope, the same way. Only well-formed codes are asked (a
-    // malformed stored value would fail its whole call of quotes).
-    // A member a line does not keep is neither named nor asked: it is not in the evidence.
+    // account's book of today, else the quotes (prevCloseOfQuote). All are asked,
+    // what matters first, so a call that fails costs the least that it can: the
+    // account's positions and orders, the auction's watched stocks, every code the
+    // last version names; then the lines' members (plan-evidence rankedMembers)
+    // that are in the account's scope, every line's first, then every line's
+    // second…; then the last closed trades' codes; then the owner's voided codes;
+    // then the members out of scope, the same way. Only well-formed codes are asked
+    // (a malformed stored value would fail its whole call of quotes).
     // The auction and midday rounds ask five-level books (`books`) instead of the
     // quotes, the same codes in the same calls, and read the previous close of each
-    // as a quote (quoteOfBook, prevCloseOfQuote); each kept member's numbers of
+    // as a quote (quoteOfBook, prevCloseOfQuote); each member's numbers of
     // today (todayOf) come from the book its previous close came from, the
     // account's or the one asked, and nothing else is asked for them. With no
     // `books`, they ask the quotes, and only the account's books give a today.
@@ -386,11 +384,7 @@ export function createPlanEvidenceReader({
       if (!isText(symbol)) return;
       if (!named.get(symbol)) named.set(symbol, isText(name) ? name : null);
     };
-    const kept = lines.map((line) => keptMembers(line, round));
-    lines.forEach((line, i) => {
-      const keeps = new Set(kept[i].map((member) => member.symbol));
-      for (const member of line.members) if (keeps.has(member.symbol)) add(member.symbol, member.name);
-    });
+    for (const line of lines) for (const member of line.members) add(member.symbol, member.name);
     // The account's own: its positions and orders, the auction's watched stocks, the last
     // version's buys and holds and then every other code it names (planCodes).
     const own = [...(view?.positions ?? []), ...(view?.orders ?? []), ...(auction?.stocks ?? []),
@@ -399,19 +393,18 @@ export function createPlanEvidenceReader({
     const sold = closed.filter((item) => isText(item?.symbol) && STOCK_CODE.test(item.symbol));
     for (const item of [...own, ...sold]) add(item?.symbol, item?.name);
     for (const symbol of ownerVoided) add(symbol, null);
+    const ranked = lines.map((line) => rankedMembers(line, round));
     const byRank = (want) => {
       const out = [];
-      for (let rank = 0; kept.some((members) => rank < members.length); rank++) {
-        for (const members of kept) if (rank < members.length && want(members[rank].symbol)) out.push(members[rank].symbol);
+      for (let rank = 0; ranked.some((members) => rank < members.length); rank++) {
+        for (const members of ranked) if (rank < members.length && want(members[rank].symbol)) out.push(members[rank].symbol);
       }
       return out;
     };
     const scoped = (symbol) => inScope({ symbol, name: named.get(symbol) }).ok;
-    const wanted = [...new Set([
+    const asked = [...new Set([
       ...own.map((item) => item?.symbol), ...byRank(scoped), ...sold.map((item) => item.symbol), ...ownerVoided, ...byRank((symbol) => !scoped(symbol)),
     ].filter((symbol) => isText(symbol) && STOCK_CODE.test(symbol)))];
-    const asked = wanted.slice(0, PLAN_MAX_STOCKS);
-    if (wanted.length > asked.length) missing.push(`昨收（只查了前 ${PLAN_MAX_STOCKS} 只，${wanted.length - asked.length} 只没查）`);
     const prevClose = new Map();
     const todayRound = TODAY_ROUNDS.has(round);
     const bookFor = new Map(); // the auction and midday rounds: the book each code's previous close came from
@@ -457,31 +450,27 @@ export function createPlanEvidenceReader({
     if (unpriced > 0) missing.push(`昨收（${unpriced} 只没读到）`);
     const stocks = new Map([...named].map(([symbol, name]) => [symbol, { name, prevCloseCents: prevClose.get(symbol) ?? null }]));
 
-    // Each kept member's numbers of today, from its book; a kept member with none is counted.
+    // Each member's numbers of today, from its book; a member with none is counted.
     if (todayRound) {
       let before = null;
       try {
         before = previousTradingDates(date, 1)[0] ?? null;
       } catch { /* no day before: no streak, no volumeVsPrev */ }
       const without = new Set();
-      lines.forEach((line, i) => {
-        const keeps = new Set(kept[i].map((member) => member.symbol));
-        for (const member of line.members) {
-          if (!keeps.has(member.symbol)) continue;
-          const lastDay = member.days.findLast((day) => day !== null && typeof day === "object" && day.known !== false) ?? null;
-          let numbers = null;
-          try {
-            numbers = todayOf(bookFor.get(member.symbol), {
-              round, date, prevCloseCents: prevClose.get(member.symbol) ?? null, scoped: scoped(member.symbol),
-              lastDay: lastDay && lastDay.date === before ? lastDay : null,
-            });
-          } catch (error) {
-            say(`${member.symbol} 今天的数`, error);
-          }
-          if (numbers) member.today = numbers;
-          else without.add(member.symbol);
+      for (const member of lines.flatMap((line) => line.members)) {
+        const lastDay = member.days.findLast((day) => day !== null && typeof day === "object" && day.known !== false) ?? null;
+        let numbers = null;
+        try {
+          numbers = todayOf(bookFor.get(member.symbol), {
+            round, date, prevCloseCents: prevClose.get(member.symbol) ?? null, scoped: scoped(member.symbol),
+            lastDay: lastDay && lastDay.date === before ? lastDay : null,
+          });
+        } catch (error) {
+          say(`${member.symbol} 今天的数`, error);
         }
-      });
+        if (numbers) member.today = numbers;
+        else without.add(member.symbol);
+      }
       if (without.size > 0) missing.push(`今天的数（${without.size} 只没读到）`);
     }
 
@@ -513,7 +502,7 @@ export function createPlanEvidenceReader({
         try {
           plans().append({
             v: 1, kind: "round", id: `${date}:${round}:1`, date, round, try: 1, run: null, ok: false,
-            code: "EVIDENCE_TOO_BIG", why: "证据裁到底还超过 200 KB，这一轮没跑",
+            code: "EVIDENCE_TOO_BIG", why: "证据裁到底还是太大，模型一次读不下，这一轮没跑",
           });
         } catch (failed) {
           log(`预案 ${round}（${date}）证据太大，这一轮没记上：${failed?.message ?? failed}`);

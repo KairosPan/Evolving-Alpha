@@ -49,7 +49,7 @@ test("plan-once --dry builds the auction round's evidence on copies and says its
   assert.equal(out.sizing.readBytes.length, 2, "both tools' text");
   assert.ok(out.sizing.tokens.every((n) => n > 0));
   const said = printed.join("\n");
-  assert.match(said, /证据 [\d.]+ KB（这一轮的预算 60\.0 KB）；编号 \d+ 个/);
+  assert.match(said, /证据 [\d.]+ KB（超过 480\.0 KB 才裁）；编号 \d+ 个/);
   assert.match(said, /read_plan_evidence [\d.]+ KB、约 \d+ token；read_plan_rules [\d.]+ KB、约 \d+ token；合计/);
   assert.match(said, /交给副本账户的：2026-12-21 09:25:35 以前的 2 眼/);
   assert.match(said, /没调模型/);

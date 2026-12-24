@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  MAX_EVIDENCE_BYTES, ROUND_BUDGET_BYTES, BOOK_WORDS, bookParagraphs, buildPlanEvidence, evidenceIds,
+  EVIDENCE_BUDGET_BYTES, MAX_EVIDENCE_BYTES, BOOK_WORDS, bookParagraphs, buildPlanEvidence, evidenceIds,
 } from "../plan-evidence.mjs";
 import { validatePlan } from "../plan-contract.mjs";
 import { bookIds, goodPlan, planEvidenceInput } from "./fixtures/plan-fixtures.mjs";
@@ -75,20 +75,21 @@ test("the plan the contract's tests pass also passes on a built evidence, as bui
   assert.equal(validatePlan(JSON.stringify(goodPlan()), read, { round: "close", bookIds }).buys.length, 1);
 });
 
-test("at most 8 lines and 12 members a line, in the order given", () => {
-  const lines = Array.from({ length: 10 }, (_, i) => ({
+test("every line and every member is there, in the order given, in every round", () => {
+  const lines = Array.from({ length: 14 }, (_, i) => ({
     name: `线${i + 1}`, tags: [], catalysts: [], counts: [], answer: null, identities: new Map(),
-    members: Array.from({ length: 15 }, (_, j) => member(code(i * 20 + j), `股${i}-${j}`)),
+    members: Array.from({ length: 24 }, (_, j) => member(code(i * 30 + j), `股${i}-${j}`)),
   }));
-  const e = buildPlanEvidence(planEvidenceInput({ lines }));
-  assert.deepEqual(e.lines.map((line) => line.name), ["线1", "线2", "线3", "线4", "线5", "线6", "线7", "线8"]);
-  for (const [i, line] of e.lines.entries()) {
-    assert.equal(line.members.length, 12);
-    assert.equal(line.members[0].symbol, code(i * 20));
-    assert.equal(line.members[11].id, `L${i + 1}-12`);
+  for (const round of ["close", "pre", "auction", "midday"]) {
+    const e = buildPlanEvidence(planEvidenceInput({ round, lines }));
+    assert.deepEqual(e.lines.map((line) => line.name), lines.map((line) => line.name), round);
+    for (const [i, line] of e.lines.entries()) {
+      assert.equal(line.members.length, 24);
+      assert.equal(line.members[0].symbol, code(i * 30));
+      assert.equal(line.members[23].id, `L${i + 1}-24`);
+    }
+    assert.deepEqual(e.trimmed, {}, round);
   }
-  assert.equal(e.trimmed.lines, 2);
-  assert.equal(e.trimmed.members, 8 * 3);
 });
 
 // The fixture's lines and one more naming 宁德时代 (ChiNext: out of the account's scope).
@@ -115,12 +116,14 @@ test("the three identities are shown side by side", () => {
   assert.equal(buildPlanEvidence(planEvidenceInput({ lines })).lines[0].members[0].identities.owner, "12-16 起总龙，今天卡位");
 });
 
-test("over 200 KB the news goes first, then the book, then the members, and trimmed says how many", () => {
+// The trim as it goes past the budget, shown on a smaller one than the real (480 KB).
+const KB = 1024;
+
+test("past the budget the news goes first, then the book, then the members, and trimmed says how many", () => {
+  const budget = 120 * KB;
   const news = Array.from({ length: 600 }, (_, i) => ({ time: `2026-12-18 ${String(10 + Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}`, title: `长消息${i}：${"题材".repeat(400)}` }));
-  const e = buildPlanEvidence(planEvidenceInput({ news }));
-  assert.ok(e.news.length <= 60, `${e.news.length} news`);
-  assert.ok(bytesOf(e) <= MAX_EVIDENCE_BYTES);
-  assert.ok(bytesOf(e) <= ROUND_BUDGET_BYTES.close);
+  const e = buildPlanEvidence(planEvidenceInput({ news }), { budget });
+  assert.ok(bytesOf(e) <= budget);
   assert.ok(e.trimmed.news > 0);
   assert.equal(e.trimmed.news + e.news.length, 600);
   // The newest are kept, numbered from N1 oldest first.
@@ -135,8 +138,8 @@ test("over 200 KB the news goes first, then the book, then the members, and trim
     name: `线${i + 1}`, tags: [], catalysts: [], counts: [], answer: null, identities: new Map(),
     members: Array.from({ length: 12 }, (_, j) => ({ ...member(code(i * 20 + j), `股${j}`), shape: "长".repeat(2000) })),
   }));
-  const big = buildPlanEvidence(planEvidenceInput({ news: [], lines, rules: { ...planEvidenceInput().rules, book } }));
-  assert.ok(bytesOf(big) <= ROUND_BUDGET_BYTES.close, `${bytesOf(big)} bytes`);
+  const big = buildPlanEvidence(planEvidenceInput({ news: [], lines, rules: { ...planEvidenceInput().rules, book } }), { budget });
+  assert.ok(bytesOf(big) <= budget, `${bytesOf(big)} bytes`);
   assert.equal(big.rules.book.length, 0);
   assert.equal(big.trimmed.book, 120);
   assert.ok(big.trimmed.members > 0);
@@ -237,12 +240,12 @@ test("in the auction and midday rounds a member's today is written after its day
 });
 
 test("a member's today counts in the bytes and goes with it when the trim cuts it; the ids stay as they were", () => {
-  const budget = ROUND_BUDGET_BYTES.midday;
+  const budget = 120 * KB;
   const build = (n, today) => buildPlanEvidence(planEvidenceInput({
     round: "midday", news: [], rules: { ...planEvidenceInput().rules, book: [], owner: ["退潮不接力", "x".repeat(n)] },
     lines: [lineOf("线", [1, 2, 3].map((j) => stock(code(j), `股${j}`, today ? { today } : {})), { [code(1)]: { owner: null, model: null, rule: "领涨" } })],
     stocks: new Map([1, 2, 3].map((j) => [code(j), { name: `股${j}`, prevCloseCents: 1000 }])),
-  }));
+  }), { budget });
   // The ids are the same with today and without.
   assert.deepEqual([...build(0, SEALED_TODAY).ids].sort(), [...build(0, null).ids].sort());
   // 10 bytes to spare without today: all three stay; with it, the last one goes, its today and stocks entry with it.
@@ -312,16 +315,6 @@ test("a line whose leader is listed third comes out with it first", () => {
   assert.equal(e.lines[0].members[0].id, "L1-1");
 });
 
-test("the member cap keeps the leaders too: the auction round's six are the six most important", () => {
-  const members = Array.from({ length: 9 }, (_, j) => stock(code(j), `股${j}`));
-  const e = buildPlanEvidence(planEvidenceInput({
-    round: "auction", auction: { look: null, stocks: [], orders: [], previous: null },
-    lines: [lineOf("线", members, { [code(8)]: { owner: null, model: "龙头", rule: null } })],
-  }));
-  assert.deepEqual(names(e.lines[0]), ["股8", "股0", "股1", "股2", "股3", "股4"]);
-  assert.equal(e.trimmed.members, 3);
-});
-
 test("members are cut the least important first: tier 2, then tier 1, then tier 0, and never a line's last", () => {
   // Each member about `kb` KB, so the budget says how many can stay.
   const padded = (kb) => (symbol, name) => stock(symbol, name, { note: "长".repeat(Math.round((kb * 1024) / 3)) });
@@ -334,7 +327,7 @@ test("members are cut the least important first: tier 2, then tier 1, then tier 
     const mixed = lineOf("混合", [m("sz000201", "戊2"), m("sz000202", "己1"), m("sz000203", "庚0")], {
       sz000201: { owner: null, model: "跟风", rule: null }, sz000202: { owner: null, model: "助攻", rule: null }, sz000203: { owner: null, model: null, rule: "领涨" },
     });
-    return buildPlanEvidence(planEvidenceInput({ news: [], lines: [leaders, mixed], rules: { ...planEvidenceInput().rules, book: [] } }));
+    return buildPlanEvidence(planEvidenceInput({ news: [], lines: [leaders, mixed], rules: { ...planEvidenceInput().rules, book: [] } }), { budget: 120 * KB });
   };
   // One to go: the tier-2 member goes, though the other line is longer.
   const one = build(18);
@@ -349,7 +342,7 @@ test("members are cut the least important first: tier 2, then tier 1, then tier 
   const all = build(45);
   assert.deepEqual([names(all.lines[0]), names(all.lines[1])], [["甲0"], ["庚0"]]);
   assert.equal(all.trimmed.members, 5);
-  for (const e of [one, three, all]) assert.ok(bytesOf(e) <= ROUND_BUDGET_BYTES.close, `${bytesOf(e)} bytes`);
+  for (const e of [one, three, all]) assert.ok(bytesOf(e) <= 120 * KB, `${bytesOf(e)} bytes`);
 });
 
 test("12-21: a line of four with a 淘汰 first and the 龙头 third, trimmed to one member, keeps the 龙头", () => {
@@ -362,27 +355,24 @@ test("12-21: a line of four with a 淘汰 first and the 龙头 third, trimmed to
     sh600376: { owner: "领涨", model: "龙头", rule: null },
     sh603728: { owner: "同题材 / 行业观察", model: null, rule: null },
   });
-  const e = buildPlanEvidence(planEvidenceInput({ round: "auction", auction: { look: null, stocks: [], orders: [], previous: null }, lines: [line] }));
+  const e = buildPlanEvidence(planEvidenceInput({ round: "auction", auction: { look: null, stocks: [], orders: [], previous: null }, lines: [line] }), { budget: 60 * KB });
   assert.deepEqual(names(e.lines[0]), ["首开股份"]);
   assert.equal(e.lines[0].members[0].id, "L1-1");
   assert.deepEqual(e.lines[0].members[0].identities, { owner: "领涨", model: "龙头", rule: null });
   assert.equal(e.trimmed.members, 3);
 });
 
-test("stocks lists only what the evidence names: not a member beyond the line's cap, not a code handed in for nothing", () => {
+test("stocks lists only what the evidence names, not a code handed in for nothing", () => {
   const members = Array.from({ length: 14 }, (_, j) => stock(code(j), `股${j}`));
   const stocks = new Map([...planEvidenceInput().stocks, ...members.map((m) => [m.symbol, { name: m.name, prevCloseCents: 1000 }])]);
   const e = buildPlanEvidence(planEvidenceInput({ lines: [lineOf("线", members)], stocks, ownerVoided: ["sz002707"] }));
-  assert.equal(e.lines[0].members.length, 12);
-  for (const j of [12, 13]) assert.equal(code(j) in e.stocks, false, `the ${j + 1}th member`);
-  for (let j = 0; j < 12; j++) assert.ok(code(j) in e.stocks);
   // Named elsewhere: the account's position (首开股份) and the owner's voided code; 宁德时代 named nowhere.
   assert.ok("sh600376" in e.stocks && "sz002707" in e.stocks);
   assert.equal("sz300750" in e.stocks, false);
-  assert.deepEqual(Object.keys(e.stocks).sort(), [...members.slice(0, 12).map((m) => m.symbol), "sh600376", "sz002707"].sort());
-  // A buy of a code the evidence no longer names is refused: it is not in the evidence.
+  assert.deepEqual(Object.keys(e.stocks).sort(), [...members.map((m) => m.symbol), "sh600376", "sz002707"].sort());
+  // A buy of a code the evidence does not name is refused.
   const plan = goodPlan();
-  plan.buys[0] = { ...plan.buys[0], symbol: code(13), line: "L1", identity: "跟风" };
+  plan.buys[0] = { ...plan.buys[0], symbol: code(20), line: "L1", identity: "跟风" };
   assert.throws(() => validatePlan(JSON.stringify(plan), e, { round: "close", bookIds }), (error) => error.category === "REFERENCE" && /不在给你的证据里/.test(error.message));
 });
 
@@ -396,7 +386,7 @@ test("a member the trim cuts takes its stocks entry along, unless the evidence s
   const stocks = new Map([1, 2, 3, 4, 5].map((j) => [code(j), { name: `股${j}`, prevCloseCents: 1000 }]).concat([["sh600376", { name: "首开股份", prevCloseCents: 372 }]]));
   const e = buildPlanEvidence(planEvidenceInput({
     round: "auction", auction: { look: null, stocks: [], orders: [], previous }, lines, stocks, news: [], rules: { ...planEvidenceInput().rules, book: [] },
-  }));
+  }), { budget: 60 * KB });
   // Every padded member but the line's first is cut (each about 30 KB, the budget 60 KB).
   assert.deepEqual(names(e.lines[0]), ["领头"]);
   assert.equal(code(2) in e.stocks, false, "cut and named nowhere else: gone");
@@ -417,35 +407,30 @@ const auctionWith = ({ members, previous = null, account, closed, orders = [], s
 });
 const exitsWatching = (symbol) => [{ kind: "auction", when: [{ kind: "oneWord", symbol, is: true }] }, { kind: "stop", pct: 5 }, { kind: "days", n: 3 }];
 
-test("12-21 review: the pre-open buy's 竞价卖 watches the line's 9th member; the auction round keeps 6, the code stays, and the buy written again passes", () => {
-  const members = Array.from({ length: 10 }, (_, j) => stock(code(j), `股${j}`));
+test("12-21 review: the pre-open buy's 竞价卖 watches a member the trim cuts; the code stays, and the buy written again passes", () => {
+  const members = Array.from({ length: 10 }, (_, j) => stock(code(j), `股${j}`, j === 0 ? {} : { note: "长".repeat(10_000) }));
   const buy = {
     id: "b1", symbol: code(0), name: "股0", method: "打板", fraction: 3, modes: ["修复"], params: { windowEnd: "10:30" }, require: [], voidIf: [],
     exits: exitsWatching(code(8)), why: [{ text: "线里最先封的那只。", refs: ["L1-1"] }], line: "L1", identity: "龙头",
   };
   const previous = { stance: { act: "做", why: "修复期只做最强的一只。" }, buys: [buy], holds: [], skips: [] };
-  const e = buildPlanEvidence(auctionWith({ members, previous }));
-  assert.equal(e.lines[0].members.length, 6);
+  const e = buildPlanEvidence(auctionWith({ members, previous }), { budget: 60 * KB });
+  assert.equal(e.lines[0].members.some((m) => m.symbol === code(8)), false);
   assert.ok(code(8) in e.stocks, "the code the last version's exit watches");
   const again = { stance: previous.stance, buys: [buy], holds: [], skips: [] };
   assert.equal(validatePlan(JSON.stringify(again), e, { round: "auction", bookIds }).buys[0].exits[0].when[0].symbol, code(8));
 });
 
-test("the last version's require, voidIf, hold-exit and skip codes keep their stocks entries, through the cap and through the trim", () => {
+test("the last version's require, voidIf, hold-exit and skip codes keep their stocks entries through the trim", () => {
   const previousOn = (req, voidIf, watched, target) => ({
     stance: { act: "做", why: "x" },
     buys: [{ id: "b1", symbol: code(0), require: [{ kind: "sealedNow", symbol: req }], voidIf: [{ kind: "changeNow", symbol: voidIf, max: -3 }], exits: [] }],
     holds: [{ symbol: "sh600376", exits: exitsWatching(watched) }],
     skips: [{ target: "L1", why: "线" }, { target, why: "这只不碰" }],
   });
-  // Through the cap: the 7th to 10th of ten, none kept by the line.
-  const ten = Array.from({ length: 10 }, (_, j) => stock(code(j), `股${j}`));
-  const capped = buildPlanEvidence(auctionWith({ members: ten, previous: previousOn(code(6), code(7), code(8), code(9)) }));
-  assert.equal(capped.lines[0].members.length, 6);
-  for (const j of [6, 7, 8, 9]) assert.ok(code(j) in capped.stocks, `the ${j + 1}th`);
-  // Through the trim: after the leader one padded member named by nothing, then four (about 30 KB each) the last version names, cut from the end.
+  // After the leader one padded member named by nothing, then four (about 30 KB each) the last version names, cut from the end.
   const padded = [stock(code(0), "领头"), ...[5, 1, 2, 3, 4].map((j) => stock(code(j), `股${j}`, { note: "长".repeat(10_000) }))];
-  const trimmed = buildPlanEvidence(auctionWith({ members: padded, previous: previousOn(code(1), code(2), code(3), code(4)) }));
+  const trimmed = buildPlanEvidence(auctionWith({ members: padded, previous: previousOn(code(1), code(2), code(3), code(4)) }), { budget: 60 * KB });
   assert.equal(trimmed.trimmed.members, 4);
   assert.deepEqual(trimmed.lines[0].members.map((m) => m.symbol), [code(0), code(5)]);
   for (const j of [1, 2, 3, 4]) assert.ok(code(j) in trimmed.stocks, `the last version names ${code(j)}`);
@@ -468,21 +453,21 @@ test("the account's orders, the auction's stocks and orders and the last version
     stocks: [{ symbol: code(2), name: "股2", openCents: null }],
     orders: [{ id: "o-2", side: "buy", symbol: code(3), status: "在竞价里" }],
     previous: { stance: { act: "做", why: "x" }, buys: [], holds: [{ symbol: code(4), exits: "照旧" }], skips: [] },
-  }));
+  }), { budget: 60 * KB });
   assert.equal(e.trimmed.members, 4);
   assert.deepEqual(e.lines[0].members.map((m) => m.symbol), [code(0), code(5)]);
   for (const j of [1, 2, 3, 4]) assert.ok(code(j) in e.stocks, code(j));
 });
 
 test("the bytes of a cut member's stocks entry count toward the trim: no more members go than must", () => {
-  const budget = ROUND_BUDGET_BYTES.close;
+  const budget = 120 * KB;
   const long = "名".repeat(320);
   // 领头 (tier 0), 平常 and 长名 (tier 2, cut first, last listed): 长名's stocks entry is about 1 KB.
   const build = (n) => buildPlanEvidence(planEvidenceInput({
     news: [], rules: { ...planEvidenceInput().rules, book: [], owner: ["退潮不接力", "x".repeat(n)] },
     lines: [lineOf("线", [stock(code(1), "领头"), stock(code(2), "平常"), stock(code(3), "长名")], { [code(1)]: { owner: null, model: null, rule: "领涨" } })],
     stocks: new Map([[code(1), { name: "领头", prevCloseCents: 1000 }], [code(2), { name: "平常", prevCloseCents: 1000 }], [code(3), { name: long, prevCloseCents: 1000 }]]),
-  }));
+  }), { budget });
   const probe = build(0);
   const memberBytes = bytesOf(probe.lines[0].members[2]) + 1;
   const entryBytes = Buffer.byteLength(`${JSON.stringify(code(3))}:${JSON.stringify(probe.stocks[code(3)])},`);
@@ -524,25 +509,27 @@ test("80 members of five days each come to under 1 KB a member, and so they do w
   }
 });
 
-test("the auction round's evidence is smaller: at most 60 KB, 30 paragraphs, 6 members a line", () => {
-  const book = Array.from({ length: 50 }, (_, i) => ({ id: `P${String(452 + i).padStart(4, "0")}`, text: "竞价看量。" }));
-  const lines = [0, 1].map((i) => ({
-    name: `线${i + 1}`, tags: [], catalysts: [], counts: [], answer: null, identities: new Map(),
-    members: Array.from({ length: 12 }, (_, j) => member(code(i * 20 + j), `股${j}`)),
-  }));
-  const news = Array.from({ length: 60 }, (_, i) => ({ time: `2026-12-21 08:${String(i).padStart(2, "0")}`, title: "消息".repeat(400) }));
-  const auction = { look: { kind: "auction" }, stocks: [], orders: [], previous: null };
-  const e = buildPlanEvidence(planEvidenceInput({ round: "auction", auction, lines, news, rules: { ...planEvidenceInput().rules, book } }));
-  assert.ok(bytesOf(e) <= ROUND_BUDGET_BYTES.auction, `${bytesOf(e)} bytes`);
-  assert.equal(ROUND_BUDGET_BYTES.auction, 60 * 1024);
-  assert.equal(e.rules.book.length, 30);
-  assert.ok(e.lines.every((line) => line.members.length === 6));
-  assert.ok(e.trimmed.news > 0);
+test("a day like 2026-12-24 is read whole in every round: 14 lines, 159 members, 241 flashes, 110 paragraphs", () => {
+  const book = Array.from({ length: 110 }, (_, i) => ({ id: `P${String(452 + i).padStart(4, "0")}`, text: "竞价看量，打板要打最强的，封单要厚。" }));
+  const news = Array.from({ length: 241 }, (_, i) => ({ time: `2026-12-2${1 + (i % 3)} 08:${String(i % 60).padStart(2, "0")}`, title: `某公司公告：${"题材".repeat(20)}` }));
+  let n = 0;
+  const lines = [22, 10, 16, 8, 8, 24, 23, 6, 5, 10, 10, 3, 6, 8].map((size, i) =>
+    lineOf(`线${i + 1}`, Array.from({ length: size }, () => stock(code(n), `股${n++}`, { days: DAYS.map((d, k) => sealedDay(d, k + 1)), today: SEALED_TODAY }))));
+  const stocks = new Map(lines.flatMap((line) => line.members.map((m) => [m.symbol, { name: m.name, prevCloseCents: 1000 }])));
+  for (const round of ["close", "pre", "auction", "midday"]) {
+    const auction = { look: { kind: "auction" }, stocks: [], orders: [], previous: null };
+    const e = buildPlanEvidence(planEvidenceInput({ round, auction, lines, news, stocks, rules: { ...planEvidenceInput().rules, book } }));
+    assert.deepEqual(e.trimmed, {}, round);
+    assert.deepEqual([e.lines.flatMap((line) => line.members).length, e.news.length, e.rules.book.length], [159, 241, 110], round);
+    assert.equal(e.size.over, false);
+    assert.equal(e.size.budget, EVIDENCE_BUDGET_BYTES);
+    assert.ok(bytesOf(e) < EVIDENCE_BUDGET_BYTES * 0.6, `${round}: ${Math.round(bytesOf(e) / KB)} KB`);
+  }
 });
 
-test("evidence that cannot be trimmed under 200 KB is refused", () => {
+test("evidence the model cannot be handed at once, even trimmed, is refused", () => {
   const rules = { ...planEvidenceInput().rules, owner: Array.from({ length: 300 }, () => "规矩".repeat(400)) };
-  assert.throws(() => buildPlanEvidence(planEvidenceInput({ rules })), /200 KB/);
+  assert.throws(() => buildPlanEvidence(planEvidenceInput({ rules })), /512 KB/);
 });
 
 test("bookParagraphs keeps the two chapters' buying and selling paragraphs", () => {
@@ -556,8 +543,8 @@ test("bookParagraphs keeps the two chapters' buying and selling paragraphs", () 
   assert.deepEqual(kept, [{ id: "P0480", text: "打板要打最强的" }, { id: "P1296", text: "止损要坚决" }]);
   assert.ok(BOOK_WORDS.test("封单"));
   const many = Array.from({ length: 200 }, (_, i) => ({ id: `P${String(452 + i).padStart(4, "0")}`, text: "买点" }));
-  assert.equal(bookParagraphs(many).length, 120);
-  assert.equal(bookParagraphs(many)[119].id, "P0571");
+  assert.equal(bookParagraphs(many).length, 200);
+  assert.equal(bookParagraphs(many)[199].id, "P0651");
 });
 
 test("nothing of the owner's own trades gets in", () => {
@@ -601,17 +588,18 @@ test("missing and ownerVoided pass through; market keeps the last 5 closes", () 
   assert.equal(e.market.closes[0].id, "M1");
 });
 
-test("what cannot be trimmed to the round's budget is said: looks go first, then the last plan's reasons, then size.over", () => {
-  // Owner rules are never trimmed: 150 KB of them puts the close round over its 120 KB budget but under 200 KB.
+test("what cannot be trimmed to the budget is said: looks go first, then the last plan's reasons, then size.over", () => {
+  // Owner rules are never trimmed: 150 KB of them is over a 120 KB budget.
+  const budget = 120 * KB;
   const owner = Array.from({ length: 125 }, () => "规矩".repeat(200));
   const today = Array.from({ length: 5 }, (_, i) => ({ kind: "board", at: `2026-12-18T0${i + 1}:00:00.000Z`, note: "看盘".repeat(300) }));
-  const e = buildPlanEvidence(planEvidenceInput({ rules: { ...planEvidenceInput().rules, owner }, market: { closes: [{ date: "2026-12-18", stage: "修复" }], today } }));
+  const e = buildPlanEvidence(planEvidenceInput({ rules: { ...planEvidenceInput().rules, owner }, market: { closes: [{ date: "2026-12-18", stage: "修复" }], today } }), { budget });
   assert.equal(e.market.today.length, 0);
   assert.equal(e.trimmed.looks, 5);
   assert.equal(e.size.over, true);
-  assert.equal(e.size.budget, ROUND_BUDGET_BYTES.close);
+  assert.equal(e.size.budget, budget);
   assert.ok(Math.abs(e.size.bytes - bytesOf(e)) < 16, `${e.size.bytes} vs ${bytesOf(e)}`);
-  assert.ok(e.size.bytes > ROUND_BUDGET_BYTES.close && e.size.bytes <= MAX_EVIDENCE_BYTES);
+  assert.ok(e.size.bytes > budget && e.size.bytes <= MAX_EVIDENCE_BYTES);
 
   const small = buildPlanEvidence(planEvidenceInput());
   assert.equal(small.size.over, false);
@@ -620,21 +608,22 @@ test("what cannot be trimmed to the round's budget is said: looks go first, then
   // In the auction round the last plan's reasons go after the looks.
   const previous = { stance: { act: "做", why: "理由".repeat(200) }, buys: [{ id: "b1", symbol: "sz000796", why: [{ text: "x", refs: ["L1-1"] }] }], holds: [], skips: [] };
   const auction = { look: { kind: "auction" }, stocks: [], orders: [], previous };
-  const a = buildPlanEvidence(planEvidenceInput({ round: "auction", auction, rules: { ...planEvidenceInput().rules, owner: owner.slice(0, 50) } }));
+  const a = buildPlanEvidence(planEvidenceInput({ round: "auction", auction, rules: { ...planEvidenceInput().rules, owner: owner.slice(0, 50) } }), { budget: 60 * KB });
   assert.equal(a.trimmed.previousWhy, 1);
   assert.equal("why" in a.auction.previous.stance, false);
   assert.equal(a.size.over, true);
 });
 
 test("the evidence's own size note counts against the budget, and its bytes are the evidence as written", () => {
+  const budget = EVIDENCE_BUDGET_BYTES;
   // An owner rule of n plain letters (owner rules are never trimmed) sets the evidence's size byte by byte.
   const withRule = (n) => buildPlanEvidence(planEvidenceInput({ rules: { ...planEvidenceInput().rules, owner: ["退潮不接力", "x".repeat(n)] } }));
   const probe = withRule(0);
-  // Without its note the evidence is 10 bytes under the close round's budget; the note itself is wider than that.
-  const n = ROUND_BUDGET_BYTES.close - 10 - bytesOf({ ...probe, size: null });
+  // Without its note the evidence is 10 bytes under the budget; the note itself is wider than that.
+  const n = budget - 10 - bytesOf({ ...probe, size: null });
   const e = withRule(n);
   assert.equal(e.rules.owner[1].text.length, n);
-  assert.equal(e.size.budget, ROUND_BUDGET_BYTES.close);
+  assert.equal(e.size.budget, budget);
   assert.ok(e.size.bytes <= e.size.budget, `${e.size.bytes} bytes`);
   assert.equal(e.size.over, false);
   assert.equal(e.size.bytes, bytesOf(e));
@@ -642,7 +631,7 @@ test("the evidence's own size note counts against the budget, and its bytes are 
 });
 
 test("over in the one-byte window: the note saying it fits would not fit, so it says over at exactly the budget", () => {
-  const budget = ROUND_BUDGET_BYTES.close;
+  const budget = EVIDENCE_BUDGET_BYTES;
   // Nothing to trim: no lines, no news, no book; owner rules are never trimmed.
   const build = (n) => buildPlanEvidence(planEvidenceInput({ lines: [], news: [], rules: { ...planEvidenceInput().rules, book: [], owner: ["x".repeat(n)] } }));
   const probe = build(0);

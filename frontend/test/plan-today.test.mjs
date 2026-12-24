@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { parseTencentBooks, parseTencentQuotes } from "../market-provider.mjs";
 import { readOpen } from "../paper-book.mjs";
 import { ROUNDS } from "../plan-contract.mjs";
-import { PLAN_MAX_STOCKS, createPlanEvidenceReader, prevCloseOfQuote, quoteOfBook } from "../plan-evidence-input.mjs";
+import { createPlanEvidenceReader, prevCloseOfQuote, quoteOfBook } from "../plan-evidence-input.mjs";
 import { buildPlanEvidence } from "../plan-evidence.mjs";
 import { createStore } from "../workbench-store.mjs";
 import { book, quoteLine } from "./fixtures/paper-books.mjs";
@@ -244,7 +244,7 @@ test("auction: the open, the auction's amount, 一字 and its seal, a limit-down
   assert.deepEqual(calls, [["books", ["sh600011", "sh600012", "sh600013", "sh600014"]]]);
 });
 
-test("no usable quote of today, no today: not answered, a quote of another day, no open, not asked — counted in missing", async (t) => {
+test("no usable quote of today, no today: not answered, a quote of another day, no open — counted in missing", async (t) => {
   const books = {
     sh600031: book({ symbol: "sh600031", name: "有", at: "11:30:00", prev: 1000, last: 1010, open: 1000, bids: [[1010, 100]], asks: [[1011, 100]] }),
     // Suspended: Tencent still shows Friday's session.
@@ -264,13 +264,13 @@ test("no usable quote of today, no today: not answered, a quote of another day, 
   // The suspended one still has its previous close (Friday's last), as before.
   assert.equal(gathered.stocks.get("sh600032").prevCloseCents, 1000);
 
-  // 96 kept members, 80 asked: the 16 not asked have no today either.
+  // However many members, each has its numbers of today.
   const many = Array.from({ length: 8 }, (_, i) => factOf(`线${i}`, Array.from({ length: 12 }, (_, j) => ({ symbol: `sh60${String(i * 100 + j).padStart(4, "0")}`, name: `股${i}-${j}` })), { lineUp: 50 - i }));
   const answered = Object.fromEntries(many.flatMap((fact) => fact.members).map(({ symbol }) => [symbol, book({ symbol, name: symbol, at: "11:30:00", prev: 1000, last: 1020, open: 1000, bids: [[1020, 100]], asks: [[1021, 100]] })]));
   const crowded = readerWith(t, { facts: many, books: answered });
   const full = await crowded.input("midday");
-  assert.equal([...membersOf(full).values()].filter((m) => m.today).length, PLAN_MAX_STOCKS);
-  assert.ok(full.missing.includes("今天的数（16 只没读到）"), full.missing.join("、"));
+  assert.equal([...membersOf(full).values()].filter((m) => m.today).length, 96);
+  assert.equal(full.missing.some((what) => what.startsWith("今天的数")), false, full.missing.join("、"));
 });
 
 test("the close and pre rounds have no today and read the market's quotes, as before", async (t) => {
@@ -287,10 +287,11 @@ test("the close and pre rounds have no today and read the market's quotes, as be
 });
 
 test("the auction and midday rounds ask the books in the same calls the quotes were asked in, and the previous closes come out the same", async (t) => {
-  // 8 lines of `size` (12: 96 kept in the midday round, 80 asked; 6: the auction round's 48); three watched (priced by the account's look, not asked).
+  // 8 lines of 12, all asked; three watched (priced by the account's look, not asked).
   const factsOf = (size) => Array.from({ length: 8 }, (_, i) => factOf(`线${i}`, Array.from({ length: size }, (_, j) => ({ symbol: `sh60${String(i * 100 + j).padStart(4, "0")}`, name: `股${i}-${j}` })), { lineUp: 50 - i }));
-  for (const [round, size, asked] of [["midday", 12, PLAN_MAX_STOCKS], ["auction", 6, 48]]) {
-    const facts = factsOf(size);
+  const asked = 96;
+  for (const round of ["midday", "auction"]) {
+    const facts = factsOf(12);
     const codes = facts.flatMap((fact) => fact.members.map((m) => m.symbol));
     // Every kind of answer: today's session, the last session, no time on it, not answered.
     const books = {};
