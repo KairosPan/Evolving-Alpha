@@ -1632,18 +1632,19 @@ export function createWorkbenchServer({
     {
       // The owner adopts one stock's identity from a kept answer onto one
       // theme: the identity and its suffix are the answer's, never the page's.
+      // `confirm: true` goes on after a 409 CONFIRM_NEEDED.
       path: /^\/api\/lines\/answers\/([^/]+)\/adopt$/,
       methods: {
         POST: async (req, res, [answerId]) => {
           const input = await body(req);
-          if (!isPlainObject(input) || Object.keys(input).some((key) => key !== "themeId" && key !== "symbol") ||
-              !isFilled(input.themeId) || !isFilled(input.symbol))
+          if (!isPlainObject(input) || Object.keys(input).some((key) => !["themeId", "symbol", "confirm"].includes(key)) ||
+              !isFilled(input.themeId) || !isFilled(input.symbol) || (input.confirm !== undefined && input.confirm !== true))
             throw badRequest("采纳只带题材编号和股票代码，身份照那份答案里的。");
           const answer = keptAnswer(answerId);
           const proposed = (answer.answer?.stocks ?? []).find((stock) => stock?.symbol === input.symbol);
           if (!proposed) throw badRequest("这份答案里没有这只股票的这个身份。");
           json(res, 200, { theme: await adoptThrough(() => lineService().adopt({
-            themeId: input.themeId, symbol: input.symbol, identity: proposed.identity, suffix: proposed.suffix ?? null, answerId: answer.id,
+            themeId: input.themeId, symbol: input.symbol, identity: proposed.identity, suffix: proposed.suffix ?? null, answerId: answer.id, confirm: input.confirm === true,
           })) });
         },
       },

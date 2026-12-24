@@ -15,7 +15,8 @@
 // the driver and what came after on its catalyst (line.catalyst), and both on
 // the line's agent themes (theme.change, action "ignition"); an owner's theme
 // only gets a proposal. Identities are never written by it: the owner adopts
-// one with adopt(), or settles one with a reason with teach()
+// one with adopt() (which asks first when that would overwrite what the owner
+// settled since, or a stock taught), or settles one with a reason with teach()
 // (theme.change, action "role"; the reason is kept as an example in
 // teachings.jsonl), and an owner's theme takes
 // an answer's ignition with adoptIgnition(). Theme writes are recorded with
@@ -94,6 +95,7 @@ const halfRecorded = () => failure(503, "LEDGER_WRITE_HALF", "名单改了，但
 const teachingsUnread = () => failure(503, "TEACHINGS_UNREADABLE", "存原因的文件读不出来，什么都没改，稍后再试。");
 const exampleVoided = () => failure(409, "OPERATION_CONFLICT", "这条例子已经撤了，刷新页面后再试。");
 const changedAfterTeach = () => failure(409, "OPERATION_CONFLICT", "这只票的身份之后又变过，刷新页面后再试。");
+const confirmNeeded = (message) => failure(409, "CONFIRM_NEEDED", message);
 const exampleNotStored = (listChanged) => failure(503, "TEACH_HALF", listChanged ? "名单改了，原因没存上，再点一次。" : "原因没存上，再点一次。");
 
 const BEIJING_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
@@ -101,6 +103,7 @@ const beijingDate = (iso) => {
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? BEIJING_DATE.format(ms) : null;
 };
+const BEIJING_CLOCK = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const isoOf = (at) => new Date(at).toISOString();
 // The trading day a record is about: its own `day`, else the Beijing date it was written.
 const dayOf = (r) => (typeof r?.day === "string" ? r.day : beijingDate(r?.at));
@@ -1202,15 +1205,69 @@ export function createLineService({
     return { ...theme, cores: swap(theme.cores), followers: swap(theme.followers) };
   };
 
-  async function adoptNow({ themeId, symbol, identity, suffix = null, answerId }) {
+  // The last identity the owner (or a session) gave the stock on the theme
+  // after `since`, not undone: { at, by, to }, the role whole; else null.
+  function settledSince(themeId, symbol, since) {
+    const { undone } = state();
+    let last = null;
+    for (const r of load()) {
+      if (r.kind !== "theme.change" || r.themeId !== themeId || (r.by !== "owner" && r.by !== "session")) continue;
+      if (undone.has(r.id) || !(Date.parse(r.at) > Date.parse(since))) continue;
+      const turned = [...identityChanges(r.before, r.after), ...identitiesAdded(r.before, r.after)].find((x) => x.symbol === symbol);
+      if (turned) last = { at: r.at, by: r.by, to: turned.to };
+    }
+    return last;
+  }
+
+  // The example in use of the stock on the theme's line, or null. Examples that
+  // cannot be read do not hold an adoption back.
+  function exampleOf(themeId, symbol) {
+    const s = state();
+    const lineId = lineOf(s, s.themes.get(themeId)?.lineId)?.id ?? null;
+    if (!lineId) return null;
+    try {
+      return teachingBook()?.inUse(lineId).find((x) => x.symbol === symbol) ?? null;
+    } catch (error) {
+      log(`采纳身份时例子没读出来：${error?.message ?? error}`);
+      return null;
+    }
+  }
+
+  // What the owner is asked before the adoption overwrites what was settled, or null.
+  function overwrites({ answer, themeId, symbol, identity, against }) {
+    if (against) {
+      const why = against.why.replace(/[。．.]+$/u, "");
+      return `你 ${monthDay(beijingDate(against.at))} 教过：${against.identity}，因为${why}。改成${identity}的话，这条例子一起撤。还要改吗？`;
+    }
+    const settled = settledSince(themeId, symbol, answer.at);
+    if (!settled || identityOf(settled.to) === identityOf(identity)) return null;
+    const when = `${monthDay(beijingDate(settled.at))} ${BEIJING_CLOCK.format(new Date(settled.at))}`;
+    return `这份答案是 ${monthDay(answer.day)} 的，${settled.by === "session" ? "会话里" : "你"} ${when} 已经定成${identityWord(settled.to)}。还要改吗？`;
+  }
+
+  async function adoptNow({ themeId, symbol, identity, suffix = null, answerId, confirm = false }) {
     const { answer, theme } = answerAndTheme(answerId, themeId);
     const proposed = (answer.answer?.stocks ?? []).find((x) => x.symbol === symbol);
     if (!proposed || proposed.identity !== identity || (proposed.suffix ?? null) !== (suffix ?? null)) throw new RangeError(NOT_IN_ANSWER);
     if (!membersOf(theme).some((x) => x.symbol === symbol)) throw new RangeError(NOT_ON_THEME);
     const next = withMemberIdentity(theme, symbol, identity, suffix);
     if (sameTheme(next, theme)) return theme;
+    const example = exampleOf(themeId, symbol);
+    const against = example && example.identity !== identity ? example : null;
+    if (confirm !== true) {
+      const question = overwrites({ answer, themeId, symbol, identity, against });
+      if (question) throw confirmNeeded(question);
+    }
     const m = meta(isoOf(now()), "owner", { run: answer.run, day: answer.day, why: ADOPT_WHY });
-    return (await writeTheme(theme, next, "role", m)).saved;
+    const { saved } = await writeTheme(theme, next, "role", m);
+    if (against) {
+      try {
+        teachingBook().void({ targetId: against.id, why: ADOPT_WHY });
+      } catch (error) {
+        log(`采纳了身份，原来的例子没撤成：${error?.message ?? error}`);
+      }
+    }
+    return saved;
   }
 
   // The book, for what cannot be done without it.
@@ -1540,7 +1597,11 @@ export function createLineService({
     editTheme: (id, save, by) => serial(() => editThemeNow(id, save, by)),
     /** @returns {Promise<{ applied: string[], proposals: string[] }>} record ids written; theme ids only proposed to */
     applyAnswer: (input) => serial(() => applyAnswerNow(input)),
-    /** The owner adopts one stock's proposed identity on one theme. @throws {RangeError} */
+    /**
+     * The owner adopts one stock's proposed identity on one theme. Without `confirm: true`
+     * it asks before overwriting what the owner settled after the answer, or taught.
+     * @throws {RangeError} for the page; else an Error with httpStatus and code (409 CONFIRM_NEEDED: the question)
+     */
     adopt: (input) => serial(() => adoptNow(input)),
     /**
      * The owner settles a stock's identity on a theme, with why, from a kept

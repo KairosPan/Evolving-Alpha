@@ -803,3 +803,21 @@ test("a PUT that gives a taught stock another identity voids its example", async
   assert.equal((await put("淘汰")).status, 200);
   assert.deepEqual(examples().slice(1).map((r) => [r.kind, r.targetId]), [["void", OP]]);
 });
+
+test("adopting over a taught identity answers 409 until it is confirmed", async (t) => {
+  const { post, store, roles, examples } = await teachServer(t);
+  for (const record of [
+    { v: 1, id: "k1", at: "2026-12-07T01:00:00.000Z", by: "owner", run: null, why: "", evidence: [], kind: "line.create", line: { id: "L1", name: "量子", catalyst: "", events: [], links: [], pending: false } },
+    { v: 1, id: "k2", at: "2026-12-07T01:00:00.000Z", by: "owner", run: null, why: "", evidence: [], kind: "theme.link", themeId: "q", lineId: "L1", lineName: "量子", owner: "owner", before: null },
+  ]) store.appendLine("lines.jsonl", record);
+  assert.equal((await post(TEACH)).status, 201);
+  const adopt = (more = {}) => post({ themeId: "q", symbol: "sz000002", ...more }, "/api/lines/answers/a1/adopt");
+  const asked = await adopt();
+  assert.deepEqual([asked.status, asked.data.error],
+    [409, { code: "CONFIRM_NEEDED", message: "你 12-07 教过：活口，因为分歧里只有它没断。改成补涨龙的话，这条例子一起撤。还要改吗？" }]);
+  for (const confirm of ["yes", "true", false, null, 1]) assert.equal((await adopt({ confirm })).status, 400, String(confirm));
+  assert.deepEqual([roles()[1], examples().length], ["sz000002:活口", 1]);
+  const done = await adopt({ confirm: true });
+  assert.deepEqual([done.status, done.data.theme.id, roles()[1]], [200, "q", "sz000002:补涨龙，已断板"]);
+  assert.deepEqual(examples().slice(1).map((r) => [r.kind, r.targetId]), [["void", OP]]);
+});
