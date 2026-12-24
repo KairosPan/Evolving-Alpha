@@ -1722,6 +1722,22 @@ test("a stock without an identity of the owner's opens with none picked, and non
   assert.equal(g.posts[0].body.identity, "跟风");
 });
 
+test("on a theme without identities the form opens with none picked: its 龙头 is a default nobody said", async (t) => {
+  const members = themeWith({}).members.map((m) => (m.symbol === "sz002017" ? { ...m, short: "龙头", tone: "solid" } : m));
+  const g = await teachPage(t, { extra: { identities: false, members } });
+  g.open();
+  assert.match(g.html(), /<option value="" selected disabled>选一个<\/option><option value="总龙">/);
+  assert.doesNotMatch(g.html(), /<option value="龙头" selected>/);
+  g.type(WHY, REASON);
+  assert.match(g.html(), /disabled>定下/);
+  await g.send();
+  assert.deepEqual(g.posts, []);
+  // The same word on a theme with identities is where the owner has it.
+  const own = await teachPage(t, { extra: { members } });
+  own.open();
+  assert.match(own.html(), /<option value="龙头" selected>/);
+});
+
 test("a form opens only for a stock and an answer the page shows", async (t) => {
   const off = answerOf();
   off.latest.stocks.push({ symbol: "sz000555", name: "神州信息", identity: "跟风", suffix: null, since: "2026-12-11", basis: [], watch: null });

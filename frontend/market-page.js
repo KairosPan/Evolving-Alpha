@@ -541,6 +541,7 @@ export function createMarketPage({
     answered();
   }
   // 不对，我来定: the form on a stock of the answer shown, at the owner's identity.
+  // A theme without identities labels its leaders 龙头 by itself: nobody said it.
   function openTeach(themeId, answerId, symbol) {
     const theme = themes().find((item) => item.id === themeId);
     const answer = answerOf(theme);
@@ -550,7 +551,7 @@ export function createMarketPage({
     const row = rowsOf(theme).find((item) => item.symbol === symbol);
     state.teaching[key] = {
       themeId, symbol, answerId, name: isText(stock.name) ? stock.name : symbol,
-      identity: IDENTITY_WORDS.includes(row?.short) ? row.short : "", why: "", opId: null, sending: false, note: "",
+      identity: theme.identities && IDENTITY_WORDS.includes(row?.short) ? row.short : "", why: "", opId: null, sending: false, note: "",
     };
     delete state.asks[key];
     changed();
