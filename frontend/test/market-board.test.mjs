@@ -1067,6 +1067,18 @@ test("alerts are given only when today's facts are today's", async () => {
   assert.deepEqual(stale.themes[0].alerts, []);
 });
 
+test("a core the owner calls 淘汰 is still told of at the limit-down", async () => {
+  // The owner's robot theme of 2026-12-23: a 前龙头 among the followers, so the cores are no longer the default 龙头.
+  const theme = { id: "robotics", name: "机器人", index: null, reasonWords: ["机器人"],
+    cores: [{ symbol: "sh603278", name: "大业股份", role: "淘汰" }],
+    followers: [{ symbol: "sh603370", name: "华新精科", role: "前龙头，12-16 断板" }] };
+  const quoted = { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.map((symbol) => ({
+    ...q(symbol, 9, -10), previousClose: 10, open: 10, high: 10, low: 9 })) }) };
+  const { service } = setup({ themes: [theme], now: "2026-12-15T03:00:00Z", market: quoted,
+    strongest: { snapshot: async () => ({ date: "2026-12-15", state: "ok", groups: [{ members: [] }] }) } });
+  assert.deepEqual((await service.snapshot()).themes[0].alerts, [{ kind: "dragonDown", text: "大业股份（淘汰）今天跌停。" }]);
+});
+
 // ---- the closed day's facts of each theme (stage 2B task 1) ----
 
 // Fails the test if called: the facts read no quotes, no holdings, no watchlist and no today's pool.
@@ -1196,7 +1208,7 @@ test("factsOf never asks for quotes or holdings", async () => {
     lineOf: (id) => (id === "quantum" ? { id: "L1", name: "量子科技", tagKeys: new Set(["抗量子密码"]), tags: ["抗量子密码"], owner: "agent" } : null) });
   const [facts] = await service.factsOf({ date: "2026-12-14" });
   assert.deepEqual(Object.keys(facts), ["themeId", "themeName", "owner", "line", "ignition", "catalysts", "dates", "from", "members",
-    "columns", "events", "counts", "candidates", "stages", "table", "lead", "leadBy"]);
+    "columns", "reasons", "events", "counts", "candidates", "stages", "table", "lead", "leadBy"]);
   assert.deepEqual([facts.themeId, facts.themeName, facts.owner, facts.line], ["quantum", "量子科技", "agent", { id: "L1", name: "量子科技", tags: ["抗量子密码"] }]);
   assert.equal(facts.dates.length, 40);
   assert.equal(facts.dates.at(-1), "2026-12-14");
@@ -1207,6 +1219,19 @@ test("factsOf never asks for quotes or holdings", async () => {
   // A day that is not a trading day, or no date at all, is refused.
   await assert.rejects(service.factsOf({ date: "2026-12-13" }));
   await assert.rejects(service.factsOf({}));
+});
+
+test("factsOf says why each member was at its limit-up, as Tonghuashun wrote it; the same words on the next limit-up once", async () => {
+  const [d1, d2, d3] = [...previousTradingDates("2026-12-14", 2).reverse(), "2026-12-14"];
+  const up = (s, r) => ({ s, b: 0, f: 93000, l: 93000, t: "换手板", n: "电科网安", ...(r ? { r } : {}) });
+  const records = new Map([
+    [previousTradingDates(d1, 1)[0], dayRecord({ sz002268: up(1, "量子，起爆日之前") })],
+    [d1, dayRecord({ sz002268: up(1, "房地产开发+间接持股量子公司") })],
+    [d2, dayRecord({ sz002268: up(2, "房地产开发+间接持股量子公司"), sz003029: { ...up(1, null), n: "吉大正元" } })],
+    [d3, dayRecord({ sz002268: up(3, "量子科技+间接持股量子公司") })],
+  ]);
+  const [facts] = await factsService({ themes: [{ ...QUANTUM_NO_IGNITION, ignition: { date: d1, driver: "抗量子密码" } }], records }).factsOf({ date: d3 });
+  assert.deepEqual([...facts.reasons], [["sz002268", [{ date: d1, text: "房地产开发+间接持股量子公司" }, { date: d3, text: "量子科技+间接持股量子公司" }]]]);
 });
 
 test("factsOf gives candidates only when the theme has no ignition", async () => {

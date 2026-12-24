@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  MAX_AFTER_NEWS, MAX_EVENTS, MAX_NEWS_PER_DAY, answerNewsOf, buildAnswerEvidence, judgmentForAnswer, newThingsToday, pickLines, readWhoLeads,
+  MAX_AFTER_NEWS, MAX_EVENTS, MAX_NEWS_PER_DAY, MAX_REASONS, answerNewsOf, buildAnswerEvidence, judgmentForAnswer, newThingsToday, pickLines, readWhoLeads,
 } from "../line-answer-evidence.mjs";
 
 const DATES = ["2026-11-26", "2026-11-27", "2026-11-30", "2026-12-01", "2026-12-02"];
@@ -133,6 +133,13 @@ test("the stocks are the table's front row with their gains; the table is the bo
   assert.equal(evidence.table.from, f.table.from);
   assert.deepEqual(evidence.table.rows, f.table.rows);
   assert.deepEqual(evidence.table.gains, f.table.gains);
+});
+
+test("a stock carries what Tonghuashun wrote of its limit-ups, the newest MAX_REASONS; one with nothing written has no reasons", () => {
+  const said = Array.from({ length: MAX_REASONS + 2 }, (_, i) => ({ date: `2026-11-${10 + i}`, text: `间接持股量子公司${i}+房地产开发` }));
+  const evidence = buildAnswerEvidence(base({ facts: [{ ...facts(), reasons: new Map([["sz002268", said]]) }] }));
+  assert.deepEqual(evidence.stocks[0].reasons, said.slice(-MAX_REASONS));
+  assert.ok(!Object.hasOwn(evidence.stocks[1], "reasons"));
 });
 
 test("a kept ignition gives no candidates", () => {

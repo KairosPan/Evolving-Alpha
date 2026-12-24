@@ -22,6 +22,8 @@ export const MAX_NEWS_PER_DAY = 40;
 export const MAX_AFTER_NEWS = 40;
 export const MAX_EVENTS = 200;
 export const MAX_LINES = 8;
+// A stock's own limit-up reasons, the newest kept.
+export const MAX_REASONS = 6;
 // A candidate day's headlines: that day and this many calendar days before it.
 export const NEWS_DAYS_BEFORE = 3;
 
@@ -136,7 +138,8 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
   const members = membersOf(themes);
   const answered = (symbol) => !NOT_ANSWERED.test(members.get(symbol)?.member.short ?? "");
 
-  // The stocks: the table's front row, less those outside this judgment.
+  // The stocks: the table's front row, less those outside this judgment; each
+  // with what Tonghuashun wrote of its limit-ups (reasonsOf in the board service).
   const stockIds = new Map();
   const hiddenStocks = new Map();
   const gains = new Map(list(lead.table?.gains).filter(Boolean).map((gain) => [gain.symbol, gain.percent]));
@@ -146,7 +149,9 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
     const id = `s${stocks.length + 1}`;
     stockIds.set(column.symbol, id);
     hiddenStocks.set(id, column.symbol);
-    stocks.push({ id, symbol: column.symbol, name: column.name, gain: round1(gains.get(column.symbol)) });
+    const reasons = members.get(column.symbol)?.facts?.reasons;
+    const said = reasons instanceof Map ? list(reasons.get(column.symbol)).slice(-MAX_REASONS) : [];
+    stocks.push({ id, symbol: column.symbol, name: column.name, gain: round1(gains.get(column.symbol)), ...(said.length ? { reasons: said } : {}) });
   }
 
   // The events of every member, from the theme it was taken from; oldest
