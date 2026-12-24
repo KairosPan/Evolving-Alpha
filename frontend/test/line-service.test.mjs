@@ -2702,6 +2702,90 @@ test("undoing the taught change voids the example", async (t) => {
   }
 });
 
+test("undoing an earlier change voids the example the restored identity goes against", async (t) => {
+  // The list says 跟风 already when it is taught, so nothing but the stock ties the example to that change.
+  const PROPOSED_AS = { themeId: "robot", symbol: "sh600376", identity: "跟风", suffix: null, answerId: "answer2" };
+  const adopted = async (all) => {
+    all.answers.add({ lineId: all.lineId, lineName: "机器人", day: "2026-12-14", run: "run2", themeIds: ["robot"], evidenceSummary: {},
+      resolved: { ...RESOLVED, stocks: [{ symbol: "sh600376", identity: "跟风", suffix: null }] } });
+    await all.lines.adopt(PROPOSED_AS);
+  };
+  const edited = (all) => edit(all, "robot", withRole("sh600376", "跟风，参股宇树"));
+  const reasons = (all) => all.store.readLines("teachings.jsonl").records.filter((r) => r.kind === "void").map((r) => [r.targetId, r.why]);
+  for (const [how, change] of [["adopted", adopted], ["edited", edited]]) {
+    await t.test(how, async (t) => {
+      const all = await teachSetup(t);
+      await change(all);
+      const { id } = all.records().at(-1);
+      await all.teach();
+      assert.deepEqual(all.taughtRecords(), []);
+      await all.lines.undo(id);
+      assert.equal(all.roleIn("robot", "sh600376"), "前龙头，参股宇树");
+      assert.deepEqual(all.book().inUse(all.lineId), []);
+      assert.deepEqual(reasons(all), [["op1", "定下的身份撤回了"]]);
+    });
+  }
+  await t.test("taught twice: both go, each voided once", async (t) => {
+    const all = await teachSetup(t);
+    await all.teach();
+    await all.teach({ opId: "op2", why: "没带出别人" });
+    await all.lines.undo(all.taughtRecords()[0].id);
+    assert.deepEqual(reasons(all), [["op1", "定下的身份撤回了"], ["op2", "定下的身份撤回了"]]);
+  });
+  await t.test("a stock put back on the list counts too", async (t) => {
+    const all = await teachSetup(t);
+    await edit(all, "robot", (x) => ({ cores: x.cores.filter((m) => m.symbol !== "sh600376") }));
+    const { id } = all.records().at(-1);
+    all.book().add({ ...TAUGHT, lineId: all.lineId, lineName: "机器人", name: "首开股份", day: "2026-12-11", before: null, evidenceFile: null });
+    await all.lines.undo(id);
+    assert.deepEqual(reasons(all), [["op1", "定下的身份撤回了"]]);
+  });
+  await t.test("an example the restored list agrees with stays", async (t) => {
+    const all = await teachSetup(t);
+    await all.teach();
+    await edit(all, "robot", withRole("sh600376", "参股宇树")); // no identity: the example stays
+    const { id } = all.records().at(-1);
+    await all.lines.undo(id);
+    assert.equal(all.roleIn("robot", "sh600376"), "跟风，参股宇树");
+    assert.deepEqual(all.book().inUse(all.lineId).map((x) => x.id), ["op1"]);
+  });
+  await t.test("a restored list with no identity for the stock leaves the example", async (t) => {
+    const all = await teachSetup(t);
+    await edit(all, "robot", withRole("sh600376", "参股宇树"));
+    await edited(all);
+    const { id } = all.records().at(-1);
+    await all.teach();
+    await all.lines.undo(id);
+    assert.equal(all.roleIn("robot", "sh600376"), "参股宇树");
+    assert.deepEqual(reasons(all), []);
+  });
+  for (const broken of ["full", "unreadable"]) {
+    await t.test(`voiding fails (${broken})`, async (t) => {
+      const logged = [];
+      const all = await teachSetup(t, { log: (text) => logged.push(text) });
+      await edited(all);
+      const { id } = all.records().at(-1);
+      await all.teach();
+      all.state[broken] = true;
+      await all.lines.undo(id);
+      assert.equal(all.roleIn("robot", "sh600376"), "前龙头，参股宇树");
+      assert.equal(all.records().at(-1).kind, "undo");
+      assert.ok(logged.some((text) => text.includes(broken === "full" ? "磁盘满了" : "EACCES")));
+    });
+  }
+});
+
+test("undoing a new theme voids no example", async (t) => {
+  let book = null;
+  const all = await agentTheme(t, { deps: { teachings: () => book } });
+  book = createTeachingBook({ store: all.store, now: () => NOW, newId: () => "t1" });
+  const { symbol, name } = listedAs(all.themes, "line-l1").cores[0];
+  book.add({ ...TAUGHT, themeId: "line-l1", symbol, name, lineId: "l1", lineName: "国产算力", day: DATE, before: null, evidenceFile: null });
+  await all.lines.undo(all.records().find((r) => r.kind === "theme.change" && r.action === "create").id);
+  assert.equal(listedAs(all.themes, "line-l1"), undefined);
+  assert.deepEqual(book.inUse("l1").map((x) => x.id), ["op1"]);
+});
+
 test("voiding an example leaves the list as it is", async (t) => {
   const { teach, lines, lineId, records, themes, book, store } = await teachSetup(t);
   await teach();

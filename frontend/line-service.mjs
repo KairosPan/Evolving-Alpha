@@ -1390,12 +1390,14 @@ export function createLineService({
       record({ kind: "theme.link", themeId: after.id, themeName: after.name, lineId, owner: "owner" }, meta(at, "rule", { why: HAND_EDITED_WHY, day }));
     }
     record({ kind: "theme.change", themeId: after.id, themeName: after.name, lineId, action: "edit", before, after }, meta(at, by, { why: EDIT_WHY[by], day }));
-    if (lineId) voidChanged(lineId, [...identityChanges(before, after), ...identitiesAdded(before, after)], by);
+    if (lineId) voidChanged(lineId, before, after, VOID_WHY[by]);
   }
 
-  // The line's examples of stocks now given another identity than the example's.
-  // A stock left without one (only a note, or off the list) keeps its example.
-  function voidChanged(lineId, changed, by) {
+  // A theme of the line went from `before` to `after`: void the line's examples
+  // of stocks now given another identity than the example's. A stock left
+  // without one (only a note, or off the list) keeps its example.
+  function voidChanged(lineId, before, after, why) {
+    const changed = [...identityChanges(before, after), ...identitiesAdded(before, after)];
     if (changed.length === 0) return;
     try {
       const book = teachingBook();
@@ -1403,7 +1405,7 @@ export function createLineService({
       const to = new Map(changed.map((x) => [x.symbol, identityOf(x.to)]));
       for (const example of book.inUse(lineId)) {
         const identity = to.get(example.symbol) ?? null;
-        if (identity !== null && identity !== example.identity) book.void({ targetId: example.id, why: VOID_WHY[by] });
+        if (identity !== null && identity !== example.identity) book.void({ targetId: example.id, why });
       }
     } catch (error) {
       log(`改了身份，原来的例子没撤成：${error?.message ?? error}`);
@@ -1432,6 +1434,13 @@ export function createLineService({
       } catch (error) {
         log(`撤回了定下的身份，例子没撤成：${error?.message ?? error}`);
       }
+    }
+    // An example taught when the list said it already has no tie to the change
+    // undone: it goes when the list put back says otherwise.
+    if (target.kind === "theme.change") {
+      const s = state();
+      const line = lineOf(s, s.themes.get(target.themeId)?.lineId);
+      if (line) voidChanged(line.id, target.after, target.before, UNDO_VOID_WHY);
     }
   }
 
