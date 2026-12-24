@@ -273,16 +273,41 @@ test("no usable quote of today, no today: not answered, a quote of another day, 
   assert.equal(full.missing.some((what) => what.startsWith("今天的数")), false, full.missing.join("、"));
 });
 
-test("the close and pre rounds have no today and read the market's quotes, as before", async (t) => {
-  const books = { sh600041: book({ symbol: "sh600041", name: "甲", at: "2026-12-18 15:00:03", prev: 1000, last: 1100, open: 1030, bids: [[1100, 9000]], asks: [] }) };
-  const facts = [factOf("线", [{ symbol: "sh600041", name: "甲" }])];
+test("the close and pre rounds carry the last closed day's numbers, from the books their previous closes come from: its daily bar may not be read yet", async (t) => {
+  const books = {
+    // Friday's session, closed at the limit up: after the close Tencent shows no levels.
+    sh600041: book({ symbol: "sh600041", name: "甲", at: "2026-12-18 15:00:03", prev: 1000, last: 1100, open: 1030, high: 1100, low: 1020, volume: 30_000_000, amountYuan: 3_210_000_000, bids: [], asks: [] }),
+    sz300308: book({ symbol: "sz300308", name: "中际旭创", at: "2026-12-18 15:34:03", prev: 44_000, last: 43_120, open: 44_100, high: 44_500, low: 43_000, volume: 20_000_000, amountYuan: 8_700_000_000, bids: [], asks: [] }),
+    // Already Monday's session (nothing traded yet): not Friday's numbers.
+    sh600042: book({ symbol: "sh600042", name: "乙", at: "2026-12-21 09:15:03", prev: 1000, last: 1000, open: null, high: null, low: null, volume: 0, amountYuan: 0 }),
+  };
+  // Friday's bar is not read for any of them; Thursday's is.
+  const unread = (over = {}) => [...DAYS.slice(0, 3).map((date) => day(date)), day("2026-12-17", over), { date: "2026-12-18", known: false }];
+  const facts = [factOf("线", [
+    { symbol: "sh600041", name: "甲", days: unread({ sealed: true, streak: 1, volume: 20_000_000 }) },
+    { symbol: "sz300308", name: "中际旭创", days: unread({ volume: 40_000_000 }) },
+    { symbol: "sh600042", name: "乙", days: unread() },
+  ])];
   for (const round of ["close", "pre"]) {
     const { input, calls } = readerWith(t, { facts, books });
     const gathered = await input(round);
-    assert.equal(membersOf(gathered).get("sh600041").today, undefined, round);
-    assert.equal(gathered.missing.some((what) => what.startsWith("今天的数")), false, round);
-    assert.deepEqual(calls, [["quotes", ["sh600041"]]], round);
+    const members = membersOf(gathered);
+    assert.deepEqual(members.get("sh600041").atClose, { date: "2026-12-18", change: 10, open: 3, high: 10, low: 2, amountWan: 321_000, volumeVsPrev: 1.5, sealed: true, streak: 2 }, round);
+    assert.deepEqual(members.get("sz300308").atClose, { date: "2026-12-18", change: -2, open: 0.23, high: 1.14, low: -2.27, amountWan: 870_000, volumeVsPrev: 0.5 }, round);
+    assert.equal("atClose" in members.get("sh600042"), false, round);
+    assert.ok(gathered.missing.includes("2026-12-18 收盘的数（1 只没读到）"), gathered.missing.join("、"));
+    for (const member of members.values()) assert.equal("today" in member, false, round);
+    // One call, of books: nothing more is asked than the previous closes were.
+    assert.deepEqual(calls, [["books", ["sh600041", "sh600042", "sz300308"]]], round);
+    // The target day's previous close: Friday's, and in the pre round Monday's own for the one already there.
     assert.equal(gathered.stocks.get("sh600041").prevCloseCents, 1100, round);
+    // In the evidence it stands after the days; the auction and midday rounds carry none.
+    const built = buildPlanEvidence(gathered).lines[0].members.find((m) => m.symbol === "sh600041");
+    assert.deepEqual(built.atClose.change, 10);
+  }
+  for (const round of ["auction", "midday"]) {
+    const gathered = await readerWith(t, { facts, books }).input(round);
+    for (const member of membersOf(gathered).values()) assert.equal("atClose" in member, false, round);
   }
 });
 
@@ -307,8 +332,8 @@ test("the auction and midday rounds ask the books in the same calls the quotes w
     const now = readerWith(t, { facts, books, hooks });
     const was = await before.input("pre");
     const is = await now.input(round);
-    // The same codes in the same calls, in the same order: only what is asked differs, books for quotes.
-    assert.deepEqual(before.calls.map(([kind]) => kind), before.calls.map(() => "quotes"), round);
+    // The same codes in the same calls, in the same order.
+    assert.deepEqual(before.calls.map(([kind]) => kind), before.calls.map(() => "books"), round);
     assert.deepEqual(now.calls.map(([kind]) => kind), before.calls.map(() => "books"), round);
     assert.deepEqual(now.calls.map(([, symbols]) => symbols), before.calls.map(([, symbols]) => symbols), round);
     assert.equal(now.calls.flatMap(([, symbols]) => symbols).length, asked - watched.length, round);

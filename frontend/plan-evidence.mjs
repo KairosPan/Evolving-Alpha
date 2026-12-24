@@ -21,9 +21,11 @@
 // keeps one), then today's oldest looks, then the last plan's reasons. `trimmed`
 // counts everything left out; `size` says whether the evidence is still over. A line's members
 // come in order of importance (byImportance), each day of theirs written with
-// only what it says (dayOf); in the auction and midday rounds a member may
-// carry its numbers of today (`today`, plan-evidence-input todayOf) after its
-// days, cut with it.
+// only what it says (dayOf); after its days a member may carry its numbers from
+// its quote (plan-evidence-input todayOf), cut with it: of today so far in the
+// auction and midday rounds (`today`), of the last closed day in the close and
+// pre rounds (`atClose`: that day's bar may not be read yet — on 2026-12-21 the
+// close round had it for none of its 86 members).
 //
 // The owner's real trades (trades.jsonl) never get in: only the keys named
 // here are read, and the account is the paper account's view.
@@ -42,8 +44,13 @@ export const EVIDENCE_BUDGET_BYTES = 480 * 1024;
 export const BOOK_WORDS = /买点|卖点|竞价|打板|排板|低吸|半路|止损|卖出|买入|开盘|封单/;
 export const MAX_CLOSED = 10;
 export const MAX_CLOSES = 5;
-/** The rounds whose members carry their numbers of today (`today`): the others' days already end at a close. */
+/** The rounds whose stocks carry their numbers of today (`today`); in the others they carry the last closed day's (`atClose`). */
 export const TODAY_ROUNDS = Object.freeze(new Set(["auction", "midday"]));
+// Which of the two a round writes: a stock's other one, if handed in, is left out.
+const numbersOf = (item, round) => {
+  const key = TODAY_ROUNDS.has(round) ? "today" : "atClose";
+  return isObject(item?.[key]) ? { [key]: item[key] } : {};
+};
 // 葵花宝典 (paragraphs 452–646) and 龙头与接力 (647–1296). Written without the P so the in-app scan (memory-book) does not count them as cited.
 const BOOK_FIRST = 452;
 const BOOK_LAST = 1296;
@@ -144,10 +151,10 @@ function dayOf(day, before) {
 
 // A member as the plan reads it: its days by dayOf, the theme's ignition day (`since`, on
 // each day from it on) said once on the member and left out when there is none, its numbers
-// of today after its days (only in TODAY_ROUNDS), and the three identities.
+// from its quote after its days (numbersOf), and the three identities.
 function memberOf(member, identities, round) {
-  const { today, ...out } = isObject(member) ? copyOf(member) : {};
-  const now = TODAY_ROUNDS.has(round) && isObject(today) ? { today } : {};
+  const { today, atClose, ...out } = isObject(member) ? copyOf(member) : {};
+  const now = numbersOf({ today, atClose }, round);
   if (!Array.isArray(member?.days)) return { ...out, ...now, identities };
   const { days: _, ...rest } = out;
   const since = member.days.findLast((day) => isText(day?.since))?.since;
@@ -192,12 +199,12 @@ export function rankedMembers(line, round) {
 
 // The market's limit-up stocks (plan-evidence-input limitUpsOf), in the order given; `lines`
 // are the input's places of the lines their reason was counted in, said here by the lines' ids
-// (a line is never dropped, so its place is its number). `today` only in the rounds that have one.
+// (a line is never dropped, so its place is its number).
 function limitUpsOf(limitUps, round) {
   if (!isObject(limitUps)) return null;
   const stocks = list(limitUps.stocks).filter((item) => isText(item?.symbol)).map((item) => {
-    const { lines, today, ...rest } = copyOf(item);
-    return { ...rest, ...(list(lines).length ? { lines: lines.map((at) => `L${at + 1}`) } : {}), ...(today && TODAY_ROUNDS.has(round) ? { today } : {}) };
+    const { lines, today, atClose, ...rest } = copyOf(item);
+    return { ...rest, ...(list(lines).length ? { lines: lines.map((at) => `L${at + 1}`) } : {}), ...numbersOf({ today, atClose }, round) };
   });
   return { date: copyOf(limitUps.date), stocks };
 }
@@ -444,9 +451,9 @@ function writeSize(e, budget) {
  * prevCloseCents the last close before `date` (in the close round, today's
  * close), ownerVoided: [symbol], missing: [what could not be read] }.
  * Each line's members come out in order of importance (byImportance), their
- * days compact (dayOf), and in the auction and midday rounds a member's
- * `today` (its numbers of today, plan-evidence-input todayOf) after its days;
- * the close and pre rounds write none. The day records handed in are not changed. `stocks`
+ * days compact (dayOf), and after its days a member's numbers from its quote:
+ * `today` in the auction and midday rounds, `atClose` in the close and pre
+ * rounds. The day records handed in are not changed. `stocks`
  * keeps only the codes the evidence still names (namedCodes), after the trim.
  * `budget`: what it is trimmed to (a smaller one shows the trim in a test).
  * → the evidence, with the full id set as a non-enumerable `ids`, and `size`:

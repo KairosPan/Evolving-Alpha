@@ -70,9 +70,10 @@ function readerWith(t, { records = RECORDS(), pools = null, books = {}, facts = 
         return { quotes: symbols.map((symbol) => ({ symbol, name: symbol, last: 10, previousClose: 9.5, quotedAt: "2026-12-18T15:00:03+08:00", quality: "live" })) };
       },
     }),
+    // Friday's close for a code not said, as before Monday's open.
     books: async (symbols) => {
       asked.push(...symbols);
-      return symbols.filter((symbol) => books[symbol]).map((symbol) => books[symbol]);
+      return symbols.map((symbol) => books[symbol] ?? book({ symbol, name: symbol, at: "2026-12-18 15:00:03", prev: 950, last: 1000, open: 960, high: 1010, low: 940, bids: [], asks: [] }));
     },
     dayRecords: () => records,
     lookPools: () => pools,
@@ -91,6 +92,8 @@ test("the last closed day's limit-ups are read whole, on a list or not, the high
     assert.deepEqual(gathered.limitUps.stocks.map((s) => s.name), ["粤宏远Ａ", "中青旅", "长盛轴承", "名单里的"], round);
     const [top, second] = gathered.limitUps.stocks;
     // Three boards running, counted from the kept days: the source's own count says 1.
+    assert.deepEqual(top.atClose, { date: FRIDAY, change: 5.26, open: 1.05, high: 6.32, low: -1.05, amountWan: top.atClose.amountWan });
+    delete top.atClose;
     assert.deepEqual(top, {
       symbol: "sz000573", name: "粤宏远Ａ", lines: [0], reason: "地产+参股智谱", floatYi: 51.9,
       days: [

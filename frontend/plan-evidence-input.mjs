@@ -74,8 +74,9 @@ export function quoteOfBook(book) {
 }
 
 /**
- * A kept member's numbers of today in the auction and midday rounds (the
- * 12-21 design §一), from its book (parseTencentBooks's: cents, shares). null
+ * A stock's numbers of `date` from its book (parseTencentBooks's: cents,
+ * shares): of today so far in the auction and midday rounds (the 12-21 design
+ * §一), of the last closed day (read as the midday round) in the others. null
  * when the book is no usable quote of `date`: none, quoted on another day (a
  * suspended stock), without a last or an open, no previous close; in the
  * auction round, also one not quoted 09:25:00–09:29:59 (the open).
@@ -159,8 +160,8 @@ export function todayOf(book, { round, date, prevCloseCents, scoped = false, las
  *   answers() { latest }; account() the paper account ({ view }); flashes() { find };
  *   memory() { rules | view }; executor() { triggers: { symbols } }; plans() the
  *   plans' book, started; market() { quotes }; books(symbols) → the five-level
- *   books of `symbols` (market-provider parseTencentBooks's), read in the auction
- *   and midday rounds instead of the quotes, or null for none (the quotes then);
+ *   books of `symbols` (market-provider parseTencentBooks's), read instead of the
+ *   quotes, or null for none (the quotes then);
  *   lastHooks() the
  *   account's last good look's hooks ({ date, bookOf, openOf }) or null;
  *   dayRecords() → the closed days' pools by date (role-days.mjs days()), or null
@@ -435,12 +436,13 @@ export function createPlanEvidenceReader({
     // second…; then the limit-ups in scope; then the last closed trades' codes; then
     // the owner's voided codes; then the members and the limit-ups out of scope. Only well-formed codes are asked
     // (a malformed stored value would fail its whole call of quotes).
-    // The auction and midday rounds ask five-level books (`books`) instead of the
-    // quotes, the same codes in the same calls, and read the previous close of each
-    // as a quote (quoteOfBook, prevCloseOfQuote); each member's numbers of
-    // today (todayOf) come from the book its previous close came from, the
-    // account's or the one asked, and nothing else is asked for them. With no
-    // `books`, they ask the quotes, and only the account's books give a today.
+    // Five-level books (`books`) are asked instead of the quotes, the same codes in
+    // the same calls, and the previous close of each is read as a quote
+    // (quoteOfBook, prevCloseOfQuote); each stock's numbers (todayOf: of today in
+    // the auction and midday rounds, of the last closed day in the others) come
+    // from the book its previous close came from, the account's or the one asked,
+    // and nothing else is asked for them. With no `books`, the quotes are asked,
+    // and only the account's books give the numbers.
     const named = new Map();
     const add = (symbol, name) => {
       if (!isText(symbol)) return;
@@ -472,7 +474,7 @@ export function createPlanEvidenceReader({
     ].filter((symbol) => isText(symbol) && STOCK_CODE.test(symbol)))];
     const prevClose = new Map();
     const todayRound = TODAY_ROUNDS.has(round);
-    const bookFor = new Map(); // the auction and midday rounds: the book each code's previous close came from
+    const bookFor = new Map(); // the book each code's previous close came from
     if (round !== "close" && hooks) {
       for (const symbol of asked) {
         try {
@@ -480,7 +482,7 @@ export function createPlanEvidenceReader({
           const prev = book?.prevClose;
           if (Number.isInteger(prev) && prev > 0) {
             prevClose.set(symbol, prev);
-            if (todayRound) bookFor.set(symbol, book);
+            bookFor.set(symbol, book);
           }
         } catch { /* asked of the quotes below */ }
       }
@@ -488,7 +490,7 @@ export function createPlanEvidenceReader({
     const rest = asked.filter((symbol) => !prevClose.has(symbol));
     // With no books to read (a server handed its own market without planBooks), the quotes as
     // in the other rounds: the previous closes, and no today for what is asked.
-    const fromBooks = todayRound && typeof books === "function";
+    const fromBooks = typeof books === "function";
     const readBooks = async (symbols) => {
       const got = await books(symbols);
       return (Array.isArray(got) ? got : []).filter((book) => isText(book?.symbol) && symbols.includes(book.symbol));
@@ -517,31 +519,39 @@ export function createPlanEvidenceReader({
     // A stock that broke today has no name in the look's pool: the quote's.
     for (const stock of ups) stock.name ??= named.get(stock.symbol) ?? null;
 
-    // Each member's and each limit-up's numbers of today, from its book; one with none is counted.
-    if (todayRound) {
+    // Each member's and each limit-up's numbers from its book: of today so far, or in the close and pre
+    // rounds of the last closed day whole (its daily bar may not be read yet). One with none is counted.
+    const session = todayRound ? date : lastClosed;
+    if (session) {
       let before = null;
       try {
-        before = previousTradingDates(date, 1)[0] ?? null;
+        before = previousTradingDates(session, 1)[0] ?? null;
       } catch { /* no day before: no streak, no volumeVsPrev */ }
       const without = new Set();
       // A limit-up's day before is its kept pool's: sealed, or not that day.
       const dayBefore = before && typeof dayRecords === "function" && dayRecords().get(before)?.up ? { date: before, sealed: false, streak: 0 } : null;
       for (const member of [...lines.flatMap((line) => line.members), ...ups]) {
         const lastDay = ups.includes(member) ? member.days.findLast((day) => day.date === before) ?? dayBefore
-          : member.days.findLast((day) => day !== null && typeof day === "object" && day.known !== false) ?? null;
+          : member.days.findLast((day) => day !== null && typeof day === "object" && day.known !== false && (todayRound || day.date <= before)) ?? null;
+        const book = bookFor.get(member.symbol);
         let numbers = null;
         try {
-          numbers = todayOf(bookFor.get(member.symbol), {
-            round, date, prevCloseCents: prevClose.get(member.symbol) ?? null, scoped: scoped(member.symbol),
-            lastDay: lastDay && lastDay.date === before ? lastDay : null,
+          numbers = todayOf(book, {
+            // A closed day's are read as the midday round's, against that day's own previous close.
+            round: todayRound ? round : "midday", date: session, prevCloseCents: (todayRound ? prevClose.get(member.symbol) : book?.prevClose) ?? null,
+            scoped: scoped(member.symbol), lastDay: lastDay && lastDay.date === before ? lastDay : null,
           });
         } catch (error) {
-          say(`${member.symbol} 今天的数`, error);
+          say(`${member.symbol} ${session} 的数`, error);
         }
-        if (numbers) member.today = numbers;
-        else without.add(member.symbol);
+        if (!numbers) without.add(member.symbol);
+        else if (todayRound) member.today = numbers;
+        else {
+          const { at: _, ...rest } = numbers;
+          member.atClose = { date: session, ...rest };
+        }
       }
-      if (without.size > 0) missing.push(`今天的数（${without.size} 只没读到）`);
+      if (without.size > 0) missing.push(`${todayRound ? "今天的数" : `${session} 收盘的数`}（${without.size} 只没读到）`);
     }
 
     return {

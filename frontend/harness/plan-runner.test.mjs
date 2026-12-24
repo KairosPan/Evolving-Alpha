@@ -39,6 +39,9 @@ test("a plan round reads both tools, submits once and is checked again by the ho
     assert.match(turn.tools[0].description, /known:false/);
     assert.match(turn.tools[0].description, /sourceStreak[^；]*只在和 streak 不一样时才写/);
     assert.match(turn.tools[0].description, /previousStreak/);
+    // The day's own numbers are in atClose when its bar was not read: said, or it reads as missing data.
+    assert.match(turn.tools[0].description, /atClose 是 date 那个收盘日全天的数/);
+    assert.match(turn.tools[0].description, /以 atClose 为准，不要当成缺数据/);
     // It may buy a limit-up stock no line lists; what a line's count counts is said, or it reads as a mistake.
     assert.match(turn.tools[0].description, /limitUps 是最近一个收盘日全市场涨停的股票，不管在不在线的名单里/);
     assert.match(turn.tools[0].description, /lineUp 数的就是这些股票，不是名单成员/);
