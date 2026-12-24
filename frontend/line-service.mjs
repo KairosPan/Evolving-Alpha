@@ -43,6 +43,7 @@ import { newWordTheme } from "./new-word-theme.mjs";
 import { noRoomReason } from "./themes-service.mjs";
 import { DEFAULT_ROLE_WORDS, identityOf, withIdentity } from "./role-identity.mjs";
 import { shortRole } from "./role-tracks.mjs";
+import { conflict } from "./line-teachings.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
 import { newWordCandidates } from "./new-word-candidates.mjs";
@@ -88,6 +89,8 @@ const VOID_WHY = Object.freeze({ owner: "你在编辑框里改了它的身份", 
 
 // Refusals and faults of teaching, as the page is told them.
 const failure = (httpStatus, code, message) => Object.assign(new Error(message), { httpStatus, code });
+const notRecorded = () => failure(503, "LEDGER_WRITE_FAILED", "账本没写进去，名单没有改，再试一次。");
+const halfRecorded = () => failure(503, "LEDGER_WRITE_HALF", "名单改了，但没记进账本，撤不回来；请刷新页面核对。");
 const teachingsUnread = () => failure(503, "TEACHINGS_UNREADABLE", "存原因的文件读不出来，什么都没改，稍后再试。");
 const exampleVoided = () => failure(409, "OPERATION_CONFLICT", "这条例子已经撤了，刷新页面后再试。");
 const changedAfterTeach = () => failure(409, "OPERATION_CONFLICT", "这只票的身份之后又变过，刷新页面后再试。");
@@ -1106,12 +1109,30 @@ export function createLineService({
     return { applied, refused, records };
   }
 
-  // Save a theme and record the change with the whole theme on both sides.
+  // The list's theme made `theme` again. upsert keeps what an input leaves
+  // out: say outright that these were not there.
+  const putBack = (theme, current) =>
+    themes.upsert({ ignition: null, catalysts: [], reasonWords: [], ...(current?.sources ? { sources: [] } : {}), ...theme });
+
+  // Save a theme and record the change with the whole theme on both sides. A
+  // change the ledger did not take is put back: left on the list, a retry
+  // would find nothing to change and it would never be on record.
   async function writeTheme(current, next, action, m) {
-    const saved = await themes.upsert(next);
     const link = state().themes.get(current.id);
-    const planned = record({ kind: "theme.change", themeId: current.id, themeName: saved.name, lineId: link?.lineId ?? null, action, before: current, after: saved }, m);
-    return { saved, planned };
+    const saved = await themes.upsert(next);
+    try {
+      const planned = record({ kind: "theme.change", themeId: current.id, themeName: saved.name, lineId: link?.lineId ?? null, action, before: current, after: saved }, m);
+      return { saved, planned };
+    } catch (error) {
+      log(`题材 ${current.id} 的改动没记进账本：${error?.message ?? error}`);
+      try {
+        await putBack(current, saved);
+      } catch (failed) {
+        log(`题材 ${current.id} 没改回去：${failed?.message ?? failed}`);
+        throw halfRecorded();
+      }
+      throw notRecorded();
+    }
   }
 
   // Land an answer: the ignition and catalysts on the line, on its agent themes,
@@ -1233,14 +1254,19 @@ export function createLineService({
     const member = membersOf(theme).find((x) => x.symbol === symbol);
     if (!member) throw new RangeError(NOT_ON_THEME);
     const changes = identityOf(member.role) !== identity;
+    const ledgerBy = by === "claude" ? "session" : "owner";
     // An earlier try got as far as the ledger: only the example is missing,
-    // unless the list no longer says what that try wrote.
+    // unless this says something else, or the list no longer has what it wrote.
     const earlier = load().find((r) => r.kind === "theme.change" && r.teach === opId);
-    const wroteThis = earlier?.themeId === themeId && identityChanges(earlier.before, earlier.after).some((x) => x.symbol === symbol && identityOf(x.to) === identity);
-    if (earlier && (changes || !wroteThis)) throw changedAfterTeach();
+    if (earlier) {
+      const same = earlier.themeId === themeId && earlier.why === why && earlier.by === ledgerBy && earlier.run === (answer.run ?? null) && earlier.day === answer.day &&
+        identityChanges(earlier.before, earlier.after).some((x) => x.symbol === symbol && identityOf(x.to) === identity);
+      if (!same) throw conflict();
+      if (changes) throw changedAfterTeach();
+    }
     let saved = theme;
     if (changes) {
-      const m = meta(isoOf(now()), by === "claude" ? "session" : "owner", { run: answer.run, day: answer.day, why, teach: opId });
+      const m = meta(isoOf(now()), ledgerBy, { run: answer.run, day: answer.day, why, teach: opId });
       saved = (await writeTheme(theme, withMemberIdentity(theme, symbol, identity), "role", m)).saved;
     }
     const said = (answer.answer?.stocks ?? []).find((x) => x.symbol === symbol);
@@ -1335,8 +1361,7 @@ export function createLineService({
       const current = themes.list().find((t) => t.id === target.themeId) ?? null;
       if (!sameTheme(current, target.after)) throw new RangeError(CHANGED_SINCE);
       if (target.before === null) themes.remove(target.themeId);
-      // upsert keeps what an input leaves out: say outright that these were not there.
-      else await themes.upsert({ ignition: null, catalysts: [], reasonWords: [], ...(current?.sources ? { sources: [] } : {}), ...target.before });
+      else await putBack(target.before, current);
     }
     append(planned.record);
     if (target.teach) {

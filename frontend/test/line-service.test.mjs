@@ -2531,6 +2531,101 @@ test("a late retry does not write over what the list became since", async (t) =>
   });
 });
 
+test("a half-done teach sent again saying something else is refused", async (t) => {
+  for (const over of [{ why: "别的原因" }, { by: "claude" }]) {
+    await t.test(JSON.stringify(over), async (t) => {
+      const all = await teachSetup(t);
+      all.state.full = true;
+      await assert.rejects(all.teach(), TEACH_HALF);
+      all.state.full = false;
+      const [count, list] = [all.records().length, all.themes.list()];
+      await assert.rejects(all.teach(over), { httpStatus: 409, code: "OPERATION_CONFLICT", message: "这个操作标识已经用过，内容不一样。" });
+      assert.deepEqual([all.records().length, all.themes.list(), all.examples()], [count, list, []]);
+      assert.equal((await all.teach()).duplicate, false, "the same words still finish it");
+    });
+  }
+});
+
+const NOT_RECORDED = { httpStatus: 503, code: "LEDGER_WRITE_FAILED", message: "账本没写进去，名单没有改，再试一次。" };
+const HALF_RECORDED = { httpStatus: 503, code: "LEDGER_WRITE_HALF", message: "名单改了，但没记进账本，撤不回来；请刷新页面核对。" };
+// The ledger takes no line until the function given back is called.
+function ledgerFull(store) {
+  const { appendLine } = store;
+  store.appendLine = (name, record) => {
+    if (name === LEDGER_FILE) throw new Error("账本磁盘满了");
+    return appendLine(name, record);
+  };
+  return () => { store.appendLine = appendLine; };
+}
+
+test("a teach the ledger did not take is put back, and the same opId does it whole", async (t) => {
+  const all = await teachSetup(t);
+  // What the theme has beside its members comes back as it was too.
+  await edit(all, "robot", () => ({ reasonWords: ["机器人"], ignition: { date: "2026-12-10", driver: "发布会" }, sources: [{ label: "公告", url: "https://example.com/a" }] }));
+  const [count, list] = [all.records().length, all.themes.list()];
+  const mend = ledgerFull(all.store);
+  await assert.rejects(all.teach(), NOT_RECORDED);
+  assert.deepEqual([all.records().length, all.themes.list(), all.examples()], [count, list, []]);
+  mend();
+  assert.equal((await all.teach()).duplicate, false);
+  assert.deepEqual(all.records().slice(count).map((r) => [r.action, r.teach]), [["role", "op1"]]);
+  assert.equal(all.examples().length, 1);
+  assert.equal(all.roleIn("robot", "sh600376"), "跟风，参股宇树");
+  await all.lines.undo(all.taughtRecords()[0].id);
+  assert.deepEqual(all.themes.list(), list);
+});
+
+test("an adoption the ledger did not take is put back, and can be made again", async (t) => {
+  const { lines, themes, store, records, answerId } = await answerSetup(t);
+  const adopt = () => lines.adopt({ themeId: "line-l1", symbol: "sh600797", identity: "总龙", suffix: null, answerId });
+  const [count, list] = [records().length, themes.list()];
+  const mend = ledgerFull(store);
+  await assert.rejects(adopt(), NOT_RECORDED);
+  await assert.rejects(lines.adoptIgnition({ themeId: "quantum", answerId }), NOT_RECORDED);
+  assert.deepEqual([records().length, themes.list()], [count, list], "an ignition that was not there is gone again");
+  mend();
+  await adopt();
+  assert.deepEqual(records().slice(count).map((r) => r.action), ["role"]);
+  assert.equal(themeOf(themes, "line-l1").cores.find((m) => m.symbol === "sh600797").role, "总龙");
+});
+
+test("a change neither recorded nor put back says so, and both causes are logged", async (t) => {
+  const logged = [];
+  const all = await teachSetup(t, { log: (text) => logged.push(text) });
+  ledgerFull(all.store);
+  const { writeJson } = all.store;
+  let saves = 0;
+  all.store.writeJson = (name, value) => {
+    if (name === "themes.json" && ++saves === 2) throw new Error("名单写不进");
+    return writeJson(name, value);
+  };
+  await assert.rejects(all.teach(), HALF_RECORDED);
+  assert.equal(all.roleIn("robot", "sh600376"), "跟风，参股宇树");
+  assert.deepEqual(all.examples(), []);
+  for (const cause of ["账本磁盘满了", "名单写不进"]) assert.ok(logged.some((text) => text.includes(cause)), cause);
+});
+
+test("an answer's ignition the ledger does not take on one theme is logged, and the next theme still gets it", async (t) => {
+  const logged = [];
+  const { lines, themes, store, records } = await setup(t, { log: (text) => logged.push(text) });
+  await lines.decide([line("l1", "国产算力")], OWNER);
+  for (const id of ["one", "two"]) {
+    const made = await themes.upsert(theme(id, id, ["sh600797"]));
+    store.appendLine(LEDGER_FILE, { v: 1, id: `k-${id}`, at: NOW, by: "owner", run: null, why: "", evidence: [], kind: "theme.link", themeId: id, lineId: "l1", lineName: "国产算力", owner: "agent", before: null, theme: made });
+  }
+  const again = createLineService({ store, themes, reasons: null, now: () => new Date(NOW), newId: (() => { let n = 0; return () => `z${++n}`; })(), log: (text) => logged.push(text) });
+  const { appendLine } = store;
+  store.appendLine = (name, record) => {
+    if (record.kind === "theme.change" && record.themeId === "one") throw new Error("账本磁盘满了");
+    return appendLine(name, record);
+  };
+  await again.applyAnswer({ lineId: "l1", day: DATE, run: "run1", resolved: RESOLVED, themes: ["one", "two"] });
+  assert.equal(themeOf(themes, "one").ignition, undefined);
+  assert.equal(themeOf(themes, "two").ignition.date, "2026-11-30");
+  assert.deepEqual(records().filter((r) => r.kind === "theme.change").map((r) => r.themeId), ["two"]);
+  assert.ok(logged.some((text) => text.includes("账本磁盘满了")));
+});
+
 test("the same teach twice writes once", async (t) => {
   const { teach, examples, records, themes, asked } = await teachSetup(t);
   const [first, second] = await Promise.all([teach(), teach()]);

@@ -665,15 +665,20 @@ export function createWorkbenchServer({
   let teachings = null;
   const teachingBook = () =>
     (teachings ??= createTeachingBook({ store: workbenchStore(), now, newId: randomUUID, lineOf: (id) => lineOf(lineService().state(), id)?.id }));
-  // What the lines model was shown in `run`, or null (its folder goes after 45 days).
+  // What the lines model was shown in `run`, or null when it is not there (its
+  // folder goes after 45 days). A file that is there but cannot be read throws.
   const lineEvidenceOf = (run) => {
     if (typeof run !== "string" || !RUN_ID_RE.test(run)) return null;
+    let text;
     try {
-      const evidence = JSON.parse(readFileSync(join(linesRunDir, run, "evidence.json"), "utf8"));
-      return isPlainObject(evidence) ? evidence : null;
-    } catch {
-      return null;
+      text = readFileSync(join(linesRunDir, run, "evidence.json"), "utf8");
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      throw error;
     }
+    const evidence = JSON.parse(text);
+    if (!isPlainObject(evidence)) throw new Error("evidence.json 里不是一个对象");
+    return evidence;
   };
   // The stage the last key look of a day judged, from the look log.
   const stageOfDay = (date) => closingOf(readLooks(workbenchStore(), date).records)?.stage ?? null;

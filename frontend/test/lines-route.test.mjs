@@ -756,6 +756,22 @@ test("a run id that is no folder name reads no evidence", async (t) => {
   }
 });
 
+test("evidence that is there but cannot be read is logged; none there is not", async (t) => {
+  const logged = [];
+  t.mock.method(console, "log", (...args) => logged.push(args.join(" ")));
+  const said = () => logged.filter((line) => line.includes("例子的证据没抄下来")).length;
+  const { post, examples, linesRunDir } = await teachServer(t);
+  assert.equal((await post(TEACH)).status, 201);
+  assert.equal(said(), 0);
+  await mkdir(join(linesRunDir, "run1"), { recursive: true });
+  for (const [i, text] of ['{"v":1', "[]"].entries()) {
+    await writeFile(join(linesRunDir, "run1", "evidence.json"), text);
+    assert.equal((await post({ ...TEACH, opId: opId(i) })).status, 201);
+    assert.equal(said(), i + 1, text);
+  }
+  assert.deepEqual(examples().map((r) => r.evidenceFile), [null, null, null]);
+});
+
 test("a file of examples that cannot be read stops only the teaching, until it can", async (t) => {
   const logged = [];
   t.mock.method(console, "log", (...args) => logged.push(args.join(" ")));

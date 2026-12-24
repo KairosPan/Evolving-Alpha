@@ -34,7 +34,8 @@ const readable = (r) => Object.hasOwn(READABLE, r.kind) && READABLE[r.kind](r);
 // What the owner said. The rest of an example is worked out by the server, and
 // may come out differently when the same request is sent again.
 const SAID = ["answerId", "themeId", "symbol", "identity", "why", "by"];
-const conflict = () =>
+/** The same opId sent again with something else in it. */
+export const conflict = () =>
   Object.assign(new Error("这个操作标识已经用过，内容不一样。"), { httpStatus: 409, code: "OPERATION_CONFLICT" });
 
 /**
