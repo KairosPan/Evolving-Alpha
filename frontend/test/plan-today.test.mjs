@@ -281,8 +281,9 @@ test("the close and pre rounds carry the last closed day's numbers, from the boo
     // Already Monday's session (nothing traded yet): not Friday's numbers.
     sh600042: book({ symbol: "sh600042", name: "乙", at: "2026-12-21 09:15:03", prev: 1000, last: 1000, open: null, high: null, low: null, volume: 0, amountYuan: 0 }),
   };
-  // Friday's bar is not read for any of them; Thursday's is.
-  const unread = (over = {}) => [...DAYS.slice(0, 3).map((date) => day(date)), day("2026-12-17", over), { date: "2026-12-18", known: false }];
+  // Friday's bar is not read for any of them; Thursday's is. The day itself may be known, from its pool, without a bar.
+  const unread = (over = {}) => [...DAYS.slice(0, 3).map((date) => day(date)), day("2026-12-17", over),
+    over.streak ? day("2026-12-18", { sealed: true, streak: 2, change: null, close: null, volume: null }) : { date: "2026-12-18", known: false }];
   const facts = [factOf("线", [
     { symbol: "sh600041", name: "甲", days: unread({ sealed: true, streak: 1, volume: 20_000_000 }) },
     { symbol: "sz300308", name: "中际旭创", days: unread({ volume: 40_000_000 }) },
@@ -337,7 +338,7 @@ test("the auction and midday rounds ask the books in the same calls the quotes w
     assert.deepEqual(now.calls.map(([kind]) => kind), before.calls.map(() => "books"), round);
     assert.deepEqual(now.calls.map(([, symbols]) => symbols), before.calls.map(([, symbols]) => symbols), round);
     assert.equal(now.calls.flatMap(([, symbols]) => symbols).length, asked - watched.length, round);
-    assert.equal(now.calls.length, Math.ceil((asked - watched.length) / 20), round);
+    assert.equal(now.calls.length, 1, round);
     // The pre round's previous close and the auction and midday rounds' are the same rule (prevCloseOfQuote).
     for (const symbol of codes) assert.equal(is.stocks.get(symbol)?.prevCloseCents, was.stocks.get(symbol)?.prevCloseCents, `${round} ${symbol}`);
     const unread = was.missing.find((what) => what.startsWith("昨收（") && what.includes("没读到"));

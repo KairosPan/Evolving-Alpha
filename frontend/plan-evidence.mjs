@@ -34,13 +34,14 @@ import { ROUNDS, SYMBOL as STOCK_CODE, evidenceIds, ownerIdentityIn } from "./pl
 
 export { evidenceIds };
 
-/** Past this the evidence is refused: what the CLI hands the model at once (131,072 tokens, as it counts them four bytes each). */
-export const MAX_EVIDENCE_BYTES = 512 * 1024;
+/** Past this the evidence is refused: what the CLI hands the model at once (131,072 tokens, as it counts them four bytes each), the format's own text with it. */
+export const MAX_EVIDENCE_BYTES = 500 * 1024;
 /**
  * Past this it is trimmed, in every round: what the model can read and still have room to think and write. Its
- * window is 272,000 tokens; 120 KB of this was 43,800 of them (2026-12-21), so this is about 175,000.
+ * window is 272,000 tokens, of which the CLI keeps a tenth back; 215 KB of this was 78,000 of them (2026-12-24),
+ * so this is about 145,000. All there is comes to 200 to 250 KB.
  */
-export const EVIDENCE_BUDGET_BYTES = 480 * 1024;
+export const EVIDENCE_BUDGET_BYTES = 400 * 1024;
 export const BOOK_WORDS = /买点|卖点|竞价|打板|排板|低吸|半路|止损|卖出|买入|开盘|封单/;
 export const MAX_CLOSED = 10;
 export const MAX_CLOSES = 5;
@@ -206,7 +207,7 @@ function limitUpsOf(limitUps, round) {
     const { lines, today, atClose, ...rest } = copyOf(item);
     return { ...rest, ...(list(lines).length ? { lines: lines.map((at) => `L${at + 1}`) } : {}), ...numbersOf({ today, atClose }, round) };
   });
-  return { date: copyOf(limitUps.date), stocks };
+  return { date: copyOf(limitUps.date), ...(isText(limitUps.now) ? { now: limitUps.now } : {}), stocks };
 }
 
 // The target day's limits from the last close before it; none for a stock outside the
@@ -443,8 +444,8 @@ function writeSize(e, budget) {
  * The evidence of one plan round (v 1). input: { date (the target trading
  * day), round, at (ISO), market: { closes, today }, lines: [{ name, tags,
  * catalysts, counts, members, answer, identities: Map<symbol, { owner, model,
- * rule }> }], limitUps: { date, stocks } (plan-evidence-input limitUpsOf; null
- * for none), forecast, auction: { look, stocks, orders, previous } (read only
+ * rule }> }], limitUps: { date, now?, stocks } (plan-evidence-input limitUpsOf;
+ * null for none), forecast, auction: { look, stocks, orders, previous } (read only
  * in the auction round), account (the paper account's view), closed, settings,
  * locks, news: [{ time, title }], rules: { owner: [text], judgment, cards,
  * book: [{ id, text }] }, stocks: Map<symbol, { name, prevCloseCents }> with
@@ -490,11 +491,14 @@ export function buildPlanEvidence(input, { budget = EVIDENCE_BUDGET_BYTES } = {}
   const account = accountOf(input.account, input);
   if (account) account.closed = capped(account.closed, MAX_CLOSED, "closed", { newest: true });
 
-  // News with a time that cannot be read is left out (counted); the rest by time, oldest first.
+  // News with a time that cannot be read is left out (counted), and news after `at` (a rehearsal's
+  // archive has it, a round's cannot); the rest by time, oldest first.
   const titled = list(input.news).filter((item) => isText(item?.title));
-  const news = titled.map((item) => ({ time: newsTime(item.time), title: item.title })).filter((item) => item.time !== null)
+  const timed = titled.map((item) => ({ time: newsTime(item.time), title: item.title })).filter((item) => item.time !== null);
+  const now = beijing(at);
+  const news = timed.filter((item) => item.time <= `${now.date} ${now.clock.slice(0, 5)}`)
     .sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
-  leaveOut("news", titled.length - news.length);
+  leaveOut("news", titled.length - timed.length);
 
   const seen = new Set();
   const book = list(input.rules?.book).filter((p) => isText(p?.id) && PARAGRAPH_ID.test(p.id) && isText(p.text) && !seen.has(p.id) && seen.add(p.id))

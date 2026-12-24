@@ -43,8 +43,9 @@ test("a plan round reads both tools, submits once and is checked again by the ho
     assert.match(turn.tools[0].description, /atClose 是 date 那个收盘日全天的数/);
     assert.match(turn.tools[0].description, /以 atClose 为准，不要当成缺数据/);
     // It may buy a limit-up stock no line lists; what a line's count counts is said, or it reads as a mistake.
-    assert.match(turn.tools[0].description, /limitUps 是最近一个收盘日全市场涨停的股票，不管在不在线的名单里/);
-    assert.match(turn.tools[0].description, /lineUp 数的就是这些股票，不是名单成员/);
+    assert.match(turn.tools[0].description, /limitUps 是最近一个收盘日（date）全市场涨停的股票，不管在不在线的名单里，连板高的在前/);
+    assert.match(turn.tools[0].description, /counts 最后一天的 lineUp 数的就是这些股票，不是名单成员/);
+    assert.match(turn.tools[0].description, /只要它在 stocks 里 inScope 为 true/);
     assert.match(turn.task, /submit_plan/);
     assert.match(turn.task, /盘后/);
     assert.match(turn.instructions, /模拟账户/);
@@ -144,6 +145,56 @@ test("a plan may take as many responses and tool calls as it needs", async (t) =
   assert.equal(result.harness.toolCalls, 40);
 });
 
+test("an accepted plan waits 30 s for the closing reply, no longer: it is taken, not thrown away with the round", async (t) => {
+  const dir = await temporary(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const state = { sessionId: "test-session", exitCode: null, turnEnd: "error", metrics: { steps: 2, toolCalls: 3, submitted: false }, events: completed.events };
+  // The runtime as it is when the reply never comes: it ends when its signal does, and hands its state over with the error.
+  const silent = (accept) => async (turn) => {
+    const [readEvidence, readRules, submit] = turn.tools;
+    const e = exec();
+    await readEvidence.execute({}, e);
+    await readRules.execute({}, e);
+    if (accept) await submit.execute({ plan: JSON.stringify(goodPlan()) }, e);
+    const ended = new Promise((_, reject) => turn.signal.addEventListener("abort", () => reject(Object.assign(new Error("ABORTED"), { code: "ABORTED", result: state }))));
+    t.mock.timers.tick(29_999);
+    assert.equal(turn.signal.aborted, false);
+    t.mock.timers.tick(1);
+    return ended;
+  };
+  const evidence = evidenceFor();
+  const result = await runHarnessPlan({ evidence, runDirectory: join(dir, "taken"), bookIds }, silent(true));
+  assert.deepEqual(result.output, checked(evidence));
+  assert.deepEqual([result.harness.steps, result.harness.closingReply], [2, false]);
+  assert.deepEqual(JSON.parse(await readFile(join(dir, "taken", "plan.json"), "utf8")), checked(evidence));
+  // The caller's own stop is still a stop.
+  const stopped = new AbortController();
+  await assert.rejects(runHarnessPlan({ evidence, runDirectory: join(dir, "stopped"), bookIds, signal: stopped.signal }, async (turn) => {
+    const [readEvidence, readRules, submit] = turn.tools;
+    const e = exec();
+    await readEvidence.execute({}, e);
+    await readRules.execute({}, e);
+    await submit.execute({ plan: JSON.stringify(goodPlan()) }, e);
+    stopped.abort();
+    assert.equal(turn.signal.aborted, true);
+    throw Object.assign(new Error("ABORTED"), { code: "ABORTED", result: state });
+  }), { code: "ABORTED" });
+});
+
+test("a plan's evidence may be larger than the other turns' 256 KB", async (t) => {
+  const dir = await temporary(t);
+  const evidence = { ...evidenceFor(), padding: "a".repeat(300 * 1024) };
+  const result = await runHarnessPlan({ evidence, runDirectory: join(dir, "run"), bookIds }, async (turn) => {
+    const [readEvidence, readRules, submit] = turn.tools;
+    const e = exec();
+    assert.ok((await readEvidence.execute({}, e)).length > 300 * 1024);
+    await readRules.execute({}, e);
+    await submit.execute({ plan: JSON.stringify(goodPlan()) }, e);
+    return completed;
+  });
+  assert.equal(result.output.buys.length, 1);
+});
+
 test("timeoutMs is passed through, however long the round has left", async (t) => {
   const dir = await temporary(t);
   let n = 0;
@@ -194,6 +245,17 @@ test("the round's options reach the tool's check: auction off refuses an auction
     await assert.rejects(submit.execute({ plan: JSON.stringify(plan) }, e), { category: "RULE" });
     return { ...completed, metrics: { ...completed.metrics, submitted: false } };
   }), { code: "HARNESS_INCOMPLETE" });
+});
+
+test("midday's limit-ups are said to be of the look too, in their own order", () => {
+  const text = (round) => planPreset(evidenceFor({ round }), { round, bookIds }).reads[0][1];
+  assert.match(text("midday"), /再加上今天看盘那一刻（now）涨停的和炸过板的，不管在不在线的名单里，今天封着的在前/);
+  for (const round of ["close", "pre", "auction"]) assert.doesNotMatch(text(round), /今天看盘那一刻/, round);
+});
+
+test("the format says when a 打板 goes in: at the touch, and its seal floor only once sealed", () => {
+  assert.match(PLAN_HINT, /卖一挂在涨停价上就报单，不等封住；minSealWan 只在已经封住时才看/);
+  assert.match(PLAN_HINT, /要等封住、封单够了才买，在 require 里写 sealedNow/);
 });
 
 test("in the auction and midday rounds the evidence tool says what a member's today is: up to its at, not a close; an unwritten flag is not there; the auction's is the open", () => {

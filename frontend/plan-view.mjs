@@ -208,6 +208,9 @@ function noneText({ forToday, day, rounds, model, today, at }) {
     const next = waiting[0];
     return `${ROUND_WORDS[next.round] ?? ""}那一版 ${hhmm(next.effectiveAt)} 起用，现在还没有生效的预案`;
   }
+  // A round of today at work (it may take as long as its deadline leaves): that, not the round before it that failed.
+  const atWork = forToday ? ["midday", "auction", "pre"].find((round) => (rounds?.running ?? []).includes(round)) : null;
+  if (atWork) return `${ROUND_WORDS[atWork]}那一轮在跑，还没交上来`;
   // The model's status is of its own day; yesterday's count says nothing about today.
   const modelWhy = model?.date !== today ? null : model?.enabled === false
     ? "预案的模型关着"

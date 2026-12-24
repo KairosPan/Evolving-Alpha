@@ -23,7 +23,8 @@ import { streakOnDay } from "./source-fallback.mjs";
 
 // The news of this many calendar days.
 export const PLAN_NEWS_DAYS = 3;
-const QUOTES_A_CALL = 20;
+// What one request of Tencent's carries; the calls go out together.
+const QUOTES_A_CALL = 100;
 
 const isText = (value) => typeof value === "string" && value.trim() !== "";
 const calendarDaysTo = (date, n) => Array.from({ length: n }, (_, i) => {
@@ -167,7 +168,7 @@ export function todayOf(book, { round, date, prevCloseCents, scoped = false, las
  *   dayRecords() → the closed days' pools by date (role-days.mjs days()), or null
  *   for a reader without them (then no limitUps); lookPools() → the last key board
  *   look's pools of today, { date, at, members: [{ symbol, name, streak }],
- *   brokenMembers: [symbol] }, or null;
+ *   brokenMembers: [symbol] or null when that pool was not read }, or null;
  *   whoLeads() the judgment file; lunhuiDir: references/lunhui; log(message).
  */
 export function createPlanEvidenceReader({
@@ -269,36 +270,55 @@ export function createPlanEvidenceReader({
   // with the days it sealed of `dates` as the pool told them (no daily bar is
   // asked for it), the source's reason, its float cap (亿 yuan) and `lines`: the
   // places in `lines` of the lines that reason was counted in. Sealed today
-  // first, then the highest board, then the earliest first seal.
-  function limitUpsOf(dates, lines, today, missing) {
-    const records = dayRecords();
+  // first, then the highest board, then the earliest first seal. A pool the
+  // source cut off (Tonghuashun gives one page, the latest seals first, so the
+  // strongest are the ones lost) or that was not kept is said, and filled from
+  // the members the close's look kept: Eastmoney's list is cut from the other end.
+  function limitUpsOf(dates, lines, records, today, missing) {
     const date = dates.at(-1);
-    const last = records.get(date)?.up;
-    if (!last) missing.push(`${date} 的涨停池`);
+    const record = records.get(date);
+    const last = record?.up ?? {};
+    const whole = Boolean(record?.up) && record.truncated !== true;
+    const looked = whole ? [] : readLooks(store(), date).records.findLast((look) => look.keyTime === "15:00" && Array.isArray(look.members))?.members ?? [];
+    const extra = new Map(looked.filter((member) => !last[member.symbol]).map((member) => [member.symbol, member]));
+    if (!record?.up) missing.push(`${date} 的涨停池（${extra.size ? "没存下，用的是收盘看盘那份，没有封板时刻和原因" : "没存下"}）`);
+    else if (!whole) missing.push(`${date} 的涨停池（来源只给了 ${Object.keys(last).length} 只，${extra.size ? `用收盘看盘那份补了 ${extra.size} 只，可能仍不全` : "封得最早、最强的可能不在里面"}）`);
+    const unkept = dates.slice(0, -1).filter((day) => !records.get(day)?.up);
+    if (unkept.length) missing.push(`涨停池（${unkept.join("、")} 没存下，那${unkept.length > 1 ? "几" : ""}天封没封不知道）`);
     const now = new Map((today?.members ?? []).map((member) => [member.symbol, member]));
-    const symbols = new Set([...Object.keys(last ?? {}), ...now.keys(), ...(today?.brokenMembers ?? [])]);
+    const symbols = new Set([...Object.keys(last), ...extra.keys(), ...now.keys(), ...(today?.brokenMembers ?? [])]);
     const stocks = [...symbols].map((symbol) => {
       const days = [];
-      let kept = null;
+      let kept = null, keptOn = null;
       for (const day of dates) {
         const up = records.get(day)?.up?.[symbol];
         if (!up) continue;
-        kept = up;
+        [kept, keptOn] = [up, day];
+        const run = streakOnDay(symbol, day, records);
         days.push(Object.fromEntries(Object.entries({
           date: day, sealed: true, one: up.t === "一字板" ? true : null, first: up.f, last: up.l, broken: up.b, boardType: up.t,
-          turnover: Number.isFinite(up.o) ? Math.round(up.o * 100) / 100 : null, seal: up.a, streak: streakOnDay(symbol, day, records)?.streak ?? up.s,
+          turnover: Number.isFinite(up.o) ? Math.round(up.o * 100) / 100 : null, seal: up.a, streak: run?.streak ?? up.s,
+          // A day of the run not kept, or cut off: it may be more.
+          streakAtLeast: run?.sure === false ? true : null,
         }).filter(([, value]) => value !== null && value !== undefined)));
       }
+      if (extra.has(symbol)) days.push({ date, sealed: true, streak: extra.get(symbol).streak });
       const within = lines.flatMap((line, at) => (line.counted.has(symbol) ? [at] : []));
       return {
-        symbol, name: kept?.n ?? now.get(symbol)?.name ?? null, ...(within.length ? { lines: within } : {}),
-        ...(kept?.r ? { reason: kept.r } : {}), ...(Number.isFinite(kept?.c) ? { floatYi: Math.round(kept.c / 1e7) / 10 } : {}), days,
+        symbol, name: kept?.n ?? now.get(symbol)?.name ?? extra.get(symbol)?.name ?? null, ...(within.length ? { lines: within } : {}),
+        ...(kept?.r ? { reason: kept.r, ...(keptOn === date ? {} : { reasonOn: keptOn }) } : {}), ...(Number.isFinite(kept?.c) ? { floatYi: Math.round(kept.c / 1e7) / 10 } : {}), days,
       };
     });
-    const height = (stock) => now.get(stock.symbol)?.streak ?? (stock.days.at(-1)?.date === date ? stock.days.at(-1).streak : 0);
-    const seal = (stock) => (stock.days.at(-1)?.date === date ? stock.days.at(-1).first ?? Infinity : Infinity);
+    const lastOf = (stock) => (stock.days.at(-1)?.date === date ? stock.days.at(-1) : null);
+    const height = (stock) => now.get(stock.symbol)?.streak ?? lastOf(stock)?.streak ?? 0;
+    const seal = (stock) => lastOf(stock)?.first ?? Infinity;
+    // The board of one sealed now: the look's own count; else one more than that day's, or its first
+    // when that day's pool is whole and has not got it; else it cannot be told (null).
+    const boardToday = (stock) => now.get(stock.symbol)?.streak ?? (lastOf(stock) ? lastOf(stock).streak + 1 : whole ? 1 : null);
     return {
       date,
+      ...(today ? { now: beijing(new Date(today.at)).clock } : {}),
+      boardOf: (stock) => (today ? boardToday(stock) : lastOf(stock)?.streak ?? null),
       stocks: stocks.sort((a, b) => Number(now.has(b.symbol)) - Number(now.has(a.symbol)) || height(b) - height(a) || seal(a) - seal(b) || (a.symbol < b.symbol ? -1 : 1)),
     };
   }
@@ -361,17 +381,22 @@ export function createPlanEvidenceReader({
 
     const lines = lastClosed ? await read("线", () => linesOf(lastClosed), []) : [];
     // The market's limit-ups; in the midday round the last look's of today too.
-    let limitUps = null;
+    let limitUps = null, boardOf = () => null;
     if (typeof dayRecords === "function" && closeDates.length) {
       let pools = null;
       if (round === "midday") {
         try {
           const got = lookPools();
-          if (got?.date === today && Array.isArray(got.members)) pools = got;
+          if (got?.date === today && Array.isArray(got.members) && Number.isFinite(Date.parse(got.at))) pools = got;
         } catch { /* none */ }
+        // The 11:30 look may have come late, or not at all: which one this is, is said.
+        const clock = pools && beijing(new Date(pools.at)).clock;
         if (!pools) missing.push("今天上午的涨停池");
+        else if (clock < "11:30:00") missing.push(`今天上午的涨停池（只有 ${clock} 那一眼的）`);
+        if (pools && !Array.isArray(pools.brokenMembers)) missing.push("今天上午的炸板池");
       }
-      limitUps = await read("涨停池", () => limitUpsOf(closeDates, lines, pools, missing), null);
+      const found = await read("涨停池", () => limitUpsOf(closeDates, lines, dayRecords(), pools, missing), null);
+      if (found) ({ boardOf, ...limitUps } = found);
     }
 
     // The paper account: its view (the notices are the only words of its own it keeps), the last ten closed, settings and gates.
@@ -412,17 +437,12 @@ export function createPlanEvidenceReader({
     } catch { /* no look */ }
     let auction = null;
     if (round === "auction") {
-      const look = await read("09:25 的竞价看盘", () => {
-        const found = readLooks(store(), today).records.findLast((record) => record.kind === "auction" && record.keyTime === "09:25");
-        if (!found) throw new Error("今天没有 09:25 那一眼");
-        return found.auction ?? null;
-      }, null);
       const watched = await read("预案盯的股票", () => executor().triggers.symbols(), []);
       const stocks = watched.map((symbol) => auctionStockOf(symbol, hooks));
       const unread = stocks.filter((stock) => stock.openCents === null).length;
       if (unread > 0) missing.push(`开盘（${unread} 只没读到）`);
       const previous = await read("盘前那一版", () => inForce(plans().day(today), at)?.plan ?? null, null);
-      auction = { look, stocks, orders: view?.orders ?? [], previous };
+      auction = { look: null, stocks, orders: view?.orders ?? [], previous };
     }
     const ownerVoided = await read("所有者作废过的", () => [...plans().day(date).voidedSymbols], []);
 
@@ -488,31 +508,35 @@ export function createPlanEvidenceReader({
       }
     }
     const rest = asked.filter((symbol) => !prevClose.has(symbol));
-    // With no books to read (a server handed its own market without planBooks), the quotes as
-    // in the other rounds: the previous closes, and no today for what is asked.
+    // With no books to read (a server handed its own market without planBooks), the quotes: the
+    // previous closes, and no numbers of the day for what is asked.
     const fromBooks = typeof books === "function";
     const readBooks = async (symbols) => {
       const got = await books(symbols);
       return (Array.isArray(got) ? got : []).filter((book) => isText(book?.symbol) && symbols.includes(book.symbol));
     };
-    for (let start = 0; start < rest.length; start += QUOTES_A_CALL) {
-      const batch = rest.slice(start, start + QUOTES_A_CALL);
-      try {
-        let quotes;
-        if (fromBooks) {
-          const read = await readBooks(batch);
-          for (const book of read) bookFor.set(book.symbol, book);
-          quotes = read.map(quoteOfBook);
-        } else ({ quotes } = await market().quotes(batch));
-        for (const quote of quotes ?? []) {
-          const cents = prevCloseOfQuote(quote, round, today);
-          if (cents !== null) prevClose.set(quote.symbol, cents);
-          if (!named.get(quote.symbol) && isText(quote.name) && quote.name !== quote.symbol) named.set(quote.symbol, quote.name);
-        }
-      } catch (error) {
-        say("报价", error);
+    const ask = async (batch) => {
+      let quotes;
+      if (fromBooks) {
+        const read = await readBooks(batch);
+        for (const book of read) bookFor.set(book.symbol, book);
+        quotes = read.map(quoteOfBook);
+      } else ({ quotes } = await market().quotes(batch));
+      for (const quote of quotes ?? []) {
+        const cents = prevCloseOfQuote(quote, round, today);
+        if (cents !== null) prevClose.set(quote.symbol, cents);
+        if (!named.get(quote.symbol) && isText(quote.name) && quote.name !== quote.symbol) named.set(quote.symbol, quote.name);
       }
-    }
+    };
+    const batches = Array.from({ length: Math.ceil(rest.length / QUOTES_A_CALL) }, (_, i) => rest.slice(i * QUOTES_A_CALL, (i + 1) * QUOTES_A_CALL));
+    // A call that fails is asked once more: it carries a hundred stocks.
+    await Promise.all(batches.map((batch) => ask(batch).catch(() => ask(batch)).catch((error) => say("报价", error))));
+    // Read last: the 09:25 look is taken at 09:25:30, five seconds before this round starts.
+    if (auction) auction.look = await read("09:25 的竞价看盘", () => {
+      const found = readLooks(store(), today).records.findLast((record) => record.kind === "auction" && record.keyTime === "09:25");
+      if (!found) throw new Error("今天没有 09:25 那一眼");
+      return found.auction ?? null;
+    }, null);
     const unpriced = asked.filter((symbol) => !prevClose.has(symbol)).length;
     if (unpriced > 0) missing.push(`昨收（${unpriced} 只没读到）`);
     const stocks = new Map([...named].map(([symbol, name]) => [symbol, { name, prevCloseCents: prevClose.get(symbol) ?? null }]));
@@ -528,11 +552,9 @@ export function createPlanEvidenceReader({
         before = previousTradingDates(session, 1)[0] ?? null;
       } catch { /* no day before: no streak, no volumeVsPrev */ }
       const without = new Set();
-      // A limit-up's day before is its kept pool's: sealed, or not that day.
-      const dayBefore = before && typeof dayRecords === "function" && dayRecords().get(before)?.up ? { date: before, sealed: false, streak: 0 } : null;
       for (const member of [...lines.flatMap((line) => line.members), ...ups]) {
-        const lastDay = ups.includes(member) ? member.days.findLast((day) => day.date === before) ?? dayBefore
-          : member.days.findLast((day) => day !== null && typeof day === "object" && day.known !== false && (todayRound || day.date <= before)) ?? null;
+        // A limit-up has no volume of the day before, and its board is known better (boardOf).
+        const lastDay = ups.includes(member) ? null : member.days.findLast((day) => day !== null && typeof day === "object" && day.known !== false && (todayRound || day.date <= before)) ?? null;
         const book = bookFor.get(member.symbol);
         let numbers = null;
         try {
@@ -543,6 +565,10 @@ export function createPlanEvidenceReader({
           });
         } catch (error) {
           say(`${member.symbol} ${session} 的数`, error);
+        }
+        if (numbers?.sealed && ups.includes(member)) {
+          const board = boardOf(member);
+          if (board) numbers.streak = board;
         }
         if (!numbers) without.add(member.symbol);
         else if (todayRound) member.today = numbers;

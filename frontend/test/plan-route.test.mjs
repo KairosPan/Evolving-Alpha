@@ -457,7 +457,7 @@ function readerOn(t, { facts, positions = [], orders = [], voided = [], watched 
   const dir = tempDir(t, "plan-input-");
   if (closed.length) writeFileSync(join(dir, ACCOUNT_FILE), closedTrades(closed).map((record) => `${JSON.stringify(record)}\n`).join(""));
   const store = createStore({ dir });
-  const reader = createPlanEvidenceReader({
+  const deps = {
     store: () => store,
     board: () => ({ factsOf: async () => facts }),
     themes: () => ({ list: async () => [] }),
@@ -485,7 +485,8 @@ function readerOn(t, { facts, positions = [], orders = [], voided = [], watched 
     whoLeads: () => null,
     judgmentOf: () => null,
     lunhuiDir: tempDir(t, "plan-input-lunhui-"),
-  });
+  };
+  const reader = { ...createPlanEvidenceReader(deps), deps };
   return { reader, asked, input: (round = "pre") => reader.input(round, TARGET, round === "auction" ? "2026-12-21T09:25:35+08:00" : "2026-12-21T08:55:00+08:00") };
 }
 // The paper account's records of one bought-and-sold trade per code (opened 12-16, bought 12-17, sold 12-18): its last closed.
@@ -550,6 +551,30 @@ test("each line's top member is asked before any line's fifth: the members by ra
   const ranked = readerOn(t, { facts });
   await ranked.input();
   assert.equal(ranked.asked.indexOf(mainCode(2, 11)), 2);
+});
+
+test("a hundred stocks a call, all out together; one that fails is asked once more, and only its own are lost", async (t) => {
+  for (const [failures, unpriced] of [[1, 0], [2, 88]]) {
+    const calls = [];
+    let left = failures;
+    const { reader } = readerOn(t, { facts: factsOf(12, 24) });
+    const inner = createPlanEvidenceReader({ ...reader.deps, books: async (symbols) => {
+      calls.push(symbols.length);
+      if (symbols.length === 88 && left > 0) { left -= 1; throw new Error("ECONNRESET"); }
+      return symbols.map((symbol) => paperBook({ symbol, name: symbol, at: "2026-12-18 15:00:03", prev: 950, last: 1000 }));
+    } });
+    const gathered = await inner.input("pre", TARGET, "2026-12-21T08:55:00+08:00");
+    assert.deepEqual(calls, [100, 100, 88, 88], `${failures} failures`);
+    assert.equal([...gathered.stocks.values()].filter((stock) => stock.prevCloseCents === null).length, unpriced);
+    assert.equal(gathered.missing.includes(`昨收（${unpriced} 只没读到）`), unpriced > 0);
+  }
+});
+
+test("every flash that names one of them is read, however many", async (t) => {
+  const { reader } = readerOn(t, { facts: factsOf(1, 2) });
+  const kept = Array.from({ length: 300 }, (_, i) => ({ time: "2026-12-18 10:00:00", title: `股0-0 的第 ${i} 条` }));
+  const inner = createPlanEvidenceReader({ ...reader.deps, flashes: () => ({ find: ({ max }) => kept.slice(0, max) }) });
+  assert.equal((await inner.input("pre", TARGET, "2026-12-21T08:55:00+08:00")).news.length, 300);
 });
 
 test("every line and every member is read, in the auction round too", async (t) => {

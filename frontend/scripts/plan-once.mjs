@@ -19,7 +19,7 @@
 //         round's time go to the copy's paper account (the auction round's
 //         opens), and the newest book of each stock up to then is its quote
 //         (the auction and midday rounds read it as the book, as the server
-//         reads Tencent's: the members' numbers of today come from it).
+//         reads Tencent's: the stocks' numbers of the day come from it).
 // --pools: the limit-up and 炸板 pools of the day's last look, as the server
 //         hands them to the midday round: { date, at, members: [{ symbol,
 //         name, streak }], brokenMembers: [symbol] }.
@@ -193,7 +193,7 @@ const offline = {
 };
 
 // The quotes the tape gives up to `atMs`: each stock's newest book, as the market service's quote (yuan),
-// and as the book itself (the auction and midday rounds read the books, their members' today from them).
+// and as the book itself (the rounds read the books, their stocks' numbers of the day from them).
 function tapeQuotes(lines, atMs) {
   const newest = new Map();
   for (const line of lines) {

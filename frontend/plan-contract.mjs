@@ -608,7 +608,7 @@ export const PLAN_HINT = [
   "  params（按买法）：排板 { minSealWan?, until?: \"HH:MM\"（默认 14:50，写 09:30 即开盘没排到就撤）}；",
   "    竞价买 { min?, max?（竞价涨幅 %，至少写一个）, minAmountWan?（竞价金额，万元）, markupPct?: 0–5（默认 2）}；",
   "    开盘买 { min?, max?（开盘涨幅 %，至少写一个）, chasePct?: 0–3（默认 1）}；",
-  "    打板 { windowStart?, windowEnd?: \"HH:MM\"（默认 09:30–14:50）, firstSealOnly?: true（默认首封才买）, minSealWan? }；",
+  "    打板 { windowStart?, windowEnd?: \"HH:MM\"（默认 09:30–14:50）, firstSealOnly?: true（默认首封才买）, minSealWan? }：卖一挂在涨停价上就报单，不等封住；minSealWan 只在已经封住时才看。要等封住、封单够了才买，在 require 里写 sealedNow（不写 symbol 就是自己）；",
   "    低吸 { priceCents（挂单价，分，要在目标日跌停和涨停之间）或 prevPct（比昨收 −10 到 +10 %）二选一, windowStart, windowEnd }；",
   "    时间一律是连续竞价里的分钟（09:30–11:29、13:00–14:56）。",
   `  require（还要满足）、voidIf（作废）：各最多 ${MAX_CONDITIONS} 条条件，{ kind, symbol? }，symbol 不写就是这只自己，写了要是证据里的代码（可以看创业板）；`,

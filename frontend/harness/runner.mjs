@@ -29,7 +29,7 @@ const MAX_TOOL_CALLS = 10;
 const readWhole = (tokens) =>
   `\n读取工具返回的内容很长，默认只显示前一万个 token，其余会被截掉。经 exec 读取时，在脚本第一行写 // @exec: {"max_output_tokens": ${tokens}}，把两份内容一次完整输出，不要分几次翻页。`;
 const READ_TOKENS = 80000;
-// A plan's evidence may run to 512 KB (plan-evidence.mjs): the most the CLI hands over at once.
+// A plan's evidence may run to 500 KB (plan-evidence.mjs): the most the CLI hands over at once.
 const PLAN_READ_TOKENS = 131072;
 // How long an uncapped turn's accepted submission waits for the closing reply (2 s as a rule, 29 s
 // at most in 46 runs). Without one it is taken all the same: waiting on would lose the round.

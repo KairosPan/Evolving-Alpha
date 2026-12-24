@@ -75,6 +75,13 @@ test("the plan the contract's tests pass also passes on a built evidence, as bui
   assert.equal(validatePlan(JSON.stringify(goodPlan()), read, { round: "close", bookIds }).buys.length, 1);
 });
 
+test("news after the round's own moment is not in it: a rehearsal run later reads what the round could", () => {
+  const news = [{ time: "2026-12-18 20:39:59", title: "之前的" }, { time: "2026-12-18 20:40:30", title: "这一分钟的" }, { time: "2026-12-18 20:41:00", title: "之后的" }, { time: "2026-12-19", title: "明天的" }];
+  const e = buildPlanEvidence(planEvidenceInput({ news }));
+  assert.deepEqual(e.news.map((n) => n.title), ["之前的", "这一分钟的"]);
+  assert.deepEqual(e.trimmed, {});
+});
+
 test("every line and every member is there, in the order given, in every round", () => {
   const lines = Array.from({ length: 14 }, (_, i) => ({
     name: `线${i + 1}`, tags: [], catalysts: [], counts: [], answer: null, identities: new Map(),
@@ -511,7 +518,7 @@ test("80 members of five days each come to under 1 KB a member, and so they do w
 
 test("a day like 2026-12-24 is read whole in every round: 14 lines, 159 members, 241 flashes, 110 paragraphs", () => {
   const book = Array.from({ length: 110 }, (_, i) => ({ id: `P${String(452 + i).padStart(4, "0")}`, text: "竞价看量，打板要打最强的，封单要厚。" }));
-  const news = Array.from({ length: 241 }, (_, i) => ({ time: `2026-12-2${1 + (i % 3)} 08:${String(i % 60).padStart(2, "0")}`, title: `某公司公告：${"题材".repeat(20)}` }));
+  const news = Array.from({ length: 241 }, (_, i) => ({ time: `2026-12-1${6 + (i % 3)} 08:${String(i % 60).padStart(2, "0")}`, title: `某公司公告：${"题材".repeat(20)}` }));
   let n = 0;
   const lines = [22, 10, 16, 8, 8, 24, 23, 6, 5, 10, 10, 3, 6, 8].map((size, i) =>
     lineOf(`线${i + 1}`, Array.from({ length: size }, () => stock(code(n), `股${n++}`, { days: DAYS.map((d, k) => sealedDay(d, k + 1)), today: SEALED_TODAY }))));
@@ -523,13 +530,13 @@ test("a day like 2026-12-24 is read whole in every round: 14 lines, 159 members,
     assert.deepEqual([e.lines.flatMap((line) => line.members).length, e.news.length, e.rules.book.length], [159, 241, 110], round);
     assert.equal(e.size.over, false);
     assert.equal(e.size.budget, EVIDENCE_BUDGET_BYTES);
-    assert.ok(bytesOf(e) < EVIDENCE_BUDGET_BYTES * 0.6, `${round}: ${Math.round(bytesOf(e) / KB)} KB`);
+    assert.ok(bytesOf(e) < EVIDENCE_BUDGET_BYTES * 0.7, `${round}: ${Math.round(bytesOf(e) / KB)} KB`);
   }
 });
 
 test("evidence the model cannot be handed at once, even trimmed, is refused", () => {
   const rules = { ...planEvidenceInput().rules, owner: Array.from({ length: 300 }, () => "规矩".repeat(400)) };
-  assert.throws(() => buildPlanEvidence(planEvidenceInput({ rules })), /512 KB/);
+  assert.throws(() => buildPlanEvidence(planEvidenceInput({ rules })), /500 KB/);
 });
 
 test("bookParagraphs keeps the two chapters' buying and selling paragraphs", () => {
