@@ -112,6 +112,8 @@ function indexOf(evidence) {
     if (isText(event.of)) otherNames.add(event.of);
     for (const match of String(event.fact ?? "").matchAll(OFF_LIST)) otherNames.add(match[1]);
   }
+  // The owner's examples may be of a stock no longer on this line.
+  for (const example of list(evidence.examples)) if (example.stock === null && isText(example.name)) otherNames.add(example.name);
   for (const name of tableNames) otherNames.delete(name);
   const dates = new Set(list(evidence.table?.rows).map((row) => row.date));
   const stageOf = new Map(list(evidence.stages).map((row) => [row.date, row.stage]));

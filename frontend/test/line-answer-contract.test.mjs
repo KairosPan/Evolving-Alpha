@@ -713,3 +713,13 @@ test("a sentence copied from the format example is refused", () => {
     refused(() => validateAnswer(answer, evidence), "TEXT", /格式示例/);
   }
 });
+
+test("the stock of an example that is not on this line cannot be named", () => {
+  const evidence = evidenceOf();
+  const example = { date: "2026-12-10", identity: "跟风", why: "没带出别人" };
+  evidence.examples = [{ id: "x1", stock: null, name: "首开股份", ...example }, { id: "x2", stock: "s1", name: "电科网安", ...example }];
+  assert.ok(validateAnswer(good(evidence), evidence), "one on the line can");
+  const named = good(evidence);
+  named.stocks[3].watch = "像首开股份那样再看";
+  refused(() => validateAnswer(named, evidence), "TEXT", /首开股份/);
+});

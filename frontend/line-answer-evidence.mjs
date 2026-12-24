@@ -62,6 +62,11 @@ export function judgmentForAnswer(file) {
   return { groups, gaps };
 }
 
+/** Of the owner's rules (memory-service rules()), those of the who-leads judgment: [{ id, text }]. */
+export function answerRulesOf(rules) {
+  return list(rules).filter((rule) => rule?.judgment === "who-leads" && typeof rule.text === "string").map(({ id, text }) => ({ id, text }));
+}
+
 // The members of a line's themes, deduped, the first theme's list first; each
 // with the theme it was taken from (its events and short are that theme's).
 function membersOf(themes) {

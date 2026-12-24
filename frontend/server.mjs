@@ -30,7 +30,7 @@ import { createAnswerBook } from "./line-answers.mjs";
 import { createAnswerer, isDirty } from "./line-answerer.mjs";
 import { IDENTITIES } from "./line-answer-contract.mjs";
 import { createTeachingBook } from "./line-teachings.mjs";
-import { judgmentForAnswer, readWhoLeads } from "./line-answer-evidence.mjs";
+import { answerRulesOf, judgmentForAnswer, readWhoLeads } from "./line-answer-evidence.mjs";
 import { isRealDate } from "./line-naming.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
 import { createDayBook } from "./role-days.mjs";
@@ -657,8 +657,7 @@ export function createWorkbenchServer({
   // What the answerer reads of them: those of the who-leads judgment, with their ids.
   const answerRules = async () => {
     const memory = memoryService();
-    const rules = typeof memory.rules === "function" ? memory.rules() : memory.view().rules;
-    return (rules ?? []).filter((rule) => rule?.judgment === "who-leads" && typeof rule.text === "string").map(({ id, text }) => ({ id, text }));
+    return answerRulesOf(typeof memory.rules === "function" ? memory.rules() : memory.view().rules);
   };
   // The names of the stocks on each line's themes (merges followed), for the
   // namer: the theme list as the owner keeps it, nothing of the holdings.

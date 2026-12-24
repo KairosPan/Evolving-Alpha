@@ -25,7 +25,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readd
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { createFlashArchive } from "../flash-archive.mjs";
-import { readWhoLeads } from "../line-answer-evidence.mjs";
+import { answerRulesOf, readWhoLeads } from "../line-answer-evidence.mjs";
 import { createAnswerBook } from "../line-answers.mjs";
 import { createAnswerer } from "../line-answerer.mjs";
 import { lineTagsOf, liveLinesOf } from "../line-days.mjs";
@@ -402,8 +402,8 @@ async function run(args, { root, dataDir, cacheDir }) {
     };
   }
 
-  // The owner's rules as the server's answerRules reads them; the answerer takes their paragraph numbers out.
-  const rules = memory.rules().filter((rule) => rule?.judgment === "who-leads" && typeof rule.text === "string").map(({ id, text }) => ({ id, text }));
+  // The owner's rules as the server hands them over; the answerer takes their paragraph numbers out.
+  const rules = answerRulesOf(memory.rules());
   const withParas = rules.filter(({ text }) => /P\d{4}/.test(text)).length;
   if (withParas) console.log(`规矩 ${rules.length} 条里有 ${withParas} 条带段落号，答案员会去掉段落号再给模型。`);
   const judgment = readWhoLeads();

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  MAX_AFTER_NEWS, MAX_EVENTS, MAX_NEWS_PER_DAY, MAX_REASONS, answerNewsOf, buildAnswerEvidence, judgmentForAnswer, newThingsToday, pickLines, readWhoLeads,
+  MAX_AFTER_NEWS, MAX_EVENTS, MAX_NEWS_PER_DAY, MAX_REASONS, answerNewsOf, answerRulesOf, buildAnswerEvidence, judgmentForAnswer, newThingsToday, pickLines, readWhoLeads,
 } from "../line-answer-evidence.mjs";
 
 const DATES = ["2026-11-26", "2026-11-27", "2026-11-30", "2026-12-01", "2026-12-02"];
@@ -362,4 +362,12 @@ test("trimming keeps the ignition day's lead events and drops plain first boards
 test("a gap after a sealed day is no new thing", () => {
   const members = facts().members.map((m, i) => ({ ...m, days: DATES.map((d) => (i === 0 && d === "2026-12-01" ? up(d, 1) : i === 0 && d === "2026-12-02" ? day(d, { known: false }) : day(d))) }));
   assert.equal(newThingsToday(facts({ members }), "2026-12-02"), false);
+});
+
+test("of the owner's rules the answer reads those of the who-leads judgment, with their ids", () => {
+  assert.deepEqual(answerRulesOf([
+    { id: "a", recordedAt: "x", text: "龙头要带出跟风", judgment: "who-leads" }, { id: "b", text: "退潮不接力" },
+    { id: "c", text: "别的判法", judgment: "turning-point" }, { id: "d", judgment: "who-leads" }, null,
+  ]), [{ id: "a", text: "龙头要带出跟风" }]);
+  assert.deepEqual(answerRulesOf(undefined), []);
 });

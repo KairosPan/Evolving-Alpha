@@ -587,3 +587,60 @@ test("an example the model cannot be shown does not have its line asked without 
   await answerer.answer(ASK);
   assert.deepEqual(calls.requests.map((evidence) => evidence.lineId), ["l1"]);
 });
+
+test("a line whose rounds fail three days running is no longer asked first for its example", async () => {
+  const nights = ["2026-11-30", "2026-12-01", DATE];
+  for (const failing of ["dirty", "throws"]) {
+    const examples = examplesOf({ ...QUIET, day: "2026-11-27" });
+    const [{ at: taught }] = examples.store.lines;
+    let clock = new Date(taught);
+    const night = async (n, over = {}) => {
+      clock = new Date(Date.parse(taught) + n * 86_400_000);
+      const quiet = quietLine();
+      if (failing === "dirty") {
+        const [make] = quiet.extra;
+        quiet.extra = [(input) => ({ ...make(input), ignition: { date: "2026-11-30", driver: "见 https://example.test/x" } })];
+      }
+      const run = setup({ count: 0, ...quiet, book, deps: { teachings: () => examples.book }, request: () => { throw new Error("boom"); }, ...over });
+      return { results: await run.answerer.answer({ ...ASK, date: nights[n - 1] ?? DATE }), calls: run.calls };
+    };
+    const store = memoryStore();
+    let n = 0;
+    const book = createAnswerBook({ store, now: () => clock, newId: () => `a${++n}` });
+    book.add({ lineId: "quiet", lineName: "quiet", day: "2026-11-27", run: "r0", themeIds: ["tq"], resolved: { stocks: [], stage: { pick: "还在走", events: [] } }, evidenceSummary: {} });
+    for (const i of [1, 2, 3]) assert.deepEqual((await night(i)).results.map((r) => [r.lineId, r.status]), [["quiet", "failed"]], `${failing}, night ${i}`);
+    assert.deepEqual((await night(4)).results, [], `${failing}, the fourth night: nothing new on the line`);
+    assert.deepEqual(examples.store.lines.map((record) => record.kind), ["example"], "nothing extra on record");
+    if (failing === "throws") {
+      // Asked for news of its own, the line still has the example.
+      const sealed = [{ symbol: "sz990001", name: "静甲", short: "", days: DATES.map((d) => (d === DATE ? up(d, 1) : day(d))) }, { symbol: "sz990002", name: "静乙", short: "", days: DATES.map((d) => day(d)) }];
+      const { calls } = await night(4, { extra: [({ stripRoles }) => themeFacts({ themeId: "tq", lineId: "quiet", stripRoles, members: sealed })] });
+      assert.deepEqual(calls.requests.map((evidence) => evidence.examples.length), [1]);
+    }
+  }
+});
+
+test("an example voided or taught while an earlier line is asked is seen by the later line", async () => {
+  // Both lines have one to be judged; l1 has more limit-ups, so it is asked first.
+  const examples = examplesOf(L1_FIRST, { opId: "x-void", lineId: "l2", symbol: "sz000021", name: "l2甲" });
+  const { answerer, calls } = setup({ count: 2, deps: { teachings: () => examples.book }, request: (evidence, n) => {
+    if (n === 1) {
+      examples.book.void({ targetId: "x-void", why: "撤了" });
+      examples.book.add({ opId: "x-new", by: "owner", lineId: "l2", lineName: "l2", themeId: "t2", symbol: "sz000022", name: "l2乙", day: "2026-12-01", identity: "淘汰", why: "掉队了", answerId: "old" });
+    }
+    return { status: "done", run: `run-${n}`, output: answerFor(evidence) };
+  } });
+  await answerer.answer(ASK);
+  assert.deepEqual(calls.requests.map((evidence) => [evidence.lineId, ...evidence.hidden.examples.values()]), [["l1", "x-l1"], ["l2", "x-new"]]);
+});
+
+test("an answer that came but could not be stored leaves the example pending", async () => {
+  const examples = examplesOf(L1_FIRST);
+  const { answerer, book, store } = setup({ count: 1, deps: { teachings: () => examples.book } });
+  const append = store.appendLine;
+  store.appendLine = (file, record) => { if (record.kind === "answer") throw new Error("ENOSPC"); return append(file, record); };
+  assert.deepEqual((await answerer.answer(ASK)).map((r) => r.status), ["failed"]);
+  assert.equal(book.has("l1", DATE), false);
+  assert.deepEqual(examples.store.lines.map((record) => record.kind), ["example"]);
+  assert.deepEqual(examples.book.pending("l1").map((x) => x.id), ["x-l1"]);
+});

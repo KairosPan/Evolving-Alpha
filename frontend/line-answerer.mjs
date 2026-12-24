@@ -27,7 +27,7 @@
 //      and the lines left are skipped, not failed.
 import { MAX_LINES, answerNewsOf, buildAnswerEvidence, judgmentForAnswer, pickLines } from "./line-answer-evidence.mjs";
 import { resolveAnswer } from "./line-answer-contract.mjs";
-import { MAX_EXAMPLES } from "./line-teachings.mjs";
+import { GIVE_UP_DAYS, MAX_EXAMPLES } from "./line-teachings.mjs";
 
 export const ANSWERED_TODAY = "这条线这一天已经有答案了。";
 export const DIRTY_EVIDENCE = "证据里混进了段落号或链接";
@@ -154,8 +154,9 @@ export function createAnswerer({
   }
 
   // The line's examples the model is shown (newest first), and whether one of
-  // them is not judged yet. One that is never shown could never be judged, so
-  // it does not count. Examples that cannot be read leave the line without them.
+  // them must be judged. One that is never shown could never be, so it does not
+  // count; nor does one whose line has failed on GIVE_UP_DAYS days since: a
+  // round that never reached the model leaves no record on the example. Examples that cannot be read leave the line without them.
   function examplesFor({ lineId, lineName }, tell) {
     try {
       const kept = value(teachings);
@@ -166,7 +167,7 @@ export function createAnswerer({
         return false;
       }).slice(0, MAX_EXAMPLES);
       const pending = new Set(kept.pending(lineId).map((example) => example.id));
-      return { shown, must: shown.some((example) => pending.has(example.id)) };
+      return { shown, must: shown.some((example) => pending.has(example.id) && value(book).failedDays(lineId, example.at) < GIVE_UP_DAYS) };
     } catch (error) {
       tell(`例子没读到，这一轮不带例子：${messageOf(error)}`);
       return { shown: [], must: false };
