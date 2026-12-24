@@ -847,3 +847,124 @@ test("adopting over a taught identity answers 409 until it is confirmed", async 
   assert.deepEqual([done.status, done.data.theme.id, roles()[1]], [200, "q", "sz000002:补涨龙，已断板"]);
   assert.deepEqual(examples().slice(1).map((r) => [r.kind, r.targetId]), [["void", OP]]);
 });
+
+// ---- what the owner taught, on the board ----
+
+const TAUGHT = { v: 1, kind: "example", id: "x1", opId: "x1", at: "2026-12-07T10:00:00.000Z", by: "owner", lineId: "L1", lineName: "量子", themeId: "q", symbol: "sz000002", name: "万科Ａ", day: "2026-12-07",
+  identity: "活口", why: "分歧里只有它没断", answerId: "a1", before: { identity: "补涨龙", suffix: "已断板" }, evidenceFile: null };
+const LATER = "2026-12-08T08:00:00.000Z"; // after the example was taught
+const roundOf = (lineId, more = {}) => ({ ...FAILED_ANSWER, id: `${lineId}-${more.day ?? "2026-12-08"}`, lineId, day: "2026-12-08", at: LATER, ...more });
+const failedOn = (id, day) => ({ v: 1, kind: "failed", id, at: `${day}T08:00:00.000Z`, day, exampleId: "x1", run: null, reason: "步数用完了。" });
+
+// A board of 量子 on line L1 and 光伏 on L2, with what the books hold.
+async function taughtBoard(t, { taught = [TAUGHT], rounds = [KEPT_ANSWER], alive = [], unreadable = false } = {}) {
+  const store = await tempStore(t);
+  for (const record of taught) store.appendLine("teachings.jsonl", record);
+  for (const record of rounds) store.appendLine("line-answers.jsonl", record);
+  const { readLines } = store;
+  const broken = { on: unreadable };
+  store.readLines = (name) => { if (broken.on && name === "teachings.jsonl") throw new Error("例子本读不了"); return readLines(name); };
+  const cache = await tempStore(t);
+  const up = Object.fromEntries(alive.flatMap((name, k) => [1, 2, 3].map((i) => [`sz0005${k}${i}`, { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: `名${k}${i}`, r: name }])));
+  const kept = (up) => ({ up, broken: [], down: [], totals: { up: Object.keys(up).length, broken: 0, down: 0 }, truncated: false, reasons: true, facts: true });
+  // Both lines were alive long before; 12-09 comes after the last round and says nothing about it.
+  const later = Object.fromEntries(["量子", "光伏"].flatMap((name, k) => [1, 2, 3].map((i) => [`sz0006${k}${i}`, { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: `后${k}${i}`, r: name }])));
+  cache.writeJson("role-days.json", { v: 1, asked: 0, days: { "2026-12-08": kept(up), "2026-12-09": kept(later) } });
+  const themes = createThemesService({ store, resolveNames: async () => new Map(),
+    seed: [QUANTUM_SEED[0], { ...QUANTUM_SEED[0], id: "g", name: "光伏" }, { ...QUANTUM_SEED[0], id: "n", name: "没挂线" }] });
+  const line = (id, name) => [id, { id, name, catalyst: "", events: [], links: [], pending: false, mergedInto: null }];
+  const lines = new Map([line("L1", "量子"), line("L2", "光伏")]);
+  // liveLinesOf is the one that goes through every line.
+  let walked = 0;
+  const { values } = lines;
+  lines.values = () => { walked += 1; return values.call(lines); };
+  const state = { lines, tags: new Map(), themes: new Map([["q", { lineId: "L1", owner: "owner" }], ["g", { lineId: "L2", owner: "owner" }]]) };
+  const { call } = await serve(t, { store, cache, themes, lines: { ...fakeLines(), state: () => state }, lineModel: fakeModel(), now: () => new Date("2026-12-08T12:00:00Z") });
+  const board = async () => {
+    walked = 0;
+    const got = await call("GET", "/api/market/board");
+    assert.equal(got.status, 200);
+    return Object.fromEntries(got.data.themes.map((theme) => [theme.id, theme.answer]));
+  };
+  return { board, walked: () => walked, broken };
+}
+const stands = ({ state, reason, cold, skipped }) => ({ state, reason, cold, skipped });
+
+test("the board says what was taught on a theme's line; [] on another", async (t) => {
+  const { board, walked } = await taughtBoard(t, { rounds: [KEPT_ANSWER, FAILED_ANSWER] });
+  const { q, g, n } = await board();
+  const { id, symbol, name, day, at, by, identity, why, before } = TAUGHT;
+  assert.deepEqual(q.taught, [{ id, symbol, name, day, at, by, identity, why, before, after: null, answerId: null, state: "waiting", reason: null, cold: false, skipped: false }]);
+  assert.equal(q.latest.id, "a1");
+  assert.deepEqual([g.latest, g.taught, n], [null, [], null]);
+  assert.equal(walked(), 0, "no round since: nothing to ask the live lines for");
+});
+
+test("an example on a line with no answer and no failure is sent all the same", async (t) => {
+  const { board } = await taughtBoard(t, { rounds: [] });
+  const { q, g } = await board();
+  assert.deepEqual([q.latest, q.failedToday, q.taught.map((x) => x.id)], [null, null, ["x1"]]);
+  assert.equal(g, null);
+});
+
+test("a round since the example that left the line out: cold when it was not live that day, skipped when it was", async (t) => {
+  const cold = await taughtBoard(t, { rounds: [KEPT_ANSWER, roundOf("L2")], alive: ["光伏"] });
+  assert.deepEqual(stands((await cold.board()).q.taught[0]), { state: "waiting", reason: null, cold: true, skipped: false });
+  const skipped = await taughtBoard(t, { rounds: [KEPT_ANSWER, roundOf("L2")], alive: ["光伏", "量子"] });
+  assert.deepEqual(stands((await skipped.board()).q.taught[0]), { state: "waiting", reason: null, cold: false, skipped: true });
+});
+
+test("the live lines are read once a board, and only for an example that waits", async (t) => {
+  const other = { ...TAUGHT, id: "x2", opId: "x2", lineId: "L2", themeId: "g" };
+  const more = { ...TAUGHT, id: "x3", opId: "x3", symbol: "sz000001" };
+  const two = await taughtBoard(t, { taught: [TAUGHT, more, other], rounds: [roundOf("L9")], alive: ["量子"] });
+  const { q, g } = await two.board();
+  assert.deepEqual([...q.taught, ...g.taught].map((x) => [x.id, x.cold, x.skipped]), [["x3", false, true], ["x1", false, true], ["x2", true, false]]);
+  assert.equal(two.walked(), 1);
+  const judged = { v: 1, kind: "judged", id: "j1", at: LATER, exampleId: "x1", run: "run2", answerId: "a2", after: { identity: "活口", suffix: null } };
+  // A failure before it was judged is over: its reason is not sent.
+  const done = await taughtBoard(t, { taught: [TAUGHT, failedOn("f1", "2026-12-07"), judged], rounds: [roundOf("L2")] });
+  const [item] = (await done.board()).q.taught;
+  assert.deepEqual([stands(item), item.after, item.answerId], [{ state: "judged", reason: null, cold: false, skipped: false }, { identity: "活口", suffix: null }, "a2"]);
+  assert.equal(done.walked(), 0);
+});
+
+test("a round of the line that failed since the example says so with its reason", async (t) => {
+  // Stopped before the model: the failure is in the answer book alone.
+  const { board, walked } = await taughtBoard(t, { rounds: [KEPT_ANSWER, roundOf("L1", { reason: "证据里带了段落号。" })] });
+  assert.deepEqual(stands((await board()).q.taught[0]), { state: "failed", reason: "证据里带了段落号。", cold: false, skipped: false });
+  assert.equal(walked(), 0);
+  // One that failed before the example was taught is not about it.
+  const before = await taughtBoard(t, { rounds: [roundOf("L1", { day: "2026-12-07", at: "2026-12-07T08:00:00.000Z" })] });
+  assert.deepEqual(stands((await before.board()).q.taught[0]), { state: "waiting", reason: null, cold: false, skipped: false });
+  // The example's own failure keeps its reason.
+  const own = await taughtBoard(t, { taught: [TAUGHT, failedOn("f1", "2026-12-08")], rounds: [KEPT_ANSWER] });
+  assert.deepEqual(stands((await own.board()).q.taught[0]), { state: "failed", reason: "步数用完了。", cold: false, skipped: false });
+});
+
+test("a line whose rounds failed on three days since is given up, with the last reason", async (t) => {
+  const failures = ["2026-12-08", "2026-12-09", "2026-12-10"].map((day, i) => roundOf("L1", { day, at: `${day}T08:00:00.000Z`, reason: `第 ${i + 1} 次。` }));
+  // The last round ran for another line alone: this one is no longer forced.
+  const { board, walked } = await taughtBoard(t, { rounds: [KEPT_ANSWER, ...failures, roundOf("L2", { day: "2026-12-11", at: "2026-12-11T08:00:00.000Z" })] });
+  assert.deepEqual(stands((await board()).q.taught[0]), { state: "gaveUp", reason: "第 3 次。", cold: false, skipped: false });
+  assert.equal(walked(), 0);
+  // Failed once with the model, twice before it.
+  const mixed = await taughtBoard(t, { taught: [TAUGHT, failedOn("f1", "2026-12-08")], rounds: failures });
+  assert.deepEqual(stands((await mixed.board()).q.taught[0]), { state: "gaveUp", reason: "第 3 次。", cold: false, skipped: false });
+  // Given up in the example's own records.
+  const own = await taughtBoard(t, { taught: [TAUGHT, ...["2026-12-08", "2026-12-09", "2026-12-10"].map((day, i) => failedOn(`f${i}`, day))], rounds: [KEPT_ANSWER] });
+  assert.deepEqual(stands((await own.board()).q.taught[0]), { state: "gaveUp", reason: "步数用完了。", cold: false, skipped: false });
+});
+
+test("examples that cannot be read leave the board without them, said once until they can", async (t) => {
+  const logged = [];
+  t.mock.method(console, "error", (...args) => logged.push(args.join(" ")));
+  const { board, broken } = await taughtBoard(t, { unreadable: true });
+  for (let i = 0; i < 2; i++) {
+    const { q } = await board();
+    assert.deepEqual([q.latest.id, q.taught], ["a1", []]);
+  }
+  assert.equal(logged.filter((line) => line.includes("例子本读不了")).length, 1);
+  broken.on = false;
+  assert.deepEqual((await board()).q.taught.map((x) => x.id), ["x1"]);
+});

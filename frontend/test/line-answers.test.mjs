@@ -120,3 +120,13 @@ test("the days a line failed on, since a moment and since its last answer", asyn
   fail("2026-12-15");
   assert.equal(book.failedDays("L1", "2026-12-01T00:00:00.000Z"), 1);
 });
+
+test("the newest failed round of a line, whatever the day of the last round", async (t) => {
+  const { book } = await setup(t);
+  assert.equal(book.lastFailure("L1"), null);
+  book.fail({ lineId: "L1", day: "2026-12-10", run: null, reason: "一" });
+  book.fail({ lineId: "L1", day: "2026-12-11", run: null, reason: "二" });
+  book.fail({ lineId: "L2", day: "2026-12-14", run: null, reason: "三" });
+  add(book, "2026-12-14", resolved());
+  assert.deepEqual([book.lastFailure("L1").day, book.lastFailure("L1").reason], ["2026-12-11", "二"]);
+});

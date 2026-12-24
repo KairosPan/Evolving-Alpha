@@ -107,9 +107,11 @@ export function createMarketBoardService({
   // The line a theme is linked to (`lineOf(themeId)`: { id, name, tagKeys, tags, owner } or null),
   // and the kept flash headlines (`headlines({ dates, words, max })`, synchronous).
   lineOf = null, headlines = null, tableDays = TABLE_DAYS,
-  // The "who leads" answer of a theme's line (`answerOf(themeId, today)`:
+  // The "who leads" answer of a theme's line (`answerOf(themeId, today, pass)`:
   // { latest: the line's newest answer record or null, failed: the reason
-  // its last round failed or null }, or null), for the board only.
+  // its last round failed or null, taught: the owner's examples and where each
+  // stands }, or null), for the board only. `pass` is an object of the
+  // snapshot's own, for what it works out once for all the themes.
   answerOf = null,
 }) {
   // Never rejects. A failed or unreadable snapshot, or one that answers
@@ -569,13 +571,14 @@ export function createMarketBoardService({
     };
   }
 
-  // The line's last answer and today's failure for a theme, as the board shows
-  // them; null when there is neither or they cannot be read.
-  function answerFor(themeId, window) {
+  // The line's last answer, today's failure and the owner's examples for a
+  // theme, as the board shows them; null when there is none of them or they
+  // cannot be read.
+  function answerFor(themeId, window, pass) {
     if (typeof answerOf !== "function") return null;
     let got;
     try {
-      got = answerOf(themeId, window?.today ?? null);
+      got = answerOf(themeId, window?.today ?? null, pass);
     } catch {
       return null;
     }
@@ -591,7 +594,8 @@ export function createMarketBoardService({
       unclear: Array.isArray(record.answer.unclear) ? record.answer.unclear : [],
     } : null;
     const failed = isText(got?.failed) ? got.failed : null;
-    return latest || failed ? { latest, failed } : null;
+    const taught = Array.isArray(got?.taught) ? got.taught : [];
+    return latest || failed || taught.length ? { latest, failed, taught } : null;
   }
   // The 总龙 an answer names, or null.
   const dragonOfAnswer = (latest) => {
@@ -688,11 +692,12 @@ export function createMarketBoardService({
         ? { symbol, name: nameOf(symbol, entry.position.name, memberNames.get(symbol)), kind: "holding", ...quoteOf(symbol), note: holdingNote(entry.position) }
         : { symbol, name: nameOf(symbol, memberNames.get(symbol)), kind: "watch", ...quoteOf(symbol), note: WATCH_NOTE };
 
+    const answersPass = {};
     const boardThemes = themeList.map((theme) => {
       const group = sectors.groups.get(theme.id);
       const observed = new Map((group?.cores ?? []).map((item) => [item.symbol, item]));
       const bars = new Map((group?.followers ?? []).map((item) => [item.symbol, item]));
-      const answer = answerFor(theme.id, window);
+      const answer = answerFor(theme.id, window, answersPass);
       const { leaders, members, identities, ignition, tracked, words, outside, events, parts: lines } =
         themeFactsOf(theme, { window, records, stages, group, nameOf, todayQuote, todayPool,
           proposedDragon: dragonOfAnswer(answer?.latest), conclusion: answer?.latest ?? null });
@@ -789,8 +794,8 @@ export function createMarketBoardService({
         candidates: lines?.candidates ?? [],
         candidatesNote: lines?.candidatesNote ?? null,
         alerts: lines?.alerts ?? [],
-        // The line's last "who leads" answer, the reason its round failed today, and the session's facts against it.
-        answer: answer ? { latest: answer.latest, failedToday: answer.failed, alerts: lines?.conclusionAlerts ?? [] } : null,
+        // The line's last "who leads" answer, the reason its round failed today, the session's facts against it, and what the owner taught.
+        answer: answer ? { latest: answer.latest, failedToday: answer.failed, alerts: lines?.conclusionAlerts ?? [], taught: answer.taught } : null,
         leaders: theme.cores.map(({ symbol, name }) => {
           const item = observed.get(symbol);
           return {

@@ -29,7 +29,7 @@ import { lineOf } from "./line-ledger.mjs";
 import { createAnswerBook } from "./line-answers.mjs";
 import { createAnswerer, isDirty } from "./line-answerer.mjs";
 import { IDENTITIES } from "./line-answer-contract.mjs";
-import { createTeachingBook } from "./line-teachings.mjs";
+import { createTeachingBook, GIVE_UP_DAYS } from "./line-teachings.mjs";
 import { answerRulesOf, judgmentForAnswer, readWhoLeads } from "./line-answer-evidence.mjs";
 import { isRealDate } from "./line-naming.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
@@ -687,6 +687,11 @@ export function createWorkbenchServer({
   };
   // The stage the last key look of a day judged, from the look log.
   const stageOfDay = (date) => closingOf(readLooks(workbenchStore(), date).records)?.stage ?? null;
+  // The live lines as of `date`: the day records up to it.
+  const liveLinesOn = (date) => {
+    const records = new Map([...roleDayBook().days()].filter(([day]) => day <= date));
+    return liveLinesOf({ state: lineService().state(), records, dates: [...records.keys()].sort() });
+  };
   // The answerer of a closed day: the board's facts, the kept flashes, the
   // who-leads judgment, the owner's rules and examples; nothing of the holdings. Only
   // while LUNHUI_LINES_MODEL is not off.
@@ -702,11 +707,7 @@ export function createWorkbenchServer({
     rules: answerRules,
     teachings: teachingBook,
     stageOf: stageOfDay,
-    // The live lines as of `date`: the day records up to it.
-    liveLines: (date) => {
-      const records = new Map([...roleDayBook().days()].filter(([day]) => day <= date));
-      return liveLinesOf({ state: lineService().state(), records, dates: [...records.keys()].sort() });
-    },
+    liveLines: liveLinesOn,
     wordsOf: (themeId) => themesService().list().find((theme) => theme.id === themeId)?.reasonWords ?? [],
     nameOf: (symbol, date) => roleDayBook().days().get(date)?.up?.[symbol]?.n ?? null,
     // The closed day must be in the day book with its reasons before any model is asked.
@@ -879,11 +880,51 @@ export function createWorkbenchServer({
   // closed day the answer round ran for, when it did and has no answer that
   // day; null without a line. Keyed on that day, not the board's today, so the
   // failure stays shown in the next session until a newer answer or round.
-  function boardAnswerOf(themeId) {
+  // With them, the owner's examples of the line (taughtOn).
+  function boardAnswerOf(themeId, today, pass = {}) {
     const line = boardLineOf(themeId);
     if (!line) return null;
     const book = answerBook();
-    return { latest: book.latest(line.id), failed: book.failedLastRound(line.id) };
+    return { latest: book.latest(line.id), failed: book.failedLastRound(line.id), taught: taughtOn(line.id, book, pass) };
+  }
+  // The board is asked often: what is wrong is said once, and again only after it went well.
+  let taughtFault = null;
+  // The line's examples and where each stands, for its card; [] while they
+  // cannot be read. `cold`: a round ran since, and the line was not live on its
+  // day. `skipped`: it was, and still had no turn.
+  function taughtOn(lineId, book, pass) {
+    try {
+      const examples = teachingBook().view(lineId);
+      const failure = book.lastFailure(lineId);
+      const failedNow = failure !== null && book.failedLastRound(lineId) !== null;
+      const day = book.lastDay();
+      const taught = examples.map((example) => {
+        const item = { ...example, cold: false, skipped: false };
+        const since = failure !== null && failure.at > example.at;
+        // A round stopped before the model is noted in the answer book alone.
+        if (["waiting", "failed"].includes(item.state) && since) {
+          // The answerer no longer puts such a line first (line-answerer.mjs examplesFor).
+          if (book.failedDays(lineId, example.at) >= GIVE_UP_DAYS) item.state = "gaveUp";
+          else if (failedNow) item.state = "failed";
+          if (item.state !== "waiting") item.reason = failure.reason;
+        }
+        if (item.state === "waiting" && day !== null && book.ofDay(day).some((round) => round.at > example.at)) {
+          pass.live ??= new Set(liveLinesOn(day).map((line) => line.lineId));
+          item.skipped = pass.live.has(lineId);
+          item.cold = !item.skipped;
+        }
+        // An older failure's reason stays in the book once the example is judged.
+        if (!["failed", "gaveUp"].includes(item.state)) item.reason = null;
+        return item;
+      });
+      taughtFault = null;
+      return taught;
+    } catch (error) {
+      const fault = String(error?.message ?? error);
+      if (fault !== taughtFault) console.error(`行情栏没带上所有者教的例子：${fault}`);
+      taughtFault = fault;
+      return [];
+    }
   }
   function boardLineOf(themeId) {
     try {
