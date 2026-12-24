@@ -290,14 +290,7 @@ export function createMarketPage({
   const reads = {}; // kind -> the AbortController of the read of that kind still out
   let timer, boardId = 0, poolId = 0, historyId = 0, themesId = 0, dailyId = 0, dailyAt = 0;
   let historyFor = null, historyLoading = false, historyFailed = null;
-  // While an input method is composing in a text box (pinyin before the
-  // character is chosen), a redraw would cancel it: it waits for the end.
-  let composing = false, redrawWaiting = false;
-  const changed = () => {
-    if (!state.active) return;
-    if (composing) redrawWaiting = true;
-    else onChange();
-  };
+  const changed = () => { if (state.active) onChange(); };
 
   // On a single column the chart follows the selected row in the list.
   const narrow = globalThis.matchMedia?.("(max-width: 970px)");
@@ -1310,17 +1303,13 @@ export function createMarketPage({
   // A driver, or a reason on the 不对，我来定 form, is kept as it is typed so a
   // redraw does not lose it; 定为起爆日 or 定下 is let go of as soon as there
   // is one, without a redraw under the caret.
-  // Nothing is stored while an input method composes; its end stores the
-  // text (Safari sends the last input before compositionend) and does the
-  // redraw that waited.
+  // Nothing is stored while an input method composes; its end stores the text
+  // (Safari sends the last input before compositionend). Redraws wait for that
+  // end in the shell (createRedraw in shell-ui.js).
   const typed = (event) => {
     const target = event.target;
     if (!state.active || !target?.matches?.("[data-driver], [data-teach]")) return;
-    if (event.type === "compositionstart") {
-      composing = true;
-      return;
-    }
-    if (event.type === "input" && (event.isComposing || composing)) return;
+    if (event.type === "input" && event.isComposing) return;
     const value = String(target.value ?? "");
     const { driver: key, teach: field, themeId, symbol } = target.dataset;
     if (field) {
@@ -1336,16 +1325,8 @@ export function createMarketPage({
       const button = target.closest?.(".cand-open")?.querySelector?.('[data-market-page="ignite"]');
       if (button) button.disabled = !value.trim() || state.igniting;
     }
-    if (event.type === "compositionend") {
-      composing = false;
-      if (redrawWaiting) {
-        redrawWaiting = false;
-        changed();
-      }
-    }
   };
   document.addEventListener("input", typed);
-  document.addEventListener("compositionstart", typed);
   document.addEventListener("compositionend", typed);
   // <details> toggles do not bubble, so this listens while capturing.
   document.addEventListener("toggle", (event) => {
@@ -1396,8 +1377,6 @@ export function createMarketPage({
       for (const kind of Object.keys(reads)) { reads[kind].abort(); delete reads[kind]; }
       state.loading = false;
       historyLoading = false;
-      composing = false;
-      redrawWaiting = false;
     },
   };
 }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { IDENTITIES } from "../line-answer-contract.mjs";
 import { createMarketPage } from "../market-page.js";
+import { createRedraw } from "../shell-ui.js";
 
 // Every pending promise chain finishes before the next macrotask.
 const settle = async () => { for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve)); };
@@ -82,7 +83,7 @@ const copy = (value) => structuredClone(value);
 const markIcons = (html) => html.replace(/<svg class="icon"[^>]*aria-hidden="true"><path d="[Mm][^"]+"\/><\/svg>/g, "[icon]");
 
 function fixture(t, handler, storage = { getItem: () => null, removeItem() {} }, options = {}) {
-  const listeners = new Map(), calls = [], toasts = [], modals = [], edits = [], fields = {};
+  const listeners = new Map(), calls = [], toasts = [], modals = [], edits = [], fields = {}, controls = new Map();
   let closed = 0;
   const on = (type) => listeners.get(type) ?? [];
   const globals = {
@@ -124,8 +125,10 @@ function fixture(t, handler, storage = { getItem: () => null, removeItem() {} },
     // Typing into a field that carries the given data attributes.
     // `button` stands in for the one the field's form holds.
     type(data, value, type = "input", { button = null, ...extra } = {}) {
-      const target = { dataset: data, value, closest: () => button && { querySelector: () => button },
-        matches: (selector) => selector.split(", ").some((part) => part === "[data-driver]" ? "driver" in data : part === "[data-teach]" && "teach" in data) };
+      const key = JSON.stringify(data);
+      const target = Object.assign(controls.get(key) ?? {}, { dataset: data, value, closest: () => button && { querySelector: () => button },
+        matches: (selector) => selector === 'select[data-teach="identity"]' ? data.teach === "identity" : selector.split(", ").some((part) => part === "[data-driver]" ? "driver" in data : part === "[data-teach]" && "teach" in data) });
+      controls.set(key, target);
       for (const fn of on(type)) fn({ type, target, ...extra });
     },
     toggle(open, hook = "[data-market-page-review]") {
@@ -1332,9 +1335,19 @@ test("what the table, the candidates and the alerts carry is text", async (t) =>
   assert.doesNotMatch(html, /<img|javascript:/);
 });
 
+// Has the page's redraws go through the shell's hold, as app.js does: its listeners come after the page's.
+const heldBy = (draw) => {
+  let redraw = null;
+  return { options: { onChange: () => (redraw ? redraw.request() : draw()) },
+    attach: () => { redraw = createRedraw({ draw, doc: globalThis.document, view: globalThis.document,
+      timers: { setTimeout: (fn, ms) => setTimeout(fn, ms).unref(), clearTimeout } }); } };
+};
+
 test("a poll while an input method composes in the driver box waits; the composition's end stores the text and redraws", async (t) => {
   let draws = 0;
-  const g = await pageWith(t, { themes: [themeWith({ ignition: null, candidates: [CANDIDATE] })], options: { onChange: () => draws++ } });
+  const hold = heldBy(() => draws++);
+  const g = await pageWith(t, { themes: [themeWith({ ignition: null, candidates: [CANDIDATE] })], options: hold.options });
+  hold.attach();
   g.click("candidate", { themeId: "quantum", date: "2026-11-30" });
   const driver = { driver: "quantum:2026-11-30" };
   g.type(driver, "", "compositionstart");
@@ -1799,7 +1812,9 @@ test("a refresh or a newer answer under an open form: the words stay, and the an
 
 test("a poll while an input method composes in the reason waits for its end", async (t) => {
   let draws = 0;
-  const g = await teachPage(t, { options: { onChange: () => draws++ } });
+  const hold = heldBy(() => draws++);
+  const g = await teachPage(t, { options: hold.options });
+  hold.attach();
   g.open();
   g.type(WHY, "", "compositionstart");
   g.type(WHY, "zhi", "input", { isComposing: true });
@@ -1811,6 +1826,30 @@ test("a poll while an input method composes in the reason waits for its end", as
   g.type(WHY, "只", "compositionend", { button });
   assert.deepEqual([draws, button.disabled], [before + 1, false]);
   assert.match(g.html(), /value="只"/);
+  // A composition whose end never came (its box was replaced) does not stop later words from being kept.
+  g.type(WHY, "", "compositionstart");
+  g.type(WHY, "只靠持股", "input");
+  assert.match(g.html(), /value="只靠持股"/);
+});
+
+test("a poll while the identity list is open waits for the pick; the pick, its focus and a caret come through redraws", async (t) => {
+  let draws = 0;
+  const hold = heldBy(() => draws++);
+  const g = await teachPage(t, { options: hold.options });
+  hold.attach();
+  g.open();
+  g.type(WORD, "补涨龙", "pointerdown");
+  const before = draws;
+  await g.page.refresh(); await settle();
+  assert.equal(draws, before, "the list is not replaced under the pointer");
+  g.type(WORD, "跟风", "input");
+  g.type(WORD, "跟风", "change");
+  assert.equal(draws, before + 1);
+  assert.match(g.html(), /<option value="跟风" selected>/);
+  await g.page.refresh(); await settle();
+  assert.ok(draws > before + 1);
+  // Both fields go by an id that stays the same, which renderInto puts focus and caret back by (shell-ui.test.mjs).
+  for (const name of ["identity", "why"]) assert.equal(g.html().split(`id="teach-${name}-quantum-sz002017"`).length, 2);
 });
 
 test("an adoption the server asks about: its question on the card, then 还是要改 or 不改了", async (t) => {

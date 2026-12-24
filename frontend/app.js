@@ -13,7 +13,7 @@ import { createModeUI } from "./mode-page.js";
 import { createNewsPage } from "./news-page.js";
 import { createReviewPage } from "./review-page.js";
 import { esc, readJson } from "./page-io.js";
-import { placeholderPage, renderInto, renderShell, routeFromHash } from "./shell-ui.js";
+import { createRedraw, placeholderPage, renderInto, renderShell, routeFromHash } from "./shell-ui.js";
 import { createThemeEditor } from "./theme-editor.js";
 
 const THEME_KEY = "lunhui.theme.v1";
@@ -63,20 +63,23 @@ const getToken = () => state.token;
 
 // ---- the pages, each made once: their document listeners are never removed ----
 
+// What the pages draw through: it waits while an input method composes or the identity list is open.
+const redraw = createRedraw({ draw: render });
+
 const themeEditor = createThemeEditor({ openModal, closeModal, toast, getToken, onSaved: () => marketPage.refresh() });
 // The news page reads on every tab (the number on its tab name), so its
 // onChange draws the whole shell too; the market tab shows a theme's entries from it.
-const newsPage = createNewsPage({ onChange: render, getToken });
-const marketPage = createMarketPage({ onChange: render, toast, openModal, closeModal, getToken, editTheme: themeEditor.open, themeNews: (theme) => newsPage.themeNews(theme) });
-const holdingsPage = createHoldingsPage({ onChange: render, toast, getToken });
+const newsPage = createNewsPage({ onChange: redraw.request, getToken });
+const marketPage = createMarketPage({ onChange: redraw.request, toast, openModal, closeModal, getToken, editTheme: themeEditor.open, themeNews: (theme) => newsPage.themeNews(theme) });
+const holdingsPage = createHoldingsPage({ onChange: redraw.request, toast, getToken });
 // The analysis gets the indices and the first four watched codes, never the holdings.
-const evolutionPage = createEvolutionPage({ onChange: render, toast, getSymbols: () => [...INDICES, ...marketPage.getWatch().slice(0, 4)] });
+const evolutionPage = createEvolutionPage({ onChange: redraw.request, toast, getSymbols: () => [...INDICES, ...marketPage.getWatch().slice(0, 4)] });
 // A correction changes what the market board says of each signal: it is read again at once.
-const modeUI = createModeUI({ onChange: render, toast, getToken, onCorrected: () => marketPage.refresh() });
+const modeUI = createModeUI({ onChange: redraw.request, toast, getToken, onCorrected: () => marketPage.refresh() });
 // The 复盘 tab: what happened, day by day (the mode tab looks forward).
-const reviewPage = createReviewPage({ onChange: render, getToken, toast, onThemesChanged: () => marketPage.refresh() });
+const reviewPage = createReviewPage({ onChange: redraw.request, getToken, toast, onThemesChanged: () => marketPage.refresh() });
 // The 记忆 tab: the book, its cards, the owner's own rules; it follows today's stage from the mode module.
-const memoryPage = createMemoryPage({ onChange: render, toast, getToken, todayStage: () => modeUI.stage() });
+const memoryPage = createMemoryPage({ onChange: redraw.request, toast, getToken, todayStage: () => modeUI.stage() });
 const pages = { market: marketPage, mode: modeUI, review: reviewPage, news: newsPage, holdings: holdingsPage, memory: memoryPage, evolution: evolutionPage };
 
 function pageHtml({ tab, sub }) {
@@ -86,7 +89,7 @@ function pageHtml({ tab, sub }) {
   if (tab === "holdings") return sub === "mine" ? holdingsTabs(sub) + modeUI.holdingsNote() + holdingsPage.render(sub) : holdingsPage.render(sub);
   return pages[tab]?.render() ?? placeholderPage(tab);
 }
-// Every page's onChange: the whole of #app again, synchronously.
+// The whole of #app again, synchronously. The pages ask for it through `redraw`.
 function render() {
   renderInto(app, renderShell({
     tab: state.route.tab, phaseLabel: state.phase, clock: CLOCK.format(new Date()), pageHtml: pageHtml(state.route), theme: state.theme,
@@ -132,7 +135,7 @@ document.addEventListener("click", (event) => {
       localStorage.setItem(THEME_KEY, state.theme);
     } catch { /* kept for this visit only */ }
     document.body.dataset.theme = state.theme;
-    render();
+    redraw.now();
   }
 });
 // The page left is turned off before the page entered is turned on; a new
@@ -145,7 +148,7 @@ window.addEventListener("hashchange", () => {
     if (left !== state.route.tab) pages[left]?.setActive(false);
     activate(state.route);
   }
-  render();
+  redraw.now();
   window.scrollTo(0, 0);
 });
 
@@ -161,6 +164,6 @@ modeUI.start(); // the chip follows the mode on every tab
 newsPage.start(); // the number on the news tab follows the 注意 entries on every tab
 state.started = true;
 activate(state.route);
-render();
+redraw.request();
 setInterval(readSession, SESSION_MS);
 setInterval(showTopBar, CLOCK_MS);

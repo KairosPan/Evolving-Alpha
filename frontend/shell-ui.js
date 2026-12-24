@@ -131,3 +131,98 @@ export function renderInto(root, html, doc = globalThis.document) {
   // Only when it moved: scrolling to where the window already is would cut short a smooth scroll.
   if (view && (view.scrollX !== x || view.scrollY !== y)) view.scrollTo(x, y);
 }
+
+// The 不对，我来定 form's identity list (market-page.js), and the keys that open a list.
+const IDENTITY_SELECT = 'select[data-teach="identity"]';
+const OPENING_KEYS = new Set([" ", "Enter", "ArrowDown", "ArrowUp", "F4"]);
+const HOLD_CHECK_MS = 100;
+// A press whose pointerup never comes (a native list took it, say) counts this long.
+const PRESS_MS = 1000;
+// Whether a list is open now, or null where the browser cannot say.
+function isOpen(el) {
+  try { return el.matches(":open"); } catch { return null; }
+}
+
+/**
+ * The one gate in front of `draw`, which replaces the whole page: request()
+ * draws at once, except while that would take something out of the person's
+ * hands: an input method composing in a text box (its characters would be
+ * lost), or the identity list open (it would shut before a pick). Then one
+ * draw waits for the end: compositionend; for the list its change, Escape, a
+ * click elsewhere, or closing without a pick where the browser tells; for both
+ * the control losing focus or leaving the document. now() draws whatever is
+ * held and lets go of it, for what the person does.
+ *
+ * Endings are heard on `view` (the window), after the pages' own listeners on
+ * the document: a page keeps the text before the draw reads it.
+ */
+export function createRedraw({ draw, doc = globalThis.document, view = globalThis.window, timers = globalThis, now: time = Date.now }) {
+  let hold = null; // { el, list, seenOpen }: the control that must not be replaced
+  let pending = false, pressedAt = null, timer = null;
+
+  function holding() {
+    if (hold?.el.isConnected === false) hold = null;
+    if (hold?.list) {
+      const open = isOpen(hold.el);
+      // Closed counts only once it was seen open: it opens a moment after the press.
+      if (open) hold.seenOpen = true;
+      else if (open === false && hold.seenOpen) hold = null;
+    }
+    return hold !== null;
+  }
+  // A button pressed as the hold ends stays until its click is through.
+  const pressing = () => pressedAt !== null && time() - pressedAt < PRESS_MS;
+  function settle() {
+    timers.clearTimeout(timer);
+    timer = null;
+    if (holding() || (pending && pressing())) timer = timers.setTimeout(settle, HOLD_CHECK_MS);
+    else if (pending) now();
+  }
+  function now() {
+    hold = null;
+    pending = false;
+    timers.clearTimeout(timer);
+    timer = null;
+    draw();
+  }
+  function request() {
+    if (!holding() && !(pending && pressing())) return now();
+    pending = true;
+    settle();
+  }
+  function take(el, list) {
+    hold = { el, list, seenOpen: false };
+    settle();
+  }
+  function release(event) {
+    if (hold?.el === event.target) hold = null;
+    settle();
+  }
+
+  doc.addEventListener("compositionstart", (event) => take(event.target, false), true);
+  doc.addEventListener("pointerdown", (event) => {
+    if (event.target?.matches?.(IDENTITY_SELECT)) {
+      pressedAt = null;
+      take(event.target, true);
+    } else pressedAt = time();
+  }, true);
+  // A click elsewhere is the person's own doing: nothing it draws is held.
+  doc.addEventListener("click", (event) => {
+    pressedAt = null;
+    if (hold?.el !== event.target) hold = null;
+  }, true);
+  doc.addEventListener("keydown", (event) => {
+    if (OPENING_KEYS.has(event.key) && event.target?.matches?.(IDENTITY_SELECT)) take(event.target, true);
+  }, true);
+  view.addEventListener("click", settle);
+  view.addEventListener("pointerup", () => {
+    pressedAt = null;
+    // The click comes right after; without one, the check draws.
+    if (pending && timer === null) settle();
+  });
+  view.addEventListener("compositionend", release);
+  view.addEventListener("focusout", release);
+  view.addEventListener("change", release);
+  view.addEventListener("keydown", (event) => { if (event.key === "Escape" && hold?.list) release(event); });
+  return { request, now };
+}
