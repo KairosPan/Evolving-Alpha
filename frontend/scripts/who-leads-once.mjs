@@ -5,10 +5,12 @@
 // source behind them (no quote, no pool, no daily-bar read: the bars are the
 // copied daily-bars.json), the clock is that day 21:00 Beijing, and the
 // answerer runs once for the theme's line, with the owner's identities taken
-// out (stripRoles). Without --yes nothing is sent to the model.
+// out (stripRoles) unless --keep-roles is given. Of the answers kept, only
+// those of days before --date are copied: the last one is shown to the model as
+// in the evening, and one of that day would stop the line being asked. Without --yes nothing is sent to the model.
 //
 //   node scripts/who-leads-once.mjs --data ~/.lunhui/workbench --cache ~/.lunhui/workbench-cache \
-//     --date 2026-12-14 --theme quantum [--no-ignition] [--headlines <手工标题.json>] [--work <dir>] \
+//     --date 2026-12-14 --theme quantum [--no-ignition] [--headlines <手工标题.json>] [--work <dir>] [--keep-roles] \
 //     [--teach <例子.json>] [--drop-rule <字样>]... [--rule <一句话>] [--judgment <判法.json>] (--dry | --yes)
 //
 // The copies also hold the kept flash archive (flash-*.json); --headlines adds to it.
@@ -18,6 +20,7 @@
 // --no-ignition: the copy of the theme loses its ignition (and its catalysts).
 // --headlines:   handmade headlines ({ items: [{ date, title, url? }] }) are
 //                written into the copy's flash archive, each at its day 09:00.
+// --keep-roles:  leaves the owner's identities where the evening round has them.
 // --teach:       one example or a list of them, { themeId?, symbol, name, day,
 //                identity, why }, kept in the copy on the line of its theme
 //                (themeId left out: --theme).
@@ -36,7 +39,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { createFlashArchive } from "../flash-archive.mjs";
 import { answerRulesOf, judgmentForAnswer, readWhoLeads } from "../line-answer-evidence.mjs";
-import { createAnswerBook } from "../line-answers.mjs";
+import { ANSWERS_FILE, createAnswerBook } from "../line-answers.mjs";
 import { IDENTITIES } from "../line-answer-contract.mjs";
 import { createAnswerer, isDirty } from "../line-answerer.mjs";
 import { lineTagsOf, liveLinesOf } from "../line-days.mjs";
@@ -54,8 +57,8 @@ import { createDayBook } from "../role-days.mjs";
 import { createThemesService } from "../themes-service.mjs";
 import { createStore } from "../workbench-store.mjs";
 
-const USAGE = "用法：node scripts/who-leads-once.mjs --data <数据目录> --cache <缓存目录> --date YYYY-MM-DD --theme <题材编号> [--no-ignition] [--headlines <手工标题.json>] [--work <工作目录>] [--teach <例子.json>] [--drop-rule <字样>]... [--rule <一句话>] [--judgment <判法.json>] (--dry | --yes)";
-const DATA_FILES = ["themes.json", "lines.jsonl", "memory.jsonl", TEACHINGS_FILE];
+const USAGE = "用法：node scripts/who-leads-once.mjs --data <数据目录> --cache <缓存目录> --date YYYY-MM-DD --theme <题材编号> [--no-ignition] [--headlines <手工标题.json>] [--work <工作目录>] [--keep-roles] [--teach <例子.json>] [--drop-rule <字样>]... [--rule <一句话>] [--judgment <判法.json>] (--dry | --yes)";
+const DATA_FILES = ["themes.json", "lines.jsonl", "memory.jsonl", TEACHINGS_FILE, ANSWERS_FILE];
 const LOOKS_RE = /^looks-\d{4}-\d{2}-\d{2}\.jsonl$/;
 const CACHE_FILES = ["role-days.json", "daily-bars.json"];
 const FLASH_RE = /^flash-\d{4}-\d{2}-\d{2}\.json$/;
@@ -64,6 +67,8 @@ const NO_SOURCE = "验收脚本不接行情源。";
 
 const LESSON_KEYS = ["symbol", "name", "day", "identity", "why"];
 const TAUGHT_IDENTITIES = IDENTITIES.filter((word) => word !== "还看不出");
+const MAX_WHY = 200;
+const graphemes = new Intl.Segmenter("zh", { granularity: "grapheme" });
 const isFilled = (value) => typeof value === "string" && value.trim() !== "";
 
 function readJsonOf(flag, path) {
@@ -74,7 +79,8 @@ function readJsonOf(flag, path) {
   }
 }
 
-// The examples of --teach, checked as the page's are (server.mjs teachProblem).
+// The examples of --teach, checked as the page's are (server.mjs teachProblem,
+// which it keeps to itself: a change there belongs here too).
 function readLessons(path) {
   const saved = readJsonOf("--teach", path);
   const lessons = Array.isArray(saved) ? saved : [saved];
@@ -86,10 +92,10 @@ function readLessons(path) {
       throw new RangeError(`${at}要带 ${LESSON_KEYS.join("、")}，另外只能带 themeId，都是文字。`);
     if (!isRealDate(lesson.day)) throw new RangeError(`${at}的 day 要是 YYYY-MM-DD。`);
     if (!TAUGHT_IDENTITIES.includes(lesson.identity)) throw new RangeError(`${at}的身份只能是：${TAUGHT_IDENTITIES.join("、")}。`);
-    // The answerer would leave such an example out.
-    if ([lesson.name, lesson.why].some(isDirty)) throw new RangeError(`${at}里不要写段落号或链接。`);
+    if ([...graphemes.segment(lesson.why.trim())].length > MAX_WHY) throw new RangeError(`${at}的原因最多 ${MAX_WHY} 个字。`);
+    if ([lesson.name, lesson.why].some((text) => isDirty(text) || /https?:|www\./i.test(text))) throw new RangeError(`${at}里不要写段落号或链接。`);
   }
-  return lessons;
+  return lessons.map((lesson) => ({ ...lesson, why: lesson.why.trim() }));
 }
 
 function readJudgment(path) {
@@ -100,12 +106,13 @@ function readJudgment(path) {
 }
 
 function parseArgs(argv) {
-  const args = { yes: false, dry: false, noIgnition: false, dropRules: [], lessons: [] };
+  const args = { yes: false, dry: false, noIgnition: false, keepRoles: false, dropRules: [], lessons: [] };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === "--yes") args.yes = true;
     else if (flag === "--dry") args.dry = true;
     else if (flag === "--no-ignition") args.noIgnition = true;
+    else if (flag === "--keep-roles") args.keepRoles = true;
     else if (["--data", "--cache", "--date", "--theme", "--headlines", "--work", "--teach", "--drop-rule", "--rule", "--judgment"].includes(flag)) {
       const value = argv[++i];
       if (value === undefined) throw new RangeError(`${flag} 后面要跟一个值`);
@@ -146,9 +153,24 @@ function sourceFiles(args) {
   };
 }
 
+// The kept answers of days before `date`, line for line.
+function answersBefore(path, date) {
+  return readFileSync(path, "utf8").split("\n").filter((line) => {
+    try {
+      const day = JSON.parse(line)?.day;
+      return typeof day === "string" && day < date;
+    } catch {
+      return false;
+    }
+  }).map((line) => `${line}\n`).join("");
+}
+
 // Copies them into `dataDir` and `cacheDir`; the sources are only read.
 function copyInputs(args, files, dataDir, cacheDir) {
-  for (const name of files.data) copyFileSync(join(args.data, name), join(dataDir, name));
+  for (const name of files.data) {
+    if (name === ANSWERS_FILE) writeFileSync(join(dataDir, name), answersBefore(join(args.data, name), args.date), { mode: 0o600 });
+    else copyFileSync(join(args.data, name), join(dataDir, name));
+  }
   for (const name of files.cache) copyFileSync(join(args.cache, name), join(cacheDir, name));
 }
 
@@ -253,17 +275,18 @@ function handmadeFlashes(file) {
 const textOf = (value) => (typeof value === "string" ? value : "");
 const md = (date) => (typeof date === "string" ? date.slice(5) : "?");
 
-function printEvidence(evidence, facts) {
+function printEvidence(evidence, facts, { keepRoles }) {
   console.log(`证据：${Buffer.byteLength(JSON.stringify(evidence))} 字节`);
   console.log(`股票 ${evidence.stocks.length} 只：${evidence.stocks.map((s) => `${s.id} ${s.symbol} ${s.name}${s.gain === null ? "" : `（${s.gain}%）`}`).join("、") || "没有"}`);
   const lead = facts;
   if (lead) {
+    const names = (lead.columns ?? []).map((c) => c.name).join("、") || "没有";
     // With the identities taken out, the columns are the members with a 身位最高 or 涨幅第一 event; none such, the list's first 3.
     const telling = lead.events instanceof Map && [...lead.events.values()].some((events) => (events ?? []).some((event) => event?.kind === "highest" || event?.kind === "gainTop"));
-    const names = (lead.columns ?? []).map((c) => c.name).join("、");
-    console.log(telling
-      ? `表的列：按“身位最高 / 涨幅第一”事件挑的成员（${names}）。`
-      : `表的列：没有哪只成员有“身位最高 / 涨幅第一”事件，按回退取了名单前 3 只（${names}）。`);
+    const how = keepRoles ? "" : telling
+      ? "（按“身位最高 / 涨幅第一”事件挑的成员）"
+      : "（没有哪只成员有“身位最高 / 涨幅第一”事件，按回退取了名单前 3 只）";
+    console.log(`表的列：${names}${how}`);
   }
   if (evidence.ignition.kept) console.log(`起爆日：已定的 ${evidence.ignition.kept.date}（${evidence.ignition.kept.driver}）`);
   else {
@@ -439,11 +462,12 @@ async function run(args, { root, dataDir, cacheDir }) {
     changeCopy(args, { memory, teachings, lineOfTheme: boardLineOf });
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
-    console.error(error.message);
+    console.error(`${error.message}${args.work ? `\n这个工作目录里一条都没改（${root}）；改好开关后换一个新目录再跑。` : ""}`);
     process.exitCode = 2;
     return;
   }
-  console.log(`题材：${theme.id} ${theme.name}；线：${line.id} ${line.name}（${line.owner === "agent" ? "agent 管" : "所有者管"}）；日期 ${date}，时钟定在北京 21:00；身份去掉了（stripRoles）`);
+  console.log(`题材：${theme.id} ${theme.name}；线：${line.id} ${line.name}（${line.owner === "agent" ? "agent 管" : "所有者管"}）；日期 ${date}，时钟定在北京 21:00`);
+  console.log(args.keepRoles ? "身份：留着所有者定的，跟晚上那一轮一样（--keep-roles）" : "身份：去掉了所有者定的（stripRoles）");
 
   const realBoard = createMarketBoardService({
     themes, coreSectors: sectorsFromCopies({ themes, cache, date }), ...offline,
@@ -522,7 +546,7 @@ async function run(args, { root, dataDir, cacheDir }) {
     nameOf: (symbol, day) => dayBook.days().get(day)?.up?.[symbol]?.n ?? null,
     log,
   });
-  const results = await answerer.answer({ date, at: at.toISOString(), only: [line.id], stripRoles: true });
+  const results = await answerer.answer({ date, at: at.toISOString(), only: [line.id], stripRoles: !args.keepRoles });
 
   if (!seen.evidence) {
     console.log(`没有建出证据：${JSON.stringify(results)}`);
@@ -531,7 +555,7 @@ async function run(args, { root, dataDir, cacheDir }) {
   }
   writeFileSync(join(root, "evidence.json"), JSON.stringify(seen.evidence, null, 2), { mode: 0o600 });
   if (notes.length) writeFileSync(join(root, "evidence-note.txt"), `${notes.join("\n")}\n`, { mode: 0o600 });
-  printEvidence(seen.evidence, seen.facts);
+  printEvidence(seen.evidence, seen.facts, args);
   console.log(`证据写在：${join(root, "evidence.json")}${notes.length ? `（旁边 evidence-note.txt 写明了手工标题）` : ""}`);
   if (args.dry) {
     printTotals(seen.evidence);
@@ -545,7 +569,7 @@ async function run(args, { root, dataDir, cacheDir }) {
   let harness = null;
   try { harness = runDir ? JSON.parse(readFileSync(join(runDir, "harness.json"), "utf8")) : null; } catch { /* no harness.json */ }
   const call = {
-    at: new Date().toISOString(), date, theme: theme.id, lineId: line.id, noIgnition: args.noIgnition, handmade: Boolean(args.headlines),
+    at: new Date().toISOString(), date, theme: theme.id, lineId: line.id, noIgnition: args.noIgnition, keepRoles: args.keepRoles, handmade: Boolean(args.headlines),
     status: result?.status ?? reply?.status ?? null, reason: result?.reason ?? reply?.reason ?? null, run: reply?.run ?? null,
     ms: seen.ms, startedAt: harness?.startedAt ?? null, completedAt: harness?.completedAt ?? null,
     steps: harness?.steps ?? null, toolCalls: harness?.toolCalls ?? null,

@@ -240,7 +240,7 @@ const withStakeRules = ({ data }) => {
 };
 
 test("--teach: an example of the theme asked for is in its line's evidence", async (t) => {
-  const { result, out, evidence, root } = await dryRun(t, ({ root }) => ["--teach", written(root, "teach.json", LESSON)]);
+  const { result, out, evidence, root } = await dryRun(t, ({ root }) => ["--teach", written(root, "teach.json", { ...LESSON, why: `  ${LESSON.why}\n` })]);
   assert.equal(result.status, 0, result.stderr + out);
   const stock = evidence.stocks.find((s) => s.symbol === LESSON.symbol)?.id ?? null;
   assert.ok(stock);
@@ -249,7 +249,9 @@ test("--teach: an example of the theme asked for is in its line's evidence", asy
   assert.doesNotMatch(JSON.stringify({ stocks: evidence.stocks, events: evidence.events, table: evidence.table }), /总龙|补涨龙|前龙头/);
   assert.match(out, /证据里的例子 1 条[\s\S]*电科网安 2026-12-11 跟风：只是跟着涨/);
   assert.match(out, /规矩 1 条\n/);
+  assert.match(out, /^用时：没调模型$/m);
   const [record] = linesOf(join(root, "work", "data", "teachings.jsonl"));
+  assert.equal(record.why, LESSON.why, "trimmed, as the page's");
   assert.equal(record.themeId, "quantum");
   assert.equal(record.lineId, evidence.lineId);
 });
@@ -292,6 +294,7 @@ test("--drop-rule with words no rule has: exit 2, nothing voided, nothing asked"
   const { result, evidence, root } = await dryRun(t, ["--drop-rule", "只靠参股", "--drop-rule", "没有这句话"], { prepare: withStakeRules });
   assert.equal(result.status, 2);
   assert.match(result.stderr, /没有这句话/);
+  assert.match(result.stderr, /这个工作目录里一条都没改.*换一个新目录/);
   assert.equal(evidence, null);
   assert.equal(linesOf(join(root, "work", "data", "memory.jsonl")).filter((r) => r.kind === "void").length, 0);
 });
@@ -320,6 +323,8 @@ test("a file or a rule the switches cannot use: exit 2, no evidence", async (t) 
     [({ root }) => ["--teach", written(root, "t.json", { ...LESSON, theme: "robotics" })], /第 1 条/],
     [({ root }) => ["--teach", written(root, "t.json", { ...LESSON, day: "2026-12-32" })], /第 1 条/],
     [({ root }) => ["--teach", written(root, "t.json", { ...LESSON, why: "见 P0399" })], /段落号或链接/],
+    [({ root }) => ["--teach", written(root, "t.json", { ...LESSON, why: "见 www.example.com" })], /段落号或链接/],
+    [({ root }) => ["--teach", written(root, "t.json", { ...LESSON, why: "字".repeat(201) })], /最多 200 个字/],
     [({ root }) => ["--teach", written(root, "t.json", { ...LESSON, themeId: "nothere" })], /nothere/],
     [({ root }) => ["--judgment", written(root, "j.json", { id: "stage" })], /--judgment/],
     [["--rule", "字".repeat(301)], /300/],
@@ -348,4 +353,43 @@ test("--teach, --drop-rule and --rule are refused on a work dir left by an earli
   const judgment = written(root, "judgment.json", { id: "who-leads", groups: [{ title: "", items: [{ id: "only", text: "只比身位。" }] }] });
   const other = run([...base, "--judgment", judgment]);
   assert.equal(other.status, 0, other.stderr);
+});
+
+test("the line's last answer before the day is copied, that day's is not", async (t) => {
+  const { result, out, evidence, root } = await dryRun(t, [], {
+    prepare: ({ data }) => {
+      const store = createStore({ dir: data });
+      const lineId = linesOf(join(data, "lines.jsonl")).find((r) => r.kind === "theme.link" && r.themeId === "quantum").lineId;
+      let n = 0;
+      const book = createAnswerBook({ store, now: () => new Date("2026-12-14T13:00:00Z"), newId: () => `a${++n}` });
+      for (const [day, pick] of [["2026-12-11", "还在走"], [DATE, "退潮"]]) {
+        book.add({
+          lineId, lineName: "量子科技", day, run: "r1", themeIds: ["quantum"],
+          resolved: { stocks: [{ symbol: "sz002268", name: "电科网安", identity: "总龙" }], stage: { pick, events: [] } },
+          evidenceSummary: { from: "2026-12-08", ignition: null, columns: [] },
+        });
+      }
+    },
+  });
+  assert.equal(result.status, 0, result.stderr + out);
+  assert.equal(evidence.previous.date, "2026-12-11");
+  assert.equal(evidence.previous.stage, "还在走");
+  assert.deepEqual(evidence.previous.identities.map((x) => x.identity), ["总龙"]);
+  assert.deepEqual(linesOf(join(root, "work", "data", "line-answers.jsonl")).map((r) => r.day), ["2026-12-11"]);
+});
+
+test("--keep-roles leaves the owner's identities where the evening has them; the default takes them out", async (t) => {
+  // The owner's roles put 东信和平 and 格尔软件 in the table; without them only the highest is there.
+  const kept = await dryRun(t, ["--keep-roles"]);
+  assert.equal(kept.result.status, 0, kept.result.stderr + kept.out);
+  assert.deepEqual(kept.evidence.table.columns.map((c) => c.name), ["电科网安", "东信和平", "格尔软件"]);
+  assert.match(kept.out, /^身份：留着/m);
+  assert.match(kept.out, /^表的列：电科网安、东信和平、格尔软件/m);
+  const lesson = { ...LESSON, symbol: "sz002017", name: "东信和平" };
+  const stripped = await dryRun(t, ({ root }) => ["--teach", written(root, "teach.json", lesson)]);
+  assert.deepEqual(stripped.evidence.table.columns.map((c) => c.name), ["电科网安"]);
+  assert.match(stripped.out, /^身份：去掉了/m);
+  assert.match(stripped.out, /^表的列：电科网安（/m);
+  // So a taught stock can be outside the table, and the last lines say so.
+  assert.match(stripped.out, /东信和平 2026-12-11 跟风：.*（这只不在表的列里）/);
 });
