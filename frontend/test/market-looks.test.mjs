@@ -261,6 +261,20 @@ test("started, it ticks at once and every 30 s; stopped, it stops; a tick after 
   assert.equal(made.pending.at(-1).cleared, true);
 });
 
+test("a key look is taken at its moment, not up to 30 s after: the plan reads the 9:25 one at 09:25:35", async () => {
+  const made = make({ at: bj("2026-12-07", "09:25:13") });
+  fridayDone(made.store);
+  made.service.start();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(made.pending.at(-1).ms, 17_000);
+  made.setTime(bj("2026-12-07", "09:25:30"));
+  await made.pending.at(-1).fn();
+  assert.deepEqual(readLooks(made.store, "2026-12-07").records.map((r) => [r.keyTime, r.at]), [["09:25", bj("2026-12-07", "09:25:30").toISOString()]]);
+  // Nothing due soon: every 30 s as before.
+  assert.equal(made.pending.at(-1).ms, 30_000);
+  made.service.stop();
+});
+
 test("today's close look: waiting until it is done, missed after 17:05; none on a day off or another day", async () => {
   const made = make({ at: bj("2026-12-07", "15:02:00") });
   assert.equal(made.service.dayView("2026-12-07").close, "waiting");

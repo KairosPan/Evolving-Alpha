@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { KEY_LOOKS, RETRY_MS, dueLooks } from "../look-schedule.mjs";
+import { KEY_LOOKS, RETRY_MS, dueLooks, msToNextKeyLook } from "../look-schedule.mjs";
 
 const bj = (date, clock) => new Date(`${date}T${clock}+08:00`);
 const EPOCH = new Date(0);
@@ -35,6 +35,16 @@ test("at 9:25:30 the auction look is due, at 10:00 the board look, each once", (
   assert.deepEqual(keys(due("2026-12-07", "09:25:30", [FRIDAY_DONE])), ["2026-12-07 09:25 auction 1"]);
   assert.deepEqual(keys(due("2026-12-07", "10:00:05", [FRIDAY_DONE])), ["2026-12-07 09:25 auction 1", "2026-12-07 10:00 board 1"]);
   assert.deepEqual(due("2026-12-07", "10:00:40", [FRIDAY_DONE, ["2026-12-07", "09:25", "09:25:31"], ["2026-12-07", "10:00", "10:00:05"]]), []);
+});
+
+test("the time to the next key look is to the moment, and past the day's last it is to the next day's first", () => {
+  const left = (clock) => msToNextKeyLook(bj("2026-12-07", clock)) / 1000;
+  assert.equal(left("09:25:10"), 20);
+  assert.equal(left("09:25:30"), 34 * 60 + 30, "the one due now is not the next");
+  assert.equal(left("11:30:29"), 1);
+  assert.equal(left("15:04:59"), 1);
+  assert.equal(left("15:05:00"), 18 * 3600 + 20 * 60 + 30);
+  assert.equal(msToNextKeyLook(new Date(bj("2026-12-07", "09:25:29").getTime() + 250)), 750);
 });
 
 test("after a gap only the latest board look is due: waking at 14:40 takes 14:30", () => {
