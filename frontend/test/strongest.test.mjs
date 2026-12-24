@@ -449,6 +449,31 @@ test("a caller that needs fresh figures gets a new request once the last is a mi
   assert.equal(calls, 2, "the lunch break's own window still holds for other callers");
 });
 
+test("a look asks again after a failed request, however recent; every other caller waits its window out", async () => {
+  let clock = Date.parse("2026-12-04T10:00:00+08:00"), calls = 0, cooling = true;
+  const service = createStrongestService({ now: () => new Date(clock), fetchPoolImpl: async () => { calls++; if (cooling) throw new Error("cooling"); return parseLimitUpPool(payload); } });
+  await service.snapshot(); // the page's, while the sources cool
+  clock += 10_000;
+  cooling = false;
+  assert.equal((await service.snapshot({ maxAgeMs: 60_000 })).state, "unavailable");
+  assert.equal(calls, 1, "the paper account asks every few seconds: it must not ask on every failure");
+  assert.equal((await service.snapshot({ maxAgeMs: 60_000, retryFailed: true })).state, "ok");
+  assert.equal(calls, 2);
+  clock += 10_000;
+  await service.snapshot({ maxAgeMs: 60_000, retryFailed: true });
+  assert.equal(calls, 2, "an answer within the minute is fresh");
+});
+
+test("a look shares a request already under way, whatever became of the one before", async () => {
+  let clock = Date.parse("2026-12-04T10:00:00+08:00"), calls = 0, answer;
+  const service = createStrongestService({ now: () => new Date(clock), fetchPoolImpl: () => { calls++; if (calls === 1) throw new Error("cooling"); return new Promise((resolve) => { answer = () => resolve(parseLimitUpPool(payload)); }); } });
+  await service.snapshot();
+  clock += 61_000;
+  const page = service.snapshot(), look = service.snapshot({ maxAgeMs: 60_000, retryFailed: true });
+  answer();
+  assert.deepEqual([(await page).state, (await look).state, calls], ["ok", "ok", 2]);
+});
+
 test("the Eastmoney pool has no reasons, and the service keeps a stock's reasons", async () => {
   assert.ok(parseLimitUpPool(payload).stocks.every((s) => Array.isArray(s.reasons) && s.reasons.length === 0));
   const pool = (extra) => async () => {

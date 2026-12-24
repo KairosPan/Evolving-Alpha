@@ -39,7 +39,7 @@ import { createKplArchive } from "./kpl-reasons.mjs";
 import { createNewWordsService } from "./new-words-service.mjs";
 import { createZzshareGate, zzshareGateStateIn } from "./zzshare-gate.mjs";
 import { lineTagsOf, liveLinesOf } from "./line-days.mjs";
-import { closingOf, readLooks } from "./look-log.mjs";
+import { closePoolOf, closingOf, readLooks } from "./look-log.mjs";
 import { createModeService } from "./mode-service.mjs";
 import { createMarketLooks } from "./market-looks.mjs";
 import { createEvolutionLedger } from "./evolution-ledger.mjs";
@@ -443,11 +443,12 @@ export function createWorkbenchServer({
   const gatedUpPool = poolSources ? poolSources.up : (dateYmd) => poolGate.run(() => poolFetchers.up(dateYmd));
   const gatedMarketPool = poolSources ? poolSources.market : (kind, dateYmd) => poolGate.run(() => poolFetchers.market(kind, dateYmd));
   const strongestService = () => (strongest ??= createStrongestService({ now, fetchPoolImpl: gatedUpPool }));
-  // Reads the day's pools and the indices; it keeps nothing on disk.
+  // Reads the day's pools and the indices, and the days before from the looks on disk; it keeps nothing there.
   const cycleService = () =>
     (cycle ??= createCycleService({
       strongest: strongestService(), market, now, getPhase,
       gate: poolSources ?? poolGate, fetchPoolImpl: gatedMarketPool, fetchUpPoolImpl: gatedUpPool,
+      keptPool: (date) => closePoolOf(readLooks(workbenchStore(), date).records),
     }));
   // The daily review reads the limit-up pool itself, for the day it reviews;
   // the lines service groups it and keeps the theme list in step with the lines.
