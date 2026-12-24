@@ -654,6 +654,12 @@ export function createWorkbenchServer({
     const rules = typeof memory.rules === "function" ? memory.rules() : memory.view().rules;
     return (rules ?? []).map((rule) => rule?.text).filter((text) => typeof text === "string");
   };
+  // What the answerer reads of them: those of the who-leads judgment, with their ids.
+  const answerRules = async () => {
+    const memory = memoryService();
+    const rules = typeof memory.rules === "function" ? memory.rules() : memory.view().rules;
+    return (rules ?? []).filter((rule) => rule?.judgment === "who-leads" && typeof rule.text === "string").map(({ id, text }) => ({ id, text }));
+  };
   // The names of the stocks on each line's themes (merges followed), for the
   // namer: the theme list as the owner keeps it, nothing of the holdings.
   const namerMembers = (state) => lineMembersOf(themesService().list(), state);
@@ -683,7 +689,7 @@ export function createWorkbenchServer({
   // The stage the last key look of a day judged, from the look log.
   const stageOfDay = (date) => closingOf(readLooks(workbenchStore(), date).records)?.stage ?? null;
   // The answerer of a closed day: the board's facts, the kept flashes, the
-  // who-leads judgment and the owner's rules; nothing of the holdings. Only
+  // who-leads judgment, the owner's rules and examples; nothing of the holdings. Only
   // while LUNHUI_LINES_MODEL is not off.
   const lineAnswerer = () => createAnswerer({
     model: lineModelService(),
@@ -694,7 +700,8 @@ export function createWorkbenchServer({
     book: answerBook,
     archive: { find: (query) => flashArchive().find(query) },
     judgment: () => readWhoLeads(),
-    rules: namerRules,
+    rules: answerRules,
+    teachings: teachingBook,
     stageOf: stageOfDay,
     // The live lines as of `date`: the day records up to it.
     liveLines: (date) => {

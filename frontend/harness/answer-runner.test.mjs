@@ -56,7 +56,8 @@ function fixtureEvidence({ stocks = 2 } = {}) {
   return buildAnswerEvidence({
     date: "2026-12-11", at: "2026-12-11T20:30:00+08:00", lineId: "line-q", lineName: "量子科技", facts: [f],
     news: { candidates: new Map(), after: [{ id: "f1", time: "2026-12-09 08:30", title: "量子通信新规发布", url: "https://example.test/f1" }] },
-    judgment: { groups: [], gaps: [] }, rules: ["只选编号。"], stageToday: null, previous: null,
+    judgment: { groups: [], gaps: [] }, rules: [{ id: "rule-1", text: "只选编号。" }], stageToday: null, previous: null,
+    examples: [{ id: "example-1", symbol: B, name: "格尔软件", day: "2026-12-10", identity: "跟风", why: "没带出别人" }],
   });
 }
 
@@ -113,7 +114,10 @@ test("Codex gets only the answer tools, with the frozen evidence and a checked f
     const rules = JSON.parse(await readRules.execute({}, e));
     assert.equal(rules.instructions, ANSWER_HINT);
     assert.deepEqual(rules.judgment, evidence.judgment);
-    assert.deepEqual(rules.rules, evidence.rules);
+    assert.deepEqual(rules.rules, [{ id: "r1", text: "只选编号。" }]);
+    assert.deepEqual(rules.examples, evidence.examples);
+    assert.equal(rules.examples[0].why, "没带出别人");
+    assert.doesNotMatch(seen, /rule-1|example-1/);
     assert.match(rules.formatExampleUsage, /不是答案/);
     assert.equal(rules.formatExample.stocks.length, 1);
     assert.equal(rules.formatExample.stocks[0].stock, "s1");

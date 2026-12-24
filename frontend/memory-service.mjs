@@ -111,9 +111,10 @@ export function createMemoryService({ store, now = () => new Date(), root = REPO
       };
     },
 
-    /** The owner's rules in force, without the book, cards or judgments. */
+    /** The owner's rules in force, without the book, cards or judgments; each names its judgment when it has one. */
     rules() {
-      return foldRules(records().records).rules.map(({ id, recordedAt, text }) => ({ id, recordedAt, text }));
+      return foldRules(records().records).rules.map(({ id, recordedAt, text, judgment }) =>
+        ({ id, recordedAt, text, ...(judgment ? { judgment } : {}) }));
     },
 
     recordRule(input) {

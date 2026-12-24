@@ -444,6 +444,32 @@ test("the server hands an answerer to its line service only while the model is o
   assert.ok(!off.includes("answer"), "with the model off, no answerer is handed over");
 });
 
+test("the answerer the server builds reads the who-leads rules with their ids, and the line's examples", async (t) => {
+  const saved = process.env.LUNHUI_LINES_MODEL;
+  t.after(() => (saved === undefined ? delete process.env.LUNHUI_LINES_MODEL : (process.env.LUNHUI_LINES_MODEL = saved)));
+  process.env.LUNHUI_LINES_MODEL = "on";
+  t.mock.method(console, "log", () => {});
+  const store = await tempStore(t);
+  const entry = { v: 1, at: "2026-12-07T01:00:00.000Z", by: "owner", run: null, why: "", evidence: [] };
+  store.appendLine("lines.jsonl", { ...entry, id: "k1", kind: "line.create", line: { id: "L1", name: "新题材", catalyst: "", events: [], links: [], pending: false } });
+  store.appendLine("teachings.jsonl", { v: 1, kind: "example", id: "x-1", opId: "x-1", at: entry.at, by: "owner", lineId: "L1", lineName: "新题材", themeId: "q", symbol: "sz000555", name: "名0", day: "2026-12-04",
+    identity: "跟风", why: "没带出别人", answerId: "a0", before: null, evidenceFile: null });
+  const cache = await tempStore(t);
+  const up = Object.fromEntries(CANDIDATE_POOL.stocks.map((stock) => [stock.symbol, { s: stock.streak, b: 0, f: stock.firstSealTime, l: stock.firstSealTime, t: "换手板", n: stock.name, r: "新题材" }]));
+  const kept = { up, broken: [], down: [], totals: { up: 3, broken: 0, down: 0 }, truncated: false, reasons: true, facts: true };
+  cache.writeJson("role-days.json", { v: 1, asked: 0, days: { "2026-12-04": kept, "2026-12-07": kept } });
+  const asked = [];
+  const lineModel = { ...fakeModel(), request: async (input) => { asked.push(input); return { status: "skipped", reason: "模型关着。" }; } };
+  const memory = { rules: () => [{ id: "m1", text: "退潮不接力" }, { id: "m2", text: "龙头要带出跟风（P0321）", judgment: "who-leads" }, { id: "m3", text: "别的判法", judgment: "turning-point" }] };
+  const { call } = await serve(t, { store, cache, lineModel, memory, poolFetchers: { up: async () => CANDIDATE_POOL, market: NO_POOLS.market }, now: MONDAY_EVENING });
+  assert.equal((await call("POST", "/api/review/run")).status, 200);
+  const answer = () => asked.find((input) => input.kind === "answer")?.evidence;
+  for (let i = 0; i < 100 && !answer(); i++) await new Promise((res) => setTimeout(res, 10));
+  assert.deepEqual(answer()?.rules, [{ id: "r1", text: "龙头要带出跟风" }]);
+  assert.equal(answer().hidden.rules.get("r1"), "m2");
+  assert.deepEqual(answer().examples.map((x) => [x.id, x.name, x.why]), [["x1", "名0", "没带出别人"]]);
+});
+
 // ---- decisions of the owner and of agent sessions ----
 
 const ROBOT_SEED = [

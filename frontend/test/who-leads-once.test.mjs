@@ -46,7 +46,8 @@ async function fixture() {
   });
   const themes = createThemesService({ store });
   await createLineService({ store, themes, reasons: null }).bootstrap();
-  createMemoryService({ store }).recordRule({ opId: "00000000-0000-4000-8000-000000000001", text: "题材里最先上板的只是当天的龙（P0187）。", stages: ["不分阶段"] });
+  createMemoryService({ store }).recordRule({ opId: "00000000-0000-4000-8000-000000000001", text: "题材里最先上板的只是当天的龙（P0187）。", stages: ["不分阶段"], judgment: "who-leads" });
+  createMemoryService({ store }).recordRule({ opId: "00000000-0000-4000-8000-000000000002", text: "退潮不接力（P0001）。" });
   const cacheStore = createStore({ dir: cache });
   cacheStore.writeJson("role-days.json", {
     v: 1, asked: 0,
@@ -102,7 +103,7 @@ test("dry run builds the evidence in a temporary directory and leaves the given 
   assert.doesNotMatch(JSON.stringify({ stocks: evidence.stocks, events: evidence.events, table: evidence.table }), /总龙|补涨龙|前龙头/);
   // No link and no paragraph number reach the model; the handmade headline is in the archive copy and named so.
   assert.doesNotMatch(JSON.stringify(evidence), /https?:|P\d{4}/);
-  assert.deepEqual(evidence.rules, ["题材里最先上板的只是当天的龙。"]);
+  assert.deepEqual(evidence.rules, [{ id: "r1", text: "题材里最先上板的只是当天的龙。" }], "only the rules of this judgment");
   assert.match(out, /规矩 1 条里有 1 条带段落号/);
   assert.match(readFileSync(join(temp, "evidence-note.txt"), "utf8"), /手工标题[\s\S]*2026-12-07 09:00 量子密码传闻发酵/);
   assert.ok(existsSync(join(temp, "cache", "flash-2026-12-07.json")));

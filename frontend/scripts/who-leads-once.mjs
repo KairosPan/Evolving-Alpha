@@ -402,14 +402,14 @@ async function run(args, { root, dataDir, cacheDir }) {
     };
   }
 
-  // The owner's rules as the server's namerRules reads them; the answerer takes their paragraph numbers out.
-  const ruleTexts = memory.rules().map((rule) => rule?.text).filter((text) => typeof text === "string");
-  const withParas = ruleTexts.filter((text) => /P\d{4}/.test(text)).length;
-  if (withParas) console.log(`规矩 ${ruleTexts.length} 条里有 ${withParas} 条带段落号，答案员会去掉段落号再给模型。`);
+  // The owner's rules as the server's answerRules reads them; the answerer takes their paragraph numbers out.
+  const rules = memory.rules().filter((rule) => rule?.judgment === "who-leads" && typeof rule.text === "string").map(({ id, text }) => ({ id, text }));
+  const withParas = rules.filter(({ text }) => /P\d{4}/.test(text)).length;
+  if (withParas) console.log(`规矩 ${rules.length} 条里有 ${withParas} 条带段落号，答案员会去掉段落号再给模型。`);
   const judgment = readWhoLeads();
   const answerer = createAnswerer({
     model, board, lines, book: answers, archive, judgment,
-    rules: () => ruleTexts,
+    rules: () => rules,
     stageOf, liveLines,
     wordsOf: (themeId) => themes.list().find((item) => item.id === themeId)?.reasonWords ?? [],
     nameOf: (symbol, day) => dayBook.days().get(day)?.up?.[symbol]?.n ?? null,

@@ -195,6 +195,14 @@ test("a rule settling a gap marks it settled; a second is refused; a void opens 
   assert.equal(service.recordRule({ opId: OP4, ...settle, text: "换一句" }).duplicate, false);
 });
 
+test("the rules alone name the judgment they belong to, when they belong to one", () => {
+  const { service } = make(REPO_ROOT);
+  service.recordRule({ opId: OP1, text: "龙头要带出跟风。", by: "claude", judgment: "who-leads" });
+  service.recordRule({ opId: OP2, text: "退潮不接力。" });
+  assert.deepEqual(service.rules().map(({ text, judgment }) => [text, judgment]), [["退潮不接力。", undefined], ["龙头要带出跟风。", "who-leads"]]);
+  assert.ok(!("judgment" in service.rules()[0]));
+});
+
 test("a rule settling an ask shows in place of the ask; one naming only the judgment shows among the related rules", () => {
   const { service } = make(REPO_ROOT);
   service.recordRule({ opId: OP1, text: "身份带日期。", by: "claude", judgment: "who-leads", settles: "dated-identity" });

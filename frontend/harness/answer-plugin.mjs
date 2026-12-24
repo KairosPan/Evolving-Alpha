@@ -64,6 +64,7 @@ export function answerPreset(evidence) {
     instructions: ANSWER_HINT,
     judgment: evidence.judgment,
     rules: evidence.rules,
+    examples: evidence.examples,
     formatExample: formatExampleOf(evidence),
     formatExampleUsage:
       "formatExample 只示范格式，不是答案，不可照抄：它只写了第一只股票和一个事件，句子是固定的占位句，照抄会被拒。每只股票、起爆日、这条线走到哪一步都要按证据自己判断。",
