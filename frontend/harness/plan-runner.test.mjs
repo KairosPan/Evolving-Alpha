@@ -87,6 +87,23 @@ test("a plan round reads both tools, submits once and is checked again by the ho
   for (const file of ["evidence.json", "plan.json", "harness.json"]) assert.equal((await stat(join(runDirectory, file))).mode & 0o777, 0o600);
 });
 
+test("the task asks for named stocks, and the auction round to mend the version before it, not to think it all through again", () => {
+  const taskOf = (round) => planPreset(evidenceFor({ round }), { round, bookIds }).task;
+  for (const round of ["close", "pre", "midday"]) {
+    // What still waits for a confirmation is a buy with that confirmation as its condition, not a skip.
+    assert.match(taskOf(round), /点名到具体股票和操作/, round);
+    assert.match(taskOf(round), /把要等的确认写成条件/, round);
+    assert.doesNotMatch(taskOf(round), /看不清就空仓|三分多钟/, round);
+  }
+  // 205 s from start to deadline: with the other rounds' task it wrote until 09:29 and handed in nothing (2026-12-24).
+  assert.match(taskOf("auction"), /09:29:00 截止，最多三分多钟/);
+  // The last version's buys cannot be handed back as they stand: their ids and refs are another evidence's, and two of the ways are not this round's.
+  assert.match(taskOf("auction"), /编号从 b1 重新排，refs 换成这一轮证据里的编号/);
+  assert.match(taskOf("auction"), /已经排着的板要留就写成打板/);
+  assert.match(taskOf("auction"), /在上一版（auction\.previous）上改/);
+  assert.doesNotMatch(taskOf("auction"), /点名到具体股票和操作/);
+});
+
 test("a refusal goes back to the model as [类别] 原因", async (t) => {
   const dir = await temporary(t);
   const evidence = evidenceFor();
