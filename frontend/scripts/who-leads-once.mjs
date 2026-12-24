@@ -330,9 +330,10 @@ function changeCopy(args, { memory, teachings, lineOfTheme }) {
     memory.recordRule(args.newRule);
     console.log(`副本里记了一条规矩：${args.newRule.text}`);
   }
-  for (const { id, text, judgment } of dropped.values()) {
+  for (const rule of dropped.values()) {
+    const { id, text } = rule;
     memory.voidRule(id, { opId: randomUUID() });
-    console.log(`副本里作废了：${text}${judgment === "who-leads" ? "" : "（它不是“谁是龙头”的规矩，本来就不进证据）"}`);
+    console.log(`副本里作废了：${text}${answerRulesOf([rule]).length ? "" : "（它本来就不进“谁是龙头”的证据）"}`);
   }
   for (const lesson of lessons) {
     teachings.add({ ...lesson, opId: randomUUID(), by: "claude", answerId: null, before: null, evidenceFile: null });

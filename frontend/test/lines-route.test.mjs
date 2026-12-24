@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLineService } from "../line-service.mjs";
 import { createWorkbenchServer } from "../server.mjs";
+import { createMemoryService } from "../memory-service.mjs";
 import { createThemesService } from "../themes-service.mjs";
 import { createStore } from "../workbench-store.mjs";
 
@@ -444,7 +445,7 @@ test("the server hands an answerer to its line service only while the model is o
   assert.ok(!off.includes("answer"), "with the model off, no answerer is handed over");
 });
 
-test("the answerer the server builds reads the who-leads rules with their ids, and the line's examples", async (t) => {
+test("the answerer the server builds reads the who-leads rules and the owner's own with their ids, and the line's examples", async (t) => {
   const saved = process.env.LUNHUI_LINES_MODEL;
   t.after(() => (saved === undefined ? delete process.env.LUNHUI_LINES_MODEL : (process.env.LUNHUI_LINES_MODEL = saved)));
   process.env.LUNHUI_LINES_MODEL = "on";
@@ -460,13 +461,18 @@ test("the answerer the server builds reads the who-leads rules with their ids, a
   cache.writeJson("role-days.json", { v: 1, asked: 0, days: { "2026-12-04": kept, "2026-12-07": kept } });
   const asked = [];
   const lineModel = { ...fakeModel(), request: async (input) => { asked.push(input); return { status: "skipped", reason: "模型关着。" }; } };
-  const memory = { rules: () => [{ id: "m1", text: "退潮不接力" }, { id: "m2", text: "龙头要带出跟风（P0321）", judgment: "who-leads" }, { id: "m3", text: "别的判法", judgment: "turning-point" }] };
+  // The real service, as the 记忆 tab and a session write to it.
+  const memory = createMemoryService({ store: await tempStore(t) });
+  const opId = (n) => `00000000-0000-4000-8000-00000000000${n}`;
+  memory.recordRule({ opId: opId(1), text: "会话记的，没写哪条判法", by: "claude" });
+  const who = memory.recordRule({ opId: opId(2), text: "龙头要带出跟风（P0321）", by: "claude", judgment: "who-leads" }).record.id;
+  const typed = memory.recordRule({ opId: opId(3), text: "只靠参股沾边的不算龙头", stages: ["不分阶段"], by: "owner" }).record.id;
   const { call } = await serve(t, { store, cache, lineModel, memory, poolFetchers: { up: async () => CANDIDATE_POOL, market: NO_POOLS.market }, now: MONDAY_EVENING });
   assert.equal((await call("POST", "/api/review/run")).status, 200);
   const answer = () => asked.find((input) => input.kind === "answer")?.evidence;
   for (let i = 0; i < 100 && !answer(); i++) await new Promise((res) => setTimeout(res, 10));
-  assert.deepEqual(answer()?.rules, [{ id: "r1", text: "龙头要带出跟风" }]);
-  assert.equal(answer().hidden.rules.get("r1"), "m2");
+  assert.deepEqual(answer()?.rules, [{ id: "r1", text: "只靠参股沾边的不算龙头" }, { id: "r2", text: "龙头要带出跟风" }]);
+  assert.deepEqual(["r1", "r2"].map((id) => answer().hidden.rules.get(id)), [typed, who]);
   assert.deepEqual(answer().examples.map((x) => [x.id, x.name, x.why]), [["x1", "名0", "没带出别人"]]);
 });
 

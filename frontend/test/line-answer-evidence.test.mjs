@@ -364,10 +364,11 @@ test("a gap after a sealed day is no new thing", () => {
   assert.equal(newThingsToday(facts({ members }), "2026-12-02"), false);
 });
 
-test("of the owner's rules the answer reads those of the who-leads judgment, with their ids", () => {
+test("the answer reads the who-leads rules, and those the owner typed without naming a judgment, with their ids", () => {
   assert.deepEqual(answerRulesOf([
-    { id: "a", recordedAt: "x", text: "龙头要带出跟风", judgment: "who-leads" }, { id: "b", text: "退潮不接力" },
-    { id: "c", text: "别的判法", judgment: "turning-point" }, { id: "d", judgment: "who-leads" }, null,
-  ]), [{ id: "a", text: "龙头要带出跟风" }]);
+    { id: "a", recordedAt: "x", text: "龙头要带出跟风", by: "claude", judgment: "who-leads" }, { id: "b", text: "退潮不接力", by: "owner" },
+    { id: "c", text: "别的判法", by: "owner", judgment: "turning-point" }, { id: "d", by: "owner", judgment: "who-leads" }, null,
+    { id: "e", text: "会话记的", by: "claude" }, { id: "f", text: "不知道谁记的" }, { id: "g", text: "首开是跟风", by: "owner", judgment: "who-leads" }, { id: "h", by: "owner" },
+  ]), [{ id: "a", text: "龙头要带出跟风" }, { id: "b", text: "退潮不接力" }, { id: "g", text: "首开是跟风" }]);
   assert.deepEqual(answerRulesOf(undefined), []);
 });

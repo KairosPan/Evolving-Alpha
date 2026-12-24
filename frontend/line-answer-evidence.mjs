@@ -62,9 +62,14 @@ export function judgmentForAnswer(file) {
   return { groups, gaps };
 }
 
-/** Of the owner's rules (memory-service rules()), those of the who-leads judgment: [{ id, text }]. */
+/**
+ * Of the owner's rules (memory-service rules()), those of the who-leads
+ * judgment, and those the owner typed on the 记忆 tab, which names no judgment
+ * there: [{ id, text }]. One a session recorded without a judgment stays out.
+ */
 export function answerRulesOf(rules) {
-  return list(rules).filter((rule) => rule?.judgment === "who-leads" && typeof rule.text === "string").map(({ id, text }) => ({ id, text }));
+  const isForAnswer = (rule) => rule?.judgment === "who-leads" || (rule?.judgment === undefined && rule?.by === "owner");
+  return list(rules).filter((rule) => isForAnswer(rule) && typeof rule.text === "string").map(({ id, text }) => ({ id, text }));
 }
 
 // The members of a line's themes, deduped, the first theme's list first; each

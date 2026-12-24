@@ -654,7 +654,7 @@ export function createWorkbenchServer({
     const rules = typeof memory.rules === "function" ? memory.rules() : memory.view().rules;
     return (rules ?? []).map((rule) => rule?.text).filter((text) => typeof text === "string");
   };
-  // What the answerer reads of them: those of the who-leads judgment, with their ids.
+  // What the answerer reads of them: those of the who-leads judgment and those the owner typed without naming one, with their ids.
   const answerRules = async () => {
     const memory = memoryService();
     return answerRulesOf(typeof memory.rules === "function" ? memory.rules() : memory.view().rules);
