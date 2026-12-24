@@ -32,8 +32,10 @@ const READ_TOKENS = 80000;
 // A plan's evidence may run to 500 KB (plan-evidence.mjs): the most the CLI hands over at once.
 const PLAN_READ_TOKENS = 131072;
 // How long an uncapped turn's accepted submission waits for the closing reply (2 s as a rule, 29 s
-// at most in 46 runs). Without one it is taken all the same: waiting on would lose the round.
-const CLOSING_MS = 30_000;
+// at most in 46 runs), and what of the turn's time is kept to hand it in. Without the reply it is
+// taken all the same, as it is however the turn then ends: the plan was accepted, and losing it
+// loses the round.
+const CLOSING_MS = 30_000, HAND_IN_MS = 3_000;
 const privateWrite = (path, text) => writeFile(path, text, { mode: 0o600, flag: "wx" });
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
@@ -109,10 +111,11 @@ async function runTurn({ directory, preset, options, invoke, validate, uncapped 
   const { signal, onEvent, onWorkerStarted, timeoutMs = 180000 } = options;
   const closing = new AbortController();
   let wait = null;
+  const startedMs = Date.now();
   const { tools, getSubmission } = prepareTools(preset, () => {
-    if (uncapped) wait = setTimeout(() => closing.abort(), CLOSING_MS);
+    if (uncapped) wait = setTimeout(() => closing.abort(), Math.max(0, Math.min(CLOSING_MS, startedMs + timeoutMs - HAND_IN_MS - Date.now())));
   });
-  const startedAt = new Date().toISOString();
+  const startedAt = new Date(startedMs).toISOString();
   let result;
   try {
     result = await invoke({
@@ -127,8 +130,8 @@ async function runTurn({ directory, preset, options, invoke, validate, uncapped 
       onWorkerStarted,
     });
   } catch (error) {
-    // Ended by the host's own wait after an accepted submission: the turn's work is done.
-    if (!closing.signal.aborted || signal?.aborted || !error?.result?.sessionId) throw error;
+    // After an accepted submission the turn's work is done, unless the caller stopped it or another model answered.
+    if (!uncapped || !getSubmission() || signal?.aborted || error?.code === "INVALID_MODEL" || !error?.result?.sessionId) throw error;
     result = { ...error.result, exitCode: 0, turnEnd: "completed", metrics: { ...error.result.metrics, submitted: true }, closingReply: false };
   } finally {
     clearTimeout(wait);

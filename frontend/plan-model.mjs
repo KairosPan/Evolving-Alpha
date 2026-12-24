@@ -173,7 +173,7 @@ export function createPlanModel({
     } catch (error) {
       const raw = slept.signal.aborted ? "HARNESS_TIMEOUT" : typeof error?.code === "string" ? error.code : null;
       const code = Object.hasOwn(safeErrors, raw) ? raw : "HARNESS_FAILED";
-      log(`预案的模型这一轮没成（${run}） ${raw ?? code}`);
+      log(`预案的模型这一轮没成（${run}） ${raw ?? code}${slept.signal.aborted ? "（电脑中途睡过，连接断了）" : ""}`);
       note(round, evidence, run, code, timeoutMs);
       // Only what the model run itself went through is tried again: the harness and the check of its plan.
       return { run, error: { code, retry: retried(raw) } };

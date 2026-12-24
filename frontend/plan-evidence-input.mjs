@@ -274,7 +274,9 @@ export function createPlanEvidenceReader({
   // source cut off (Tonghuashun gives one page, the latest seals first, so the
   // strongest are the ones lost) or that was not kept is said, and filled from
   // the members the close's look kept: Eastmoney's list is cut from the other end.
-  function limitUpsOf(dates, lines, records, today, missing) {
+  // `boardOf(stock)`: the board a stock at the limit is on, by these pools — today's
+  // in the midday round (`midday`, a look on hand or not), else that closed day's.
+  function limitUpsOf(dates, lines, records, today, midday, missing) {
     const date = dates.at(-1);
     const record = records.get(date);
     const last = record?.up ?? {};
@@ -283,8 +285,8 @@ export function createPlanEvidenceReader({
     const extra = new Map(looked.filter((member) => !last[member.symbol]).map((member) => [member.symbol, member]));
     if (!record?.up) missing.push(`${date} 的涨停池（${extra.size ? "没存下，用的是收盘看盘那份，没有封板时刻和原因" : "没存下"}）`);
     else if (!whole) missing.push(`${date} 的涨停池（来源只给了 ${Object.keys(last).length} 只，${extra.size ? `用收盘看盘那份补了 ${extra.size} 只，可能仍不全` : "封得最早、最强的可能不在里面"}）`);
-    const unkept = dates.slice(0, -1).filter((day) => !records.get(day)?.up);
-    if (unkept.length) missing.push(`涨停池（${unkept.join("、")} 没存下，那${unkept.length > 1 ? "几" : ""}天封没封不知道）`);
+    const partly = dates.slice(0, -1).filter((day) => !records.get(day)?.up || records.get(day).truncated === true);
+    if (partly.length) missing.push(`涨停池（${partly.join("、")} 没存全，那${partly.length > 1 ? "几" : ""}天封没封不一定）`);
     const now = new Map((today?.members ?? []).map((member) => [member.symbol, member]));
     const symbols = new Set([...Object.keys(last), ...extra.keys(), ...now.keys(), ...(today?.brokenMembers ?? [])]);
     const stocks = [...symbols].map((symbol) => {
@@ -318,7 +320,7 @@ export function createPlanEvidenceReader({
     return {
       date,
       ...(today ? { now: beijing(new Date(today.at)).clock } : {}),
-      boardOf: (stock) => (today ? boardToday(stock) : lastOf(stock)?.streak ?? null),
+      boardOf: (stock) => (midday ? boardToday(stock) : lastOf(stock)?.streak ?? null),
       stocks: stocks.sort((a, b) => Number(now.has(b.symbol)) - Number(now.has(a.symbol)) || height(b) - height(a) || seal(a) - seal(b) || (a.symbol < b.symbol ? -1 : 1)),
     };
   }
@@ -395,7 +397,7 @@ export function createPlanEvidenceReader({
         else if (clock < "11:30:00") missing.push(`今天上午的涨停池（只有 ${clock} 那一眼的）`);
         if (pools && !Array.isArray(pools.brokenMembers)) missing.push("今天上午的炸板池");
       }
-      const found = await read("涨停池", () => limitUpsOf(closeDates, lines, dayRecords(), pools, missing), null);
+      const found = await read("涨停池", () => limitUpsOf(closeDates, lines, dayRecords(), pools, round === "midday", missing), null);
       if (found) ({ boardOf, ...limitUps } = found);
     }
 
@@ -552,9 +554,11 @@ export function createPlanEvidenceReader({
         before = previousTradingDates(session, 1)[0] ?? null;
       } catch { /* no day before: no streak, no volumeVsPrev */ }
       const without = new Set();
+      const upOf = new Map(ups.map((stock) => [stock.symbol, stock]));
       for (const member of [...lines.flatMap((line) => line.members), ...ups]) {
-        // A limit-up has no volume of the day before, and its board is known better (boardOf).
-        const lastDay = ups.includes(member) ? null : member.days.findLast((day) => day !== null && typeof day === "object" && day.known !== false && (todayRound || day.date <= before)) ?? null;
+        // A limit-up has no volume of the day before; its board is the pools' (boardOf), a member's too when it is one.
+        const up = upOf.get(member.symbol);
+        const lastDay = member === up ? null : member.days.findLast((day) => day !== null && typeof day === "object" && day.known !== false && (todayRound || day.date <= before)) ?? null;
         const book = bookFor.get(member.symbol);
         let numbers = null;
         try {
@@ -566,10 +570,8 @@ export function createPlanEvidenceReader({
         } catch (error) {
           say(`${member.symbol} ${session} 的数`, error);
         }
-        if (numbers?.sealed && ups.includes(member)) {
-          const board = boardOf(member);
-          if (board) numbers.streak = board;
-        }
+        const board = numbers?.sealed && up ? boardOf(up) : null;
+        if (board) numbers.streak = board;
         if (!numbers) without.add(member.symbol);
         else if (todayRound) member.today = numbers;
         else {

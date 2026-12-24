@@ -556,18 +556,34 @@ test("each line's top member is asked before any line's fifth: the members by ra
 test("a hundred stocks a call, all out together; one that fails is asked once more, and only its own are lost", async (t) => {
   for (const [failures, unpriced] of [[1, 0], [2, 88]]) {
     const calls = [];
-    let left = failures;
+    let left = failures, out = 0, together = 0;
     const { reader } = readerOn(t, { facts: factsOf(12, 24) });
     const inner = createPlanEvidenceReader({ ...reader.deps, books: async (symbols) => {
       calls.push(symbols.length);
+      together = Math.max(together, out += 1);
+      await delay(1);
+      out -= 1;
       if (symbols.length === 88 && left > 0) { left -= 1; throw new Error("ECONNRESET"); }
       return symbols.map((symbol) => paperBook({ symbol, name: symbol, at: "2026-12-18 15:00:03", prev: 950, last: 1000 }));
     } });
     const gathered = await inner.input("pre", TARGET, "2026-12-21T08:55:00+08:00");
     assert.deepEqual(calls, [100, 100, 88, 88], `${failures} failures`);
+    assert.equal(together, 3, "the second goes out before the first is answered");
     assert.equal([...gathered.stocks.values()].filter((stock) => stock.prevCloseCents === null).length, unpriced);
     assert.equal(gathered.missing.includes(`昨收（${unpriced} 只没读到）`), unpriced > 0);
   }
+});
+
+test("the auction round reads the 09:25 look after the quotes: one written while they are asked is in it", async (t) => {
+  const { reader } = readerOn(t, { facts: factsOf(1, 2) });
+  const auction = { indices: [], yesterday: { count: 32, up: 16, down: 15 } };
+  const inner = createPlanEvidenceReader({ ...reader.deps, books: async (symbols) => {
+    appendLook(reader.deps.store(), { v: 1, id: "a", date: TARGET, at: "2026-12-21T01:25:31.000Z", kind: "auction", trigger: "key", keyTime: "09:25", attempt: 1, complete: true, missing: [], notes: [], auction, snapshot: null, judged: null, members: null });
+    return reader.deps.books(symbols);
+  } });
+  const gathered = await inner.input("auction", TARGET, "2026-12-21T09:25:35+08:00");
+  assert.deepEqual(gathered.auction.look, auction);
+  assert.equal(gathered.missing.includes("09:25 的竞价看盘"), false);
 });
 
 test("every flash that names one of them is read, however many", async (t) => {

@@ -198,6 +198,40 @@ test("an accepted plan waits 30 s for the closing reply, no longer: it is taken,
   }), { code: "ABORTED" });
 });
 
+test("an accepted plan is taken however the turn then ends, but for a rerouted model; near the deadline it does not wait the 30 s", async (t) => {
+  const dir = await temporary(t);
+  const evidence = evidenceFor();
+  const state = { sessionId: "test-session", exitCode: 1, turnEnd: "error", metrics: { steps: 2, toolCalls: 3, submitted: false }, events: completed.events };
+  const accept = async (turn) => {
+    const [readEvidence, readRules, submit] = turn.tools;
+    const e = exec();
+    await readEvidence.execute({}, e);
+    await readRules.execute({}, e);
+    await submit.execute({ plan: JSON.stringify(goodPlan()) }, e);
+  };
+  const ending = (code) => async (turn) => {
+    await accept(turn);
+    throw Object.assign(new Error(code), { code, result: state });
+  };
+  for (const code of ["HARNESS_RATE_LIMITED", "HARNESS_TIMEOUT", "HARNESS_INCOMPLETE", "HARNESS_FAILED"]) {
+    const result = await runHarnessPlan({ evidence, runDirectory: join(dir, code), bookIds }, ending(code));
+    assert.deepEqual(result.output, checked(evidence), code);
+  }
+  await assert.rejects(runHarnessPlan({ evidence, runDirectory: join(dir, "rerouted"), bookIds }, ending("INVALID_MODEL")), { code: "INVALID_MODEL" });
+  // Nothing accepted: the failure is the run's.
+  await assert.rejects(runHarnessPlan({ evidence, runDirectory: join(dir, "nothing"), bookIds }, async () => { throw Object.assign(new Error("x"), { code: "HARNESS_FAILED", result: state }); }), { code: "HARNESS_FAILED" });
+  // Five seconds left when it is accepted: two of them are waited, three kept to hand it in.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const late = await runHarnessPlan({ evidence, runDirectory: join(dir, "late"), timeoutMs: 5000, bookIds }, async (turn) => {
+    await accept(turn);
+    const ended = new Promise((_, reject) => turn.signal.addEventListener("abort", () => reject(Object.assign(new Error("ABORTED"), { code: "ABORTED", result: state }))));
+    t.mock.timers.tick(2000);
+    assert.equal(turn.signal.aborted, true);
+    return ended;
+  });
+  assert.equal(late.harness.closingReply, false);
+});
+
 test("a plan's evidence may be larger than the other turns' 256 KB", async (t) => {
   const dir = await temporary(t);
   const evidence = { ...evidenceFor(), padding: "a".repeat(300 * 1024) };

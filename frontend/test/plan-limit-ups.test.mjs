@@ -114,7 +114,7 @@ test("the last closed day's limit-ups are read whole, on a list or not, the high
     assert.equal(asked.length, new Set(asked).size, "each code asked once");
     assert.ok(sought.includes("粤宏远Ａ"));
     // The two days of the five not kept are said, once.
-    assert.deepEqual(gathered.missing.filter((what) => what.includes("涨停池")), ["涨停池（2026-12-14、2026-12-15 没存下，那几天封没封不知道）"]);
+    assert.deepEqual(gathered.missing.filter((what) => what.includes("涨停池")), ["涨停池（2026-12-14、2026-12-15 没存全，那几天封没封不一定）"]);
   }
 });
 
@@ -212,11 +212,35 @@ test("a pool that is not there is said: Friday's not kept, no look of today at m
   const gathered = await readerWith(t, { records: new Map() }).input("pre");
   assert.deepEqual(gathered.limitUps, { date: FRIDAY, stocks: [] });
   assert.ok(gathered.missing.includes("2026-12-18 的涨停池（没存下）"), gathered.missing.join("、"));
-  for (const pools of [null, { date: FRIDAY, members: [], brokenMembers: [] }]) {
-    const midday = await readerWith(t, { pools }).input("midday");
+  const sealed = (symbol) => book({ symbol, name: symbol, at: "11:30:00", prev: 1000, last: 1100, open: 1000, high: 1100, low: 1000, bids: [[1100, 1_000_000]], asks: [] });
+  for (const pools of [null, { date: FRIDAY, at: "2026-12-18T03:30:38.000Z", members: [], brokenMembers: [] }]) {
+    const midday = await readerWith(t, { pools, books: { sz000573: sealed("sz000573"), sh600138: sealed("sh600138") } }).input("midday");
     assert.ok(midday.missing.includes("今天上午的涨停池"), midday.missing.join("、"));
     assert.equal(midday.limitUps.stocks.length, 4, "Friday's are still there");
+    assert.equal("now" in midday.limitUps, false);
+    // Sealed today by their books: one more than Friday's boards (3 and 2), not Friday's own.
+    const by = new Map(midday.limitUps.stocks.map((s) => [s.symbol, s]));
+    assert.deepEqual([by.get("sz000573").today.streak, by.get("sh600138").today.streak], [4, 3]);
   }
+});
+
+test("a day of the five that was cut off is said too, and an older reason says its day", async (t) => {
+  const records = RECORDS();
+  records.set("2026-12-17", { ...records.get("2026-12-17"), truncated: true });
+  records.get("2026-12-17").up.sh601111 = up("隔天的", 1, { r: "航空" });
+  const pools = { date: TARGET, at: "2026-12-21T03:30:38.000Z", members: [{ symbol: "sh601111", name: "隔天的", streak: 1 }], brokenMembers: [] };
+  const gathered = await readerWith(t, { records, pools }).input("midday");
+  assert.ok(gathered.missing.includes("涨停池（2026-12-14、2026-12-15、2026-12-17 没存全，那几天封没封不一定）"), gathered.missing.join("、"));
+  const older = gathered.limitUps.stocks.find((s) => s.symbol === "sh601111");
+  assert.deepEqual([older.reason, older.reasonOn], ["航空", "2026-12-17"]);
+});
+
+test("a stock that is a member too says the same board in both places: the pool's", async (t) => {
+  const sealed = book({ symbol: "sh600001", name: "名单里的", at: "11:30:00", prev: 1000, last: 1100, open: 1000, high: 1100, low: 1000, bids: [[1100, 1_000_000]], asks: [] });
+  const pools = { date: TARGET, at: "2026-12-21T03:30:38.000Z", members: [{ symbol: "sh600001", name: "名单里的", streak: 5 }], brokenMembers: [] };
+  const gathered = await readerWith(t, { pools, books: { sh600001: sealed } }).input("midday");
+  assert.equal(gathered.limitUps.stocks.find((s) => s.symbol === "sh600001").today.streak, 5);
+  assert.equal(gathered.lines.flatMap((line) => line.members).find((m) => m.symbol === "sh600001").today.streak, 5);
 });
 
 // ---------- the evidence built ----------

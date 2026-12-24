@@ -302,10 +302,14 @@ test("off, or no login: skipped with why", async (t) => {
 
 test("a run the machine slept through is stopped at the wake and tried again; a long one is left alone", async (t) => {
   const waiting = (input) => new Promise((_, reject) => input.signal.addEventListener("abort", () => reject(failure("ABORTED"))));
-  const { model, calls, store, time } = await setup(t, { runPlan: (input, n) => (n === 1 ? waiting(input) : { output: OUTPUT }) });
+  const { model, calls, logs, store, time } = await setup(t, { runPlan: (input, n) => (n === 1 ? waiting(input) : { output: OUTPUT }) });
   const asked = model.request({ ...MIDDAY, evidence: evidenceOf("midday") });
   await until(() => calls.length === 1);
   time.advance(20 * 60_000); // twenty minutes of thinking, awake
+  time.set(new Date(time.now().getTime() + 28_000)); // a nap of 28 s: runs have lived through those
+  time.advance(10_000);
+  time.set(new Date(time.now().getTime() - 5 * 60_000)); // the clock put right, backwards
+  time.advance(6 * 60_000);
   await settle();
   assert.equal(calls[0].signal.aborted, false);
   time.set(new Date(time.now().getTime() + 14 * 60_000)); // the lid was closed
@@ -313,6 +317,7 @@ test("a run the machine slept through is stopped at the wake and tried again; a 
   assert.equal(calls[0].signal.aborted, true);
   assert.deepEqual(await asked, { status: "done", run: "run-2", output: OUTPUT });
   assert.deepEqual(store.readLines(PLAN_RUNS_FILE).records.map((r) => [r.run, r.ok, r.code]), [["run-1", false, "HARNESS_TIMEOUT"], ["run-2", true, null]]);
+  assert.ok(logs.some((line) => line.includes("run-1") && line.includes("电脑中途睡过")), logs.join("\n"));
   // Its watch ends with it.
   assert.equal(time.pending(), 0);
 });
