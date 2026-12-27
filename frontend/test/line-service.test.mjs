@@ -2792,11 +2792,11 @@ test("voiding an example leaves the list as it is", async (t) => {
   await teach();
   const now = listedAs(themes, "robot");
   const count = records().length;
-  assert.deepEqual(await lines.voidTeaching("op1"), { voided: true });
+  assert.deepEqual(await lines.voidTeaching("op1"), { voided: true, ruleKept: false });
   assert.deepEqual(book().inUse(lineId), []);
   assert.deepEqual([listedAs(themes, "robot"), records().length], [now, count]);
   const kept = store.readLines("teachings.jsonl").records.length;
-  assert.deepEqual(await lines.voidTeaching("op1"), { voided: true });
+  assert.deepEqual(await lines.voidTeaching("op1"), { voided: true, ruleKept: false });
   assert.equal(store.readLines("teachings.jsonl").records.length, kept);
   await assert.rejects(lines.voidTeaching("nope"), (error) => error instanceof RangeError && error.message === "没有这条例子，刷新页面后再试。");
 });

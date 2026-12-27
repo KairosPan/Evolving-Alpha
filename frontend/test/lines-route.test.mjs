@@ -723,7 +723,7 @@ test("POST /api/lines/teach settles the identity and keeps the reason with the r
 
   const path = `/api/lines/teach/${OP}/void`;
   const voided = await post(undefined, path);
-  assert.deepEqual([voided.status, voided.data], [200, { voided: true }]);
+  assert.deepEqual([voided.status, voided.data], [200, { voided: true, ruleKept: false }]);
   assert.deepEqual(roles(), ["sz000001:龙头", "sz000002:活口"], "the list stays");
   assert.equal((await post(undefined, path)).status, 200);
   assert.equal((await post({}, path)).status, 400);
@@ -852,6 +852,123 @@ test("adopting over a taught identity answers 409 until it is confirmed", async 
   const done = await adopt({ confirm: true });
   assert.deepEqual([done.status, done.data.theme.id, roles()[1]], [200, "q", "sz000002:补涨龙，已断板"]);
   assert.deepEqual(examples().slice(1).map((r) => [r.kind, r.targetId]), [["void", OP]]);
+});
+
+// ---- the owner settles the rule drafted from an example (POST /api/lines/teach/:id/settle) ----
+
+const DRAFTED = "主营与题材无关、只靠参股沾上的，判为跟风。";
+// A taught example with a rule drafted from it, against one rule of the memory on the same store.
+async function settleServer(t) {
+  const memoryStore = await tempStore(t);
+  const memory = createMemoryService({ store: memoryStore });
+  const old = memory.recordRule({ opId: opId(1), text: "先比身位。", judgment: "who-leads" }).record.id;
+  const all = await answersServer(t, { memory });
+  const record = (more) => all.store.appendLine("teachings.jsonl", { v: 1, at: "2026-12-07T10:00:00.000Z", ...more });
+  record({ kind: "example", id: OP, opId: OP, by: "owner", lineId: "L1", lineName: "量子", themeId: "q", symbol: "sz000002", name: "万科Ａ", day: "2026-12-07", identity: "活口", why: TEACH.why, answerId: "a1", before: null, evidenceFile: null });
+  record({ kind: "judged", id: "j1", exampleId: OP, run: "run2", answerId: "a2", after: null, lesson: { text: DRAFTED, same: null, against: [old] } });
+  const path = `/api/lines/teach/${OP}/settle`;
+  const post = (input, at = path) => all.call("POST", at, { headers: JSON_HEADERS, body: JSON.stringify(input) });
+  const settled = () => all.store.readLines("teachings.jsonl").records.filter((r) => r.kind === "settled");
+  return { ...all, memory, memoryStore, old, path, post, settled, texts: () => memory.rules().map((rule) => rule.text) };
+}
+
+test("POST /api/lines/teach/:id/settle records the rule and voids the old one, once", async (t) => {
+  const { post, old, settled, texts } = await settleServer(t);
+  const done = await post({ choice: "rule", voids: [old] });
+  assert.equal(done.status, 201);
+  assert.deepEqual(done.data, { settled: settled()[0], rule: { id: settled()[0].ruleId, text: DRAFTED }, duplicate: false });
+  assert.deepEqual([settled()[0].choice, settled()[0].voided, texts()], ["rule", [old], [DRAFTED]]);
+  const again = await post({ choice: "only" });
+  assert.deepEqual([again.status, again.data], [200, { ...done.data, duplicate: true }]);
+});
+
+test("two clicks at once settle once", async (t) => {
+  const { post, old, settled, memoryStore } = await settleServer(t);
+  const both = await Promise.all([post({ choice: "rule", voids: [old] }), post({ choice: "edited", text: "换一句" })]);
+  assert.deepEqual(both.map((got) => got.status).sort(), [200, 201]);
+  assert.deepEqual(both[0].data.settled, both[1].data.settled);
+  assert.equal(settled().length, 1);
+  assert.equal(memoryStore.readLines("memory.jsonl").records.filter((r) => r.kind === "rule").length, 2, "the old one and one new");
+});
+
+test("a settle needs the token, from this page", async (t) => {
+  const { call, path, settled } = await settleServer(t);
+  const body = JSON.stringify({ choice: "rule" });
+  assert.equal((await call("POST", path, { token: null, headers: JSON_HEADERS, body })).status, 403);
+  assert.equal((await call("POST", path, { headers: { ...JSON_HEADERS, Origin: "https://example.com" }, body })).status, 403);
+  assert.equal((await call("POST", path, { headers: { "Content-Type": "text/plain" }, body })).status, 415);
+  assert.deepEqual([(await call("GET", path)).status, (await call("GET", path)).allow], [405, "POST"]);
+  assert.deepEqual(settled(), []);
+});
+
+test("a settle that does not fit is refused with what is wrong in it, and nothing changes", async (t) => {
+  const { post, call, old, path, settled, texts } = await settleServer(t);
+  const SHAPE = "定规矩只带 choice，另外只能带 text 和 voids。";
+  for (const [input, message] of [
+    [[], SHAPE], [{}, SHAPE], [{ choice: "rule", opId: opId(2) }, SHAPE], [{ choice: "rule", by: "owner" }, SHAPE],
+    [{ choice: "rule", voids: ["nope"] }, "要作废的只能是列出来的那几条，刷新页面后再试。"],
+    [{ choice: "only", voids: [old] }, "只管这一只，就不记规矩，也不作废旧的。"],
+    [{ choice: "edited", text: "字".repeat(201), voids: [old] }, "规矩最多 200 个字。"],
+  ]) {
+    const refused = await post(input);
+    assert.deepEqual([refused.status, refused.data.error.message], [400, message], JSON.stringify(input));
+  }
+  const missing = await post({ choice: "rule" }, `/api/lines/teach/${opId(9)}/settle`);
+  assert.deepEqual([missing.status, missing.data.error.message], [400, "没有这条例子，刷新页面后再试。"]);
+  assert.equal((await post({ choice: "rule" }, "/api/lines/teach/%ZZ/settle")).status, 400);
+  assert.equal((await call("POST", path, { headers: JSON_HEADERS, body: "{" })).status, 400);
+  assert.deepEqual([settled(), texts()], [[], ["先比身位。"]]);
+});
+
+test("an example withdrawn leaves its rule", async (t) => {
+  const { post, memory, texts } = await settleServer(t);
+  const { data } = await post({ choice: "rule" });
+  const path = `/api/lines/teach/${OP}/void`;
+  assert.deepEqual((await post(undefined, path)).data, { voided: true, ruleKept: true });
+  assert.deepEqual(texts(), [DRAFTED, "先比身位。"]);
+  // Voided on the 记忆 tab, it is no longer there to speak of.
+  memory.voidRule(data.rule.id, { opId: opId(3) });
+  assert.deepEqual((await post(undefined, path)).data, { voided: true, ruleKept: false });
+});
+
+test("a memory that cannot be read stops the settling, not the taking back", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const { post, memoryStore, settled } = await settleServer(t);
+  memoryStore.readLines = () => { throw new Error("EACCES"); };
+  assert.equal((await post({ choice: "rule" })).status, 503);
+  assert.deepEqual(settled(), []);
+  const taken = await post(undefined, `/api/lines/teach/${OP}/void`);
+  assert.deepEqual([taken.status, taken.data], [200, { voided: true, ruleKept: false }]);
+});
+
+test("the new rule reaches the next evidence, the draft never does", async (t) => {
+  const saved = process.env.LUNHUI_LINES_MODEL;
+  t.after(() => (saved === undefined ? delete process.env.LUNHUI_LINES_MODEL : (process.env.LUNHUI_LINES_MODEL = saved)));
+  process.env.LUNHUI_LINES_MODEL = "on";
+  t.mock.method(console, "log", () => {});
+  for (const settles of [false, true]) {
+    const store = await tempStore(t);
+    const entry = { v: 1, at: "2026-12-07T01:00:00.000Z", by: "owner", run: null, why: "", evidence: [] };
+    store.appendLine("lines.jsonl", { ...entry, id: "k1", kind: "line.create", line: { id: "L1", name: "老题材", catalyst: "", events: [], links: [], pending: false } });
+    store.appendLine("teachings.jsonl", { v: 1, kind: "example", id: OP, opId: OP, at: entry.at, by: "owner", lineId: "L1", lineName: "老题材", themeId: "q", symbol: "sz000666", name: "名6", day: "2026-12-04",
+      identity: "跟风", why: "只靠参股", answerId: "a0", before: null, evidenceFile: null });
+    store.appendLine("teachings.jsonl", { v: 1, kind: "judged", id: "j1", at: entry.at, exampleId: OP, run: "r1", answerId: "a1", after: null, lesson: { text: DRAFTED, same: null, against: [] } });
+    // The line's own stocks are in the day book, the new word's in the pool.
+    const cache = await tempStore(t);
+    const seal = (n, r) => ({ s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n, r });
+    const up = { ...Object.fromEntries([6, 7, 8].map((i) => [`sz000${i}${i}${i}`, seal(`名${i}`, "老题材")])), ...Object.fromEntries(CANDIDATE_POOL.stocks.map((s) => [s.symbol, seal(s.name, "新题材")])) };
+    const kept = { up, broken: [], down: [], totals: { up: 6, broken: 0, down: 0 }, truncated: false, reasons: true, facts: true };
+    cache.writeJson("role-days.json", { v: 1, asked: 0, days: { "2026-12-04": kept, "2026-12-07": kept } });
+    const asked = [];
+    const lineModel = { ...fakeModel(), request: async (input) => { asked.push(input); return { status: "skipped", reason: "模型关着。" }; } };
+    const { call } = await serve(t, { store, cache, lineModel, memory: createMemoryService({ store: await tempStore(t) }), poolFetchers: { up: async () => CANDIDATE_POOL, market: NO_POOLS.market }, now: MONDAY_EVENING });
+    if (settles) assert.equal((await call("POST", `/api/lines/teach/${OP}/settle`, { headers: JSON_HEADERS, body: '{"choice":"rule"}' })).status, 201);
+    assert.equal((await call("POST", "/api/review/run")).status, 200);
+    for (let i = 0; i < 100 && asked.length < 2; i++) await new Promise((res) => setTimeout(res, 10));
+    const rulesFor = (kind) => asked.find((input) => input.kind === kind)?.evidence.rules;
+    assert.deepEqual(rulesFor("close"), settles ? [DRAFTED] : [], "the namer's");
+    assert.deepEqual(rulesFor("answer")?.map((rule) => rule.text), settles ? [DRAFTED] : [], "the answerer's");
+  }
 });
 
 // ---- what the owner taught, on the board ----

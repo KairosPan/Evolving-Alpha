@@ -18,7 +18,8 @@
 // one with adopt() (which asks first when that would overwrite what the owner
 // settled since, or a stock taught), or settles one with a reason with teach()
 // (theme.change, action "role"; the reason is kept as an example in
-// teachings.jsonl, and the line is judged again at once), and an owner's theme takes
+// teachings.jsonl, and the line is judged again at once), and says with settle()
+// what becomes of the rule drafted from it (line-settle.mjs); an owner's theme takes
 // an answer's ignition with adoptIgnition(). Theme writes are recorded with
 // the whole theme before and after, so the rules' hand-edit check still finds
 // the agent's own last write, and every one can be undone.
@@ -45,6 +46,7 @@ import { noRoomReason } from "./themes-service.mjs";
 import { DEFAULT_ROLE_WORDS, identityOf, withIdentity } from "./role-identity.mjs";
 import { shortRole } from "./role-tracks.mjs";
 import { conflict } from "./line-teachings.mjs";
+import { ruleOfExample, settleExample } from "./line-settle.mjs";
 import { NOT_IN_DAY_BOOK } from "./line-answerer.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
@@ -295,6 +297,8 @@ export function createLineService({
   askTimeoutMs = ASK_TIMEOUT_MS,
   answers = null,
   teachings = null,
+  // The 记忆 tab's service (memory-service.mjs), or what gives it: where settle() records and voids rules.
+  memory = null,
   evidenceOf = () => null,
   answerer = null,
   inSession = (at) => getWorkbenchPhase(at).phase === "mid",
@@ -1418,7 +1422,26 @@ export function createLineService({
     const book = openTeachings();
     if (!book.byId(id)) throw new RangeError(NO_EXAMPLE);
     book.void({ targetId: id, why: "你撤掉的" });
-    return { voided: true };
+    return { voided: true, ruleKept: ruleKeptOf(id) };
+  }
+
+  const memoryService = () => (typeof memory === "function" ? memory() : memory);
+  // Whether the rule recorded from an example is still in force. A memory that cannot be read does not hold the taking back.
+  function ruleKeptOf(id) {
+    try {
+      const rule = memoryService() ? ruleOfExample(memoryService(), id) : null;
+      return rule !== null && memoryService().rules().some((x) => x.id === rule.id);
+    } catch (error) {
+      log(`撤了例子，由它写成的规矩还在不在没查出来：${error?.message ?? error}`);
+      return false;
+    }
+  }
+
+  function settleNow({ id, choice, text, voids }) {
+    const book = openTeachings();
+    const example = book.byId(id);
+    if (!example) throw new RangeError(NO_EXAMPLE);
+    return settleExample({ example, lesson: book.lessonOf(id), choice, text, voids, memory: memoryService(), book });
   }
 
   async function adoptIgnitionNow({ themeId, answerId }) {
@@ -1707,7 +1730,15 @@ export function createLineService({
      * @returns {{ state: "queued"|"running"|"plan"|"left", reason: string|null }|null}
      */
     judgingOf,
-    /** An example taken back; the list stays as it is. @throws {RangeError} when there is none */
+    /**
+     * What the owner says of the rule drafted from an example: "rule" or "edited"
+     * (with `text`) records it, `voids` the old ones voided for it, "only" neither.
+     * Cut off half way, sending it again finishes it; settled already, it gives what was settled.
+     * @returns {Promise<{ settled: object, rule: { id, text }|null, duplicate: boolean }>}
+     * @throws {RangeError} for the page
+     */
+    settle: (input) => serial(() => settleNow(input)),
+    /** An example taken back; the list and the rule written from it (`ruleKept`: in force) stay. @throws {RangeError} when there is none */
     voidTeaching: (id) => serial(() => voidTeachingNow(id)),
     /** The owner takes an answer's ignition and driver onto a theme. @throws {RangeError} */
     adoptIgnition: (input) => serial(() => adoptIgnitionNow(input)),

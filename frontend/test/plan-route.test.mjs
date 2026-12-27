@@ -8,6 +8,7 @@ import { createWorkbenchServer, liveServerOptions, workbenchInternalsForTests } 
 import { createPlanEvidenceReader, prevCloseOfQuote } from "../plan-evidence-input.mjs";
 import { book as paperBook, look as paperLook } from "./fixtures/paper-books.mjs";
 import { createStore } from "../workbench-store.mjs";
+import { createMemoryService } from "../memory-service.mjs";
 import { PLANS_FILE } from "../plan-ledger.mjs";
 import { ACCOUNT_FILE, orderId } from "../paper-ledger.mjs";
 import { appendLook } from "../look-log.mjs";
@@ -365,6 +366,22 @@ test("evidence too big even trimmed fails the round on record", async (t) => {
   await assert.rejects(planEvidence("close", TARGET, "2026-12-18T21:29:30+08:00"), RangeError);
   const [record] = planRecords(dir);
   assert.deepEqual([record.kind, record.id, record.round, record.ok, record.code], ["round", `${TARGET}:close:1`, "close", false, "EVIDENCE_TOO_BIG"]);
+});
+
+test("the rule drafted from an example reaches the plan only once the owner has settled it", async (t) => {
+  const DRAFT = "主营与题材无关、只靠参股沾上的，判为跟风。";
+  const store = createStore({ dir: tempDir(t, "plan-draft-") });
+  const at = "2026-12-18T10:00:00.000Z";
+  store.appendLine("teachings.jsonl", { v: 1, kind: "example", id: "x1", opId: "x1", at, by: "owner", lineId: "lyou", lineName: "旅游", themeId: "t-travel", symbol: "sz002707", name: "众信旅游", day: "2026-12-18", identity: "跟风", why: "只靠参股", answerId: "a1", before: null, evidenceFile: null });
+  store.appendLine("teachings.jsonl", { v: 1, kind: "judged", id: "j1", at, exampleId: "x1", run: "r1", answerId: "a2", after: null, lesson: { text: DRAFT, same: null, against: [] } });
+  const { server, post } = await start(t, {
+    store, memory: createMemoryService({ store: createStore({ dir: tempDir(t, "plan-draft-memory-") }) }), paper: fakeAccount(), board, now: () => FRIDAY_CLOSE, planModel: stubPlanModel(),
+  });
+  const { planEvidence } = workbenchInternalsForTests(server);
+  const read = () => planEvidence("close", TARGET, "2026-12-18T21:29:30+08:00");
+  assert.ok(!JSON.stringify(await read()).includes(DRAFT));
+  assert.equal((await post("/api/lines/teach/x1/settle", { choice: "rule" })).status, 201);
+  assert.deepEqual((await read()).rules.owner.map((rule) => rule.text), [DRAFT]);
 });
 
 test("the midday round reads the market's limit-ups: the kept pools of the closed days and the 11:30 look's own", async (t) => {

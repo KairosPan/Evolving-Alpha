@@ -27,9 +27,10 @@ import { createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf,
 import { parseNeighborsSwitch } from "./line-neighbors.mjs";
 import { lineOf } from "./line-ledger.mjs";
 import { createAnswerBook } from "./line-answers.mjs";
-import { createAnswerer, isDirty } from "./line-answerer.mjs";
+import { createAnswerer } from "./line-answerer.mjs";
 import { IDENTITIES } from "./line-answer-contract.mjs";
 import { createTeachingBook, GIVE_UP_DAYS } from "./line-teachings.mjs";
+import { wordsProblem } from "./line-settle.mjs";
 import { answerRulesOf, judgmentForAnswer, readWhoLeads } from "./line-answer-evidence.mjs";
 import { isRealDate } from "./line-naming.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
@@ -104,10 +105,8 @@ const PLAN_MAX_WHY = 200;
 // The owner's identity for a stock, with why (POST /api/lines/teach).
 const TEACH_KEYS = ["opId", "answerId", "themeId", "symbol", "identity", "why"];
 const TEACH_IDENTITIES = IDENTITIES.filter((word) => word !== "还看不出");
-const TEACH_MAX_WHY = 200;
-// Room for the longest reason in emoji (one can take some 30 bytes).
+// Room for the longest reason (or rule) in emoji (one can take some 30 bytes).
 const TEACH_BODY_LIMIT = 16 * 1024;
-const graphemes = new Intl.Segmenter("zh", { granularity: "grapheme" });
 // A run's folder name (the plan's, the lines model's).
 const RUN_ID_RE = /^[A-Za-z0-9-]{1,80}$/;
 // Workbench API methods that never write; every other method needs the write guard.
@@ -178,9 +177,8 @@ function teachProblem(input) {
   // A UUID in lower case: the evidence file is named after it.
   if (typeof input.opId !== "string" || !UUID_RE.test(input.opId)) return "操作标识不对，刷新页面后再试。";
   if (!TEACH_IDENTITIES.includes(input.identity)) return `身份只能是：${TEACH_IDENTITIES.join("、")}。`;
-  if (!isFilledText(input.why)) return "写一句为什么。";
-  if ([...graphemes.segment(input.why.trim())].length > TEACH_MAX_WHY) return `原因最多 ${TEACH_MAX_WHY} 个字。`;
-  if (isDirty(input.why) || /https?:|www\./i.test(input.why)) return "原因里不要写段落号或链接，写了那条线晚上就不会问模型。";
+  const why = wordsProblem(input.why, { empty: "写一句为什么。", what: "原因", dirty: "写了那条线晚上就不会问模型。" });
+  if (why) return why;
   if (input.by !== undefined && input.by !== "owner" && input.by !== "claude") return "by 只能是 owner 或 claude。";
   return null;
 }
@@ -775,7 +773,7 @@ export function createWorkbenchServer({
     return (lines = createLineService({
       store: workbenchStore(), themes: themesService(), reasons: lineReasons(), dayBook: roleDayBook(),
       now, log: (line) => console.log(line), namer, answers: answerBook(),
-      teachings: teachingBook, evidenceOf: lineEvidenceOf,
+      teachings: teachingBook, memory: memoryService, evidenceOf: lineEvidenceOf,
       answerer: linesModelOn() ? lineAnswerer() : null,
       wide: linesNeighborsOn(),
       // The day's new words after the close, for the closing round (the run before the morning's).
@@ -1796,6 +1794,21 @@ export function createWorkbenchServer({
           const problem = teachProblem(input);
           if (problem) throw badRequest(problem);
           const result = await adoptThrough(() => lineService().teach({ ...input, why: input.why.trim(), by: input.by ?? "owner" }));
+          json(res, result.duplicate ? 200 : 201, result);
+        },
+      },
+    },
+    {
+      // What the owner says of the rule drafted from an example: record it, in
+      // their own words or not, or not at all, and the old rules voided for it.
+      // One already settled is answered with what was settled.
+      path: /^\/api\/lines\/teach\/([^/]+)\/settle$/,
+      methods: {
+        POST: async (req, res, [id]) => {
+          const input = await body(req, TEACH_BODY_LIMIT);
+          if (!isPlainObject(input) || input.choice === undefined || Object.keys(input).some((key) => !["choice", "text", "voids"].includes(key)))
+            throw badRequest("定规矩只带 choice，另外只能带 text 和 voids。");
+          const result = await adoptThrough(() => lineService().settle({ ...input, id: pathPart(id) }));
           json(res, result.duplicate ? 200 : 201, result);
         },
       },

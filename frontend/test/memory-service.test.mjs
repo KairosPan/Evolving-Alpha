@@ -205,6 +205,16 @@ test("the rules alone name who recorded them, and the judgment they belong to wh
   assert.ok(!("settles" in service.rules()[0]));
 });
 
+test("a rule is found by its id, voided or not, and a record by its opId", () => {
+  const { service } = make(REPO_ROOT);
+  const { record } = service.recordRule({ opId: OP1, text: "退潮不接力。" });
+  assert.deepEqual([service.ruleById(record.id), service.byOpId(OP1)], [record, record]);
+  const { record: gone } = service.voidRule(record.id, { opId: OP2 });
+  assert.deepEqual(service.ruleById(record.id), record);
+  assert.deepEqual(service.byOpId(OP2), gone);
+  assert.deepEqual([service.ruleById(gone.id), service.ruleById("nope"), service.byOpId("nope")], [null, null, null], "a void is no rule");
+});
+
 test("a rule settling an ask shows in place of the ask; one naming only the judgment shows among the related rules", () => {
   const { service } = make(REPO_ROOT);
   service.recordRule({ opId: OP1, text: "身份带日期。", by: "claude", judgment: "who-leads", settles: "dated-identity" });

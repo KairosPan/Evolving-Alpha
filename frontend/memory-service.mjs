@@ -117,6 +117,17 @@ export function createMemoryService({ store, now = () => new Date(), root = REPO
         ({ id, recordedAt, text, by, ...(judgment ? { judgment } : {}), ...(settles ? { settles } : {}) }));
     },
 
+    /** The rule under `id`, voided or not; null when there is none. */
+    ruleById(id) {
+      const record = foldRules(records().records).byId.get(id);
+      return record?.kind === "rule" ? record : null;
+    },
+
+    /** What was recorded under an operation's id, a rule or a void; null when nothing was. */
+    byOpId(opId) {
+      return foldRules(records().records).byOp.get(opId) ?? null;
+    },
+
     recordRule(input) {
       const plan = planRule(records().records, input, clock(), targets());
       if (!plan.duplicate) store.appendLine(RULES_FILE, plan.record);
