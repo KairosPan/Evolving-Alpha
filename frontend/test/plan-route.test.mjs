@@ -13,6 +13,10 @@ import { ACCOUNT_FILE, orderId } from "../paper-ledger.mjs";
 import { appendLook } from "../look-log.mjs";
 import { cleanBuy, cleanPlan, versionRecord } from "./fixtures/plan-fixtures.mjs";
 
+// The server's log lines go to stderr here. On stdout, in Chinese, they land among the messages the
+// test runner reads there and now and then break it ("Unable to deserialize cloned data").
+console.log = console.error;
+
 // Sunday 2026-12-20 10:00 Beijing: no session; the plan block is the next trading day's (2026-12-21).
 const SUNDAY = new Date("2026-12-20T02:00:00Z");
 // Friday 2026-12-18 21:29:30 Beijing: the close round's forced start has passed (21:29:00), its window is open.
