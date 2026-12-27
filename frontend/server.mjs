@@ -1157,19 +1157,21 @@ export function createWorkbenchServer({
 
 
   // What a version's own evidence says for the block, read from its run's folder once it can be read:
-  // the names it gave its line ids (L1 → 旅游) and the owner's identity of each buy (buy id → word).
+  // the names it gave its line ids (L1 → 旅游) and its stocks (sz002017 → 东信和平), and the owner's
+  // identity of each buy (buy id → word).
   const evidenceWordsByRun = new Map();
   function evidenceWordsOf(version) {
-    const none = { lineNames: {}, owners: {} };
+    const none = { lineNames: {}, stockNames: {}, owners: {} };
     const run = version?.run;
     if (!isFilled(run) || !RUN_ID_RE.test(run)) return none;
     if (evidenceWordsByRun.has(run)) return evidenceWordsByRun.get(run);
-    const words = { lineNames: {}, owners: {} };
+    const words = { lineNames: {}, stockNames: {}, owners: {} };
     try {
       const evidence = JSON.parse(readFileSync(join(plansRunDir, run, "evidence.json"), "utf8"));
       const lines = Array.isArray(evidence?.lines) ? evidence.lines : [];
       for (const line of lines)
         if (isFilled(line?.id) && typeof line.name === "string") words.lineNames[line.id] = line.name;
+      for (const [symbol, stock] of Object.entries(evidence?.stocks ?? {})) if (isFilled(stock?.name)) words.stockNames[symbol] = stock.name;
       for (const buy of Array.isArray(version.plan?.buys) ? version.plan.buys : []) {
         const owner = ownerIdentityOf({ lines }, buy);
         if (owner) words.owners[buy.id] = owner;

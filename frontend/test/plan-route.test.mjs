@@ -13,6 +13,10 @@ import { ACCOUNT_FILE, orderId } from "../paper-ledger.mjs";
 import { appendLook } from "../look-log.mjs";
 import { cleanBuy, cleanPlan, versionRecord } from "./fixtures/plan-fixtures.mjs";
 
+// The server's log lines go to stderr here. On stdout, in Chinese, they land among the messages the
+// test runner reads there and now and then break it ("Unable to deserialize cloned data").
+console.log = console.error;
+
 // Sunday 2026-12-20 10:00 Beijing: no session; the plan block is the next trading day's (2026-12-21).
 const SUNDAY = new Date("2026-12-20T02:00:00Z");
 // Friday 2026-12-18 21:29:30 Beijing: the close round's forced start has passed (21:29:00), its window is open.
@@ -175,6 +179,22 @@ test("GET /api/plan answers the view", async (t) => {
   // The owner's identity too: the buy calls 凯撒旅业 总龙 as the owner does.
   assert.deepEqual([res.body.rows[0].detail.ownerIdentity, res.body.rows[0].detail.ownerSame], ["总龙", true]);
   assert.equal(res.body.rows[2].head, "地产这条线");
+});
+
+test("GET /api/plan calls a stock the plan only mentions by the name in the version's own evidence", async (t) => {
+  const { dir, store, runs } = planned(t);
+  const plan = cleanPlan({
+    buys: [cleanBuy({ require: [{ kind: "changeNow", symbol: "sz002050", min: 3 }] })], holds: [],
+    skips: [{ target: "sz002017", why: "不追明牌补涨。" }, { target: "sz002086", why: "不接尾盘烂板。" }],
+  });
+  writeFileSync(join(dir, PLANS_FILE), `${JSON.stringify(versionRecord(plan))}\n`);
+  writeFileSync(join(runs, "run-1", "evidence.json"), JSON.stringify({
+    lines: [], stocks: { sz002050: { name: "三花智控", prevCloseCents: 3604 }, sz002017: { name: "东信和平", prevCloseCents: 2234 }, sz002086: { name: null, prevCloseCents: 761 } },
+  }));
+  const { get } = await start(t, { store, paper: fakeAccount(), plansRunDir: runs, planModel: stubPlanModel() });
+  const { rows } = (await get("/api/plan")).body;
+  assert.deepEqual(rows[0].detail.require, ["三花智控 涨幅不少于 +3%"]);
+  assert.deepEqual(rows.filter((row) => row.kind === "skip").map((row) => row.head), ["东信和平", "sz002086"], "without a name in the evidence, the code");
 });
 
 test("both void routes need the token and the same origin", async (t) => {

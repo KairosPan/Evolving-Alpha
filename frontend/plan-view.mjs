@@ -246,6 +246,8 @@ function trialOf(first, date) {
  *   rounds: plan-rounds status(); model: plan-model status();
  *   trial: the first target day that had a version (plan-ledger firstPlanDate), null when none yet;
  *   lineNames: the version in force's evidence, line id → name (optional; ids are shown without it);
+ *   stockNames: the same evidence's stocks, code → name, for those the plan only mentions (a skip, a
+ *     condition on another stock; optional, codes are shown without it);
  *   owners: the same evidence's owner identity of each buy, buy id → one of the 12 words (optional).
  * → { simulated, trial, trialDay, stopped, forDay, date, made, stance, none, rows, note }; each row
  *   { entryId, kind, head, sub, status, detail, canVoid } (detail null for a skip). `stopped` is the
@@ -254,7 +256,7 @@ function trialOf(first, date) {
  */
 export function planView({
   today, clock, phase, date = undefined, plans = null, state = null, paper = null, rounds = null, model = null, trial = null,
-  lineNames = {}, owners = {}, calendar = { isKnownTradingDate }, ledgerError = null,
+  lineNames = {}, stockNames = {}, owners = {}, calendar = { isKnownTradingDate }, ledgerError = null,
 }) {
   const day = date ?? planDayOf({ today, phase, calendar });
   const at = instant(today, clock);
@@ -286,7 +288,7 @@ export function planView({
   for (const item of [...(plan.buys ?? []), ...(plan.holds ?? [])]) if (item.name) names.set(item.symbol, item.name);
   for (const order of orders) if (order.name && !names.has(order.symbol)) names.set(order.symbol, order.name);
   for (const position of positions.values()) if (position.name && !names.has(position.symbol)) names.set(position.symbol, position.name);
-  const nameOf = (symbol) => names.get(symbol) ?? null;
+  const nameOf = (symbol) => names.get(symbol) ?? stockNames?.[symbol] ?? null;
   const lineOf = (id) => (id ? lineNames?.[id] ?? id : null);
   const planId = `p-${day.replaceAll("-", "")}`;
 
