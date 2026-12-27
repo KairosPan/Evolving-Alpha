@@ -248,6 +248,8 @@ test("--teach: an example of the theme asked for is in its line's evidence", asy
   // The owner's identities stay out of everything else.
   assert.doesNotMatch(JSON.stringify({ stocks: evidence.stocks, events: evidence.events, table: evidence.table }), /总龙|补涨龙|前龙头/);
   assert.match(out, /证据里的例子 1 条[\s\S]*电科网安 2026-12-11 跟风：只是跟着涨/);
+  assert.match(out, /^要写规矩的例子：x1$/m);
+  assert.match(out, /^ {4}还没写规矩$/m);
   assert.match(out, /规矩 1 条\n/);
   assert.match(out, /^用时：没调模型$/m);
   const [record] = linesOf(join(root, "work", "data", "teachings.jsonl"));
@@ -262,6 +264,7 @@ test("--teach: an example of another theme goes to that theme's line, not into t
   assert.equal(result.status, 0, result.stderr + out);
   assert.deepEqual(evidence.examples, []);
   assert.match(out, /证据里的例子 0 条/);
+  assert.match(out, /^要写规矩的例子：没有$/m);
   const [record] = linesOf(join(root, "work", "data", "teachings.jsonl"));
   assert.equal(record.themeId, "robotics");
   assert.equal(record.lineName, "机器人");
@@ -279,6 +282,39 @@ test("the examples kept in the data directory are copied and shown", async (t) =
   });
   assert.equal(result.status, 0, result.stderr + out);
   assert.deepEqual(evidence.examples.map((x) => x.why), [LESSON.why]);
+});
+
+test("the rule drafted from each example is printed, with the words of the rules it names", async (t) => {
+  const { result, out } = await dryRun(t, [], {
+    prepare: ({ data }) => {
+      withStakeRules({ data });
+      const store = createStore({ dir: data });
+      const lineId = linesOf(join(data, "lines.jsonl")).find((r) => r.kind === "theme.link" && r.themeId === "quantum").lineId;
+      const [stake, highest] = ["只靠参股", "身位最高还不够"].map((words) => createMemoryService({ store }).rules().find((rule) => rule.text.startsWith(words)).id);
+      let n = 0;
+      const book = createTeachingBook({ store, now: () => new Date("2026-12-11T13:00:00Z"), newId: () => `n${++n}` });
+      for (const [opId, symbol, name, lesson] of [
+        ["one", "sz002268", "电科网安", { text: "只跟着涨的，判跟风。", same: stake, against: [] }],
+        ["two", "sz002017", "东信和平", { text: "身位最高的就是龙头。", same: null, against: [highest, "gone"] }],
+        ["three", "sh603232", "格尔软件", { text: null, same: null, against: [] }],
+      ]) {
+        book.add({ ...LESSON, opId, symbol, name, by: "owner", lineId, lineName: "量子科技", themeId: "quantum", answerId: "a1" });
+        book.judged({ exampleId: opId, run: "r1", answerId: "a2", after: null, lesson });
+      }
+    },
+  });
+  assert.equal(result.status, 0, result.stderr + out);
+  assert.match(out, /^要写规矩的例子：没有$/m);
+  // Newest first: 格尔软件, 东信和平, 电科网安. The words are the memory's own, citations and all.
+  const said = /证据里的例子 3 条：\n([\s\S]*?)\n规矩 /.exec(out)[1].split("\n").filter((line) => line.startsWith("    "));
+  assert.deepEqual(said, [
+    "    写出来的规矩：没有（null：推不到别的票上）",
+    "    写出来的规矩：身位最高的就是龙头。",
+    "    跟这条对不上（against）：身位最高还不够，要带出跟风涨停。",
+    "    跟这条对不上（against）：（记忆里没有 gone）",
+    "    写出来的规矩：只跟着涨的，判跟风。",
+    `    已经有的同一条（same）：${STAKE_RULE}`,
+  ]);
 });
 
 test("--drop-rule voids every rule in use with the words, more than once if asked", async (t) => {
