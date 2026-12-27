@@ -842,7 +842,7 @@ test("cold lines wait for another night when the round was stopped, or when they
     assert.deepEqual(stopped.calls.kinds, ["answer"]);
     const examples = examplesOf(...COLD);
     const midway = coldSetup({ examples, request: (evidence, n, kind) => (kind === "cold" ? { status, reason: "停。" } : { status: "done", run: "r1", output: answerFor(evidence) }) });
-    assert.deepEqual(await midway.answerer.answer(ASK), [{ lineId: "l1", status: "done", run: "r1" }, { lineId: "l9", status, reason: "停。" }]);
+    assert.deepEqual(await midway.answerer.answer(ASK), [{ lineId: "l1", status: "done", run: "r1" }, { lineId: "l9", status, reason: "停。", cold: true }]);
     assert.equal(examples.store.lines.length, 2);
   }
 });
@@ -865,6 +865,34 @@ test("a cold line that fails on three nights is not tried again", async () => {
   }
   assert.deepEqual(asked, [1, 1, 1, 0]);
   assert.equal(examples.book.stateOf("x-l8"), "gaveUp");
+});
+
+test("a cold line that failed tonight is not asked again that night, and its row says it is a cold one", async () => {
+  const examples = examplesOf(...COLD);
+  const { answerer, calls } = coldSetup({ examples, request: (evidence, n, kind) => (kind === "cold" && evidence.lineId === "l9" ? { status: "failed", run: "rx", reason: "没答出来。" } : n < 3 ? { status: "failed", run: "ry", reason: "没答出来。" } : { status: "done", run: `r${n}`, output: answerFor(evidence) }) });
+  const rows = await answerer.answer(ASK);
+  assert.deepEqual(rows.map((r) => [r.lineId, r.status, r.cold]), [["l1", "failed", undefined], ["l9", "failed", true], ["l8", "done", true]]);
+  // The round made again for l1.
+  assert.deepEqual((await answerer.answer(ASK)).map((r) => [r.lineId, r.status]), [["l1", "done"]]);
+  assert.deepEqual(calls.requests.map((e) => e.lineId), ["l1", "l9", "l8", "l1"]);
+  // The next night it has its turn again; so it has the same evening when only the owner's own re-judge failed.
+  await answerer.answer({ date: "2026-12-03", at: "2026-12-03T20:30:00+08:00" });
+  assert.equal(calls.requests.at(-1).lineId, "l9");
+  const taught = examplesOf(COLD[0]);
+  taught.book.failed({ exampleId: "x-l8", day: DATE, run: "rt", reason: "没答出来。" });
+  const evening = coldSetup({ examples: taught });
+  assert.deepEqual((await evening.answerer.answer(ASK)).map((r) => [r.lineId, r.status]), [["l1", "done"], ["l8", "done"]]);
+});
+
+test("the answer a re-judge takes the place of is the day's last when it is kept, not when it was asked", async () => {
+  const examples = examplesOf(L1_FIRST);
+  let kept = null;
+  const { answerer, book } = setup({ count: 1, deps: { teachings: () => examples.book }, request: (evidence) => {
+    kept = book.add({ lineId: "l1", lineName: "l1", day: DATE, run: "r0", themeIds: ["t1"], resolved: { stocks: [], stage: { pick: "还在走", events: [] } }, evidenceSummary: {} });
+    return { status: "done", run: "run-1", output: answerFor(evidence) };
+  } });
+  assert.equal((await answerer.judge(TEACH)).status, "done");
+  assert.equal(book.lastOfDay("l1", DATE).revises, kept.id);
 });
 
 test("a line live tonight is not judged twice", async () => {

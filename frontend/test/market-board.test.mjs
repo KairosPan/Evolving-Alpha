@@ -1299,7 +1299,8 @@ test("the model's 总龙 leads when the owner gave none", async () => {
 });
 
 test("what the owner taught rides along, with no answer yet too", async () => {
-  const taught = [{ id: "x1", symbol: "sz002268", state: "waiting", cold: false, skipped: false }];
+  const taught = [{ id: "x1", symbol: "sz002268", state: "waiting", cold: false, skipped: false,
+    judging: { state: "running", reason: null }, proposal: { text: "只靠参股的判跟风。", against: [] }, closed: null, changed: [{ name: "千里科技", from: "前龙头", to: "龙头" }] }];
   const passes = [];
   const board = (got, themes = [DRAGON_THEME(["龙头", "", "跟风"])]) => setup({ themes, records: DRAGON_RECORDS, now: "2026-12-09T08:00:00Z",
     answerOf: (themeId, date, pass) => { passes.push(pass); return got; } }).service;

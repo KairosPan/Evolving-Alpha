@@ -29,7 +29,8 @@
 //      they are "waiting": nothing on record, the service asks again later.
 //   5. A round that was not stopped then judges the lines gone cold: an example
 //      waits on them and they are not live now, so each is judged for the day
-//      it was taught (kind "cold"), as judge() does.
+//      it was taught (kind "cold"), as judge() does; one that failed is not
+//      asked again the same night, though the round may be made again.
 //
 // judge(): one line judged again for a day that has its answer, right after the
 // owner taught it ("teach"). Kept as one more answer of that day; the theme is
@@ -103,6 +104,9 @@ export function createAnswerer({
   dayBook = null, dayWaitMs = DAY_WAIT_MS, dayPollMs = DAY_POLL_MS, sleep = realSleep, clock = () => Date.now(),
   now = () => new Date(),
 }) {
+  // The cold lines that failed in the rounds of `date`: they have had their turn that night.
+  let coldFailed = { date: null, lines: new Set() };
+
   const say = (line) => {
     try { log(line); } catch { /* the log is best effort */ }
   };
@@ -343,9 +347,9 @@ export function createAnswerer({
     return { lineId, status: "failed", reason, ...(run ? { run } : {}) };
   }
 
-  // One line asked. `again`: null in the evening round; { revises, triedOn } when
-  // the line is judged again: `revises` the answer it takes the place of, `triedOn`
-  // the day a failure counts for (`date` stays the same however often it is tried).
+  // One line asked. `again`: null in the evening round; { triedOn } when the line
+  // is judged again: the day a failure counts for (`date` stays the same however
+  // often it is tried).
   async function answerLine({ entry, date, at, shared, kind = "answer", again = null }) {
     const { lineId, lineName, themes, live } = entry;
     // A line without a theme has its facts under no theme: its answer names none.
@@ -398,7 +402,8 @@ export function createAnswerer({
     const record = value(book).add({
       lineId, lineName, day: date, run: reply.run, themeIds, resolved,
       evidenceSummary: { from: lead.from, ignition: lead.ignition ?? null, columns: list(lead.columns).map(({ symbol, name }) => ({ symbol, name })) },
-      asked, ...(again ? { revises: again.revises } : {}),
+      // Read now, not before the run: the day may have had another answer since.
+      asked, ...(again ? { revises: value(book).lastOfDay(lineId, date)?.id ?? null } : {}),
     });
     const symbolOf = new Map(evidence.examples.map((example) => [evidence.hidden.examples.get(example.id), evidence.hidden.stocks.get(example.stock)]));
     // One judged before is judged again only for the rule drafted from it now.
@@ -440,8 +445,7 @@ export function createAnswerer({
       if (!line) return gone();
       entry = entryOf(line, await factsByLine(day, [line], false), day);
       if (!entry) return gone();
-      const again = { revises: value(book).lastOfDay(lineId, day)?.id ?? null, triedOn };
-      return await answerLine({ entry, date: day, at, shared: await sharedFor(day, tell), kind, again });
+      return await answerLine({ entry, date: day, at, shared: await sharedFor(day, tell), kind, again: { triedOn } });
     } catch (error) {
       const named = entry ?? { lineId, lineName: lineId };
       say(`重判这条线出错了（${named.lineName}）：${messageOf(error)}`);
@@ -457,11 +461,13 @@ export function createAnswerer({
     } catch (error) {
       tell(`例子没读到，冷下来的线这一轮不判：${messageOf(error)}`);
     }
+    if (coldFailed.date !== date) coldFailed = { date, lines: new Set() };
     const results = [];
     for (const { lineId, day } of waiting) {
-      if (!examplesFor({ lineId, lineName: lineId }, tell).must) continue;
+      if (coldFailed.lines.has(lineId) || !examplesFor({ lineId, lineName: lineId }, tell).must) continue;
       const { stop, ...result } = await judgeLine({ lineId, day, at, kind: "cold", triedOn: date, tell });
-      results.push(result);
+      if (result.status === "failed") coldFailed.lines.add(lineId);
+      results.push({ ...result, cold: true });
       if (!stop) continue;
       say(`冷下来的线先不判了：${result.reason}`);
       break;
@@ -478,8 +484,8 @@ export function createAnswerer({
      * { lineId: null, status: "waiting", reason } and no model asked. A plan
      * round that comes up midway leaves the lines not asked yet "waiting".
      * A whole round (no `only`) that was not stopped ends with the lines gone
-     * cold, their results (as judge() gives them) after the others.
-     * @returns {Promise<Array<{ lineId, status: "done"|"failed"|"skipped"|"waiting", reason?, run?, answerId? }>>}
+     * cold, their results (as judge() gives them, with `cold: true`) after the others.
+     * @returns {Promise<Array<{ lineId, status: "done"|"failed"|"skipped"|"waiting", reason?, run?, answerId?, cold? }>>}
      */
     async answer({ date, at, only = null, stripRoles = false }) {
       if (!(await dayLanded(date))) {

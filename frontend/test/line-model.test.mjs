@@ -750,6 +750,29 @@ test("teach queues for the lane, asks once, and counts in both", async (t) => {
   assert.deepEqual([rounds.tried, rounds.failed, rounds.answers, rounds.reasons], [1, 0, { tried: 1, ok: 1 }, []]);
 });
 
+test("a plan round queued behind a taught line still gets the lane before its last start", async (t) => {
+  let end = null;
+  const { model, answerCalls, lane, time } = await timed(t, "21:10:00", { planAhead,
+    // As the runner: over when its time is up, and not before.
+    runAnswer: ({ timeoutMs }) => new Promise((resolve, reject) => { end = time.timers.setTimeout(() => reject(failure("HARNESS_TIMEOUT")), timeoutMs); }) });
+  const held = lane.tryHold("lines");
+  const taught = model.request({ kind: "teach", evidence });
+  await until(() => time.pending() === 1);
+  let planAt = null;
+  const plan = lane.wait("plan-close", { until: beijing("21:30:00") }).then((release) => { planAt = release && time.clock.now; return release; });
+  time.advance(3 * MINUTE);
+  held();
+  await until(() => answerCalls.length === 1 && end !== null);
+  assert.equal(answerCalls[0].timeoutMs, 16.5 * MINUTE, "up to 21:29:30");
+  // In steps, as time goes by: the wake watch looks at the clock.
+  for (let i = 0; i < 33 && planAt === null; i += 1) { time.advance(MINUTE / 2); await settle(); await settle(); }
+  assert.equal((await taught).status, "failed");
+  const release = await plan;
+  assert.ok(release, "the plan round got the lane");
+  assert.ok(planAt < beijing("21:30:00"), planAt.toISOString());
+  release();
+});
+
 test("teach is turned down once the evening's twelve are used", async (t) => {
   const { model, store, answerCalls } = await timed(t, "20:00:00");
   store.writeJson(COUNT_FILE, { v: 1, date: "2026-12-14", runs: 0, intraday: 0, answers: 12, taught: 1 });

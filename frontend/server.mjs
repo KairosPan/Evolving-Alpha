@@ -56,6 +56,7 @@ import { ownerIdentityOf } from "./plan-contract.mjs";
 import { createPlanBook, firstPlanDate, inForce } from "./plan-ledger.mjs";
 import { createPlanExecutor } from "./plan-executor.mjs";
 import { createPlanRounds } from "./plan-rounds.mjs";
+import { nextStartBy } from "./plan-times.mjs";
 import { createKeepAwake } from "./keep-awake.mjs";
 import { planDayOf, planView } from "./plan-view.mjs";
 import { createPlanEvidenceReader } from "./plan-evidence-input.mjs";
@@ -638,13 +639,15 @@ export function createWorkbenchServer({
   // One model run at a time, whoever asks: the naming, the answers and the
   // plan rounds share this lane (model-lane.mjs). 09:20–09:30 is kept for the
   // auction round only on a trading day with the plan rounds on.
+  const plansRunOn = (at) => planRounds === true && isKnownTradingDate(beijing(at).date) === true;
   let lane;
-  const modelLane = () =>
-    (lane ??= createModelLane({ now, reserved: (at) => planRounds === true && isKnownTradingDate(beijing(at).date) === true }));
+  const modelLane = () => (lane ??= createModelLane({ now, reserved: plansRunOn }));
   const lineModelService = () =>
     (lineModel ??= createLineModel({
       store: workbenchStore(), directory: linesRunDir, enabled: linesModelOn(), now, log: (line) => console.log(line),
       lane: modelLane(), configure: configureModel,
+      // An answer leaves the plan rounds their time, on the same days.
+      planAhead: (at) => (plansRunOn(at) ? nextStartBy(at) : null),
     }));
   // What the namer reads besides the pool: the KOLs' posts and the flashes
   // the news tab already holds (nothing is fetched, nobody's tracked list is
@@ -903,13 +906,16 @@ export function createWorkbenchServer({
   };
   const UNREAD = "行情栏没带上所有者教的例子";
   const UNPLACED = "例子是没动静还是没轮到，没算出来";
+  const UNRULED = "起草的规矩跟哪条旧的对不上，没读出来";
   // The line's examples and where each stands, for its card; [] while they
   // cannot be read (one try a board: `pass`).
   function taughtOn(lineId, book, pass) {
     if (pass.unread) return [];
     let taught;
     try {
-      taught = teachingBook().view(lineId).map((example) => standingOf(example, lineId, book));
+      const view = teachingBook().view(lineId);
+      const symbols = new Set(view.map((example) => example.symbol));
+      taught = view.map((example) => ({ ...standingOf(example, lineId, book), ...followUpOf(example, book, symbols, pass) }));
       taughtFaults.delete(UNREAD);
     } catch (error) {
       pass.unread = true;
@@ -917,7 +923,8 @@ export function createWorkbenchServer({
       return [];
     }
     const day = book.lastDay();
-    const passed = day === null ? [] : taught.filter((item) => item.state === "waiting" && book.ofDay(day).some((round) => round.at > item.at));
+    // A line judged again by itself is no round of the day: the others had no turn in it.
+    const passed = day === null ? [] : taught.filter((item) => item.state === "waiting" && book.ofDay(day).some((round) => round.at > item.at && !Object.hasOwn(round, "revises")));
     if (passed.length) {
       if (pass.live === undefined) pass.live = liveIdsAfter(day);
       if (pass.live) for (const item of passed) item[pass.live.has(lineId) ? "skipped" : "cold"] = true;
@@ -938,6 +945,43 @@ export function createWorkbenchServer({
     // An older failure's reason stays in the book once the example is judged.
     if (!["failed", "gaveUp"].includes(item.state)) item.reason = null;
     return item;
+  }
+  // What came of an example: how far its line's re-judge got, the rule drafted
+  // from it while the owner has not said (never shown to the model), how that
+  // closed, and what else the re-judge changed (`taught`: the line's taught stocks).
+  function followUpOf({ id, lesson, settled, open, answerId }, book, taught, pass) {
+    // Its closing record may not have been written: the lesson says as much.
+    const drafted = lesson === null || open ? null : lesson.same !== null ? "same" : lesson.text === null ? "only" : null;
+    const choice = settled?.choice ?? drafted;
+    return {
+      judging: lineService().judgingOf?.(id) ?? null,
+      proposal: open ? { text: lesson.text, against: lesson.against.map((ruleId) => rulesInForce(pass).get(ruleId)).filter(Boolean) } : null,
+      closed: choice === null ? null : { choice, sameDay: choice === "same" ? rulesInForce(pass).get(settled?.ruleId ?? lesson?.same)?.day ?? null : null },
+      changed: changedBy(answerId, book, taught),
+    };
+  }
+  // The identities a re-judge gave otherwise than the answer it took the place of; [] for an evening's answer.
+  function changedBy(answerId, book, taught) {
+    const answer = answerId === null ? null : book.byId(answerId);
+    const before = answer?.revises ? book.byId(answer.revises) : null;
+    if (!before) return [];
+    const was = new Map((before.answer?.stocks ?? []).map((stock) => [stock.symbol, stock.identity]));
+    return (answer.answer?.stocks ?? [])
+      .filter(({ symbol, identity }) => !taught.has(symbol) && was.has(symbol) && was.get(symbol) !== identity)
+      .map(({ symbol, name, identity }) => ({ name, from: was.get(symbol), to: identity }));
+  }
+  // The owner's rules in force as the card shows them, by id: { id, text, day, settles }.
+  // Read once a board; none while they cannot be read.
+  function rulesInForce(pass) {
+    if (pass.rules) return pass.rules;
+    try {
+      pass.rules = new Map(memoryService().rules().map(({ id, text, recordedAt, settles }) => [id, { id, text, day: beijing(new Date(recordedAt)).date, settles: Boolean(settles) }]));
+      taughtFaults.delete(UNRULED);
+    } catch (error) {
+      pass.rules = new Map();
+      taughtFault(UNRULED, error);
+    }
+    return pass.rules;
   }
   // The ids of every line live on `day`, once its answer round is over: a
   // waiting example's line had no turn (`skipped`) when it is one of them, and

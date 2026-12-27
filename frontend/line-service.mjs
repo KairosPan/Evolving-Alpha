@@ -18,7 +18,7 @@
 // one with adopt() (which asks first when that would overwrite what the owner
 // settled since, or a stock taught), or settles one with a reason with teach()
 // (theme.change, action "role"; the reason is kept as an example in
-// teachings.jsonl), and an owner's theme takes
+// teachings.jsonl, and the line is judged again at once), and an owner's theme takes
 // an answer's ignition with adoptIgnition(). Theme writes are recorded with
 // the whole theme before and after, so the rules' hand-edit check still finds
 // the agent's own last write, and every one can be undone.
@@ -45,6 +45,7 @@ import { noRoomReason } from "./themes-service.mjs";
 import { DEFAULT_ROLE_WORDS, identityOf, withIdentity } from "./role-identity.mjs";
 import { shortRole } from "./role-tracks.mjs";
 import { conflict } from "./line-teachings.mjs";
+import { NOT_IN_DAY_BOOK } from "./line-answerer.mjs";
 import { getMarketSession, getWorkbenchPhase, previousTradingDates } from "./market-calendar.mjs";
 import { MAX_CANDIDATES, newsLinks } from "./line-naming.mjs";
 import { newWordCandidates } from "./new-word-candidates.mjs";
@@ -58,14 +59,17 @@ const POOL_URL = "https://data.10jqka.com.cn/datacenterph/limitup/limtupInfo.htm
 const CHANGED_SINCE = "这个题材之后又改过，撤回会盖掉后来的改动。先在行情栏里改它。";
 const CLOSE_MIN_LIMIT_UPS = 3;
 const ASK_TIMEOUT_MS = 5_000;
-// A close's answer whose day was not in the day book yet is tried again this
-// often, this many times at most (same date).
+// A close's answer whose day was not in the day book yet, or that a plan round
+// goes before, is tried again this often, this many times at most (same date);
+// so is a taught line's re-judge.
 const ANSWER_RETRY_MS = 10 * 60_000;
 const ANSWER_RETRIES = 6;
 // A close round the model did not come through for (its naming, or a line's
 // answer) is made again this long after, this many times a day at most.
 const CLOSE_RETRY_MS = 30 * 60_000;
 const CLOSE_RETRIES = 2;
+const MODEL_OFF = "模型关着。";
+const JUDGE_ERRORED = "这一轮出错了。";
 const DECIDE_BY = new Set(["model", "owner", "session"]);
 const AGENT_BY = new Set(["model", "session"]);
 const ROUND_WORDS = new Set(Object.values(ROUND_WHY));
@@ -255,13 +259,15 @@ function textOf(r, byId) {
  *   another identity voids its example;
  *   evidenceOf: (run) => what the model was shown in an answer's run, or null
  *   when it is gone: kept with the example taught on that answer;
- *   answerer: { answer({ date, at }) } (line-answerer.mjs) or null: after each
+ *   answerer: { answer({ date, at }), judge({ lineId, day, at, kind }) }
+ *   (line-answerer.mjs) or null: after each
  *   close, once its naming call has ended (named or not, and with nothing to
  *   name), the closed day is answered; settled() waits for it too. An answer
- *   that comes back "waiting" (the day not in the day book yet) is tried
- *   again every answerRetryMs, answerRetries times at most; no answer is
+ *   that comes back "waiting" (the day not in the day book yet, or a plan
+ *   round going first) is tried again every answerRetryMs, answerRetries times at most; no answer is
  *   started while the session is open (inSession(now())), a retry that falls
- *   in it is dropped, logged. setTimer/clearTimer: the retries' timers.
+ *   in it is dropped, logged. A stock taught has its line judged again on the
+ *   same queue, in the session too. setTimer/clearTimer: the retries' timers.
  *   newWordsOf: (date) => { record, earlier } | null (new-words-service.mjs
  *   closeInputOf): the day's new words after the close; the closing round
  *   hands those still waiting for the model after the regular candidates
@@ -405,11 +411,12 @@ export function createLineService({
 
   // The "who leads" answers of a closed day, once `before` (its naming call)
   // has ended, named or not. One round at a time, in the order asked (they
-  // all wait on one queue). Never during the session. A round that waits for
-  // the day book is tried again every answerRetryMs (`waits`: the rounds that
+  // all wait on one queue, the re-judges of taught lines with them). Never
+  // during the session. A round that waits for the day book, or for a plan round
+  // to go first, is tried again every answerRetryMs (`waits`: the rounds that
   // waited so far for this day); one where the model did not come through for
   // a line is tried again in closeRetryMs (closeAgain).
-  const waitTimers = new Map(); // date -> the timer of its next try while the day book is filling
+  const waitTimers = new Map(); // date -> { timer, plan } of its next try; `plan`: a plan round goes first, not the day book filling
   let answering = Promise.resolve();
   // date -> the close namings and answer rounds queued or going for it (closeSettled)
   const closePending = new Map();
@@ -418,13 +425,16 @@ export function createLineService({
     if (n > 0) closePending.set(date, n);
     else closePending.delete(date);
   };
+  const roundPending = (date) => closePending.has(date) || failTimers.has(date) || retrying.has(date);
   // Whether a naming or answer round of `date` is queued or going, waits for
-  // the day book, or is to be tried again.
-  const answersPending = (date) => closePending.has(date) || waitTimers.has(date) || failTimers.has(date) || retrying.has(date);
+  // the day book or a plan round, or is to be tried again.
+  const answersPending = (date) => roundPending(date) || waitTimers.has(date);
+  // The same for the plan's close round, which must not wait for one that waits for it.
+  const holdsPlan = (date) => roundPending(date) || waitTimers.get(date)?.plan === false;
   function startAnswering(before, { date, at }, waits = 0) {
     if (!answerer) return;
     if (waitTimers.has(date)) {
-      clearTimer(waitTimers.get(date));
+      clearTimer(waitTimers.get(date).timer);
       waitTimers.delete(date);
     }
     pend(date, 1);
@@ -437,27 +447,82 @@ export function createLineService({
         }
         const results = await answerer.answer({ date, at });
         const list = Array.isArray(results) ? results : [];
-        if (list.some((result) => result?.status === "waiting")) retryAnswering(date, waits + 1);
-        // A line the model was asked about and did not come through (a host refusal has no run: asking again changes nothing).
-        else if (list.some((result) => result?.status === "failed" && result.run)) closeAgain(date, "答案");
+        const waiting = list.find((result) => result?.status === "waiting");
+        // The wait comes first: its retry asks a line that failed again too.
+        if (waiting) retryAnswering(date, waits + 1, waiting.reason ?? NOT_IN_DAY_BOOK);
+        // A line the model was asked about and did not come through (a host refusal has no run: asking again changes nothing). One gone cold is asked once a night.
+        else if (list.some((result) => result?.status === "failed" && result.run && !result.cold)) closeAgain(date, "答案");
       })
       .catch((error) => log(`答案这轮没成（${date}）：${error?.message ?? error}`))
       .finally(() => pend(date, -1));
     answering = round;
     keep(round);
   }
-  function retryAnswering(date, waits) {
+  function retryAnswering(date, waits, reason) {
     if (waits > answerRetries) {
-      log(`答案 ${date} 等日线本，再试了 ${answerRetries} 次还没进来，这一天不再试`);
+      log(`答案 ${date} 再试了 ${answerRetries} 次还在等，这一天不再试：${reason}`);
       return;
     }
-    log(`答案 ${date} 等日线本，${Math.round(answerRetryMs / 60_000)} 分钟后再试（第 ${waits} 次）`);
+    log(`答案 ${date} 还要等，${Math.round(answerRetryMs / 60_000)} 分钟后再试（第 ${waits} 次）：${reason}`);
     const timer = setTimer(() => {
-      if (waitTimers.get(date) !== timer) return;
+      if (waitTimers.get(date)?.timer !== timer) return;
       waitTimers.delete(date);
       startAnswering(Promise.resolve(), { date, at: isoOf(now()) }, waits);
     }, answerRetryMs);
-    waitTimers.set(date, timer);
+    waitTimers.set(date, { timer, plan: reason !== NOT_IN_DAY_BOOK });
+  }
+
+  // example id -> how far judging its line again got, since this start:
+  // { state: "queued" | "running" | "plan" (a plan round goes first: asked
+  // again later) | "left" (for the evening's round), reason }.
+  const judgings = new Map();
+  // An example still in use that no round has judged or failed on.
+  const isWaiting = (book, example) => book.stateOf(example.id) === "waiting" && book.pending(example.lineId).some((x) => x.id === example.id);
+  // The line of a stock just taught judged again, for the day of the answer it
+  // corrects: on the answers' queue, in the session too. By its turn a round
+  // before it may have judged the example along, or the owner taken it back:
+  // then nothing is asked. One that waits for a plan round leaves the queue
+  // meanwhile (`waits`: how often it has waited).
+  function startJudging(id, waits = 0) {
+    const put = (state, reason = null) => judgings.set(id, { state, reason });
+    if (!answerer) {
+      put("left", MODEL_OFF);
+      return;
+    }
+    put("queued");
+    const run = answering
+      .then(async () => {
+        const book = teachingBook();
+        const example = book.byId(id);
+        if (!isWaiting(book, example)) {
+          judgings.delete(id);
+          return;
+        }
+        put("running");
+        const lineId = lineOf(state(), example.lineId)?.id ?? example.lineId;
+        const result = await answerer.judge({ lineId, day: example.day, at: isoOf(now()), kind: "teach" });
+        if (result.status === "waiting" && waits < answerRetries) {
+          put("plan", result.reason);
+          setTimer(() => startJudging(id, waits + 1), answerRetryMs);
+        } else if (result.status === "waiting" || result.status === "skipped") put("left", result.reason);
+        else judgings.delete(id);
+      })
+      .catch((error) => {
+        log(`教过的线没重判成（${id}）：${error?.message ?? error}`);
+        put("left", JUDGE_ERRORED);
+      });
+    answering = run;
+    keep(run);
+  }
+  // Null too once a round has judged the example, or failed on it: its own record says so.
+  function judgingOf(id) {
+    const judging = judgings.get(id);
+    if (!judging) return null;
+    try {
+      return teachingBook().stateOf(id) === "waiting" ? { ...judging } : null;
+    } catch {
+      return null; // the examples cannot be read
+    }
   }
 
   // The close of a day as it was handed over (its pool and tags, and its new
@@ -1588,9 +1653,10 @@ export function createLineService({
      * Whether the close of `date` is done for the plan's close round: closeDay
      * ran for it (or, after a restart, catchUp took it up), no naming or answer
      * round of it is queued or going, none waits for the day book, and no retry
-     * of the close's naming or answers is pending (preflight S14).
+     * of the close's naming or answers is pending (preflight S14). Answers that
+     * wait for that very plan round do not count.
      */
-    closeSettled: (date) => closedDays.has(date) && !answersPending(date),
+    closeSettled: (date) => closedDays.has(date) && !holdsPlan(date),
     /** Whether a round that may still answer a line for `date` is to come or going, closed day or not (the board's cards). */
     answersPending,
     // A merge recorded folds the themes that come to share a line at once (not at the next look).
@@ -1622,10 +1688,20 @@ export function createLineService({
      * The owner settles a stock's identity on a theme, with why, from a kept
      * answer; `by` "claude" when Claude writes it down for the owner. The same opId
      * again gives back what was kept, or finishes a try that stopped half way.
+     * An example newly kept has its line judged again, not waited for (judgingOf).
      * @returns {Promise<{ theme: object|null, example: object, duplicate: boolean }>}
      * @throws {RangeError} for the page; else an Error with httpStatus and code
      */
-    teach: (input) => serial(() => teachNow(input)),
+    teach: (input) => serial(async () => {
+      const result = await teachNow(input);
+      if (!result.duplicate) startJudging(result.example.id);
+      return result;
+    }),
+    /**
+     * How far judging an example's line again got, since this start; null when it is over or was never begun.
+     * @returns {{ state: "queued"|"running"|"plan"|"left", reason: string|null }|null}
+     */
+    judgingOf,
     /** An example taken back; the list stays as it is. @throws {RangeError} when there is none */
     voidTeaching: (id) => serial(() => voidTeachingNow(id)),
     /** The owner takes an answer's ignition and driver onto a theme. @throws {RangeError} */

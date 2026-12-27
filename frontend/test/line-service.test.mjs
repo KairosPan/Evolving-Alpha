@@ -11,6 +11,7 @@ import { createNamer } from "../line-model.mjs";
 import { buildNamingEvidence, validateNaming } from "../line-naming.mjs";
 import { createAnswerBook } from "../line-answers.mjs";
 import { createTeachingBook } from "../line-teachings.mjs";
+import { NOT_IN_DAY_BOOK } from "../line-answerer.mjs";
 
 const NOW = "2026-12-14T03:00:00.000Z";
 const T1 = "2026-12-14T02:00:00.000Z";
@@ -2019,7 +2020,7 @@ test("closeSettled is false before the close round, false while answers are pend
   const answerer = {
     answer: async () => {
       await gate.promise;
-      if (!landed) return [{ lineId: null, status: "waiting", reason: "还没进日线本" }];
+      if (!landed) return [{ lineId: null, status: "waiting", reason: NOT_IN_DAY_BOOK }];
       if (failOnce) { failOnce = false; return [failedAnswer]; }
       return [{ lineId: "l1", status: "done", run: "r1" }];
     },
@@ -2402,7 +2403,7 @@ const TEACH_HALF = { httpStatus: 503, code: "TEACH_HALF", message: "名单改了
 // The robot theme (and another with the same stock), an answer about it, and the real book.
 // `state.full`: the example file takes no more lines; `state.unreadable`: it cannot be read;
 // `state.now`: the clock of the service and the book (the answer is kept at NOW).
-async function teachSetup(t, { evidenceOf = () => EVIDENCE, log, answerNow } = {}) {
+async function teachSetup(t, { evidenceOf = () => EVIDENCE, log, answerNow, answerer = null, timers = null, session = null } = {}) {
   const POWER = { ...theme("power", "电力", ["sz000818"]), followers: [{ symbol: "sh600376", name: "首开股份", role: "龙头，另一条线" }] };
   const state = { full: false, unreadable: false, now: NOW };
   let store = null, book = null, n = 0;
@@ -2411,7 +2412,7 @@ async function teachSetup(t, { evidenceOf = () => EVIDENCE, log, answerNow } = {
     return (book ??= createTeachingBook({ store, now: () => state.now, newId: () => `t${++n}` }));
   };
   const asked = [];
-  const all = await setup(t, { seed: [ROBOT, POWER], log, answerNow, deps: { now: () => new Date(state.now), teachings, evidenceOf: (run) => { asked.push(run); return evidenceOf(run); } } });
+  const all = await setup(t, { seed: [ROBOT, POWER], log, answerNow, answerer, timers, session, deps: { now: () => new Date(state.now), teachings, evidenceOf: (run) => { asked.push(run); return evidenceOf(run); } } });
   store = all.store;
   const { appendLine } = store;
   store.appendLine = (name, record) => {
@@ -3049,4 +3050,222 @@ test("an adoption that overwrites nothing of the owner's does not ask", async (t
       assert.equal(all.roleIn("robot", "sh600376"), "前龙头，已断板，参股宇树", by);
     }
   });
+});
+
+// --- What was taught is judged again at once (2026-12-27) --------------------------
+
+const PLAN_FIRST = "排在预案后面。";
+const TODAY_FULL = "今天重判已经 4 次。";
+const flush = async () => { for (let i = 0; i < 10; i += 1) await tick(); };
+// Marks every example of the line that waits, as the answerer does when it came through.
+function judgeWith(book, lineId, state = "judged") {
+  for (const { id } of book().pending(lineId)) {
+    if (state === "judged") book().judged({ exampleId: id, run: "r9", answerId: "a9", after: null });
+    else book().failed({ exampleId: id, day: DATE, run: "r9", reason: "没答出来。" });
+  }
+}
+// The service with an answerer whose judge() is `judge(input, all, n)`.
+async function judgeSetup(t, judge, options = {}) {
+  const asked = [];
+  let all = null;
+  const answerer = { answer: async () => [], ...options.answerer, judge: async (input) => { asked.push(input); return judge(input, all, asked.length); } };
+  all = await teachSetup(t, { log: () => {}, ...options, answerer });
+  return { ...all, judged: asked, judging: (id = "op1") => all.lines.judgingOf(id) };
+}
+const comesThrough = (input, all) => { judgeWith(all.book, input.lineId); return { lineId: input.lineId, status: "done", run: "r9", answerId: "a9" }; };
+
+test("teaching judges the line at once, in the session too", async (t) => {
+  const gate = deferred();
+  const all = await judgeSetup(t, async (...args) => { await gate.promise; return comesThrough(...args); }, { session: true });
+  const { example } = await all.teach();
+  assert.equal(example.id, "op1", "answered before the model is through");
+  await flush();
+  assert.deepEqual(all.judging(), { state: "running", reason: null });
+  assert.deepEqual(all.judged, [{ lineId: all.lineId, day: "2026-12-11", at: NOW, kind: "teach" }], "the day of the answer it corrects");
+  assert.equal(all.lines.answersPending("2026-12-11"), false, "no evening round");
+  gate.resolve();
+  await all.lines.settled();
+  assert.equal(all.judging(), null);
+  assert.equal(all.lines.judgingOf("nothing"), null);
+});
+
+test("the same opId again judges nothing more", async (t) => {
+  const all = await judgeSetup(t, () => ({ status: "skipped", reason: TODAY_FULL }));
+  await all.teach();
+  await all.lines.settled();
+  assert.equal((await all.teach()).duplicate, true);
+  await all.lines.settled();
+  assert.equal(all.judged.length, 1);
+  // Nor does one whose example was not stored, until it is.
+  all.state.full = true;
+  await assert.rejects(all.teach({ opId: "op2", symbol: "sz000409" }), TEACH_HALF);
+  await all.lines.settled();
+  assert.equal(all.judged.length, 1);
+  all.state.full = false;
+  await all.teach({ opId: "op2", symbol: "sz000409" });
+  await all.lines.settled();
+  assert.equal(all.judged.length, 2);
+});
+
+test("a stock taught during a run is judged after it, once", async (t) => {
+  const first = deferred();
+  const all = await judgeSetup(t, async (input, all, n) => {
+    if (n > 1) return comesThrough(input, all);
+    const given = all.book().pending(input.lineId).map((x) => x.id);
+    await first.promise;
+    for (const id of given) all.book().judged({ exampleId: id, run: "r1", answerId: "a1", after: null });
+    return { lineId: input.lineId, status: "done", run: "r1", answerId: "a1" };
+  });
+  await all.teach();
+  await flush();
+  await all.teach({ opId: "op2", symbol: "sz000409" });
+  await flush();
+  assert.deepEqual([all.judged.length, all.judging("op2").state], [1, "queued"]);
+  first.resolve();
+  await all.lines.settled();
+  assert.equal(all.judged.length, 2);
+  assert.deepEqual([all.judging("op1"), all.judging("op2")], [null, null]);
+});
+
+test("two taught before their turn take one run, come through or not", async (t) => {
+  for (const state of ["judged", "failed"]) {
+    const round = deferred();
+    const all = await judgeSetup(t, (input, all) => { judgeWith(all.book, input.lineId, state); return { lineId: input.lineId, status: state === "judged" ? "done" : "failed", run: "r9" }; },
+      { answerer: { answer: async () => { await round.promise; return []; } } });
+    await all.lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+    await all.teach();
+    await all.teach({ opId: "op2", symbol: "sz000409" });
+    await flush();
+    assert.equal(all.judged.length, 0, "the evening's round goes first: one queue");
+    round.resolve();
+    await all.lines.settled();
+    assert.equal(all.judged.length, 1, state);
+    assert.deepEqual([all.judging("op1"), all.judging("op2")], [null, null]);
+  }
+});
+
+test("one judged, taken back or taught anew before its turn is not judged", async (t) => {
+  for (const [what, meanwhile, runs] of [
+    ["judged", (all) => judgeWith(all.book, all.lineId), 0],
+    ["taken back", (all) => all.lines.voidTeaching("op1"), 0],
+    ["taught anew", (all) => all.teach({ opId: "op2", identity: "淘汰" }), 1],
+  ]) {
+    const round = deferred();
+    const all = await judgeSetup(t, comesThrough, { answerer: { answer: async () => { await round.promise; return []; } } });
+    await all.lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+    await all.teach();
+    await meanwhile(all);
+    round.resolve();
+    await all.lines.settled();
+    assert.deepEqual([all.judged.length, all.judging("op1")], [runs, null], what);
+  }
+});
+
+test("a line merged into another is judged by the id it goes by now", async (t) => {
+  const all = await judgeSetup(t, () => ({ status: "done" }));
+  const into = all.lines.state().themes.get("power").lineId;
+  // The example is on the line of its answer, merged before its turn.
+  const teaching = all.teach();
+  const merging = all.lines.decide([{ kind: "line.merge", from: all.lineId, into }], OWNER);
+  await teaching;
+  assert.equal((await merging).applied, 1);
+  await all.teach({ opId: "op2", symbol: "sz000409" });
+  await all.lines.settled();
+  assert.equal(all.judged.at(-1).lineId, into);
+});
+
+test("quota used up: left for the evening, with the reason, nothing failed", async (t) => {
+  const timers = manualTimers();
+  const all = await judgeSetup(t, () => ({ status: "skipped", reason: TODAY_FULL }), { timers });
+  await all.teach();
+  await all.lines.settled();
+  assert.deepEqual(all.judging(), { state: "left", reason: TODAY_FULL });
+  assert.deepEqual([all.book().stateOf("op1"), timers.pending.size], ["waiting", 0]);
+  // The evening's round judges it: nothing is left to say.
+  judgeWith(all.book, all.lineId);
+  assert.equal(all.judging(), null);
+});
+
+test("with the model off, or a fault on the way, it is left with the reason", async (t) => {
+  const off = await teachSetup(t);
+  await off.teach();
+  assert.deepEqual(off.lines.judgingOf("op1"), { state: "left", reason: "模型关着。" });
+  const logged = [];
+  const all = await judgeSetup(t, () => { throw new Error("坏了"); }, { log: (line) => logged.push(line) });
+  await all.teach();
+  await all.lines.settled();
+  assert.deepEqual(all.judging(), { state: "left", reason: "这一轮出错了。" });
+  assert.ok(logged.some((line) => line.includes("坏了")));
+  // The queue goes on.
+  await all.teach({ opId: "op2", symbol: "sz000409" });
+  await all.lines.settled();
+  assert.equal(all.judged.length, 2);
+});
+
+test("near a plan round it waits and comes back", async (t) => {
+  const timers = manualTimers();
+  const all = await judgeSetup(t, (input, all, n) => (n < 3 ? { status: "waiting", reason: PLAN_FIRST } : comesThrough(input, all)), { timers });
+  await all.teach();
+  await all.lines.settled();
+  assert.deepEqual(all.judging(), { state: "plan", reason: PLAN_FIRST });
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [10 * 60_000]);
+  // It does not hold the queue meanwhile.
+  await all.teach({ opId: "op2", symbol: "sz000409" });
+  await all.lines.settled();
+  assert.equal(all.judged.length, 2);
+  timers.fire();
+  await all.lines.settled();
+  assert.deepEqual([all.judged.length, all.judging("op1"), all.judging("op2")], [3, null, null]);
+  timers.fire();
+  await all.lines.settled();
+  assert.equal(all.judged.length, 3, "the other was judged along");
+
+  // Six times more at most, then left.
+  const never = manualTimers();
+  const kept = await judgeSetup(t, () => ({ status: "waiting", reason: PLAN_FIRST }), { timers: never });
+  await kept.teach();
+  await kept.lines.settled();
+  while (never.pending.size) { never.fire(); await kept.lines.settled(); }
+  assert.equal(kept.judged.length, 7);
+  assert.deepEqual([kept.judging(), kept.book().stateOf("op1")], [{ state: "left", reason: PLAN_FIRST }, "waiting"]);
+});
+
+test("the evening round waiting for the plan does not hold the plan up", async (t) => {
+  const timers = manualTimers();
+  const rounds = [];
+  const logged = [];
+  const answerer = { answer: async (input) => {
+    rounds.push(input.date);
+    return rounds.length === 1 ? [{ lineId: "l1", status: "failed", run: "r1", reason: "没答出来。" }, { lineId: "l2", status: "waiting", reason: PLAN_FIRST }] : [{ lineId: "l2", status: "done", run: "r2" }];
+  } };
+  const { lines } = await setup(t, { answerer, timers, now: "2026-12-14T13:25:00.000Z", log: (line) => logged.push(line) });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  assert.equal(lines.closeSettled(DATE), false, "going");
+  await lines.settled();
+  assert.deepEqual([lines.closeSettled(DATE), lines.answersPending(DATE)], [true, true]);
+  assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [10 * 60_000], "the wait asks the failed line again too");
+  assert.ok(logged.some((line) => line.includes(PLAN_FIRST) && line.includes("10 分钟后再试（第 1 次）")));
+  timers.fire();
+  await lines.settled();
+  assert.deepEqual([rounds, lines.closeSettled(DATE), lines.answersPending(DATE), timers.pending.size], [[DATE, DATE], true, false, 0]);
+});
+
+test("a cold line that failed does not have the close made again", async (t) => {
+  const timers = manualTimers();
+  const { lines } = await setup(t, { answerer: { answer: async () => [{ lineId: "l1", status: "done", run: "r1" }, { ...failedAnswer, lineId: "l9", cold: true }] }, timers, now: EVENING });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  assert.deepEqual([timers.pending.size, lines.closeSettled(DATE)], [0, true]);
+});
+
+test("after a restart the example is just waiting", async (t) => {
+  const all = await judgeSetup(t, () => ({ status: "waiting", reason: PLAN_FIRST }), { timers: manualTimers() });
+  await all.teach();
+  await all.lines.settled();
+  const again = createLineService({ store: all.store, themes: all.themes, reasons: null, answers: all.answers, teachings: all.book, answerer: { judge: async () => { throw new Error("not asked"); } }, now: () => new Date(NOW) });
+  assert.equal(again.judgingOf("op1"), null);
+  assert.equal((await again.teach(TAUGHT)).duplicate, true);
+  await again.settled();
+  assert.equal(again.judgingOf("op1"), null);
+  assert.deepEqual(all.book().pendingLines(), [{ lineId: all.lineId, day: "2026-12-11" }], "the evening must judge it");
 });
