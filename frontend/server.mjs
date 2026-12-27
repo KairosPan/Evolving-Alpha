@@ -718,6 +718,7 @@ export function createWorkbenchServer({
     nameOf: (symbol, date) => roleDayBook().days().get(date)?.up?.[symbol]?.n ?? null,
     // The closed day must be in the day book with its reasons before any model is asked.
     dayBook: roleDayBook(),
+    now,
     log: (line) => console.log(line),
   });
   // A closed day's Tonghuashun reasons for the new words: the day book's, else
