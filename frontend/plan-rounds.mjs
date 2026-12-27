@@ -34,13 +34,9 @@ import { isKnownTradingDate } from "./market-calendar.mjs";
 import { ROUNDS } from "./plan-contract.mjs";
 import { inForce, nextVersion } from "./plan-ledger.mjs";
 import { PASSING_SKIPS, planRunWords } from "./plan-model.mjs";
+import { ROUND_TIMES } from "./plan-times.mjs";
 
-export const ROUND_TIMES = Object.freeze({
-  close: Object.freeze({ from: "20:30:00", startBy: "21:30:00", deadline: "21:58:00", retry: true }),
-  pre: Object.freeze({ from: "08:50:00", startBy: "09:08:00", deadline: "09:14:00", retry: true }),
-  auction: Object.freeze({ from: "09:25:35", startBy: "09:28:00", deadline: "09:29:00", retry: false }),
-  midday: Object.freeze({ from: "11:35:00", startBy: "12:45:00", deadline: "12:50:00", retry: true, effective: "13:00:00" }),
-});
+export { ROUND_TIMES };
 
 const GRID_MS = 30_000;
 const REVIEW_AT = "09:25:30";

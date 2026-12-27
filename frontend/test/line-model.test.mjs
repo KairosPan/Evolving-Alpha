@@ -7,6 +7,7 @@ import { createStore } from "../workbench-store.mjs";
 import { COUNT_FILE, RUNS_FILE, createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf, parseLinesModelSwitch, recentLimitUps } from "../line-model.mjs";
 import { foldLedger, planDecision } from "../line-ledger.mjs";
 import { createModelLane } from "../model-lane.mjs";
+import { nextStartBy } from "../plan-times.mjs";
 
 // 2026-12-14 11:00 Beijing.
 const NOW = "2026-12-14T03:00:00.000Z";
@@ -15,13 +16,14 @@ const evidence = { v: 1, date: "2026-12-14", at: NOW, candidates: [], lines: [],
 const OUTPUT = { candidates: [], merges: [], renames: [] };
 const failure = (code) => Object.assign(new Error(code), { code });
 
-async function setup(t, { runLines, runAnswer, configure = async () => CONFIG, enabled = true, clock, lane } = {}) {
+async function setup(t, { runLines, runAnswer, configure = async () => CONFIG, enabled = true, clock, lane, planAhead, timers } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "line-model-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = createStore({ dir: join(dir, "data") });
   const directory = join(dir, "runs");
   const calls = [];
   const answerCalls = [];
+  const logs = [];
   let n = 0;
   const time = clock ?? { now: new Date(NOW) };
   const model = createLineModel({
@@ -30,9 +32,12 @@ async function setup(t, { runLines, runAnswer, configure = async () => CONFIG, e
     runAnswer: async (input) => { answerCalls.push(input); return runAnswer ? runAnswer(input, answerCalls.length) : { output: OUTPUT }; },
     now: () => time.now,
     newId: () => `run-${++n}`,
+    log: (line) => logs.push(line),
     ...(lane ? { lane } : {}),
+    ...(planAhead ? { planAhead } : {}),
+    ...(timers ? { timers } : {}),
   });
-  return { model, calls, answerCalls, store, directory, time };
+  return { model, calls, answerCalls, store, directory, time, logs };
 }
 
 test("eight runs a day, three of them during the session", async (t) => {
@@ -47,7 +52,7 @@ test("eight runs a day, three of them during the session", async (t) => {
   assert.deepEqual(close.map((a) => a.status), ["done", "done", "done", "done", "done", "skipped"]);
   assert.equal(close[5].reason, "今天模型已经跑满 8 轮。");
   assert.equal(calls.length, 8);
-  assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3, answers: 0 });
+  assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3, answers: 0, taught: 0 });
   assert.deepEqual(model.status(), { enabled: true, date: "2026-12-14", runs: 8, max: 8, answers: 0, maxAnswers: 12, last: { at: NOW, kind: "close", status: "skipped", reason: "今天模型已经跑满 8 轮。" } });
 });
 
@@ -179,7 +184,6 @@ test("a naming request while a plan round holds the lane is skipped as busy", as
   const busy = { status: "skipped", reason: "上一轮还在跑。", busy: true };
   assert.deepEqual(await model.ready("intraday"), { ok: false, reason: "上一轮还在跑。", busy: true });
   assert.deepEqual(await model.request({ kind: "intraday", evidence }), busy);
-  assert.deepEqual(await model.request({ kind: "answer", evidence }), busy);
   assert.equal(calls.length + answerCalls.length, 0);
   assert.equal(model.status().runs, 0, "a skipped request counts nothing");
   release();
@@ -192,10 +196,13 @@ test("naming at 09:21 Beijing is turned down for the auction round", async (t) =
   const clock = { now: new Date("2026-12-15T01:21:00.000Z") };
   const { model, calls, answerCalls } = await setup(t, { clock });
   const kept = { status: "skipped", reason: "09:20–09:30 留给竞价后那一轮。", busy: true };
+  const waits = "09:20–09:30 留给竞价后那一轮。";
   assert.deepEqual(await model.ready("intraday"), { ok: false, reason: "09:20–09:30 留给竞价后那一轮。", busy: true });
   assert.deepEqual(await model.request({ kind: "intraday", evidence }), kept);
-  assert.deepEqual(await model.request({ kind: "answer", evidence }), kept);
-  assert.deepEqual(model.status().last, { at: "2026-12-15T01:21:00.000Z", kind: "answer", status: "skipped", reason: "09:20–09:30 留给竞价后那一轮。" });
+  // An answer waits for it, as for any plan round.
+  assert.deepEqual(await model.ready("answer"), { ok: false, wait: true, reason: waits });
+  assert.deepEqual(await model.request({ kind: "answer", evidence }), { status: "waiting", reason: waits });
+  assert.deepEqual(model.status().last, { at: "2026-12-15T01:21:00.000Z", kind: "answer", status: "waiting", reason: "09:20–09:30 留给竞价后那一轮。" });
   assert.equal(calls.length + answerCalls.length, 0);
   // From 09:30:00 it runs.
   clock.now = new Date("2026-12-15T01:30:00.000Z");
@@ -215,7 +222,7 @@ test("the count starts again on the next Beijing day", async (t) => {
   clock.now = new Date("2026-12-14T16:00:00.000Z");
   assert.equal(model.status().runs, 0);
   assert.equal((await model.request({ kind: "intraday", evidence })).status, "done");
-  assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-15", runs: 1, intraday: 1, answers: 0 });
+  assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-15", runs: 1, intraday: 1, answers: 0, taught: 0 });
 });
 
 test("run directories older than 45 days are removed", async (t) => {
@@ -483,7 +490,7 @@ test("a count file that cannot be read, or is badly shaped, counts as a full day
     assert.equal(calls.length, 0);
     assert.equal(model.status().runs, 8);
     assert.equal(logged.filter((line) => line.startsWith("模型的轮数记录读不懂，今天先按跑满算")).length, 1, bad);
-    assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3, answers: 12 }, "written as a full day, which a new day resets");
+    assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3, answers: 12, taught: 4 }, "written as a full day, which a new day resets");
   }
 });
 
@@ -497,7 +504,7 @@ test("an old count file without answers counts zero answers", async (t) => {
   assert.deepEqual(await model.ready("answer"), { ok: true });
   assert.equal((await model.request({ kind: "answer", evidence })).status, "done");
   assert.equal(answerCalls.length, 1);
-  assert.deepEqual(countOf(store), { v: 1, date: "2026-12-14", runs: 3, intraday: 1, answers: 1 });
+  assert.deepEqual(countOf(store), { v: 1, date: "2026-12-14", runs: 3, intraday: 1, answers: 1, taught: 0 });
 });
 
 test("answers have their own cap of twelve and do not use the naming runs", async (t) => {
@@ -511,7 +518,7 @@ test("answers have their own cap of twelve and do not use the naming runs", asyn
   assert.equal((await model.ready("answer")).ok, false);
   assert.equal(calls.length, 8);
   assert.equal(answerCalls.length, 12);
-  assert.deepEqual(countOf(store), { v: 1, date: "2026-12-14", runs: 8, intraday: 0, answers: 12 });
+  assert.deepEqual(countOf(store), { v: 1, date: "2026-12-14", runs: 8, intraday: 0, answers: 12, taught: 0 });
   assert.equal(model.status().maxAnswers, 12);
   // Naming is not touched by the answers either.
   const fresh = await setup(t);
@@ -543,7 +550,7 @@ test("a damaged count file stops answers as well", async (t) => {
     assert.equal(answer.status, "skipped", bad);
     assert.equal(answer.reason, "今天答案已经跑满 12 次。");
     assert.equal(answerCalls.length, 0);
-    assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3, answers: 12 });
+    assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3, answers: 12, taught: 4 });
   }
 });
 
@@ -552,8 +559,8 @@ test("kind answer runs runAnswer, not runLines, and its retry counts as answers"
   assert.deepEqual(await model.request({ kind: "answer", evidence }), { status: "done", run: "run-2", output: OUTPUT });
   assert.equal(calls.length, 0);
   assert.equal(answerCalls.length, 2);
-  assert.deepEqual(Object.keys(answerCalls[0]).sort(), ["evidence", "model", "runDirectory"]);
-  assert.deepEqual(countOf(store), { v: 1, date: "2026-12-14", runs: 0, intraday: 0, answers: 2 });
+  assert.deepEqual(Object.keys(answerCalls[0]).sort(), ["evidence", "model", "runDirectory", "signal", "timeoutMs"]);
+  assert.deepEqual(countOf(store), { v: 1, date: "2026-12-14", runs: 0, intraday: 0, answers: 2, taught: 0 });
   await assert.rejects(() => model.ready("other"), TypeError);
 });
 
@@ -596,4 +603,263 @@ test("a candidate handed early comes after the ones over the bar on their own, w
   const own = { ...group("量子", 3, 1), neighbors: [], reach: 3 };
   await namer.name({ kind: "close", date: "2026-12-14", at: NOW, state: STATE, candidates: [early, own] });
   assert.deepEqual(evidence.candidates.map((c) => c.tag), ["量子", "AI"]);
+});
+
+// ---- when an answer may start, and how long it may run ----
+
+const beijing = (time) => new Date(`2026-12-14T${time}+08:00`);
+const MINUTE = 60_000;
+const planAhead = nextStartBy;
+const NEAR = { status: "waiting", reason: "排在预案后面。" };
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+async function until(check) {
+  for (let i = 0; i < 200 && !check(); i += 1) await settle();
+  assert.ok(check(), "never happened");
+}
+
+// A clock and timers moved by hand (as plan-model's tests): advance(ms) moves the clock and fires what falls due.
+function manualTime(start) {
+  const clock = { now: start };
+  let next = 1;
+  const pending = new Map();
+  const timers = {
+    setTimeout(fn, ms) { pending.set(next, { fn, due: clock.now.getTime() + Math.max(0, ms) }); return next++; },
+    clearTimeout(id) { pending.delete(id); },
+  };
+  return {
+    clock, timers,
+    pending: () => pending.size,
+    set: (date) => { clock.now = date; },
+    advance(ms) {
+      const end = clock.now.getTime() + ms;
+      for (;;) {
+        const due = [...pending.entries()].filter(([, t]) => t.due <= end).sort((a, b) => a[1].due - b[1].due || a[0] - b[0]);
+        if (due.length === 0) break;
+        const [id, t] = due[0];
+        pending.delete(id);
+        clock.now = new Date(Math.max(clock.now.getTime(), t.due)); // one the clock was set past fires late, as after a sleep
+        t.fn();
+      }
+      clock.now = new Date(end);
+    },
+  };
+}
+// A model and its lane on one hand-moved clock.
+async function timed(t, start, options = {}) {
+  const time = manualTime(beijing(start));
+  const lane = createModelLane({ now: () => time.clock.now, timers: time.timers });
+  return { ...(await setup(t, { ...options, clock: time.clock, timers: time.timers, lane })), time, lane };
+}
+
+test("an answer runs until the next plan round, or half an hour", async (t) => {
+  for (const [start, minutes] of [["20:00:00", 30], ["21:10:00", 19.5], ["21:31:00", 30], ["09:19:00", 8.5]]) {
+    for (const kind of ["answer", "teach", "cold"]) {
+      const { model, answerCalls } = await timed(t, start, { planAhead });
+      assert.equal((await model.request({ kind, evidence })).status, "done", `${kind} ${start}`);
+      assert.equal(answerCalls[0].timeoutMs, minutes * MINUTE, `${kind} ${start}`);
+      assert.ok(answerCalls[0].signal instanceof AbortSignal);
+    }
+  }
+});
+
+test("no answer starts with less than five minutes left", async (t) => {
+  for (const kind of ["answer", "teach", "cold"]) {
+    for (const start of ["21:24:29", "21:24:30"]) {
+      const { model } = await timed(t, start, { planAhead });
+      assert.deepEqual(await model.ready(kind), { ok: true }, `${kind} ${start}`);
+      assert.equal((await model.request({ kind, evidence })).status, "done", `${kind} ${start}`);
+    }
+    const { model, answerCalls, store, lane } = await timed(t, "21:24:31", { planAhead });
+    assert.deepEqual(await model.ready(kind), { ok: false, wait: true, reason: NEAR.reason });
+    assert.deepEqual(await model.request({ kind, evidence }), NEAR);
+    assert.equal(model.status().last.status, "waiting");
+    assert.equal(answerCalls.length, 0);
+    assert.equal(store.readJson(COUNT_FILE, null), null);
+    assert.deepEqual(store.readLines(RUNS_FILE).records, []);
+    assert.equal(lane.busy(), false);
+  }
+});
+
+test("naming does not look at the plan's clock", async (t) => {
+  const { model, calls } = await timed(t, "21:29:00", { planAhead });
+  assert.deepEqual(await model.ready("close"), { ok: true });
+  assert.equal((await model.request({ kind: "close", evidence })).status, "done");
+  assert.deepEqual(Object.keys(calls[0]).sort(), ["evidence", "model", "runDirectory"]);
+});
+
+test("the second try looks at the clock again", async (t) => {
+  const late = await timed(t, "21:20:00", { planAhead, runAnswer: () => { late.time.set(beijing("21:26:00")); throw failure("HARNESS_TIMEOUT"); } });
+  assert.deepEqual(await late.model.request({ kind: "answer", evidence }), { status: "failed", run: "run-1", reason: "分析超过时间预算，已停止本轮运行。" });
+  assert.equal(late.answerCalls.length, 1);
+  assert.equal(late.model.status().answers, 1);
+  // With time left it is asked again, with what is left then.
+  const early = await timed(t, "21:10:00", { planAhead, runAnswer: (input, n) => { if (n > 1) return { output: OUTPUT }; early.time.set(beijing("21:20:00")); throw failure("HARNESS_FAILED"); } });
+  assert.equal((await early.model.request({ kind: "answer", evidence })).status, "done");
+  assert.deepEqual(early.answerCalls.map((c) => c.timeoutMs), [19.5 * MINUTE, 9.5 * MINUTE]);
+});
+
+test("with no plan ahead nothing waits", async (t) => {
+  for (const kind of ["answer", "teach", "cold"]) {
+    const { model, answerCalls } = await timed(t, "21:29:00");
+    assert.deepEqual(await model.ready(kind), { ok: true });
+    assert.equal((await model.request({ kind, evidence })).status, "done");
+    assert.equal(answerCalls[0].timeoutMs, 30 * MINUTE);
+  }
+});
+
+test("an evening round waits behind a plan round holding the lane", async (t) => {
+  const { model, answerCalls, lane } = await timed(t, "21:40:00", { planAhead });
+  const plan = lane.tryHold("plan-close");
+  assert.deepEqual(await model.ready("answer"), { ok: false, wait: true, reason: NEAR.reason });
+  assert.deepEqual(await model.request({ kind: "answer", evidence }), NEAR);
+  plan();
+  // Held by the naming it is busy, as before.
+  const naming = lane.tryHold("lines");
+  assert.deepEqual(await model.ready("answer"), { ok: false, reason: "上一轮还在跑。", busy: true });
+  assert.deepEqual(await model.request({ kind: "answer", evidence }), { status: "skipped", reason: "上一轮还在跑。", busy: true });
+  naming();
+  assert.equal(answerCalls.length, 0);
+  assert.equal((await model.request({ kind: "answer", evidence })).status, "done");
+});
+
+test("teach queues for the lane, asks once, and counts in both", async (t) => {
+  const { model, answerCalls, store, lane, time } = await timed(t, "20:00:00", { planAhead, runAnswer: (input, n) => { if (n === 1) throw failure("HARNESS_FAILED"); return { output: OUTPUT }; } });
+  const held = lane.tryHold("lines");
+  const asked = model.request({ kind: "teach", evidence });
+  await until(() => time.pending() === 1);
+  time.advance(11 * MINUTE);
+  await settle();
+  assert.equal(answerCalls.length, 0);
+  held();
+  // Its turn comes, it fails, and it is not asked again.
+  assert.equal((await asked).status, "failed");
+  assert.equal(answerCalls.length, 1);
+  assert.equal(lane.busy(), false);
+  assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 0, intraday: 0, answers: 1, taught: 1 });
+  for (let i = 0; i < 3; i += 1) assert.equal((await model.request({ kind: "teach", evidence })).status, "done");
+  const over = { status: "skipped", reason: "今天重判已经 4 次。" };
+  assert.deepEqual(await model.request({ kind: "teach", evidence }), over);
+  assert.deepEqual(await model.ready("teach"), { ok: false, reason: over.reason });
+  assert.equal(model.status().answers, 4);
+  // The page's day leaves them out; the evening's own runs are counted as before.
+  assert.equal((await model.request({ kind: "answer", evidence })).status, "done");
+  const { records } = store.readLines(RUNS_FILE);
+  assert.deepEqual(records.map((r) => [r.kind, r.taught]), [["answer", true], ["answer", true], ["answer", true], ["answer", true], ["answer", undefined]]);
+  assert.equal(Object.hasOwn(records[4], "taught"), false);
+  const rounds = model.roundsOf("2026-12-14");
+  assert.deepEqual([rounds.tried, rounds.failed, rounds.answers, rounds.reasons], [1, 0, { tried: 1, ok: 1 }, []]);
+});
+
+test("teach is turned down once the evening's twelve are used", async (t) => {
+  const { model, store, answerCalls } = await timed(t, "20:00:00");
+  store.writeJson(COUNT_FILE, { v: 1, date: "2026-12-14", runs: 0, intraday: 0, answers: 12, taught: 1 });
+  assert.deepEqual(await model.request({ kind: "teach", evidence }), { status: "skipped", reason: "今天答案已经跑满 12 次。" });
+  assert.equal(answerCalls.length, 0);
+});
+
+test("teach gives up after twelve minutes in the queue, counting nothing", async (t) => {
+  const { model, answerCalls, store, lane, time } = await timed(t, "20:00:00", { planAhead });
+  lane.tryHold("lines");
+  const asked = model.request({ kind: "teach", evidence });
+  await until(() => time.pending() === 1);
+  time.advance(12 * MINUTE);
+  assert.deepEqual(await asked, { status: "skipped", reason: "模型一直被占着。" });
+  assert.equal(answerCalls.length, 0);
+  assert.equal(store.readJson(COUNT_FILE, null), null);
+});
+
+test("what changed while it queued is looked at again when the lane is given", async (t) => {
+  // The plan has come too near.
+  const near = await timed(t, "21:15:00", { planAhead });
+  const naming = near.lane.tryHold("lines");
+  const asked = near.model.request({ kind: "teach", evidence });
+  await until(() => near.time.pending() === 1);
+  near.time.advance(10 * MINUTE);
+  naming();
+  assert.deepEqual(await asked, NEAR);
+  assert.equal(near.lane.busy(), false);
+  assert.equal(near.store.readJson(COUNT_FILE, null), null);
+  // The day's answers were used up by others.
+  const full = await timed(t, "20:00:00", { planAhead });
+  const held = full.lane.tryHold("lines");
+  const queued = full.model.request({ kind: "cold", evidence });
+  await until(() => full.time.pending() === 1);
+  full.store.writeJson(COUNT_FILE, { v: 1, date: "2026-12-14", runs: 0, intraday: 0, answers: 12, taught: 0 });
+  held();
+  assert.deepEqual(await queued, { status: "skipped", reason: "今天答案已经跑满 12 次。" });
+  assert.equal(near.answerCalls.length + full.answerCalls.length, 0);
+});
+
+test("teach is not turned down because the lane is busy", async (t) => {
+  for (const holder of ["lines", "plan-close"]) {
+    const { model, lane } = await timed(t, "21:40:00", { planAhead });
+    const held = lane.tryHold(holder);
+    assert.deepEqual(await model.ready("teach"), { ok: true });
+    assert.deepEqual(await model.ready("cold"), { ok: true });
+    const asked = model.request({ kind: "teach", evidence });
+    await settle();
+    held();
+    assert.equal((await asked).status, "done");
+  }
+});
+
+test("the switch and the login turn teach and cold down at once, without queueing", async (t) => {
+  for (const kind of ["teach", "cold"]) {
+    const off = await timed(t, "20:00:00", { enabled: false });
+    off.lane.tryHold("lines");
+    assert.deepEqual(await off.model.ready(kind), { ok: false, reason: "模型关着。" });
+    assert.deepEqual(await off.model.request({ kind, evidence }), { status: "skipped", reason: "模型关着。" });
+    const out = await timed(t, "20:00:00", { configure: async () => ({ configured: false, code: "MISSING_CREDENTIAL" }) });
+    out.lane.tryHold("lines");
+    assert.deepEqual(await out.model.request({ kind, evidence }), { status: "skipped", reason: "本项目的 Codex CLI 尚未登录。" });
+  }
+});
+
+test("cold counts among the day's answers but not among the four", async (t) => {
+  const { model, answerCalls, store } = await timed(t, "20:00:00", { runAnswer: (input, n) => { if (n === 1) throw failure("HARNESS_FAILED"); return { output: OUTPUT }; } });
+  assert.equal((await model.request({ kind: "cold", evidence })).status, "failed");
+  assert.equal(answerCalls.length, 1, "asked once");
+  for (let i = 0; i < 4; i += 1) assert.equal((await model.request({ kind: "cold", evidence })).status, "done");
+  assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 0, intraday: 0, answers: 5, taught: 0 });
+  assert.ok(store.readLines(RUNS_FILE).records.every((r) => r.kind === "answer" && !Object.hasOwn(r, "taught")));
+  assert.equal(model.roundsOf("2026-12-14").answers.tried, 5);
+});
+
+test("a count file without taught reads as none", async (t) => {
+  const { model, store } = await timed(t, "20:00:00");
+  store.writeJson(COUNT_FILE, { v: 1, date: "2026-12-14", runs: 3, intraday: 1, answers: 2 });
+  assert.equal((await model.request({ kind: "teach", evidence })).status, "done");
+  assert.deepEqual(store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 3, intraday: 1, answers: 3, taught: 1 });
+  // One that cannot be a count makes the day a full one.
+  for (const bad of ["1", -1, null, 1.5]) {
+    const damaged = await timed(t, "20:00:00");
+    damaged.store.writeJson(COUNT_FILE, { v: 1, date: "2026-12-14", runs: 0, intraday: 0, answers: 0, taught: bad });
+    assert.equal((await damaged.model.request({ kind: "teach", evidence })).status, "skipped", String(bad));
+    assert.deepEqual(damaged.store.readJson(COUNT_FILE), { v: 1, date: "2026-12-14", runs: 8, intraday: 3, answers: 12, taught: 4 });
+  }
+});
+
+test("a run is ended when the machine slept", async (t) => {
+  const waiting = (input) => new Promise((_, reject) => input.signal.addEventListener("abort", () => reject(failure("ABORTED"))));
+  const { model, answerCalls, store, logs, time, lane } = await timed(t, "20:00:00", { planAhead, runAnswer: waiting });
+  const asked = model.request({ kind: "teach", evidence });
+  await until(() => answerCalls.length === 1);
+  time.advance(20 * MINUTE); // awake
+  assert.equal(answerCalls[0].signal.aborted, false);
+  time.set(new Date(time.clock.now.getTime() + 14 * MINUTE)); // the lid was closed
+  time.advance(10_000);
+  assert.deepEqual(await asked, { status: "failed", run: "run-1", reason: "分析超过时间预算，已停止本轮运行。" });
+  assert.deepEqual(store.readLines(RUNS_FILE).records.map((r) => [r.ok, r.code]), [[false, "HARNESS_TIMEOUT"]]);
+  assert.equal(model.status().answers, 1, "it still counts");
+  assert.ok(logs.some((line) => line.includes("电脑中途睡过")), logs.join("\n"));
+  assert.equal(lane.busy(), false);
+  assert.equal(time.pending(), 0, "its watch ends with it");
+  // The naming is not watched.
+  let named;
+  const naming = await timed(t, "20:00:00", { runLines: () => new Promise((resolve) => { named = () => resolve({ output: OUTPUT }); }) });
+  const naming1 = naming.model.request({ kind: "close", evidence });
+  await until(() => named);
+  assert.equal(naming.time.pending(), 0);
+  named();
+  assert.equal((await naming1).status, "done");
 });

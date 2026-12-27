@@ -33,8 +33,8 @@ const READ_TOKENS = 80000;
 const PLAN_READ_TOKENS = 131072;
 // How long an uncapped turn's accepted submission waits for the closing reply (2 s as a rule, 29 s
 // at most in 46 runs), and what of the turn's time is kept to hand it in. Without the reply it is
-// taken all the same, as it is however the turn then ends: the plan was accepted, and losing it
-// loses the round.
+// taken all the same, as it is however the turn then ends: the plan (or answer) was accepted, and
+// losing it loses the round.
 const CLOSING_MS = 30_000, HAND_IN_MS = 3_000;
 const privateWrite = (path, text) => writeFile(path, text, { mode: 0o600, flag: "wx" });
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -104,8 +104,8 @@ function prepareTools({ reads, submit }, accepted = () => {}) {
 }
 
 // `uncapped`: no cap on how much the model writes, how many responses it takes or how often it
-// calls a tool; only timeoutMs ends the turn (codex-runtime.mjs). The plan's turn is (2026-12-24,
-// the owner: no limits): with the caps, a plan of conditional buys (one response of 11,000 output
+// calls a tool; only timeoutMs ends the turn (codex-runtime.mjs). The plan's turn and the answer's
+// are (2026-12-24, the owner: no limits): with the caps, a plan of conditional buys (one response of 11,000 output
 // tokens, 330 s) was thrown away whole (2026-12-21).
 async function runTurn({ directory, preset, options, invoke, validate, uncapped = false }) {
   const { signal, onEvent, onWorkerStarted, timeoutMs = 180000 } = options;
@@ -245,7 +245,7 @@ export async function runHarnessLines(options, invoke = runCodexTurn) {
 }
 
 export async function runHarnessAnswer(options, invoke = runCodexTurn) {
-  checkTurnInputs(options);
+  checkTurnInputs(options, true);
   const { evidence, runDirectory } = options;
   if (
     !evidence ||
@@ -265,6 +265,7 @@ export async function runHarnessAnswer(options, invoke = runCodexTurn) {
     options,
     invoke,
     validate: (raw) => validateAnswer(raw, evidence),
+    uncapped: true,
   });
   return { ...result, artifacts: { directory } };
 }

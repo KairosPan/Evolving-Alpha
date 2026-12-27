@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildAnswerEvidence } from "../line-answer-evidence.mjs";
 import { ANSWER_HINT, EXAMPLE_TEXT, answerHintOf, validateAnswer } from "../line-answer-contract.mjs";
-import { runHarnessAnswer } from "./runner.mjs";
+import { runHarnessAnswer, runHarnessLines } from "./runner.mjs";
 import { answerPreset, buildFormatExample } from "./answer-plugin.mjs";
 
 const DATES = ["2026-12-09", "2026-12-10", "2026-12-11"];
@@ -97,10 +97,7 @@ test("Codex gets only the answer tools, with the frozen evidence and a checked f
   const evidence = fixtureEvidence();
   const runDirectory = join(dir, "run");
   const result = await runHarnessAnswer({ evidence, runDirectory }, async (turn) => {
-    assert.equal(turn.maxSteps, 8);
-    assert.equal(turn.maxToolCalls, 10);
     assert.equal(turn.timeoutMs, 180000);
-    assert.equal(Object.hasOwn(turn, "uncapped"), false, "only the plan's turn is uncapped");
     assert.deepEqual(turn.tools.map((tool) => tool.name), ["read_answer_evidence", "read_answer_rules", "submit_answer"]);
     assert.match(turn.task, /submit_answer/);
     assert.equal((await stat(runDirectory)).mode & 0o777, 0o700);
@@ -150,8 +147,7 @@ test("runHarnessAnswer refuses evidence that is not v1 answer evidence", async (
   await check({ ...good, news: "x" });
   await check({ ...good, news: ["a".repeat(256 * 1024)] });
   await assert.rejects(runHarnessAnswer({ evidence: good, runDirectory, model: "other" }, assert.fail), { code: "INVALID_MODEL" });
-  await assert.rejects(runHarnessAnswer({ evidence: good, runDirectory, timeoutMs: 180001 }, assert.fail), { code: "INVALID_TIMEOUT" });
-  await assert.rejects(runHarnessAnswer({ evidence: good, runDirectory, timeoutMs: 600000 }, assert.fail), { code: "INVALID_TIMEOUT" });
+  await assert.rejects(runHarnessAnswer({ evidence: good, runDirectory, timeoutMs: 999 }, assert.fail), { code: "INVALID_TIMEOUT" });
   await assert.rejects(runHarnessAnswer({ evidence: good, runDirectory }, assert.fail), { code: "RUN_DIRECTORY_EXISTS" });
 });
 
@@ -180,29 +176,31 @@ test("a submission that fails the check is fed back with its category", async (t
   await assert.rejects(stat(join(dir, "bad", "output.json")), { code: "ENOENT" });
 });
 
-// The shape the pinned model gave a large line (人形机器人·物理AI on 2026-12-16, 38 KB of evidence and rules):
-// a tool result reaches it at most 10,000 tokens a response, so the reads took five responses, the
-// submission was the sixth and the closing reply the seventh. Three tool calls, as always.
-test("a turn that pages through a large line's evidence fits the budget", async (t) => {
+// The owner, 2026-12-24: no limits. Only its time, which the caller sets by the next plan round, ends it.
+test("the answer turn is uncapped", async (t) => {
   const dir = await temporary(t);
   const evidence = fixtureEvidence();
-  const result = await runHarnessAnswer({ evidence, runDirectory: join(dir, "paged") }, async (turn) => {
+  const result = await runHarnessAnswer({ evidence, runDirectory: join(dir, "long"), timeoutMs: 1800000 }, async (turn) => {
+    assert.equal(turn.uncapped, true);
+    for (const cap of ["maxSteps", "maxToolCalls"]) assert.equal(Object.hasOwn(turn, cap), false, cap);
+    assert.equal(turn.timeoutMs, 1800000);
     const [readEvidence, readRules, submit] = turn.tools;
     const e = exec();
     await readEvidence.execute({}, e);
     await readRules.execute({}, e);
     await submit.execute({ output: JSON.stringify(validOutput(evidence)) }, e);
-    return { ...completed, metrics: { ...completed.metrics, steps: 7 } };
+    return { ...completed, metrics: { ...completed.metrics, steps: 40, toolCalls: 60 } };
   });
   assert.deepEqual(result.output, validateAnswer(validOutput(evidence), evidence));
-  assert.equal(result.harness.steps, 7);
+  assert.equal(result.harness.steps, 40);
+  // The naming keeps its three minutes.
+  await assert.rejects(runHarnessLines({ evidence, runDirectory: join(dir, "lines"), timeoutMs: 180001 }, assert.fail), { code: "INVALID_TIMEOUT" });
 });
 
 test("the host re-checks the submission with its own copy of the evidence", async (t) => {
   const dir = await temporary(t);
   for (const [label, change, code] of [
-    ["steps", { metrics: { ...completed.metrics, steps: 9 } }, "HARNESS_BUDGET_EXCEEDED"],
-    ["calls", { metrics: { ...completed.metrics, toolCalls: 11 } }, "HARNESS_BUDGET_EXCEEDED"],
+    ["calls", { metrics: { ...completed.metrics, toolCalls: 2 } }, "HARNESS_BUDGET_EXCEEDED"],
     ["failed", { exitCode: 1 }, "HARNESS_INCOMPLETE"],
     ["aborted", {}, "ABORTED"],
     ["changed", {}, "INVALID_ANALYSIS"],

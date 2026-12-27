@@ -28,7 +28,7 @@ import { beijing } from "./exchange-rules.mjs";
 import { runHarnessPlan } from "./harness/runner.mjs";
 import { isRealDate } from "./line-naming.mjs";
 import { createModelLane } from "./model-lane.mjs";
-import { configuredOrReason, createRunsLedger, removeOldRuns, runWords } from "./model-runs.mjs";
+import { configuredOrReason, createRunsLedger, removeOldRuns, runWords, watchSleep } from "./model-runs.mjs";
 import { ROUNDS } from "./plan-contract.mjs";
 
 export const PLAN_COUNT_FILE = "plan-model.json";
@@ -39,8 +39,6 @@ export const PLAN_COUNT_FILE = "plan-model.json";
 export const PLAN_RUNS_FILE = "plan-model-runs.jsonl";
 export const MAX_PLAN_RUNS = 7;
 const MIN_TIMEOUT_MS = 1000;
-// The clock looked at this often during a run; further apart than SLEPT_MS, the machine slept (runs lived through naps of 28 s).
-const WATCH_MS = 10_000, SLEPT_MS = 120_000;
 const OFF = "预案的模型关着。";
 const FULL = `今天预案已经跑满 ${MAX_PLAN_RUNS} 轮。`;
 const TAKEN = "模型一直被占着。";
@@ -147,16 +145,7 @@ export function createPlanModel({
       return { uncounted: true };
     }
     const run = String(newId());
-    const slept = new AbortController();
-    let seen = now().getTime(), watch = null;
-    const look = () => {
-      const at = now().getTime();
-      if (at - seen > SLEPT_MS) return slept.abort();
-      seen = at;
-      watch = timers.setTimeout(look, WATCH_MS);
-      watch?.unref?.();
-    };
-    look();
+    const slept = watchSleep({ now, timers });
     try {
       const result = await runPlan({
         evidence,
@@ -178,7 +167,7 @@ export function createPlanModel({
       // Only what the model run itself went through is tried again: the harness and the check of its plan.
       return { run, error: { code, retry: retried(raw) } };
     } finally {
-      if (watch !== null) timers.clearTimeout(watch);
+      slept.stop();
     }
   }
 
