@@ -115,6 +115,23 @@ test("the rows read as the design's example", () => {
   assert.equal(s1.sub, "还在震荡，等总龙表态");
 });
 
+test("a stock the plan only mentions is called by the name its evidence has, and by its code without one", () => {
+  const plan = examplePlan();
+  plan.buys[0].require = [{ kind: "changeNow", symbol: "sz002050", min: 3 }];
+  plan.buys[0].voidIf = [{ kind: "sealedNow", symbol: "sz002017" }, { kind: "brokeToday", symbol: "sh600376" }];
+  plan.skips = [{ target: "sz002017", why: "不追明牌补涨。" }, { target: "L2", why: "还在震荡。" }];
+  const read = (stockNames) => {
+    const { rows } = viewOf({ plans: dayOf([v1(plan)]), state: stateOf(plan, 1), stockNames });
+    return { ...rows[0].detail, skips: rows.filter((row) => row.kind === "skip").map((row) => row.head) };
+  };
+  const named = read({ sz002050: "三花智控", sz002017: "东信和平", sh600376: "首开" });
+  assert.deepEqual(named.require, ["三花智控 涨幅不少于 +3%"]);
+  assert.deepEqual(named.voidIf, ["东信和平 封着板", "首开股份 今天炸过板"], "a stock the plan names keeps the plan's name");
+  assert.deepEqual(named.skips, ["东信和平", "地产这条线"]);
+  const bare = read(undefined);
+  assert.deepEqual([bare.require, bare.voidIf[0], bare.skips], [["sz002050 涨幅不少于 +3%"], "sz002017 封着板", ["sz002017", "地产这条线"]]);
+});
+
 test("each status from the ledgers", () => {
   const plan = examplePlan();
   const fill = { at: `${TODAY}T09:51:03+08:00`, priceCents: 675, qty: 4_500, how: "排队排到", feesCents: 5 };

@@ -181,6 +181,22 @@ test("GET /api/plan answers the view", async (t) => {
   assert.equal(res.body.rows[2].head, "地产这条线");
 });
 
+test("GET /api/plan calls a stock the plan only mentions by the name in the version's own evidence", async (t) => {
+  const { dir, store, runs } = planned(t);
+  const plan = cleanPlan({
+    buys: [cleanBuy({ require: [{ kind: "changeNow", symbol: "sz002050", min: 3 }] })], holds: [],
+    skips: [{ target: "sz002017", why: "不追明牌补涨。" }, { target: "sz002086", why: "不接尾盘烂板。" }],
+  });
+  writeFileSync(join(dir, PLANS_FILE), `${JSON.stringify(versionRecord(plan))}\n`);
+  writeFileSync(join(runs, "run-1", "evidence.json"), JSON.stringify({
+    lines: [], stocks: { sz002050: { name: "三花智控", prevCloseCents: 3604 }, sz002017: { name: "东信和平", prevCloseCents: 2234 }, sz002086: { name: null, prevCloseCents: 761 } },
+  }));
+  const { get } = await start(t, { store, paper: fakeAccount(), plansRunDir: runs, planModel: stubPlanModel() });
+  const { rows } = (await get("/api/plan")).body;
+  assert.deepEqual(rows[0].detail.require, ["三花智控 涨幅不少于 +3%"]);
+  assert.deepEqual(rows.filter((row) => row.kind === "skip").map((row) => row.head), ["东信和平", "sz002086"], "without a name in the evidence, the code");
+});
+
 test("both void routes need the token and the same origin", async (t) => {
   const { dir, store, runs } = planned(t);
   const { post } = await start(t, { store, paper: fakeAccount(), plansRunDir: runs, planModel: stubPlanModel() });
