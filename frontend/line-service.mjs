@@ -1234,12 +1234,13 @@ export function createLineService({
   }
 
   // What the owner is asked before the adoption overwrites what was settled, or null.
+  // Settled while the model was running counts: the answer did not see it.
   function overwrites({ answer, themeId, member, identity, against }) {
     if (against) {
       const why = against.why.replace(/[。．.]+$/u, "");
       return `你 ${monthDay(beijingDate(against.at))} 教过：${against.identity}，因为${why}。改成${identity}的话，这条例子一起撤。还要改吗？`;
     }
-    const settled = settledSince(themeId, member.symbol, answer.at);
+    const settled = settledSince(themeId, member.symbol, answer.asked ?? answer.at);
     if (!settled) return null;
     const word = identityOf(settled.to);
     // Taken off the list and put back since, say: there is nothing of the owner's left to overwrite.

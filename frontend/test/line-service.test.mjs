@@ -37,7 +37,7 @@ const theme = (id, name, symbols, description = "") => ({
   followers: [], universeNote: "",
 });
 
-async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer = null, answerer = null, slow = false, reasonBook = null, askTimeoutMs, log, now = NOW, session = null, timers = null, deps = {} } = {}) {
+async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer = null, answerer = null, slow = false, reasonBook = null, askTimeoutMs, log, now = NOW, session = null, timers = null, answerNow = () => NOW, deps = {} } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "line-service-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = createStore({ dir });
@@ -47,7 +47,7 @@ async function setup(t, { seed = [], reasons = DEEPSEEK, dayBook = null, namer =
   let n = 0;
   const asked = [];
   let a = 0;
-  const answers = createAnswerBook({ store, now: () => NOW, newId: () => `answer${++a}` });
+  const answers = createAnswerBook({ store, now: answerNow, newId: () => `answer${++a}` });
   const lines = createLineService({
     store, themes, dayBook, namer, answers, answerer,
     reasons: reasonBook ?? { reasonsFor: async (date, stocks) => { asked.push(date); return new Map([...reasons].filter(([symbol]) => stocks.some((s) => s.symbol === symbol))); } },
@@ -2402,7 +2402,7 @@ const TEACH_HALF = { httpStatus: 503, code: "TEACH_HALF", message: "名单改了
 // The robot theme (and another with the same stock), an answer about it, and the real book.
 // `state.full`: the example file takes no more lines; `state.unreadable`: it cannot be read;
 // `state.now`: the clock of the service and the book (the answer is kept at NOW).
-async function teachSetup(t, { evidenceOf = () => EVIDENCE, log } = {}) {
+async function teachSetup(t, { evidenceOf = () => EVIDENCE, log, answerNow } = {}) {
   const POWER = { ...theme("power", "电力", ["sz000818"]), followers: [{ symbol: "sh600376", name: "首开股份", role: "龙头，另一条线" }] };
   const state = { full: false, unreadable: false, now: NOW };
   let store = null, book = null, n = 0;
@@ -2411,7 +2411,7 @@ async function teachSetup(t, { evidenceOf = () => EVIDENCE, log } = {}) {
     return (book ??= createTeachingBook({ store, now: () => state.now, newId: () => `t${++n}` }));
   };
   const asked = [];
-  const all = await setup(t, { seed: [ROBOT, POWER], log, deps: { now: () => new Date(state.now), teachings, evidenceOf: (run) => { asked.push(run); return evidenceOf(run); } } });
+  const all = await setup(t, { seed: [ROBOT, POWER], log, answerNow, deps: { now: () => new Date(state.now), teachings, evidenceOf: (run) => { asked.push(run); return evidenceOf(run); } } });
   store = all.store;
   const { appendLine } = store;
   store.appendLine = (name, record) => {
@@ -2893,6 +2893,31 @@ test("an identity the owner changed after the answer is asked about before an ad
     all.state.now = LATER;
     await all.lines.adopt({ ...PROPOSED, answerId: id, identity: "活口", suffix: null });
     await assert.rejects(all.lines.adopt(PROPOSED), asks("这份答案是 12-11 的，你 12-15 14:16 已经定成活口。还要改吗？"));
+  });
+});
+
+test("adopting asks first when the owner settled the stock while the model was running", async (t) => {
+  // 10:00 asked, 10:01 the owner settles it, 10:03 the answer is kept (Beijing).
+  const run = async (t, asked) => {
+    let at = NOW;
+    const all = await teachSetup(t, { answerNow: () => at });
+    all.state.now = "2026-12-15T02:01:00.000Z";
+    await edit(all, "robot", withRole("sh600376", "跟风，参股宇树"));
+    all.state.now = at = "2026-12-15T02:03:00.000Z";
+    const { id } = all.answers.add({ lineId: all.lineId, lineName: "机器人", day: "2026-12-14", run: "run2", themeIds: ["robot"], evidenceSummary: {}, ...asked,
+      resolved: { ...RESOLVED, stocks: [{ symbol: "sh600376", identity: "前龙头", suffix: "已断板" }] } });
+    return { all, proposed: { ...PROPOSED, answerId: id } };
+  };
+  await t.test("compared with when it was asked", async (t) => {
+    const { all, proposed } = await run(t, { asked: "2026-12-15T02:00:00.000Z" });
+    await assert.rejects(all.lines.adopt(proposed), asks("这份答案是 12-14 的，你 12-15 10:01 已经定成跟风。还要改吗？"));
+    await all.lines.adopt({ ...proposed, confirm: true });
+    assert.equal(all.roleIn("robot", "sh600376"), "前龙头，已断板，参股宇树");
+  });
+  await t.test("an answer without asked is compared with when it was kept", async (t) => {
+    const { all, proposed } = await run(t, {});
+    await all.lines.adopt(proposed);
+    assert.equal(all.roleIn("robot", "sh600376"), "前龙头，已断板，参股宇树");
   });
 });
 
