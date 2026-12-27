@@ -128,6 +128,15 @@ export function createMemoryService({ store, now = () => new Date(), root = REPO
       return foldRules(records().records).byOp.get(opId) ?? null;
     },
 
+    /**
+     * Whether recordRule would take this rule once the rules `voided` are voided: throws
+     * what it would throw, and writes nothing.
+     */
+    tryRule(input, { voided = [] } = {}) {
+      const after = voided.map((targetId) => ({ kind: "void", id: `try-${targetId}`, opId: `try-${targetId}`, recordedAt: "", targetId }));
+      planRule([...records().records, ...after], input, clock(), targets());
+    },
+
     recordRule(input) {
       const plan = planRule(records().records, input, clock(), targets());
       if (!plan.duplicate) store.appendLine(RULES_FILE, plan.record);

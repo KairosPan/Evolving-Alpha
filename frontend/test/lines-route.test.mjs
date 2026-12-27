@@ -938,7 +938,7 @@ test("a memory that cannot be read stops the settling, not the taking back", asy
   assert.equal((await post({ choice: "rule" })).status, 503);
   assert.deepEqual(settled(), []);
   const taken = await post(undefined, `/api/lines/teach/${OP}/void`);
-  assert.deepEqual([taken.status, taken.data], [200, { voided: true, ruleKept: false }]);
+  assert.deepEqual([taken.status, taken.data], [200, { voided: true, ruleKept: null }]);
 });
 
 test("the new rule reaches the next evidence, the draft never does", async (t) => {

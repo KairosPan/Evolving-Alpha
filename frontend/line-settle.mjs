@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { beijing } from "./exchange-rules.mjs";
 import { isDirty } from "./line-answerer.mjs";
 import { MAX_TEXT } from "./memory-rules.mjs";
+import { LedgerError } from "./trades-ledger.mjs";
 
 const JUDGMENT = "who-leads";
 const CHOICES = ["rule", "edited", "only"];
@@ -70,23 +71,37 @@ function voidOld(memory, exampleId, ruleId) {
   }
 }
 
-// The new rule takes the place of the first voided one that settled one of
-// this judgment still free: a rule holds one place only.
-function recordNew(memory, example, words, edited, gone) {
-  const taken = new Set(memory.rules().filter((rule) => rule.judgment === JUDGMENT).map((rule) => rule.settles));
-  const settles = gone.map((id) => memory.ruleById(id)).find((rule) => rule?.judgment === JUDGMENT && rule.settles && !taken.has(rule.settles))?.settles;
+const notAccepted = () => Object.assign(new Error("这条规矩现在记不进记忆栏，这次什么都没改，过一会儿再点一次。"), { httpStatus: 503, code: "RULE_NOT_ACCEPTED" });
+
+function taughtOn(example) {
+  try {
+    return beijing(new Date(example.at)).date.slice(5);
+  } catch {
+    throw new RangeError("这条例子记的时间读不出来，写不成规矩，这次什么都没改。撤掉它，重新教一次。");
+  }
+}
+
+// The new rule whole, as the memory will take it once `gone` are voided, or a
+// throw: asked before any of them is, for a void cannot be taken back. It takes
+// the place of the first of them that settled one of this judgment no rule
+// left in force holds: a rule holds one place only.
+function newRule(memory, example, words, edited, gone) {
   const rule = {
     opId: stepId(example.id, "rule"), text: words, by: "owner", judgment: JUDGMENT,
-    note: `${beijing(new Date(example.at)).date.slice(5)} 教${example.name}时定的，模型起草${edited ? "，你改过字" : ""}`,
+    note: `${taughtOn(example)} 教${example.name}时定的，模型起草${edited ? "，你改过字" : ""}`,
   };
-  if (!settles) return memory.recordRule(rule).record;
-  try {
-    return memory.recordRule({ ...rule, settles }).record;
-  } catch (error) {
-    // The judgment no longer has that place: nothing to hand on.
-    if (error?.code !== "INVALID_RULE") throw error;
-    return memory.recordRule(rule).record;
+  const taken = new Set(memory.rules().filter((x) => x.judgment === JUDGMENT && !gone.includes(x.id)).map((x) => x.settles));
+  const settles = gone.map((id) => memory.ruleById(id)).find((x) => x?.judgment === JUDGMENT && x.settles && !taken.has(x.settles))?.settles;
+  // Without the place too: the judgment may no longer have it, and then there is nothing to hand on.
+  for (const input of settles ? [{ ...rule, settles }, rule] : [rule]) {
+    try {
+      memory.tryRule(input, { voided: gone });
+      return input;
+    } catch (error) {
+      if (!(error instanceof LedgerError)) throw error;
+    }
   }
+  throw notAccepted();
 }
 
 /**
@@ -95,7 +110,7 @@ function recordNew(memory, example, words, edited, gone) {
  * What an earlier try recorded stands: its rule, with the words it had, and its
  * voids, besides those asked for now.
  * @returns {{ settled: object, rule: { id, text }|null, duplicate: boolean }}
- * @throws {RangeError} for the page
+ * @throws {RangeError} for the page; else an Error with httpStatus and code (503 RULE_NOT_ACCEPTED: the memory would not take the rule now)
  */
 export function settleExample({ example, lesson, choice, text, voids, memory, book }) {
   const shown = (rule) => (rule ? { id: rule.id, text: rule.text } : null);
@@ -106,13 +121,12 @@ export function settleExample({ example, lesson, choice, text, voids, memory, bo
 
   const asked = new Set(voids);
   const gone = [...new Set(lesson.against)].filter((id) => asked.has(id) || memory.byOpId(stepId(example.id, "void", id)) !== null);
-  for (const id of gone) voidOld(memory, example.id, id);
   const draft = lesson.text.trim();
   let rule = ruleOfExample(memory, example.id);
-  if (rule === null && choice !== "only") {
-    const words = choice === "edited" ? text.trim() : draft;
-    rule = recordNew(memory, example, words, words !== draft, gone);
-  }
+  const words = choice === "edited" ? text.trim() : draft;
+  const input = rule === null && choice !== "only" ? newRule(memory, example, words, words !== draft, gone) : null;
+  for (const id of gone) voidOld(memory, example.id, id);
+  if (input) rule = memory.recordRule(input).record;
   const settled = book.settle({
     exampleId: example.id, ruleId: rule?.id ?? null, voided: gone,
     choice: rule === null ? "only" : rule.text === draft ? "rule" : "edited",

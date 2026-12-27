@@ -1426,14 +1426,15 @@ export function createLineService({
   }
 
   const memoryService = () => (typeof memory === "function" ? memory() : memory);
-  // Whether the rule recorded from an example is still in force. A memory that cannot be read does not hold the taking back.
+  // Whether the rule recorded from an example is still in force; null when that cannot be told, which does not hold the taking back.
   function ruleKeptOf(id) {
+    if (!memoryService()) return null;
     try {
-      const rule = memoryService() ? ruleOfExample(memoryService(), id) : null;
+      const rule = ruleOfExample(memoryService(), id);
       return rule !== null && memoryService().rules().some((x) => x.id === rule.id);
     } catch (error) {
       log(`撤了例子，由它写成的规矩还在不在没查出来：${error?.message ?? error}`);
-      return false;
+      return null;
     }
   }
 
@@ -1735,10 +1736,10 @@ export function createLineService({
      * (with `text`) records it, `voids` the old ones voided for it, "only" neither.
      * Cut off half way, sending it again finishes it; settled already, it gives what was settled.
      * @returns {Promise<{ settled: object, rule: { id, text }|null, duplicate: boolean }>}
-     * @throws {RangeError} for the page
+     * @throws {RangeError} for the page; else an Error with httpStatus and code
      */
     settle: (input) => serial(() => settleNow(input)),
-    /** An example taken back; the list and the rule written from it (`ruleKept`: in force) stay. @throws {RangeError} when there is none */
+    /** An example taken back; the list and the rule written from it (`ruleKept`: in force; null when not known) stay. @throws {RangeError} when there is none */
     voidTeaching: (id) => serial(() => voidTeachingNow(id)),
     /** The owner takes an answer's ignition and driver onto a theme. @throws {RangeError} */
     adoptIgnition: (input) => serial(() => adoptIgnitionNow(input)),

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStore } from "../workbench-store.mjs";
 import { createMemoryService } from "../memory-service.mjs";
+import { REPO_ROOT } from "../memory-book.mjs";
 import { RULES_FILE } from "../memory-rules.mjs";
 import { answerRulesOf } from "../line-answer-evidence.mjs";
 import { createTeachingBook, TEACHINGS_FILE } from "../line-teachings.mjs";
@@ -18,7 +19,7 @@ const op = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 // The real memory and book on one folder. `rules`: the owner's rules before
 // (a place each settles, null for none); `state.fail(file, record)` stops a write.
-function setup(t, { places = [null, null], lesson = {}, judged = true } = {}) {
+function setup(t, { places = [null, null], lesson = {}, judged = true, root = REPO_ROOT } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "line-settle-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = createStore({ dir });
@@ -28,7 +29,7 @@ function setup(t, { places = [null, null], lesson = {}, judged = true } = {}) {
     if (state.fail(file, record)) throw new Error("磁盘满了");
     return appendLine(file, record);
   };
-  const memory = createMemoryService({ store, now: () => new Date(AT) });
+  const memory = createMemoryService({ store, now: () => new Date(AT), root });
   const old = places.map((settles, i) => memory.recordRule({ opId: op(i + 1), text: `旧规矩${i + 1}`, judgment: "who-leads", ...(settles ? { settles } : {}) }).record.id);
   const open = () => createTeachingBook({ store, now: () => new Date(AT), newId: () => crypto.randomUUID() });
   let book = open();
@@ -244,6 +245,58 @@ test("what cannot be settled is refused in the owner's words, and nothing is wri
     const all = setup(t, { places: [null], lesson: { against: ["r-gone"] } });
     refused(all, { choice: "rule", voids: ["r-gone"] }, "要作废的那条规矩找不到了，刷新页面后再试。");
   });
+});
+
+// A copy of the book whose who-leads file a test can break and repair.
+function bookCopy(t) {
+  const root = mkdtempSync(join(tmpdir(), "line-settle-book-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(join(REPO_ROOT, "references", "lunhui"), join(root, "references", "lunhui"), { recursive: true });
+  const file = join(root, "references", "lunhui", "judgments", "who-leads.json");
+  const good = readFileSync(file, "utf8");
+  return { root, write: (text) => writeFileSync(file, text), good };
+}
+const NOT_TAKEN = { httpStatus: 503, code: "RULE_NOT_ACCEPTED", message: "这条规矩现在记不进记忆栏，这次什么都没改，过一会儿再点一次。" };
+
+test("nothing is voided while the memory would not take the new rule; once it does, the same request completes", (t) => {
+  const copy = bookCopy(t);
+  for (const broken of ["{ nope", JSON.stringify({ ...JSON.parse(copy.good), bookSha256: "0".repeat(64) })]) {
+    for (const input of [{ choice: "rule" }, { choice: "edited", text: EDITED }]) {
+      copy.write(copy.good);
+      const all = setup(t, { places: ["ice-point", null], root: copy.root });
+      copy.write(broken);
+      for (let i = 0; i < 2; i += 1) assert.throws(() => all.settle({ ...input, voids: all.old }), NOT_TAKEN);
+      assert.deepEqual([all.written(), all.settled(), all.rules()], [[], [], ["旧规矩2", "旧规矩1"]]);
+      copy.write(copy.good);
+      const done = all.settle({ ...input, voids: all.old });
+      assert.deepEqual([done.duplicate, done.settled.voided, all.rules()], [false, all.old, [done.rule.text]]);
+      assert.equal(all.memory.ruleById(done.rule.id).settles, "ice-point", "the place the old one held until then");
+    }
+  }
+});
+
+test("cut off after the voids with the judgment file broken since, it is refused, and finishes once repaired", (t) => {
+  const copy = bookCopy(t);
+  const all = setup(t, { places: ["ice-point", null], root: copy.root });
+  all.state.fail = (file, r) => file === RULES_FILE && r.kind === "rule";
+  assert.throws(() => all.settle({ choice: "rule", voids: [all.old[0]] }), /磁盘满了/);
+  all.state.fail = () => false;
+  copy.write("{ nope");
+  assert.throws(() => all.settle({ choice: "rule", voids: all.old }), NOT_TAKEN);
+  assert.equal(all.written().length, 1, "the second is not voided");
+  copy.write(copy.good);
+  const done = all.settle({ choice: "rule", voids: [all.old[0]] });
+  assert.equal(all.memory.ruleById(done.rule.id).settles, "ice-point");
+  assert.deepEqual(all.rules(), [DRAFT, "旧规矩2"]);
+});
+
+test("an example whose time cannot be read is refused before anything is voided", (t) => {
+  for (const at of ["不是时间", undefined]) {
+    const all = setup(t);
+    const example = { ...all.book().byId("x1"), at };
+    assert.throws(() => all.settle({ example, choice: "rule", voids: all.old }), (error) => error instanceof RangeError && error.message === "这条例子记的时间读不出来，写不成规矩，这次什么都没改。撤掉它，重新教一次。");
+    assert.deepEqual([all.written(), all.settled()], [[], []]);
+  }
 });
 
 test("the drafted rule is among no rules until the owner settles it", (t) => {
