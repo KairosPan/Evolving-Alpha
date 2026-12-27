@@ -168,6 +168,7 @@ test("judged once is not pending", () => {
   assert.deepEqual(book.view("a"), [{
     id: "op1", symbol: "sh600376", name: "首开股份", day: "2026-12-22", at: AT, by: "owner", identity: "跟风",
     why: "只靠间接持股宇树", before: { identity: "龙头", suffix: null }, after: null, answerId: null, state: "waiting", reason: null,
+    lesson: null, settled: null, open: false,
   }]);
   book.judged({ exampleId: "op1", run: "r1", answerId: "ans-2", after: null });
   assert.deepEqual(book.pending("a"), []);
@@ -179,6 +180,143 @@ test("judged once is not pending", () => {
     assert.deepEqual(b.pending("a"), []);
     assert.deepEqual([b.view("a")[0].after, b.view("a")[0].answerId], [{ identity: "跟风", suffix: null }, "ans-3"]);
   }
+});
+
+const lesson = (over = {}) => ({ text: "只靠参股沾边的，判跟风。", same: null, against: [], ...over });
+const judge = (book, exampleId, over = {}) => book.judged({ exampleId, run: "r1", answerId: "ans-2", after: null, ...over });
+
+test("a judged example keeps its lesson; one that says the same, or none, is closed at once", () => {
+  const store = memoryStore();
+  const book = open(store);
+  const stocks = { op1: "sh600001", op2: "sh600002", op3: "sh600003" };
+  for (const [id, symbol] of Object.entries(stocks)) book.add(example(id, { symbol }));
+  const lessons = { op1: lesson({ against: ["rule-2"] }), op2: lesson({ same: "rule-1", against: ["rule-2"] }), op3: lesson({ text: null }) };
+  for (const id of Object.keys(stocks)) assert.deepEqual(judge(book, id, { lesson: lessons[id] }).lesson, lessons[id]);
+  const [first, second, closedSame, third, closedOnly] = store.lines.slice(3).map(({ id, ...rest }) => { assert.ok(id); return rest; });
+  const written = { v: 1, kind: "judged", at: AT, run: "r1", answerId: "ans-2", after: null };
+  assert.deepEqual(first, { ...written, exampleId: "op1", lesson: lessons.op1 });
+  assert.deepEqual(second, { ...written, exampleId: "op2", lesson: lessons.op2 });
+  assert.deepEqual(closedSame, { v: 1, kind: "settled", at: AT, exampleId: "op2", choice: "same", ruleId: "rule-1", voided: [] });
+  assert.deepEqual(third, { ...written, exampleId: "op3", lesson: lessons.op3 });
+  assert.deepEqual(closedOnly, { v: 1, kind: "settled", at: AT, exampleId: "op3", choice: "only", ruleId: null, voided: [] });
+  assert.equal(store.lines.length, 8);
+  for (const b of [book, open(store)]) {
+    assert.deepEqual(b.view("a").map((r) => [r.id, r.open, r.settled?.choice ?? null]), [["op3", false, "only"], ["op2", false, "same"], ["op1", true, null]]);
+    for (const row of b.view("a")) {
+      assert.deepEqual(row.lesson, lessons[row.id]);
+      assert.deepEqual(b.lessonOf(row.id), lessons[row.id]);
+      assert.deepEqual(row.settled, b.settledOf(row.id));
+      assert.equal(b.stateOf(row.id), "judged");
+    }
+  }
+  assert.deepEqual([book.lessonOf("nope"), book.settledOf("nope")], [null, null]);
+});
+
+test("a lesson whose closing record was not written is not open either", () => {
+  for (const kept of [lesson({ same: "rule-1" }), lesson({ text: null })]) {
+    const store = memoryStore([
+      { v: 1, kind: "example", at: AT, ...example("op1") },
+      { v: 1, kind: "judged", id: "j1", at: AT, exampleId: "op1", run: "r1", answerId: "ans-2", after: null, lesson: kept },
+    ]);
+    const book = open(store);
+    const [row] = book.view("a");
+    assert.deepEqual([row.open, row.settled, row.lesson], [false, null, kept]);
+    assert.deepEqual(book.unwritten("a"), []);
+  }
+});
+
+test("an example judged before lessons is unwritten once, then not", () => {
+  const store = memoryStore([
+    { v: 1, kind: "example", at: AT, ...example("op1") },
+    { v: 1, kind: "judged", id: "j1", at: AT, exampleId: "op1", run: "r1", answerId: "ans-2", after: null },
+  ]);
+  const book = open(store);
+  assert.deepEqual([book.damaged(), book.lessonOf("op1"), book.stateOf("op1")], [0, null, "judged"]);
+  assert.deepEqual(ids(book.unwritten("a")), ["op1"]);
+  // Judged once more without a lesson: written as before, and still without one.
+  assert.equal(Object.hasOwn(judge(book, "op1"), "lesson"), false);
+  assert.deepEqual(ids(book.unwritten("a")), ["op1"]);
+  judge(book, "op1", { answerId: "ans-3", lesson: lesson({ text: "旧的一句" }) });
+  judge(book, "op1", { answerId: "ans-4", lesson: lesson() });
+  for (const b of [book, open(store)]) {
+    assert.deepEqual(b.unwritten("a"), []);
+    assert.deepEqual(b.lessonOf("op1"), lesson());
+    assert.deepEqual([b.view("a")[0].answerId, b.view("a")[0].open], ["ans-4", true]);
+  }
+  // A later judgment without a lesson does not take the lesson away.
+  judge(book, "op1", { answerId: "ans-5" });
+  assert.deepEqual([book.lessonOf("op1"), book.view("a")[0].answerId, book.unwritten("a")], [lesson(), "ans-5", []]);
+});
+
+test("unwritten gives those in use, newest first, and not a settled one", () => {
+  const book = open();
+  book.add(example("op1"));
+  book.add(example("op2", { symbol: "sz000001" }));
+  book.add(example("op3", { symbol: "sz000002" }));
+  book.add(example("op4", { symbol: "sz000003" }));
+  book.add(example("op5", { symbol: "sz000004", lineId: "c" }));
+  book.void({ targetId: "op2", why: "撤" });
+  book.settle({ exampleId: "op3", choice: "only", ruleId: null, voided: [] });
+  assert.deepEqual(ids(book.unwritten("a")), ["op4", "op1"]);
+});
+
+test("settling twice keeps the first", () => {
+  const store = memoryStore();
+  const book = open(store);
+  book.add(example("op1"));
+  judge(book, "op1", { lesson: lesson({ against: ["rule-2"] }) });
+  const first = book.settle({ exampleId: "op1", choice: "rule", ruleId: "rule-9", voided: ["rule-2"] });
+  const { id, ...rest } = first;
+  assert.ok(id);
+  assert.deepEqual(rest, { v: 1, kind: "settled", at: AT, exampleId: "op1", choice: "rule", ruleId: "rule-9", voided: ["rule-2"] });
+  assert.deepEqual(book.settle({ exampleId: "op1", choice: "only" }), first);
+  // Nor does a lesson that would close itself.
+  judge(book, "op1", { lesson: lesson({ text: null }) });
+  assert.equal(store.lines.filter((r) => r.kind === "settled").length, 1);
+  store.lines.push({ ...first, id: "later", choice: "only", ruleId: null, voided: [] });
+  for (const b of [book, open(store)]) {
+    assert.deepEqual(b.settledOf("op1"), first);
+    assert.equal(b.view("a")[0].open, false);
+  }
+});
+
+test("pendingLines follows merges and leaves out voided, judged and given-up examples", () => {
+  let merged = false;
+  const book = open(memoryStore(), { lineOf: (id) => (merged && id === "a" ? "b" : id) });
+  assert.deepEqual(book.pendingLines(), []);
+  book.add(example("op1", { lineId: "a", day: "2026-12-21" }));
+  book.add(example("op2", { lineId: "b", symbol: "sz000001", day: "2026-12-22" }));
+  book.add(example("op3", { lineId: "voided" }));
+  book.void({ targetId: "op3", why: "撤" });
+  book.add(example("op4", { lineId: "judged" }));
+  judge(book, "op4");
+  book.add(example("op5", { lineId: "given-up" }));
+  for (const day of ["2026-12-22", "2026-12-23", "2026-12-24"]) book.failed({ exampleId: "op5", day, reason: "超时" });
+  assert.equal(book.stateOf("op5"), "gaveUp");
+  assert.deepEqual(book.pendingLines(), [{ lineId: "b", day: "2026-12-22" }, { lineId: "a", day: "2026-12-21" }]);
+  merged = true;
+  assert.deepEqual(book.pendingLines(), [{ lineId: "b", day: "2026-12-22" }]);
+  // The day is that of the newest one still to be judged.
+  judge(book, "op2");
+  assert.deepEqual(book.pendingLines(), [{ lineId: "b", day: "2026-12-21" }]);
+});
+
+test("a lesson or a choice that is not whole makes a bad line, and is not written", () => {
+  const lessons = ["一句话", null, [], {}, lesson({ against: "rule-1" }), lesson({ against: [1] }), lesson({ against: undefined }), lesson({ text: " " }), lesson({ text: undefined }), lesson({ same: "" })];
+  const choices = [{ choice: "maybe" }, { choice: "rule", ruleId: 7 }, { choice: "only", voided: "rule-1" }, { choice: "only", voided: [""] }];
+  const store = memoryStore([
+    { v: 1, kind: "example", at: AT, ...example("op1") },
+    ...lessons.map((bad, i) => ({ v: 1, kind: "judged", id: `j${i}`, at: AT, exampleId: "op1", run: "r1", answerId: "x", after: null, lesson: bad })),
+    ...choices.map((bad, i) => ({ v: 1, kind: "settled", id: `s${i}`, at: AT, exampleId: "op1", ruleId: null, voided: [], ...bad })),
+  ]);
+  const book = open(store);
+  assert.equal(book.damaged(), lessons.length + choices.length);
+  assert.deepEqual([book.stateOf("op1"), book.lessonOf("op1"), book.settledOf("op1")], ["waiting", null, null]);
+  const before = store.lines.length;
+  for (const bad of lessons.filter((l) => l !== null)) assert.throws(() => judge(book, "op1", { lesson: bad }), TypeError);
+  for (const bad of choices) assert.throws(() => book.settle({ exampleId: "op1", ...bad }), TypeError);
+  assert.throws(() => book.settle({ exampleId: "nope", choice: "only" }), RangeError);
+  assert.equal(store.lines.length, before);
 });
 
 test("a damaged line is skipped and counted", () => {

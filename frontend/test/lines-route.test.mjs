@@ -906,7 +906,7 @@ test("the board says what was taught on a theme's line; [] on another", async (t
   const { board, walked } = await taughtBoard(t, { rounds: [KEPT_ANSWER, FAILED_ANSWER] });
   const { q, g, n } = await board();
   const { id, symbol, name, day, at, by, identity, why, before } = TAUGHT;
-  assert.deepEqual(q.taught, [{ id, symbol, name, day, at, by, identity, why, before, after: null, answerId: null, state: "waiting", reason: null, cold: false, skipped: false }]);
+  assert.deepEqual(q.taught, [{ id, symbol, name, day, at, by, identity, why, before, after: null, answerId: null, state: "waiting", reason: null, lesson: null, settled: null, open: false, cold: false, skipped: false }]);
   assert.equal(q.latest.id, "a1");
   assert.deepEqual([g.latest, g.taught, n], [null, [], null]);
   assert.equal(walked(), 0, "no round since: nothing to ask the live lines for");
