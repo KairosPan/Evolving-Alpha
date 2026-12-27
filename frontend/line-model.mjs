@@ -240,13 +240,16 @@ export function createLineModel({
     }
   }
 
+  const planHolds = () => lane.holder()?.kind.startsWith("plan-") === true;
+
   // Runs when its turn for the lane comes; one that could not run anyway does not queue.
   async function requestQueued(kind, evidence) {
     await removeOld();
     const { config, refused } = await admit(kind);
     if (refused) return refused;
     const release = await lane.wait(laneKind(kind), { until: new Date(now().getTime() + QUEUE_MS) });
-    if (!release) return { status: "skipped", reason: TAKEN };
+    // Behind a plan round it is asked again later; behind anything else it had its time.
+    if (!release) return planHolds() ? { status: "waiting", reason: PLAN_FIRST } : { status: "skipped", reason: TAKEN };
     try {
       return await runHeld(kind, evidence, config);
     } finally {
@@ -265,7 +268,7 @@ export function createLineModel({
     const why = lane.refusal(laneKind(kind));
     if (why === null) return null;
     const kept = why === "auction-only";
-    if (kind === "answer" && (kept || lane.holder()?.kind.startsWith("plan-"))) return { status: "waiting", reason: kept ? AUCTION_KEPT : PLAN_FIRST };
+    if (kind === "answer" && (kept || planHolds())) return { status: "waiting", reason: kept ? AUCTION_KEPT : PLAN_FIRST };
     return { status: "skipped", reason: kept ? AUCTION_KEPT : BUSY, busy: true };
   };
 

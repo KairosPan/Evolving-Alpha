@@ -60,7 +60,7 @@ const CHANGED_SINCE = "这个题材之后又改过，撤回会盖掉后来的改
 const CLOSE_MIN_LIMIT_UPS = 3;
 const ASK_TIMEOUT_MS = 5_000;
 // A close's answer whose day was not in the day book yet, or that a plan round
-// goes before, is tried again this often, this many times at most (same date);
+// goes before, is tried again this often, this many times at most for each (same date);
 // so is a taught line's re-judge.
 const ANSWER_RETRY_MS = 10 * 60_000;
 const ANSWER_RETRIES = 6;
@@ -413,9 +413,10 @@ export function createLineService({
   // has ended, named or not. One round at a time, in the order asked (they
   // all wait on one queue, the re-judges of taught lines with them). Never
   // during the session. A round that waits for the day book, or for a plan round
-  // to go first, is tried again every answerRetryMs (`waits`: the rounds that
-  // waited so far for this day); one where the model did not come through for
-  // a line is tried again in closeRetryMs (closeAgain).
+  // to go first, is tried again every answerRetryMs (`waits`: how often it has
+  // waited so far for this day, each of the two with tries of its own); one
+  // where the model did not come through for a line is tried again in
+  // closeRetryMs (closeAgain).
   const waitTimers = new Map(); // date -> { timer, plan } of its next try; `plan`: a plan round goes first, not the day book filling
   let answering = Promise.resolve();
   // date -> the close namings and answer rounds queued or going for it (closeSettled)
@@ -431,7 +432,7 @@ export function createLineService({
   const answersPending = (date) => roundPending(date) || waitTimers.has(date);
   // The same for the plan's close round, which must not wait for one that waits for it.
   const holdsPlan = (date) => roundPending(date) || waitTimers.get(date)?.plan === false;
-  function startAnswering(before, { date, at }, waits = 0) {
+  function startAnswering(before, { date, at }, waits = { book: 0, plan: 0 }) {
     if (!answerer) return;
     if (waitTimers.has(date)) {
       clearTimer(waitTimers.get(date).timer);
@@ -448,28 +449,32 @@ export function createLineService({
         const results = await answerer.answer({ date, at });
         const list = Array.isArray(results) ? results : [];
         const waiting = list.find((result) => result?.status === "waiting");
-        // The wait comes first: its retry asks a line that failed again too.
-        if (waiting) retryAnswering(date, waits + 1, waiting.reason ?? NOT_IN_DAY_BOOK);
+        // The wait comes first: its retry asks a line that failed again too. Once its tries are used up, that line still has its own.
+        if (waiting && retryAnswering(date, waits, waiting.reason ?? NOT_IN_DAY_BOOK)) return;
         // A line the model was asked about and did not come through (a host refusal has no run: asking again changes nothing). One gone cold is asked once a night.
-        else if (list.some((result) => result?.status === "failed" && result.run && !result.cold)) closeAgain(date, "答案");
+        if (list.some((result) => result?.status === "failed" && result.run && !result.cold)) closeAgain(date, "答案");
       })
       .catch((error) => log(`答案这轮没成（${date}）：${error?.message ?? error}`))
       .finally(() => pend(date, -1));
     answering = round;
     keep(round);
   }
-  function retryAnswering(date, waits, reason) {
-    if (waits > answerRetries) {
-      log(`答案 ${date} 再试了 ${answerRetries} 次还在等，这一天不再试：${reason}`);
-      return;
+  // Whether it is to be tried again: false once the tries for that reason are used up.
+  function retryAnswering(date, before, reason) {
+    const what = reason === NOT_IN_DAY_BOOK ? "book" : "plan";
+    const waits = { ...before, [what]: before[what] + 1 };
+    if (waits[what] > answerRetries) {
+      log(`答案 ${date} 再试了 ${answerRetries} 次还在等，这样等的不再试：${reason}`);
+      return false;
     }
-    log(`答案 ${date} 还要等，${Math.round(answerRetryMs / 60_000)} 分钟后再试（第 ${waits} 次）：${reason}`);
+    log(`答案 ${date} 还要等，${Math.round(answerRetryMs / 60_000)} 分钟后再试（第 ${waits[what]} 次）：${reason}`);
     const timer = setTimer(() => {
       if (waitTimers.get(date)?.timer !== timer) return;
       waitTimers.delete(date);
       startAnswering(Promise.resolve(), { date, at: isoOf(now()) }, waits);
     }, answerRetryMs);
-    waitTimers.set(date, { timer, plan: reason !== NOT_IN_DAY_BOOK });
+    waitTimers.set(date, { timer, plan: what === "plan" });
+    return true;
   }
 
   // example id -> how far judging its line again got, since this start:

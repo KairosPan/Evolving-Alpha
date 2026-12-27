@@ -3250,6 +3250,36 @@ test("the evening round waiting for the plan does not hold the plan up", async (
   assert.deepEqual([rounds, lines.closeSettled(DATE), lines.answersPending(DATE), timers.pending.size], [[DATE, DATE], true, false, 0]);
 });
 
+test("a late day book leaves the wait for the plan its own six tries", async (t) => {
+  const timers = manualTimers();
+  let rounds = 0;
+  const answerer = { answer: async () => { rounds += 1; return [rounds <= 5 ? { lineId: null, status: "waiting", reason: NOT_IN_DAY_BOOK } : { lineId: "l1", status: "waiting", reason: PLAN_FIRST }]; } };
+  const { lines } = await setup(t, { answerer, timers, now: EVENING, log: () => {} });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  while (timers.pending.size) { timers.fire(); await lines.settled(); }
+  assert.equal(rounds, 5 + 7, "five for the day book, then the plan's: one and six more");
+  assert.equal(lines.answersPending(DATE), false);
+});
+
+test("a line that failed is still asked again once the waits are used up", async (t) => {
+  const timers = manualTimers();
+  let rounds = 0;
+  const answerer = { answer: async () => { rounds += 1; return rounds <= 7 ? [failedAnswer, { lineId: "l2", status: "waiting", reason: PLAN_FIRST }] : [{ lineId: "l1", status: "done", run: "r2" }]; } };
+  const { lines } = await setup(t, { answerer, timers, now: EVENING, log: () => {} });
+  await lines.closeDay({ date: DATE, stocks: POOL, at: EVENING });
+  await lines.settled();
+  for (let i = 0; i < 6; i += 1) {
+    assert.deepEqual([...timers.pending.values()].map((timer) => timer.ms), [10 * 60_000]);
+    timers.fire();
+    await lines.settled();
+  }
+  assert.deepEqual([rounds, ...[...timers.pending.values()].map((timer) => timer.ms)], [7, HALF_HOUR]);
+  timers.fire();
+  await lines.settled();
+  assert.deepEqual([rounds, timers.pending.size], [8, 0]);
+});
+
 test("a cold line that failed does not have the close made again", async (t) => {
   const timers = manualTimers();
   const { lines } = await setup(t, { answerer: { answer: async () => [{ lineId: "l1", status: "done", run: "r1" }, { ...failedAnswer, lineId: "l9", cold: true }] }, timers, now: EVENING });

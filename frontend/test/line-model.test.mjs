@@ -791,6 +791,18 @@ test("teach gives up after twelve minutes in the queue, counting nothing", async
   assert.equal(store.readJson(COUNT_FILE, null), null);
 });
 
+test("one still queued behind a plan round after its twelve minutes is to come back", async (t) => {
+  for (const kind of ["teach", "cold"]) {
+    const { model, answerCalls, store, lane, time } = await timed(t, "21:40:00", { planAhead });
+    lane.tryHold("plan-close");
+    const asked = model.request({ kind, evidence });
+    await until(() => time.pending() === 1);
+    time.advance(12 * MINUTE);
+    assert.deepEqual(await asked, NEAR, kind);
+    assert.deepEqual([model.status().last.status, answerCalls.length, store.readJson(COUNT_FILE, null)], ["waiting", 0, null]);
+  }
+});
+
 test("what changed while it queued is looked at again when the lane is given", async (t) => {
   // The plan has come too near.
   const near = await timed(t, "21:15:00", { planAhead });
