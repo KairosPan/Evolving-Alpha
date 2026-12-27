@@ -4,9 +4,9 @@ import { mkdtemp, readFile, mkdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildAnswerEvidence } from "../line-answer-evidence.mjs";
-import { ANSWER_HINT, EXAMPLE_TEXT, validateAnswer } from "../line-answer-contract.mjs";
+import { ANSWER_HINT, EXAMPLE_TEXT, answerHintOf, validateAnswer } from "../line-answer-contract.mjs";
 import { runHarnessAnswer } from "./runner.mjs";
-import { answerPreset } from "./answer-plugin.mjs";
+import { answerPreset, buildFormatExample } from "./answer-plugin.mjs";
 
 const DATES = ["2026-12-09", "2026-12-10", "2026-12-11"];
 const day = (date, over = {}) => ({ date, known: true, sealed: false, one: false, touched: false, down: false, downIntraday: false,
@@ -44,7 +44,7 @@ function facts() {
   };
 }
 
-function fixtureEvidence({ stocks = 2 } = {}) {
+function fixtureEvidence({ stocks = 2, lessonsFor } = {}) {
   const f = facts();
   if (stocks === 1) {
     f.members = f.members.slice(0, 1);
@@ -58,6 +58,7 @@ function fixtureEvidence({ stocks = 2 } = {}) {
     news: { candidates: new Map(), after: [{ id: "f1", time: "2026-12-09 08:30", title: "量子通信新规发布", url: "https://example.test/f1" }] },
     judgment: { groups: [], gaps: [] }, rules: [{ id: "rule-1", text: "只选编号。" }], stageToday: null, previous: null,
     examples: [{ id: "example-1", symbol: B, name: "格尔软件", day: "2026-12-10", identity: "跟风", why: "没带出别人" }],
+    ...(lessonsFor && { lessonsFor }),
   });
 }
 
@@ -276,4 +277,27 @@ test("a format example that cannot be built falls back to an empty one instead o
   const rules = JSON.parse(preset.reads.find(([name]) => name === "read_answer_rules")[2]);
   assert.deepEqual(rules.formatExample, {});
   assert.deepEqual(rules.instructions, ANSWER_HINT);
+});
+
+test("the lessons are asked for in the rules and shown in the format example, whose copy is refused", () => {
+  const rulesOf = (evidence) => JSON.parse(answerPreset(evidence).reads.find(([name]) => name === "read_answer_rules")[2]);
+  const plain = fixtureEvidence();
+  assert.equal(Object.hasOwn(rulesOf(plain).formatExample, "lessons"), false);
+  assert.equal(JSON.stringify(rulesOf(fixtureEvidence({ lessonsFor: [] }))), JSON.stringify(rulesOf(plain)));
+
+  const evidence = fixtureEvidence({ stocks: 1, lessonsFor: ["example-1"] });
+  const rules = rulesOf(evidence);
+  assert.equal(rules.instructions, answerHintOf(evidence));
+  assert.match(rules.instructions, /要写的例子：x1。$/);
+  assert.deepEqual(rules.formatExample, buildFormatExample(evidence));
+  assert.deepEqual(rules.formatExample.lessons, [{ example: "x1", rule: EXAMPLE_TEXT, same: null, against: [] }]);
+  assert.throws(() => validateAnswer(rules.formatExample, evidence), { category: "TEXT" });
+  // The lesson's sentence alone, copied, is refused too.
+  const own = structuredClone(rules.formatExample);
+  own.stocks[0].basis[0].text = "首板";
+  own.stocks[0].watch = "明天再看";
+  own.conclusion = "还要再看。";
+  assert.throws(() => validateAnswer(own, evidence), { category: "TEXT", message: /格式示例/ });
+  own.lessons[0].rule = "没带出别人的，判跟风。";
+  assert.equal(validateAnswer(own, evidence).lessons[0].rule, "没带出别人的，判跟风。");
 });

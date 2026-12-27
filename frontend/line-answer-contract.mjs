@@ -16,6 +16,8 @@
 //     stage: { pick, events: ["e30"] },
 //     conclusion: string,
 //     unclear: [{ text, events: ["e5"] }],                            // 0..3
+//     lessons: [{ example: "x1", rule: string|null, same: "r1"|null, against: ["r2"] }],
+//                 // only when evidence.lessons asks for them: one for each example it names
 //   }
 //
 // Resolved (what resolveAnswer returns; stored as it is, rendered later):
@@ -31,6 +33,7 @@
 //     conclusion: string,
 //     unclear: [{ text, events: [lasting ids] }],
 //   }
+// The lessons are not in it: they are kept with the examples (resolveLessons).
 // A paragraph comes from the event as the rules made it (evidence.hidden), never from the model.
 import { checkPlain, isRealDate, onlyKeys, parseModelJson, refuse, textIn } from "./line-naming.mjs";
 
@@ -54,6 +57,8 @@ export const MAX_CATALYST_TEXT = 60;
 export const MAX_CATALYSTS = 8;
 export const MAX_BASIS = 5;
 export const MAX_UNCLEAR = 3;
+/** A drafted rule; the model is told 60. */
+export const MAX_LESSON_RULE = 120;
 
 const DRAGONS = new Set(["总龙", "前总龙"]);
 const CATCH_UPS = new Set(["补涨龙", "前补涨龙"]);
@@ -79,6 +84,7 @@ const STOCK_KEYS = new Set(["stock", "identity", "since", "basis", "watch"]);
 const BASIS_KEYS = new Set(["event", "text"]);
 const STAGE_KEYS = new Set(["pick", "events"]);
 const UNCLEAR_KEYS = new Set(["text", "events"]);
+const LESSON_KEYS = new Set(["example", "rule", "same", "against"]);
 
 const isText = (value) => typeof value === "string";
 const list = (value) => (Array.isArray(value) ? value : []);
@@ -294,15 +300,54 @@ function checkRules(answer, evidence, ix) {
   }
 }
 
+// The examples this answer has to draft a rule from.
+const lessonIds = (evidence) => list(evidence?.lessons);
+
+// One line for each example the evidence names, no more and no less.
+function checkLessons(value, evidence, ix) {
+  const asked = lessonIds(evidence);
+  if (!Array.isArray(value)) throw schema(`回答的最外层要有 lessons 数组，${asked.join("、")} 每个例子写一行。`);
+  const rules = new Set(list(evidence.rules).map((item) => item.id));
+  const whyOf = new Map(list(evidence.examples).map((example) => [example.id, example.why]));
+  const names = new Set([...ix.tableNames, ...ix.otherNames, ...list(evidence.examples).map((example) => example.name).filter(isText)]);
+  const seen = new Set();
+  const lessons = value.map((item) => {
+    onlyKeys(item, LESSON_KEYS, "lessons 的每一行");
+    const id = item.example;
+    if (!asked.includes(id)) throw reference(`lessons 里的例子“${id}”没有点名要写，只写 ${asked.join("、")}。`);
+    if (seen.has(id)) throw schema(`lessons 里 ${id} 写了不止一行，每个例子只写一行。`);
+    seen.add(id);
+    const drafted = item.rule === null ? null : lessonRule(item.rule, id, whyOf.get(id), names);
+    if (item.same !== null && !isText(item.same)) throw schema(`lessons 里 ${id} 的 same 要写一个规矩编号（r1..），没有就写 null。`);
+    if (item.same !== null && !rules.has(item.same)) throw reference(`lessons 里 ${id} 的 same“${item.same}”不是给你的规矩编号；没有同样的规矩就写 null。`);
+    return { example: id, rule: drafted, same: item.same, against: [...new Set(idsIn(item.against, rules, `lessons 里 ${id} 的 against `, "规矩"))] };
+  });
+  for (const id of asked) if (!seen.has(id)) throw schema(`lessons 里缺 ${id}，点名的每个例子都要写一行。`);
+  return lessons;
+}
+
+// A drafted rule is to hold for other stocks: no name, and no number the owner did not give.
+function lessonRule(value, id, why, names) {
+  const where = `lessons 里 ${id} 的 rule `;
+  const sentence = textIn(value, 1, MAX_LESSON_RULE, `${where}写不成规矩就写 null，写了就`);
+  if (sentence === EXAMPLE_TEXT) throw text(`${where}照抄了格式示例，要写你自己的话。`);
+  if (/P\d{4}/i.test(sentence.normalize("NFKC"))) throw text(`${where}里不写段落号，删掉它。`);
+  for (const name of names) if (sentence.includes(name)) throw text(`${where}写了股票名“${name}”；规矩要能用到别的票上，删掉名字，只说情形。`);
+  digitsIn(sentence, [String(why ?? "")], where, `例子 ${id} 的 why `);
+  return sentence;
+}
+
 /**
  * Check what the model answered against the evidence it was given. Returns
  * the answer cleaned up (texts trimmed, `watch` null when not written,
- * `catalysts` and `unclear` [] when left out); throws a RangeError with
+ * `catalysts` and `unclear` [] when left out; `lessons` only when the
+ * evidence asks for them); throws a RangeError with
  * `category` SCHEMA, REFERENCE, TEXT or RULE.
  */
 export function validateAnswer(raw, evidence) {
   const value = parseModelJson(raw);
-  onlyKeys(value, TOP_KEYS, "回答");
+  const asksLessons = lessonIds(evidence).length > 0;
+  onlyKeys(value, asksLessons ? new Set([...TOP_KEYS, "lessons"]) : TOP_KEYS, "回答");
   checkPlain(value);
   const ix = indexOf(evidence);
 
@@ -343,6 +388,7 @@ export function validateAnswer(raw, evidence) {
   checkTexts(answer, evidence, ix);
   checkRules(answer, evidence, ix);
   checkConclusion(answer, evidence, ix);
+  if (asksLessons) answer.lessons = checkLessons(value.lessons, evidence, ix);
   return answer;
 }
 
@@ -419,6 +465,23 @@ export function resolveAnswer(answer, evidence) {
   };
 }
 
+/**
+ * The rules a checked answer drafted, with the lasting ids of the examples and
+ * the rules; [] when none were asked for.
+ */
+export function resolveLessons(answer, evidence) {
+  const lessons = list(answer?.lessons);
+  if (!lessons.length) return [];
+  const hidden = evidence?.hidden;
+  if (!hidden?.examples || !hidden.rules) throw new TypeError("resolveLessons needs the evidence built by buildAnswerEvidence");
+  return lessons.map((item) => ({
+    exampleId: hidden.examples.get(item.example),
+    text: item.rule,
+    same: item.same === null ? null : hidden.rules.get(item.same),
+    against: item.against.map((id) => hidden.rules.get(id)),
+  }));
+}
+
 /** The format and the rules, as the model reads them. */
 export const ANSWER_HINT = [
   "你要回答一条题材线“谁是龙头”：起爆日和驱动、之后的催化、前排每只股票的身份、这条线走到哪一步、一句结论。",
@@ -453,3 +516,12 @@ export const ANSWER_HINT = [
   "",
   "回答要短，不要把比较的过程写出来，看准了就提交。",
 ].join("\n");
+
+/** What is added when the evidence names examples to draft a rule from. */
+export const LESSON_HINT = '另外在回答 JSON 的最外层多交一栏 lessons，下面点名的每个例子写一行：{"example":"x1","rule":"……"或null,"same":"r1"或null,"against":["r2"]}。rule：把那个例子的“因为什么”写成一条以后都能用的规矩，说清遇到什么情形、判成什么；不写股票名、公司名和题材名；所有者没说过的条件不要添；60 个字以内。原因只说得到这一只票、推不到别的票上，就写 null。same：rules 里已经有一条说的是同一件事，就写它的编号，没有就写 null。against：rules 里哪几条照字面跟这条对不上（照那条判会得出不同的身份），写编号；没有就写 []。';
+
+/** The hint for this evidence: ANSWER_HINT, and the lessons when it asks for them. */
+export function answerHintOf(evidence) {
+  const asked = lessonIds(evidence);
+  return asked.length ? [ANSWER_HINT, "", LESSON_HINT, `要写的例子：${asked.join("、")}。`].join("\n") : ANSWER_HINT;
+}

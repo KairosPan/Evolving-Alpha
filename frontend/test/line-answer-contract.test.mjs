@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildAnswerEvidence, readWhoLeads } from "../line-answer-evidence.mjs";
 import {
-  ANSWER_HINT, EXAMPLE_TEXT, FALL_KINDS, IDENTITIES, STAGES, SUFFIXES, resolveAnswer, validateAnswer,
+  ANSWER_HINT, EXAMPLE_TEXT, FALL_KINDS, IDENTITIES, LESSON_HINT, STAGES, SUFFIXES, answerHintOf, resolveAnswer, resolveLessons, validateAnswer,
 } from "../line-answer-contract.mjs";
 
 const DATES = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"];
@@ -85,12 +85,12 @@ function facts({ ignition = { date: "2026-12-07", driver: "量子通信新规" }
 
 const flash = (id, time, title) => ({ id, time, title, url: `https://example.test/${id}` });
 
-function evidenceOf({ news, ...over } = {}) {
+function evidenceOf({ news, rules = [], examples = [], lessonsFor, ...over } = {}) {
   return buildAnswerEvidence({
     date: "2026-12-11", at: "2026-12-11T20:30:00+08:00", lineId: "line-q", lineName: "量子科技",
     facts: [facts(over)],
     news: news ?? { candidates: new Map(), after: [flash("f1", "2026-12-09 08:30", "量子通信新规征求意见稿发布，12 月起实施")] },
-    judgment: { groups: [], gaps: [] }, rules: [], stageToday: "退潮", previous: null,
+    judgment: { groups: [], gaps: [] }, rules, examples, stageToday: "退潮", previous: null, ...(lessonsFor && { lessonsFor }),
   });
 }
 
@@ -722,4 +722,118 @@ test("the stock of an example that is not on this line cannot be named", () => {
   const named = good(evidence);
   named.stocks[3].watch = "像首开股份那样再看";
   refused(() => validateAnswer(named, evidence), "TEXT", /首开股份/);
+});
+
+const TAUGHT = [
+  { id: "example-a", symbol: HELPER, name: "吉大正元", day: "2026-12-09", identity: "跟风", why: "只靠持股 7.92% 沾边，没带出别人" },
+  { id: "example-b", symbol: "sh600376", name: "首开股份", day: "2026-12-10", identity: "跟风", why: "没带出别人" },
+  { id: "example-c", symbol: CATCH, name: "东信和平", day: "2026-12-10", identity: "补涨龙", why: "总龙断板后接上的" },
+];
+const RULES = [{ id: "rule-a", text: "先比身位，身位高的是龙头。" }, { id: "rule-b", text: "只靠参股沾边的不算龙头。" }];
+// Evidence that asks for the lessons of x1 and x2; x3 is shown only.
+const lessonEvidence = (over = {}) => evidenceOf({ examples: TAUGHT, rules: RULES, lessonsFor: ["example-a", "example-b"], ...over });
+const lessonsOf = () => [
+  { example: "x1", rule: "只靠持股沾边、没带出跟风涨停的，判跟风。", same: null, against: ["r1"] },
+  { example: "x2", rule: null, same: null, against: [] },
+];
+const withLessons = (evidence, change = () => {}) => {
+  const answer = { ...good(evidence), lessons: lessonsOf() };
+  change(answer.lessons, answer);
+  return answer;
+};
+
+test("lessons are asked for only when an example lacks one", () => {
+  const plain = evidenceOf({ examples: TAUGHT, rules: RULES });
+  assert.equal(answerHintOf(plain), ANSWER_HINT);
+  assert.equal(answerHintOf({ ...plain, lessons: [] }), ANSWER_HINT);
+  assert.equal(Object.hasOwn(validateAnswer(good(plain), plain), "lessons"), false);
+  refused(() => validateAnswer({ ...good(plain), lessons: [] }, plain), "SCHEMA", /lessons/);
+  refused(() => validateAnswer(withLessons(plain), plain), "SCHEMA", /lessons/);
+
+  const asked = lessonEvidence();
+  assert.deepEqual(asked.lessons, ["x1", "x2"]);
+  const hint = answerHintOf(asked);
+  assert.ok(hint.startsWith(ANSWER_HINT));
+  assert.ok(hint.endsWith(`${LESSON_HINT}\n要写的例子：x1、x2。`));
+  assert.deepEqual(validateAnswer(withLessons(asked), asked).lessons, lessonsOf());
+  // What is kept of the answer itself has no such column.
+  const answer = validateAnswer(withLessons(asked), asked);
+  assert.equal(Object.hasOwn(resolveAnswer(answer, asked), "lessons"), false);
+  // A cleaned answer passes again, as the runner's second check needs.
+  assert.deepEqual(validateAnswer(answer, asked), answer);
+});
+
+test("the lesson hint is the text that was tried, word for word", () => {
+  assert.equal(LESSON_HINT, "另外在回答 JSON 的最外层多交一栏 lessons，下面点名的每个例子写一行：{\"example\":\"x1\",\"rule\":\"……\"或null,\"same\":\"r1\"或null,\"against\":[\"r2\"]}。rule：把那个例子的“因为什么”写成一条以后都能用的规矩，说清遇到什么情形、判成什么；不写股票名、公司名和题材名；所有者没说过的条件不要添；60 个字以内。原因只说得到这一只票、推不到别的票上，就写 null。same：rules 里已经有一条说的是同一件事，就写它的编号，没有就写 null。against：rules 里哪几条照字面跟这条对不上（照那条判会得出不同的身份），写编号；没有就写 []。");
+});
+
+test("each named example gets exactly one line", () => {
+  const evidence = lessonEvidence();
+  const check = (change, category, pattern) => refused(() => validateAnswer(withLessons(evidence, change), evidence), category, pattern);
+  check((_, answer) => { delete answer.lessons; }, "SCHEMA", /lessons.*x1、x2/);
+  check((lessons) => { lessons.pop(); }, "SCHEMA", /x2/);
+  check((lessons) => { lessons.push(copy(lessons[0])); }, "SCHEMA", /x1/);
+  check((lessons) => { lessons[1].example = "x1"; }, "SCHEMA", /x1/);
+  check((lessons) => { lessons.push({ ...lessons[1], example: "x3" }); }, "REFERENCE", /x3/);
+  check((lessons) => { lessons[1].example = "x9"; }, "REFERENCE", /x9/);
+  check((lessons) => { lessons[0].note = "多的"; }, "SCHEMA", /note/);
+  check((lessons) => { lessons[0] = null; }, "SCHEMA");
+});
+
+test("a rule holds no stock name of the evidence", () => {
+  const evidence = lessonEvidence();
+  // On the table, outside the judgment on the table, an event's `of`, off the list in a fact, an example off the line.
+  for (const name of ["电科网安", "中兴通讯", "观察甲", "神州信息", "首开股份"]) {
+    refused(() => validateAnswer(withLessons(evidence, (lessons) => { lessons[0].rule = `像${name}这样只靠持股沾边的，判跟风。`; }), evidence), "TEXT", new RegExp(`x1.*${name}`));
+  }
+  // An example's name counts even where the table calls the stock something else by now.
+  const renamed = lessonEvidence({ examples: [{ ...TAUGHT[0], name: "吉大旧名" }, TAUGHT[1]] });
+  refused(() => validateAnswer(withLessons(renamed, (lessons) => { lessons[0].rule = "像吉大旧名这样的，判跟风。"; }), renamed), "TEXT", /吉大旧名/);
+});
+
+test("a rule's digits come from that example's why", () => {
+  const evidence = lessonEvidence();
+  const put = (at, rule) => () => validateAnswer(withLessons(evidence, (lessons) => { lessons[at].rule = rule; }), evidence);
+  assert.ok(put(0, "只靠持股 7.92% 沾边的，判跟风。")());
+  refused(put(0, "持股不到 20% 的，判跟风。"), "TEXT", /x1.*20.*why/);
+  refused(put(1, "只靠持股 7.92% 沾边的，判跟风。"), "TEXT", /x2/);
+});
+
+test("a rule is null or 1 to 120 characters, with no paragraph number and no link", () => {
+  const evidence = lessonEvidence({ examples: [{ ...TAUGHT[0], why: "见 P0773" }, TAUGHT[1]] });
+  const put = (rule) => () => validateAnswer(withLessons(evidence, (lessons) => { lessons[0].rule = rule; }), evidence);
+  assert.equal(put(null)().lessons[0].rule, null);
+  assert.equal(put(` ${"字".repeat(120)} `)().lessons[0].rule, "字".repeat(120));
+  for (const bad of ["", "  ", "字".repeat(121), undefined, 7]) refused(put(bad), "SCHEMA", /x1.*null.*120/);
+  refused(put("没带出别人的，判跟风（P0773）。"), "TEXT", /x1.*段落号/);
+  refused(put("没带出别人的，判跟风，见 www.example.com"), "TEXT", /链接/);
+  refused(put(EXAMPLE_TEXT), "TEXT", /格式示例/);
+});
+
+test("same and against name real rules", () => {
+  const evidence = lessonEvidence();
+  const put = (over, given = evidence) => () => validateAnswer(withLessons(given, (lessons) => { Object.assign(lessons[0], over); }), given);
+  assert.equal(put({ same: "r2", against: [] })().lessons[0].same, "r2");
+  assert.deepEqual(put({ against: ["r1", "r2", "r1"] })().lessons[0].against, ["r1", "r2"]);
+  refused(put({ same: "r9" }), "REFERENCE", /x1.*r9/);
+  refused(put({ against: ["r1", "r9"] }), "REFERENCE", /x1.*r9/);
+  for (const same of [undefined, "", 3, ["r1"]]) refused(put({ same }), same === "" ? "REFERENCE" : "SCHEMA", /x1.*same/);
+  for (const against of [undefined, null, "r1", [1]]) refused(put({ against }), "SCHEMA", /x1.*against/);
+  // With no rules given there is nothing to point at.
+  const bare = lessonEvidence({ rules: [] });
+  assert.ok(put({ same: null, against: [] }, bare)());
+  refused(put({ same: "r1", against: [] }, bare), "REFERENCE", /r1/);
+  refused(put({ same: null, against: ["r1"] }, bare), "REFERENCE", /r1/);
+});
+
+test("resolveLessons gives the lasting ids", () => {
+  const evidence = lessonEvidence();
+  const answer = validateAnswer(withLessons(evidence, (lessons) => { Object.assign(lessons[1], { rule: "没带出别人的，判跟风。", same: "r2" }); }), evidence);
+  assert.deepEqual(resolveLessons(answer, evidence), [
+    { exampleId: "example-a", text: "只靠持股沾边、没带出跟风涨停的，判跟风。", same: null, against: ["rule-a"] },
+    { exampleId: "example-b", text: "没带出别人的，判跟风。", same: "rule-b", against: [] },
+  ]);
+  const plain = evidenceOf();
+  assert.deepEqual(resolveLessons(validateAnswer(good(plain), plain), plain), []);
+  assert.throws(() => resolveLessons(answer, copy(evidence)), (error) => error instanceof TypeError && /buildAnswerEvidence/.test(error.message));
 });

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  MAX_AFTER_NEWS, MAX_EVENTS, MAX_NEWS_PER_DAY, MAX_REASONS, answerNewsOf, answerRulesOf, buildAnswerEvidence, judgmentForAnswer, newThingsToday, pickLines, readWhoLeads,
+  MAX_AFTER_NEWS, MAX_EVENTS, MAX_LESSONS, MAX_NEWS_PER_DAY, MAX_REASONS, answerNewsOf, answerRulesOf, buildAnswerEvidence, judgmentForAnswer, newThingsToday, pickLines, readWhoLeads,
 } from "../line-answer-evidence.mjs";
 
 const DATES = ["2026-11-26", "2026-11-27", "2026-11-30", "2026-12-01", "2026-12-02"];
@@ -266,6 +266,20 @@ test("no examples is an empty list, and of more than twelve the newest stay", ()
   const evidence = buildAnswerEvidence(base({ examples: Array.from({ length: 14 }, (_, i) => example(14 - i)) }));
   assert.deepEqual([...evidence.hidden.examples.values()], Array.from({ length: 12 }, (_, i) => `example-${14 - i}`));
   assert.equal(evidence.examples.length, 12);
+});
+
+test("the examples a rule is asked of are named by their short ids, three at most, only ones shown", () => {
+  const examples = Array.from({ length: 14 }, (_, i) => example(14 - i));
+  const plain = JSON.stringify(buildAnswerEvidence(base({ examples })));
+  const asked = (...ns) => buildAnswerEvidence(base({ examples, lessonsFor: ns.map((n) => `example-${n}`) }));
+  assert.deepEqual(asked(13).lessons, ["x2"]);
+  assert.equal(MAX_LESSONS, 3);
+  assert.deepEqual(asked(10, 11, 12, 13, 14).lessons, ["x1", "x2", "x3"]);
+  // example-1 is past the twelve shown; example-99 is not of this line.
+  assert.deepEqual(asked(1, 99, 3).lessons, ["x12"]);
+  // Nothing to ask: the evidence is the same, byte for byte.
+  for (const evidence of [asked(), asked(1, 99)]) assert.equal(JSON.stringify(evidence), plain);
+  assert.doesNotMatch(JSON.stringify(asked(13)), /example-\d/);
 });
 
 test("the who-leads judgment file reads, and stripped it has no paragraph", () => {

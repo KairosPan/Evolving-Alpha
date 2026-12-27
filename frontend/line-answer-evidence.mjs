@@ -29,6 +29,8 @@ export const MAX_EVENTS = 200;
 export const MAX_LINES = 8;
 // A stock's own limit-up reasons, the newest kept.
 export const MAX_REASONS = 6;
+// How many examples one answer drafts a rule from.
+export const MAX_LESSONS = 3;
 // A candidate day's headlines: that day and this many calendar days before it.
 export const NEWS_DAYS_BEFORE = 3;
 
@@ -147,8 +149,11 @@ export function answerNewsOf({ facts, date, find, words = [], nameOf = null }) {
  * { day, answer: { stocks: [{ symbol, identity }], stage } } or null.
  * `rules`: [{ id, text }]. `examples`: this line's own, newest first,
  * [{ id, symbol, name, day, identity, why }]; MAX_EXAMPLES at most go in.
+ * `lessonsFor`: the ids of the examples a rule is to be drafted from. Those
+ * that went in, MAX_LESSONS at most, are named in `lessons` by their short ids;
+ * with none there is no such key.
  */
-export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = null, judgment = null, rules = [], examples = [], stageToday = null, previous = null }) {
+export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = null, judgment = null, rules = [], examples = [], stageToday = null, previous = null, lessonsFor = [] }) {
   const themes = list(facts);
   const lead = themes[0];
   if (!lead) throw new Error("buildAnswerEvidence: no facts");
@@ -236,6 +241,8 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
     return { id, stock: stockIds.get(example.symbol) ?? null, name: example.name, date: example.day, identity: example.identity, why: example.why };
   });
 
+  const lessons = [...hiddenExamples].filter(([, id]) => list(lessonsFor).includes(id)).slice(0, MAX_LESSONS).map(([id]) => id);
+
   const table = lead.table ?? { from: lead.from, rows: [], gains: [], columns: [] };
   const rows = list(table.rows);
   const stages = lead.stages instanceof Map ? lead.stages : new Map();
@@ -257,6 +264,7 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
     rules: ruleList,
     stageToday: isText(stageToday) ? stageToday : null,
     previous: previousOf(previous, stockIds),
+    ...(lessons.length ? { lessons } : {}),
   };
   Object.defineProperty(evidence, "hidden", {
     value: { stocks: hiddenStocks, events: hiddenEvents, eventOf, news: hiddenNews, candidates: hiddenCandidates, rules: hiddenRules, examples: hiddenExamples },

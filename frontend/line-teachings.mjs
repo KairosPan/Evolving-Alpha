@@ -181,7 +181,8 @@ export function createTeachingBook({ store, now, newId, lineOf = (id) => id }) {
     /**
      * `after` is what the model's answer said of the stock; null when it did not
      * name it. A lesson an old rule already says, or with no rule in it, is
-     * settled at once: there is nothing to ask the owner.
+     * settled at once: there is nothing to ask the owner. That is a second
+     * write: it may throw although the judgment is already kept.
      */
     judged({ exampleId, run, answerId, after, lesson }) {
       known(exampleId);
