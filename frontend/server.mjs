@@ -57,7 +57,7 @@ import { ownerIdentityOf } from "./plan-contract.mjs";
 import { createPlanBook, firstPlanDate, inForce } from "./plan-ledger.mjs";
 import { createPlanExecutor } from "./plan-executor.mjs";
 import { createPlanRounds } from "./plan-rounds.mjs";
-import { nextStartBy } from "./plan-times.mjs";
+import { nextPlanTime } from "./plan-times.mjs";
 import { createKeepAwake } from "./keep-awake.mjs";
 import { planDayOf, planView } from "./plan-view.mjs";
 import { createPlanEvidenceReader } from "./plan-evidence-input.mjs";
@@ -645,7 +645,7 @@ export function createWorkbenchServer({
       store: workbenchStore(), directory: linesRunDir, enabled: linesModelOn(), now, log: (line) => console.log(line),
       lane: modelLane(), configure: configureModel,
       // An answer leaves the plan rounds their time, on the same days.
-      planAhead: (at) => (plansRunOn(at) ? nextStartBy(at) : null),
+      planAhead: (at) => (plansRunOn(at) ? nextPlanTime(at) : null),
     }));
   // What the namer reads besides the pool: the KOLs' posts and the flashes
   // the news tab already holds (nothing is fetched, nobody's tracked list is

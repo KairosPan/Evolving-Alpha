@@ -20,7 +20,7 @@
 //   "cold"    a line gone quiet, judged for the day of its answer on show: queues,
 //             asked once.
 // An answer never delays a plan round: it has until PLAN_LEAD_MS before the
-// next round's latest start (planAhead), half an hour without one, and does
+// next round's latest start, or the auction round's opening (planAhead), half an hour without one, and does
 // not start with less than MIN_ANSWER_MS of that left (looked at before every
 // start, the second try's and after queueing too). Then, and when a plan
 // round holds the lane or the auction window keeps it, the request is
@@ -88,7 +88,7 @@ export function createLineModel({
   log = () => {},
   timers = globalThis,
   lane = createModelLane({ now, timers }),
-  // The latest start of the next plan round after an instant: (at: Date) → Date, or null when none is to come.
+  // The time to leave the next plan round after an instant (plan-times.mjs): (at: Date) → Date, or null when none is to come.
   planAhead = () => null,
 }) {
   let last = null;

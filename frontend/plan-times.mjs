@@ -10,11 +10,19 @@ export const ROUND_TIMES = Object.freeze({
   midday: Object.freeze({ from: "11:35:00", startBy: "12:45:00", deadline: "12:50:00", retry: true, effective: "13:00:00" }),
 });
 
-const STARTS = Object.values(ROUND_TIMES).map((times) => times.startBy).sort();
+// Until when each round may start, and the time an answer leaves it. The auction
+// round has under four minutes from its opening to its deadline: nothing may
+// run into it. The others can wait until their latest start.
+const LEFT_TO = Object.values(ROUND_TIMES).map((times) => ({ startBy: times.startBy, time: times === ROUND_TIMES.auction ? times.from : times.startBy }))
+  .sort((a, b) => (a.startBy < b.startBy ? -1 : 1));
 
-/** The latest start of the next plan round on Beijing's day of `at`, or null from the last one's on. */
-export function nextStartBy(at) {
+/**
+ * The time an answer must leave the next plan round on Beijing's day of `at`:
+ * its latest start, or the auction round's opening (past already while that
+ * round may still start). Null from the last round's latest start on.
+ */
+export function nextPlanTime(at) {
   const { date, clock } = beijing(at);
-  const next = STARTS.find((startBy) => startBy > clock);
-  return next === undefined ? null : new Date(`${date}T${next}+08:00`);
+  const next = LEFT_TO.find(({ startBy }) => startBy > clock);
+  return next === undefined ? null : new Date(`${date}T${next.time}+08:00`);
 }

@@ -7,7 +7,7 @@ import { createStore } from "../workbench-store.mjs";
 import { COUNT_FILE, RUNS_FILE, createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf, parseLinesModelSwitch, recentLimitUps } from "../line-model.mjs";
 import { foldLedger, planDecision } from "../line-ledger.mjs";
 import { createModelLane } from "../model-lane.mjs";
-import { nextStartBy } from "../plan-times.mjs";
+import { nextPlanTime } from "../plan-times.mjs";
 
 // 2026-12-14 11:00 Beijing.
 const NOW = "2026-12-14T03:00:00.000Z";
@@ -609,7 +609,7 @@ test("a candidate handed early comes after the ones over the bar on their own, w
 
 const beijing = (time) => new Date(`2026-12-14T${time}+08:00`);
 const MINUTE = 60_000;
-const planAhead = nextStartBy;
+const planAhead = nextPlanTime;
 const NEAR = { status: "waiting", reason: "排在预案后面。" };
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 async function until(check) {
@@ -652,11 +652,11 @@ async function timed(t, start, options = {}) {
 }
 
 test("an answer runs until the next plan round, or half an hour", async (t) => {
-  for (const [start, minutes] of [["20:00:00", 30], ["21:10:00", 19.5], ["21:31:00", 30], ["09:19:00", 8.5]]) {
+  for (const [start, minutes] of [["20:00:00", 30], ["21:10:00", 19.5], ["21:31:00", 30], ["09:02:30", 5], ["09:08:00", 17 + 5 / 60], ["09:19:00", 6 + 5 / 60], ["12:39:30", 5]]) {
     for (const kind of ["answer", "teach", "cold"]) {
       const { model, answerCalls } = await timed(t, start, { planAhead });
       assert.equal((await model.request({ kind, evidence })).status, "done", `${kind} ${start}`);
-      assert.equal(answerCalls[0].timeoutMs, minutes * MINUTE, `${kind} ${start}`);
+      assert.equal(answerCalls[0].timeoutMs, Math.round(minutes * MINUTE), `${kind} ${start}`);
       assert.ok(answerCalls[0].signal instanceof AbortSignal);
     }
   }
@@ -677,6 +677,21 @@ test("no answer starts with less than five minutes left", async (t) => {
     assert.equal(store.readJson(COUNT_FILE, null), null);
     assert.deepEqual(store.readLines(RUNS_FILE).records, []);
     assert.equal(lane.busy(), false);
+  }
+});
+
+test("an answer is over 30 seconds before the auction round opens", async (t) => {
+  // The lane's own window (09:20 to 09:30) out of the way, to see the clock's part.
+  const on = (start) => {
+    const { clock, timers } = manualTime(beijing(start));
+    return setup(t, { planAhead, clock, timers, lane: createModelLane({ now: () => clock.now, timers, reserved: () => false }) });
+  };
+  const last = await on("09:20:05");
+  assert.equal((await last.model.request({ kind: "teach", evidence })).status, "done");
+  assert.equal(last.answerCalls[0].timeoutMs, 5 * MINUTE);
+  for (const start of ["09:20:06", "09:25:05", "09:25:35", "09:27:59"]) {
+    const { model, answerCalls } = await on(start);
+    assert.deepEqual([await model.request({ kind: "teach", evidence }), answerCalls.length], [NEAR, 0], start);
   }
 });
 
