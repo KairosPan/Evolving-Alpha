@@ -63,6 +63,8 @@ const IDENTITY_NOTE = "实线是你定的，虚线是模型提的；依据是规
 // The identities the owner can settle one of, as the model's answer words them (line-answer-contract.mjs, without 还看不出).
 const IDENTITY_WORDS = ["总龙", "前总龙", "龙头", "前龙头", "卡位", "补涨龙", "前补涨龙", "活口", "助攻", "跟风", "淘汰"];
 const TAUGHT_WAITS = "已经定下。下一次收盘后那一轮一起判。";
+const MODEL_OFF = "已经定下。模型关着，这次没判。";
+const KEPT = "名单改好了 · 原因存下了 · ";
 const ADOPT_NOTE = "采纳只换这一只的身份，名单里别的不动；可以在复盘栏撤回。";
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
@@ -247,6 +249,25 @@ const answerOf = (theme) => (isText(theme?.answer?.latest?.id) && isText(theme.a
 const proposalText = (stock) => [stock.identity, stock.suffix].filter(isText).join("，");
 // Only a stock on the theme's list (a member, a leader or a follower the board sends) can be given an identity on it.
 const isListed = (theme, symbol) => [rowsOf(theme), theme.members, theme.leaders, theme.followers].some((items) => list(items).some((item) => item?.symbol === symbol));
+// The re-judge of a line just taught, while it is under way; "" when it is not.
+const JUDGING = { queued: "正在重判这条线，约两三分钟", running: "正在重判这条线，约两三分钟", plan: "排在预案后面，等它跑完再判。" };
+const underWay = (judging) => (Object.hasOwn(JUDGING, judging?.state ?? "") ? KEPT + JUDGING[judging.state] : "");
+const unstopped = (reason) => (isText(reason) ? reason.trim().replace(/[。.]+$/, "") : "");
+// Why it was left for the evening's round. The reasons are line-model.mjs's and line-service.mjs's.
+function leftWords(reason) {
+  if (reason === "模型关着。") return MODEL_OFF;
+  if (/^今天(?:重判已经|答案已经跑满) ?\d+ ?次/.test(reason ?? "")) return "今天次数用完了，已经定下。今晚那一轮一起判。";
+  return `这次没当场判${isText(reason) ? `：${unstopped(reason)}` : ""}。今晚那一轮一起判。`;
+}
+// What settling a rule came to, as the server answered; `sent`: the words the
+// owner sent to be recorded. A rule in other words, from an earlier try, is quoted.
+function settledWords({ settled, rule }, sent) {
+  if (settled?.choice === "same") return "这层意思你以前定过，这次没用上。";
+  const gone = list(settled?.voided).length;
+  const kept = settled?.choice === "only" ? "只管这一只，没有写成规矩。"
+    : isText(rule?.text) && rule.text !== sent ? `规矩记下了：“${rule.text}”` : "规矩记下了。";
+  return kept + (gone ? `旧的规矩作废了 ${gone} 条。` : "");
+}
 // An identity and a reason (spaces are none) before 定下 can be pressed.
 const canSettle = (draft) => !draft.sending && IDENTITY_WORDS.includes(draft.identity) && isText(draft.why);
 
@@ -285,6 +306,11 @@ export function createMarketPage({
     // change, so a retry is the same operation), what the last try was told.
     teaching: {},
     voiding: false, // a 撤 is out
+    // example id -> what the owner did to the rule drafted from it: the draft's
+    // own text, the old rules ticked, the words while 改几个字再记 is open (else
+    // null), whether it is out, what the last try was told.
+    rules: new Map(),
+    settled: new Set(), // the examples settled on this page: a board read before that still has the proposal
   };
   const history = new Map(); // code -> { bars, adjustment, at }
   const reads = {}; // kind -> the AbortController of the read of that kind still out
@@ -326,10 +352,13 @@ export function createMarketPage({
     }
   }
 
+  // A taught line is being judged again: its answer is a few minutes away. A
+  // board that cannot be read says nothing new of it.
+  const rejudging = () => !state.boardFailed && allTaught().some((item) => ["queued", "running"].includes(item.judging?.state));
   function schedule() {
     clearTimeout(timer);
     if (state.active && !state.paused && !state.offline && !document.hidden)
-      timer = setTimeout(poll, state.board?.session?.isOpen ? 15000 : 60000);
+      timer = setTimeout(poll, state.board?.session?.isOpen || rejudging() ? 15000 : 60000);
   }
 
   // The four index charts share the daily-bar budget with the leader's K.
@@ -392,7 +421,10 @@ export function createMarketPage({
       if (!isBoard(data)) data = null;
     } catch { /* counted as a failed read below */ }
     if (id === boardId) {
-      if (data) state.board = data;
+      if (data) {
+        state.board = data;
+        dropRules();
+      }
       // The theme picked by default is the strongest at the first read; it
       // stays picked when the order changes later in the session.
       if (data && state.theme === null) state.theme = themes()[0]?.id ?? null;
@@ -572,10 +604,58 @@ export function createMarketPage({
     if (result?.ok) {
       delete state.teaching[key];
       delete state.asks[key];
-      toast(TAUGHT_WAITS);
+      toast(state.daily?.model?.enabled === false ? MODEL_OFF : "已经定下，正在重判。");
     } else draft.note = result?.message ?? NOT_SAVED;
     reread();
     answered();
+  }
+  const taughtOn = (theme) => list(theme.answer?.taught).filter((item) => isText(item?.id) && isText(item.symbol) && isText(item.why));
+  const allTaught = () => themes().flatMap(taughtOn);
+  // The rule drafted from an example while the owner has not said, or null.
+  const proposalOf = (item) => (isText(item?.proposal?.text) && !state.settled.has(item.id) ? item.proposal : null);
+  const openProposal = (id) => proposalOf(allTaught().find((item) => item.id === id));
+  // What was done to that very proposal; null when nothing was.
+  function ruleDraft(id, proposal) {
+    const draft = state.rules.get(id);
+    return draft && draft.text === proposal?.text ? draft : null;
+  }
+  function touchRule(id) {
+    const proposal = openProposal(id);
+    if (!proposal) return null;
+    const draft = ruleDraft(id, proposal) ?? { text: proposal.text, ticks: new Set(), words: null, sending: false, note: "" };
+    state.rules.set(id, draft);
+    return draft;
+  }
+  // A draft goes with its proposal. An example not on the board at all may be
+  // one read that failed, so its draft waits.
+  function dropRules() {
+    for (const item of allTaught()) if (!ruleDraft(item.id, proposalOf(item))) state.rules.delete(item.id);
+  }
+  // The old rules listed that are ticked: one no longer listed is not voided.
+  const ticked = (proposal, draft) => list(proposal.against).filter((rule) => draft?.ticks.has(rule?.id));
+  // 对，记下, 记下 and 只管这一只. The board is read again however it went: a try
+  // that got no answer may have been written.
+  async function settleRule(id, choice) {
+    const draft = touchRule(id);
+    if (!draft || draft.sending || (choice === "edited" && !isText(draft.words))) return;
+    const sent = choice === "only" ? null : choice === "edited" ? draft.words.trim() : draft.text;
+    const body = choice === "only" ? { choice }
+      : { choice, ...(choice === "edited" ? { text: sent } : {}), voids: ticked(openProposal(id), draft).map((rule) => rule.id) };
+    draft.sending = true;
+    changed();
+    const result = await writeJson("POST", `/api/lines/teach/${encodeURIComponent(id)}/settle`, body, { getToken }).catch(() => null);
+    draft.sending = false;
+    if (result?.ok) {
+      state.settled.add(id);
+      state.rules.delete(id);
+      toast(settledWords(result.data ?? {}, sent));
+    } else draft.note = result?.message ?? NOT_SAVED;
+    const read = reread();
+    answered();
+    if (result?.ok) return;
+    await read;
+    // Settled or taken back elsewhere, or by this very try: no box is left to say it on.
+    if (!openProposal(id)) toast(allTaught().some((item) => item.id === id && item.closed) ? "这条已经定过了。" : draft.note);
   }
   async function voidTaught(id) {
     if (!isText(id) || state.voiding) return;
@@ -585,7 +665,8 @@ export function createMarketPage({
     state.voiding = false;
     if (result?.ok) {
       state.asks = {}; // a question may speak of the example just taken back
-      toast("例子撤了，名单没动。");
+      state.rules.delete(id);
+      toast(`例子撤了，名单没动。${result.data?.ruleKept === true ? "由它写成的规矩还在。" : ""}`);
       reread();
     } else toast(result?.message ?? NOT_SAVED);
     answered();
@@ -893,30 +974,75 @@ export function createMarketPage({
     return `<div class="ans-ask"><p>${esc(ask.message)}</p><div><button type="button" class="ans-line" data-market-page="adopt-confirm" ${ids}>还是要改</button>` +
       `<button type="button" class="ans-text" data-market-page="adopt-drop" ${ids}>不改了</button></div></div>`;
   }
-  // Where an example stands, one line at most, as HTML. Judged, it speaks of
-  // the answer it was judged in, and only while that is the one shown.
+  const chip = (said) => `<span class="ans-prop">${esc(said)}</span>`;
+  // Judged, an example speaks of the answer it was judged in: while that is the
+  // one shown, or its rule still waits for the owner.
+  const speaks = (item, answer) => item.state === "judged" && ((Boolean(answer) && item.answerId === answer.id) || proposalOf(item) !== null);
+  // Where an example stands, one line at most, as HTML.
   function standing(item, answer) {
-    const reason = isText(item.reason) ? `：${esc(item.reason.trim().replace(/[。.]+$/, ""))}` : "";
+    if (item.state !== "judged" && underWay(item.judging)) return underWay(item.judging);
+    const reason = isText(item.reason) ? `：${esc(unstopped(item.reason))}` : "";
     if (item.state === "gaveUp") return "3 个交易日都没判成，不再自动试。例子照样每晚给它看。";
     if (item.state === "failed") return `上一轮没判成${reason}。下一轮再试。`;
     if (item.state === "judged") {
       if (!isText(item.after?.identity)) return list(answer?.stocks).some((stock) => stock?.symbol === item.symbol) ? "" : "这一轮前排里没有这只，模型没答它。";
-      if (!answer || item.answerId !== answer.id) return "";
+      if (!speaks(item, answer)) return "";
       if (item.after.identity !== item.identity) return `教了以后模型还是提${esc(item.after.identity)}。名单按你定的，不受影响。`;
-      const chip = (said) => `<span class="ans-prop">${esc(proposalText(said))}</span>`;
-      return `${isText(item.before?.identity) ? `教之前 ${chip(item.before)} → ` : ""}教之后 ${chip(item.after)}`;
+      return `${isText(item.before?.identity) ? `教之前 ${chip(proposalText(item.before))} → ` : ""}教之后 ${chip(proposalText(item.after))}`;
     }
-    return item.cold ? "这条线这几天没动静，还没重判。" : item.skipped ? "上一轮没轮到，下一轮一起判。" : TAUGHT_WAITS;
+    // An evening's round since then is the later word.
+    if (item.cold) return "这条线这几天没动静，还没重判。";
+    if (item.skipped) return "上一轮没轮到，下一轮一起判。";
+    return item.judging?.state === "left" ? esc(leftWords(item.judging.reason)) : TAUGHT_WAITS;
   }
-  const taughtOn = (theme) => list(theme.answer?.taught).filter((item) => isText(item?.id) && isText(item.symbol) && isText(item.why));
-  // Under a stock: what the owner taught of it, with 撤, and where that stands.
+  // What else its re-judge changed, as HTML; said once a theme, under the first
+  // of the examples judged in that answer.
+  function alsoChanged(theme, item, answer) {
+    const moved = (one) => list(one.changed).filter((stock) => [stock?.name, stock?.from, stock?.to].every(isText));
+    const first = taughtOn(theme).find((one) => one.answerId === item.answerId && speaks(one, answer) && moved(one).length);
+    return first === item ? `另外变了：${moved(item).map((stock) => `${esc(stock.name)} ${chip(stock.from)} → ${chip(stock.to)}`).join("；")}` : "";
+  }
+  // Why there is no rule to ask about, or "".
+  function closedWords(item, answer) {
+    if (!speaks(item, answer)) return "";
+    if (item.closed?.choice === "same") return `这层意思你${isText(item.closed.sameDay) ? ` ${esc(md(item.closed.sameDay))} ` : "以前"}定过，这次没用上。`;
+    return item.closed?.choice === "only" ? "这句只管这一只，没有写成规矩。" : "";
+  }
+  // The rule the model drafted from an example, for the owner to settle, or "":
+  // its words (a box under 改几个字再记), the old rules it goes against, the buttons.
+  function ruleBox(theme, item) {
+    const proposal = proposalOf(item);
+    if (!proposal) return "";
+    const draft = ruleDraft(item.id, proposal);
+    const editing = typeof draft?.words === "string";
+    const id = `data-id="${esc(item.id)}"`, off = draft?.sending ? " disabled" : "";
+    const button = (look, action, text, disabled = off) => `<button type="button" class="${look}" data-market-page="${action}" ${id}${disabled}>${text}</button>`;
+    const against = list(proposal.against).filter((rule) => isText(rule?.id) && isText(rule.text));
+    const gone = ticked(proposal, draft);
+    // The new rule takes the place of one of them; the rest are open again.
+    const places = gone.filter((rule) => rule.settles === true).length;
+    return '<div class="ans-rule">' +
+      (editing ? `<label class="ans-rule-words">改好了再记<textarea id="${esc(`settle-words-${theme.id}-${item.id}`)}" rows="2" data-settle="words" ${id}${off}>${esc(draft.words)}</textarea></label>`
+        : `<p class="ans-rule-lead">我理解成这样一条规矩：</p><p class="ans-rule-text">${esc(proposal.text)}</p>`) +
+      against.map((rule) => `<p class="ans-against">跟你 <span class="n">${esc(md(rule.day))}</span> 定的这条对不上：“${esc(rule.text)}”</p>` +
+        `<label class="ans-void"><input type="checkbox" id="${esc(`settle-void-${theme.id}-${item.id}-${rule.id}`)}" data-settle="void" ${id} data-rule="${esc(rule.id)}"${draft?.ticks.has(rule.id) ? " checked" : ""}${off}>作废旧的那条</label>`).join("") +
+      (against.length ? '<p class="ans-rule-hint">不勾就都留着，新的这条算例外。</p>' : "") +
+      (places > 1 ? `<p class="ans-ask">${places === 2 ? "两条" : `${places} 条`}都作废的话，“怎么判”那页会多出${places === 2 ? "一处" : ` ${places - 1} 处`}“等你定”。</p>` : "") +
+      (draft?.note ? `<p class="ans-form-note">${esc(draft.note)}</p>` : "") +
+      `<div class="ans-rule-acts">${editing
+        ? button("ans-adopt", "settle-edited", "记下", off || (isText(draft.words) ? "" : " disabled")) + button("ans-text", "settle-close", "算了")
+        : button("ans-adopt", "settle-rule", "对，记下") + button("ans-line", "settle-edit", "改几个字再记") + button("ans-text", "settle-only", "只管这一只")}</div></div>`;
+  }
+  // Under a stock: what the owner taught of it, with 撤, where that stands, and
+  // the rule drafted from it.
   function taughtLines(theme, symbol) {
     return taughtOn(theme).filter((item) => item.symbol === symbol).map((item) => {
-      const stands = standing(item, answerOf(theme));
+      const answer = answerOf(theme);
+      const said = [standing(item, answer), alsoChanged(theme, item, answer), closedWords(item, answer)].filter(Boolean);
       return `<p class="ans-taught">你教过（<span class="n">${esc(beijingDay(item.at) || md(item.day))}</span>）：${esc(item.why)}` +
         `${item.by === "claude" ? '<span class="ans-by">（Claude 代记）</span>' : ""}` +
         `<button type="button" class="ans-text" data-market-page="teach-void" data-id="${esc(item.id)}"${state.voiding ? " disabled" : ""}>撤</button></p>` +
-        (stands ? `<p class="ans-res">${stands}</p>` : "");
+        said.map((line) => `<p class="ans-res">${line}</p>`).join("") + ruleBox(theme, item);
     }).join("");
   }
   // The same for a stock the answer shown does not speak of.
@@ -1289,6 +1415,14 @@ export function createMarketPage({
       }
     }
     if (action === "teach-void") voidTaught(el.dataset.id);
+    if (["settle-rule", "settle-edited", "settle-only"].includes(action)) settleRule(el.dataset.id, action.slice("settle-".length));
+    if (action === "settle-edit" || action === "settle-close") {
+      const draft = touchRule(el.dataset.id);
+      if (draft && !draft.sending) {
+        draft.words = action === "settle-edit" ? draft.words ?? draft.text : null;
+        changed();
+      }
+    }
     if (action === "all-events" && isText(themeId) && isText(symbol)) {
       const key = `${themeId}:${symbol}`;
       state.allEvents = state.allEvents === key ? null : key;
@@ -1306,19 +1440,31 @@ export function createMarketPage({
       editTheme(null);
     }
   });
-  // A driver, or a reason on the 不对，我来定 form, is kept as it is typed so a
-  // redraw does not lose it; 定为起爆日 or 定下 is let go of as soon as there
-  // is one, without a redraw under the caret.
+  // A driver, a reason on the 不对，我来定 form, or a rule under 改几个字再记 is
+  // kept as it is typed so a redraw does not lose it; 定为起爆日, 定下 or 记下
+  // is let go of as soon as there is one, without a redraw under the caret. A
+  // tick on an old rule redraws: what it leads to may have to be said.
   // Nothing is stored while an input method composes; its end stores the text
   // (Safari sends the last input before compositionend). Redraws wait for that
   // end in the shell (createRedraw in shell-ui.js).
   const typed = (event) => {
     const target = event.target;
-    if (!state.active || !target?.matches?.("[data-driver], [data-teach]")) return;
+    if (!state.active || !target?.matches?.("[data-driver], [data-teach], [data-settle]")) return;
     if (event.type === "input" && event.isComposing) return;
     const value = String(target.value ?? "");
-    const { driver: key, teach: field, themeId, symbol } = target.dataset;
-    if (field) {
+    const { driver: key, teach: field, settle: part, themeId, symbol } = target.dataset;
+    if (part) {
+      const draft = touchRule(target.dataset.id);
+      if (!draft || draft.sending) return;
+      if (part === "void") {
+        draft.ticks[target.checked ? "add" : "delete"](target.dataset.rule);
+        changed();
+      } else if (draft.words !== null) {
+        draft.words = value;
+        const button = target.closest?.(".ans-rule")?.querySelector?.('[data-market-page="settle-edited"]');
+        if (button) button.disabled = !isText(value);
+      }
+    } else if (field) {
       const draft = state.teaching[`${themeId}:${symbol}`];
       if (draft && !draft.sending && ["identity", "why"].includes(field) && draft[field] !== value) {
         draft[field] = value;
