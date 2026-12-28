@@ -358,7 +358,8 @@ export function createMarketPage({
   }
 
   // A taught line is being judged again: its answer is a few minutes away. A
-  // board that cannot be read says nothing new of it.
+  // board that cannot be read says nothing new of it. One behind a plan round
+  // may wait an hour, and every read asks for the quotes: it keeps the usual pace.
   const rejudging = () => !state.boardFailed && allTaught().some((item) => ["queued", "running"].includes(item.judging?.state));
   function schedule() {
     clearTimeout(timer);

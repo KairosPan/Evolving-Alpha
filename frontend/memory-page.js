@@ -384,14 +384,12 @@ export function createMemoryPage({ onChange, toast, getToken, todayStage = () =>
 
   async function read() {
     const id = ++readId;
-    state.reading = true;
     let data = null;
     try {
       data = await readJson(MEMORY);
       if (!isView(data)) data = null;
     } catch { /* counted as a failed read below */ }
     if (id !== readId) return;
-    state.reading = false;
     if (data) state.view = data;
     state.failed = !data;
     changed();

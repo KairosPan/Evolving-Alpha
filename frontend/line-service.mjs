@@ -484,7 +484,8 @@ export function createLineService({
 
   // example id -> how far judging its line again got, since this start:
   // { state: "queued" | "running" (the model is its own) | "plan" (a plan round
-  // goes first: asked again later) | "left" (for the evening's round), reason }.
+  // goes first: asked again later) | "left" (for the evening's round), reason,
+  // day: Beijing's when it was put }.
   const judgings = new Map();
   // An example still in use that no round has judged or failed on.
   const isWaiting = (book, example) => book.stateOf(example.id) === "waiting" && book.pending(example.lineId).some((x) => x.id === example.id);
@@ -495,7 +496,7 @@ export function createLineService({
   // for a plan round leaves the queue meanwhile (`waits`: how often it has
   // waited).
   function startJudging(id, waits = 0) {
-    const put = (state, reason = null) => judgings.set(id, { state, reason });
+    const put = (state, reason = null) => judgings.set(id, { state, reason, day: beijingDate(isoOf(now())) });
     if (!answerer) {
       put("left", MODEL_OFF);
       return;
@@ -526,13 +527,15 @@ export function createLineService({
     keep(run);
   }
   // Null too once a round has judged the example, or failed on it: its own record says so.
+  // One left because today's tries were used up says so on that day only.
   // One queued is asked each time whether a plan round is what it waits behind.
   function judgingOf(id) {
-    const judging = judgings.get(id);
-    if (!judging) return null;
+    if (!judgings.has(id)) return null;
+    const { day, ...judging } = judgings.get(id);
     try {
       if (teachingBook().stateOf(id) !== "waiting") return null;
-      return judging.state === "queued" && answerer?.planFirst?.() === true ? { state: "plan", reason: PLAN_FIRST } : { ...judging };
+      if (judging.state === "left" && judging.reason?.startsWith("今天") && day !== beijingDate(isoOf(now()))) return null;
+      return judging.state === "queued" && answerer?.planFirst?.() === true ? { state: "plan", reason: PLAN_FIRST } : judging;
     } catch {
       return null; // the examples cannot be read
     }

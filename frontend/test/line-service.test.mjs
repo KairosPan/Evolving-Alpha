@@ -3207,6 +3207,19 @@ test("quota used up: left for the evening, with the reason, nothing failed", asy
   assert.equal(all.judging(), null);
 });
 
+test("今天的次数用完 is said on that Beijing day only; what does not speak of today stays", async (t) => {
+  for (const [reason, stays] of [[TODAY_FULL, false], ["今天答案已经跑满 12 次。", false], ["那天的行情记录已经不在了。", true]]) {
+    const all = await judgeSetup(t, () => ({ status: "skipped", reason }));
+    all.state.now = "2026-12-14T15:59:00.000Z"; // 23:59 in Beijing
+    await all.teach();
+    await all.lines.settled();
+    assert.deepEqual(all.judging(), { state: "left", reason });
+    all.state.now = "2026-12-14T16:00:00.000Z";
+    assert.deepEqual(all.judging(), stays ? { state: "left", reason } : null, reason);
+    assert.equal(all.book().stateOf("op1"), "waiting");
+  }
+});
+
 test("with the model off, or a fault on the way, it is left with the reason", async (t) => {
   const off = await teachSetup(t);
   await off.teach();
