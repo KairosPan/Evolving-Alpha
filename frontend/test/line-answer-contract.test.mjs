@@ -838,7 +838,7 @@ test("against answers every rule with true or false", () => {
   refused(put({ r2: true }), "SCHEMA", /x1.*against.*r1、r3/);
   refused(put({}), "SCHEMA", /r1、r2、r3/);
   refused(put({ r1: true, r2: false, r3: false, r9: true, "rule-a": true }), "REFERENCE", /x1.*r9、rule-a/);
-  refused(put({ r1: "true", r2: false, r3: null }), "SCHEMA", /x1.*r1、r3.*true.*false/);
+  refused(put({ r1: "true", r2: false, r3: null }), "SCHEMA", /x1.*r1、r3 的值只能写 true 或 false，不加引号。$/);
   // The old shape, a list of ids, and anything else that is no object: told what to write.
   for (const old of [[], ["r1"], undefined, null, "r1", true]) refused(put(old), "SCHEMA", /x1.*against.*r1、r2、r3.*true.*false/);
   // Stored in the order the rules were given, whatever order they were answered in.

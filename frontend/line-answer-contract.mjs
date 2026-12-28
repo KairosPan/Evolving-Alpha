@@ -337,7 +337,7 @@ function checkAgainst(value, rules, id) {
   const missing = rules.filter((key) => !Object.hasOwn(value, key));
   if (missing.length) throw schema(`${where}漏了 ${missing.join("、")}；每条规矩都要答，对不上写 true，对得上或者不相干写 false。`);
   const unclear = rules.filter((key) => typeof value[key] !== "boolean");
-  if (unclear.length) throw schema(`${where}里 ${unclear.join("、")} 的值只能写 true 或 false。`);
+  if (unclear.length) throw schema(`${where}里 ${unclear.join("、")} 的值只能写 true 或 false，不加引号。`);
   return Object.fromEntries(rules.map((key) => [key, value[key]]));
 }
 
