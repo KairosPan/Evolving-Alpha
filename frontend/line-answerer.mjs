@@ -350,7 +350,7 @@ export function createAnswerer({
   // One line asked. `again`: null in the evening round; { triedOn } when the line
   // is judged again: the day a failure counts for (`date` stays the same however
   // often it is tried).
-  async function answerLine({ entry, date, at, shared, kind = "answer", again = null }) {
+  async function answerLine({ entry, date, at, shared, kind = "answer", again = null, started }) {
     const { lineId, lineName, themes, live } = entry;
     // A line without a theme has its facts under no theme: its answer names none.
     const themeIds = themes.map((facts) => facts.themeId).filter(isText);
@@ -386,7 +386,7 @@ export function createAnswerer({
       say(`答案没问模型（${lineName}）：${DIRTY_EVIDENCE}`);
       return again ? failAgain(entry, again, null, DIRTY_EVIDENCE) : fail(lineId, date, null, DIRTY_EVIDENCE);
     }
-    const reply = await model.request({ kind, evidence });
+    const reply = await model.request({ kind, evidence }, { started });
     if (reply?.status === "skipped" || reply?.status === "waiting") return { lineId, status: reply.status, reason: reply.reason, stop: true };
     if (reply?.status !== "done") {
       const reason = isText(reply?.reason) ? reply.reason : ERRORED;
@@ -430,7 +430,7 @@ export function createAnswerer({
   }
 
   // judge(), with `stop` on a "skipped" or "waiting" that every other line would get too.
-  async function judgeLine({ lineId, day, at, kind, triedOn, tell }) {
+  async function judgeLine({ lineId, day, at, kind, triedOn, tell, started }) {
     const gone = () => {
       say(`没重判（${lineId}，${day}）：${DAY_GONE}`);
       return { lineId, status: "skipped", reason: DAY_GONE };
@@ -445,7 +445,7 @@ export function createAnswerer({
       if (!line) return gone();
       entry = entryOf(line, await factsByLine(day, [line], false), day);
       if (!entry) return gone();
-      return await answerLine({ entry, date: day, at, shared: await sharedFor(day, tell), kind, again: { triedOn } });
+      return await answerLine({ entry, date: day, at, shared: await sharedFor(day, tell), kind, again: { triedOn }, started });
     } catch (error) {
       const named = entry ?? { lineId, lineName: lineId };
       say(`重判这条线出错了（${named.lineName}）：${messageOf(error)}`);
@@ -582,11 +582,15 @@ export function createAnswerer({
      * "done": one more answer of that day, `answerId`; "failed":
      * noted on the examples; "skipped" (the model turned it down, or the day's
      * record is gone) and "waiting" (a plan round goes first): nothing on record.
+     * `started` is called when the model is this line's own, after its queue.
      * @returns {Promise<{ lineId, status: "done"|"failed"|"skipped"|"waiting", reason?, run?, answerId? }>}
      */
-    async judge({ lineId, day, at, kind }) {
-      const { stop, ...result } = await judgeLine({ lineId, day, at, kind, triedOn: beijing(new Date(at)).date, tell: teller() });
+    async judge({ lineId, day, at, kind }, { started } = {}) {
+      const { stop, ...result } = await judgeLine({ lineId, day, at, kind, triedOn: beijing(new Date(at)).date, tell: teller(), started });
       return result;
     },
+
+    /** Whether a plan round goes before a line judged now, as things stand. */
+    planFirst: () => model.planFirst?.() === true,
   };
 }

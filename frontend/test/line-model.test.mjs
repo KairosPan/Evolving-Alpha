@@ -803,6 +803,26 @@ test("one still queued behind a plan round after its twelve minutes is to come b
   }
 });
 
+test("one that queues is told when the lane is its own, not before; a plan round ahead is said", async (t) => {
+  for (const [holder, ahead] of [["plan-close", true], ["lines", false]]) {
+    const { model, lane } = await timed(t, "21:40:00", { planAhead });
+    const held = lane.tryHold(holder);
+    let started = 0;
+    const asked = model.request({ kind: "teach", evidence }, { started: () => { started += 1; } });
+    await settle(); await settle();
+    assert.deepEqual([started, model.planFirst()], [0, ahead], holder);
+    held();
+    assert.equal((await asked).status, "done");
+    assert.equal(started, 1);
+  }
+  // Too near the next plan round to start: that one goes first too.
+  assert.equal((await timed(t, "21:27:00", { planAhead })).model.planFirst(), true);
+  assert.equal((await timed(t, "20:00:00", { planAhead })).model.planFirst(), false);
+  // Turned down: never started.
+  const off = await timed(t, "20:00:00", { enabled: false });
+  await off.model.request({ kind: "teach", evidence }, { started: () => assert.fail("not started") });
+});
+
 test("what changed while it queued is looked at again when the lane is given", async (t) => {
   // The plan has come too near.
   const near = await timed(t, "21:15:00", { planAhead });

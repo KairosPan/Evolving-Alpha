@@ -3068,7 +3068,7 @@ function judgeWith(book, lineId, state = "judged") {
 async function judgeSetup(t, judge, options = {}) {
   const asked = [];
   let all = null;
-  const answerer = { answer: async () => [], ...options.answerer, judge: async (input) => { asked.push(input); return judge(input, all, asked.length); } };
+  const answerer = { answer: async () => [], ...options.answerer, judge: async (input, hooks) => { asked.push(input); if (!options.queued) hooks.started(); return judge(input, all, asked.length, hooks); } };
   all = await teachSetup(t, { log: () => {}, ...options, answerer });
   return { ...all, judged: asked, judging: (id = "op1") => all.lines.judgingOf(id) };
 }
@@ -3087,6 +3087,27 @@ test("teaching judges the line at once, in the session too", async (t) => {
   await all.lines.settled();
   assert.equal(all.judging(), null);
   assert.equal(all.lines.judgingOf("nothing"), null);
+});
+
+test("a re-judge runs only once the model is its own; until then it queues, behind a plan round or not", async (t) => {
+  let plan = false, started;
+  const gate = deferred();
+  const all = await judgeSetup(t, async (input, all, n, hooks) => { started = hooks.started; await gate.promise; return comesThrough(input, all); },
+    { queued: true, answerer: { answer: async () => [], planFirst: () => plan } });
+  await all.teach();
+  await flush();
+  assert.equal(all.judged.length, 1);
+  assert.deepEqual(all.judging(), { state: "queued", reason: null });
+  plan = true;
+  assert.deepEqual(all.judging(), { state: "plan", reason: PLAN_FIRST });
+  plan = false;
+  assert.deepEqual(all.judging(), { state: "queued", reason: null }, "the plan round is over: read anew each time");
+  started();
+  plan = true; // one queued behind it by now
+  assert.deepEqual(all.judging(), { state: "running", reason: null });
+  gate.resolve();
+  await all.lines.settled();
+  assert.equal(all.judging(), null);
 });
 
 test("the same opId again judges nothing more", async (t) => {

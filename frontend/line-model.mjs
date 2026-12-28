@@ -243,7 +243,7 @@ export function createLineModel({
   const planHolds = () => lane.holder()?.kind.startsWith("plan-") === true;
 
   // Runs when its turn for the lane comes; one that could not run anyway does not queue.
-  async function requestQueued(kind, evidence) {
+  async function requestQueued(kind, evidence, started) {
     await removeOld();
     const { config, refused } = await admit(kind);
     if (refused) return refused;
@@ -251,6 +251,7 @@ export function createLineModel({
     // Behind a plan round it is asked again later; behind anything else it had its time.
     if (!release) return planHolds() ? { status: "waiting", reason: PLAN_FIRST } : { status: "skipped", reason: TAKEN };
     try {
+      started?.();
       return await runHeld(kind, evidence, config);
     } finally {
       release();
@@ -292,12 +293,15 @@ export function createLineModel({
     /**
      * Run the model: { status: "done", run, output } | { status: "failed", run,
      * reason } | { status: "skipped", reason, busy? } | { status: "waiting", reason }
-     * (a plan round goes first: nothing ran, ask again later).
+     * (a plan round goes first: nothing ran, ask again later). One that queues
+     * calls `started` when the lane is its own.
      */
-    async request({ kind, evidence }) {
+    async request({ kind, evidence }, { started } = {}) {
       checkKind(kind);
-      return finish(kind, await (QUEUED.has(kind) ? requestQueued : requestAtOnce)(kind, evidence));
+      return finish(kind, await (QUEUED.has(kind) ? requestQueued(kind, evidence, started) : requestAtOnce(kind, evidence)));
     },
+    /** Whether a plan round goes before an answer as things stand: on the lane, ahead in its queue, or too near. */
+    planFirst: () => lane.planFirst("answer") || answerTime() === null,
     status() {
       const c = count();
       return { enabled, date: c.date, runs: c.runs, max: maxRunsPerDay, answers: c.answers, maxAnswers: maxAnswersPerDay, last };

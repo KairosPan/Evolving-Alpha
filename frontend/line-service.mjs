@@ -71,6 +71,7 @@ const ANSWER_RETRIES = 6;
 const CLOSE_RETRY_MS = 30 * 60_000;
 const CLOSE_RETRIES = 2;
 const MODEL_OFF = "模型关着。";
+const PLAN_FIRST = "排在预案后面。";
 const JUDGE_ERRORED = "这一轮出错了。";
 const DECIDE_BY = new Set(["model", "owner", "session"]);
 const AGENT_BY = new Set(["model", "session"]);
@@ -261,7 +262,7 @@ function textOf(r, byId) {
  *   another identity voids its example;
  *   evidenceOf: (run) => what the model was shown in an answer's run, or null
  *   when it is gone: kept with the example taught on that answer;
- *   answerer: { answer({ date, at }), judge({ lineId, day, at, kind }) }
+ *   answerer: { answer({ date, at }), judge({ lineId, day, at, kind }, { started }), planFirst?() }
  *   (line-answerer.mjs) or null: after each
  *   close, once its naming call has ended (named or not, and with nothing to
  *   name), the closed day is answered; settled() waits for it too. An answer
@@ -482,8 +483,8 @@ export function createLineService({
   }
 
   // example id -> how far judging its line again got, since this start:
-  // { state: "queued" | "running" | "plan" (a plan round goes first: asked
-  // again later) | "left" (for the evening's round), reason }.
+  // { state: "queued" | "running" (the model is its own) | "plan" (a plan round
+  // goes first: asked again later) | "left" (for the evening's round), reason }.
   const judgings = new Map();
   // An example still in use that no round has judged or failed on.
   const isWaiting = (book, example) => book.stateOf(example.id) === "waiting" && book.pending(example.lineId).some((x) => x.id === example.id);
@@ -507,9 +508,9 @@ export function createLineService({
           judgings.delete(id);
           return;
         }
-        put("running");
         const lineId = lineOf(state(), example.lineId)?.id ?? example.lineId;
-        const result = await answerer.judge({ lineId, day: example.day, at: isoOf(now()), kind: "teach" });
+        const result = await answerer.judge({ lineId, day: example.day, at: isoOf(now()), kind: "teach" },
+          { started: () => put("running") });
         if (result.status === "waiting" && waits < answerRetries) {
           put("plan", result.reason);
           setTimer(() => startJudging(id, waits + 1), answerRetryMs);
@@ -524,11 +525,13 @@ export function createLineService({
     keep(run);
   }
   // Null too once a round has judged the example, or failed on it: its own record says so.
+  // One queued is asked each time whether a plan round is what it waits behind.
   function judgingOf(id) {
     const judging = judgings.get(id);
     if (!judging) return null;
     try {
-      return teachingBook().stateOf(id) === "waiting" ? { ...judging } : null;
+      if (teachingBook().stateOf(id) !== "waiting") return null;
+      return judging.state === "queued" && answerer?.planFirst?.() === true ? { state: "plan", reason: PLAN_FIRST } : { ...judging };
     } catch {
       return null; // the examples cannot be read
     }

@@ -65,6 +65,37 @@ test("one at a time: a second tryHold is refused until release", () => {
   assert.throws(() => lane.tryHold("other"), TypeError);
 });
 
+test("planFirst says whether a plan round goes before a kind, and changes nothing", async () => {
+  const time = manualTime("2026-12-15T21:00:00+08:00");
+  const lane = createModelLane(time);
+  const until = beijing("21:30:00");
+  const turns = [];
+  const wait = (kind) => lane.wait(kind, { until }).then((release) => { turns.push(kind); return release; });
+  assert.equal(lane.planFirst("answer"), false, "free");
+  const naming = lane.tryHold("lines");
+  assert.equal(lane.planFirst("answer"), false, "held by something else");
+  const plan = wait("plan-close");
+  assert.equal(lane.planFirst("answer"), true, "one waits already");
+  const answer = wait("answer");
+  assert.equal(lane.planFirst("answer"), true, "and it came first");
+  naming();
+  (await plan)();
+  (await answer)();
+  assert.deepEqual(turns, ["plan-close", "answer"]);
+  // One that came after goes after.
+  const again = lane.tryHold("lines");
+  const mine = wait("answer"), later = wait("plan-pre");
+  assert.equal(lane.planFirst("answer"), false);
+  again();
+  (await mine)();
+  assert.equal(lane.planFirst("answer"), true, "held by one");
+  (await later)();
+  // Kept for the auction round.
+  assert.equal(createModelLane(manualTime("2026-12-15T09:29:00+08:00")).planFirst("answer"), true);
+  assert.equal(createModelLane({ ...manualTime("2026-12-15T09:29:00+08:00"), reserved: () => false }).planFirst("answer"), false);
+  assert.throws(() => lane.planFirst("other"), TypeError);
+});
+
 test("waiters get the lane in the order they came", async () => {
   const time = manualTime("2026-12-15T21:00:00+08:00");
   const lane = createModelLane(time);

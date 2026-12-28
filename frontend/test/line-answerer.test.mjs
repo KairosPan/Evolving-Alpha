@@ -102,7 +102,7 @@ function setup({ count = 2, ready = { ok: true }, request = null, extra = [], li
     log: (line) => calls.logs.push(line),
     ...deps,
   });
-  return { answerer, calls, book, store };
+  return { answerer, calls, book, store, model };
 }
 
 test("a line answered today is not asked again", async () => {
@@ -692,6 +692,19 @@ test("a taught line is judged again on the day of its answer", async () => {
   assert.deepEqual(calls.requests[2].previous, { date: "2026-12-01", identities: [{ stock: "s1", identity: "总龙" }], stage: "还在走" });
   assert.deepEqual(calls.applied, [], "the theme is left as it is");
   assert.deepEqual(examples.kinds("judged").map((r) => [r.exampleId, r.answerId]), [["x-l1", second.id]]);
+});
+
+test("judge() passes on when the model is its own, and whether a plan round goes first", async () => {
+  const examples = examplesOf();
+  const { answerer, model } = setup({ count: 1, deps: { teachings: () => examples.book } });
+  const request = model.request;
+  const seen = [];
+  model.request = (input, hooks) => { seen.push("asked"); hooks.started(); return request(input); };
+  await answerer.judge(TEACH, { started: () => seen.push("started") });
+  assert.deepEqual(seen, ["asked", "started"]);
+  assert.equal(answerer.planFirst(), false, "a model that cannot say");
+  model.planFirst = () => true;
+  assert.equal(answerer.planFirst(), true);
 });
 
 test("a line judged again with no answer that day says it takes the place of none; one without news is asked all the same", async () => {
