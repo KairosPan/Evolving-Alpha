@@ -1768,7 +1768,7 @@ test("定下 posts the identity and the reason once, then the form goes and the 
   answerIt({ theme: { id: "quantum" }, duplicate: true }); await settle();
   assert.doesNotMatch(g.html(), /class="ans-form"/);
   assert.equal(g.boards(), before + 1);
-  assert.equal(g.toasts.at(-1), "已经定下，正在重判。");
+  assert.equal(g.toasts.at(-1), "已经定下。");
 });
 
 test("a try that did not make it keeps the words and its opId; other words are another operation", async (t) => {
@@ -2035,18 +2035,22 @@ async function rulePage(t, taught, { answer = answerOf(), ...rest } = {}) {
 test("while a taught line is judged again the card says how far it got, and why not when it was left", async (t) => {
   const line = async (extra) => results((await rulePage(t, [taughtOf({ judging: null, proposal: null, closed: null, changed: [], ...extra })])).html());
   const RUNNING = "名单改好了 · 原因存下了 · 正在重判这条线，约两三分钟";
-  const FULL = "今天次数用完了，已经定下。今晚那一轮一起判。";
+  const QUEUED = "名单改好了 · 原因存下了 · 排着队，轮到了就重判这条线";
   const left = (reason) => ({ judging: { state: "left", reason } });
   for (const [extra, expected] of [
-    [{ judging: { state: "queued", reason: null } }, RUNNING],
+    [{ judging: { state: "queued", reason: null } }, QUEUED],
     [{ judging: { state: "running", reason: null } }, RUNNING],
     [{ judging: { state: "plan", reason: "排在预案后面。" } }, "名单改好了 · 原因存下了 · 排在预案后面，等它跑完再判。"],
-    [left("今天重判已经 4 次。"), FULL],
-    [left("今天答案已经跑满 12 次。"), FULL],
+    [left("今天重判已经 4 次。"), "今天重判的次数用完了，已经定下。下一次收盘后那一轮一起判。"],
+    [left("今天答案已经跑满 12 次。"), "今天的次数用完了，已经定下。等有次数了再判。"],
+    // Nothing is promised that may not come.
+    [left("那天的行情记录已经不在了。"), "这次没当场判：那天的行情记录已经不在了。"],
+    [left("本项目的 Codex CLI 尚未登录。"), "这次没当场判：本项目的 Codex CLI 尚未登录。"],
+    [left("未找到本项目的 Codex CLI，请在仓库根目录运行 npm ci。"), "这次没当场判：未找到本项目的 Codex CLI，请在仓库根目录运行 npm ci。"],
     [left("模型关着。"), "已经定下。模型关着，这次没判。"],
-    [left("模型一直被占着。"), "这次没当场判：模型一直被占着。今晚那一轮一起判。"],
-    [left("排在预案后面。"), "这次没当场判：排在预案后面。今晚那一轮一起判。"],
-    [left(null), "这次没当场判。今晚那一轮一起判。"],
+    [left("模型一直被占着。"), "这次没当场判：模型一直被占着。下一次收盘后那一轮一起判。"],
+    [left("排在预案后面。"), "这次没当场判：排在预案后面。下一次收盘后那一轮一起判。"],
+    [left(null), "这次没当场判。下一次收盘后那一轮一起判。"],
     // An evening's round went by since: that is the later word.
     [{ ...left("今天重判已经 4 次。"), skipped: true }, "上一轮没轮到，下一轮一起判。"],
     [{ ...left("模型关着。"), cold: true }, "这条线这几天没动静，还没重判。"],
@@ -2058,12 +2062,10 @@ test("while a taught line is judged again the card says how far it got, and why 
   ]) assert.deepEqual(await line(extra), [expected], JSON.stringify(extra));
 });
 
-test("the toast after 定下 does not promise a re-judge while the model is off", async (t) => {
-  const g = await rulePage(t, [], { post: () => ({ theme: { id: "quantum" } }), review: { ...REVIEW, model: { enabled: false, rounds: {} } } });
-  g.open();
-  g.type(WHY, REASON);
-  await g.send();
-  assert.equal(g.toasts.at(-1), "已经定下。模型关着，这次没判。");
+test("one waiting that no one has begun says the model is off, when it is known to be", async (t) => {
+  const line = async (enabled) => results((await rulePage(t, [taughtOf()], { review: { ...REVIEW, model: { enabled, rounds: {} } } })).html());
+  assert.deepEqual(await line(false), ["已经定下。模型关着，这次没判。"]);
+  assert.deepEqual(await line(true), ["已经定下。下一次收盘后那一轮一起判。"]);
 });
 
 test("judged: the result, what else changed, and the drafted rule with three buttons", async (t) => {
@@ -2071,7 +2073,7 @@ test("judged: the result, what else changed, and the drafted rule with three but
   assert.deepEqual(results(g.html()), [LEARNT, `另外变了：千里科技 ${chipOf("前龙头")} → ${chipOf("龙头")}；格尔软件 ${chipOf("龙头")} → ${chipOf("跟风")}`]);
   const box = boxOf(g.html());
   assert.match(box, /^<div class="ans-rule"><p class="ans-rule-lead">我理解成这样一条规矩：<\/p><p class="ans-rule-text">主营与题材无关、只靠间接持股沾上题材的，判为跟风。<\/p><div class="ans-rule-acts">/);
-  assert.deepEqual([...box.matchAll(/<button type="button" class="([^"]+)" data-market-page="([^"]+)" data-id="[^"]+">([^<]+)</g)].map((m) => m.slice(1)),
+  assert.deepEqual([...box.matchAll(/<button type="button" class="([^"]+)"(?: id="[^"]+")? data-market-page="([^"]+)" data-theme-id="quantum" data-id="[^"]+">([^<]+)</g)].map((m) => m.slice(1)),
     [["ans-adopt", "settle-rule", "对，记下"], ["ans-line", "settle-edit", "改几个字再记"], ["ans-text", "settle-only", "只管这一只"]]);
   assert.doesNotMatch(box, /对不上|不勾就都留着|checkbox/);
 });
@@ -2184,7 +2186,7 @@ test("改几个字再记 opens on the draft's words; they and the ticks come thr
   g.tick("rule-2");
   await g.act("settle-edit");
   let box = boxOf(g.html());
-  assert.match(box, /^<div class="ans-rule"><label class="ans-rule-words">改好了再记<textarea id="settle-words-quantum-[^"]+" rows="2" data-settle="words" data-id="[^"]+">主营与题材无关、只靠间接持股沾上题材的，判为跟风。<\/textarea><\/label>/);
+  assert.match(box, /^<div class="ans-rule"><label class="ans-rule-words">改好了再记<textarea id="settle-words-quantum-[^"]+" rows="2" data-settle="words" data-theme-id="quantum" data-id="[^"]+">主营与题材无关、只靠间接持股沾上题材的，判为跟风。<\/textarea><\/label>/);
   assert.match(box, /data-market-page="settle-edited"[^>]*>记下<\/button><button type="button" class="ans-text" data-market-page="settle-close"[^>]*>算了<\/button>/);
   assert.doesNotMatch(box, /我理解成|对，记下|只管这一只/);
   // What a tick will void is still in sight.
@@ -2340,6 +2342,105 @@ test("a re-judge going on is read every 15 seconds, then the pace is as before; 
   await g.page.refresh(); await settle();
   assert.equal(pace(), 60000);
   globalThis.fetch = fetching;
+});
+
+test("改几个字再记 puts the caret in the box, 算了 puts the focus back on it", async (t) => {
+  const g = await rulePage(t, [draftedOf()]);
+  const log = [];
+  // What the page as last drawn has under an id.
+  globalThis.document.getElementById = (id) => (g.html().includes(`id="${id}"`)
+    ? { value: RULE, focus: () => log.push(id), setSelectionRange: (from, to) => log.push([from, to]) } : null);
+  const press = (action) => g.click(action, { themeId: "quantum", id: uuid(9) });
+  press("settle-edit");
+  assert.deepEqual(log, [`settle-words-quantum-${uuid(9)}`, [RULE.length, RULE.length]]);
+  press("settle-close");
+  assert.equal(log.at(-1), `settle-edit-quantum-${uuid(9)}`);
+});
+
+test("one example on two themes of a line: one draft, one post, and ids of its own on each card", async (t) => {
+  const answer = answerOf({ taught: [draftedOf(BOTH)] });
+  const posts = [];
+  const g = await pageWith(t, { themes: [withAnswer(answer), withAnswer(answer, { id: "chips", name: "芯片" })],
+    post: (url, o) => { posts.push(JSON.parse(o.body)); return settledReply("edited"); } });
+  const boxes = () => [...g.page.render().matchAll(/<div class="ans-rule">[^]*?<\/div><\/div>/g)].map((m) => m[0]);
+  g.type(tickOf("rule-1"), "on", "input", { checked: true });
+  g.click("settle-edit", { themeId: "chips", id: uuid(9) });
+  g.type(words(), "改过的。");
+  assert.equal(boxes().length, 2);
+  for (const box of boxes()) {
+    assert.match(box, />改过的。<\/textarea>/);
+    assert.equal(box.match(/ checked/g).length, 1);
+  }
+  const ids = boxes().flatMap((box) => [...box.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]));
+  assert.equal(new Set(ids).size, ids.length);
+  g.click("settle-edited", { themeId: "chips", id: uuid(9) });
+  g.click("settle-edited", { themeId: "quantum", id: uuid(9) });
+  await settle();
+  assert.deepEqual(posts, [{ choice: "edited", text: "改过的。", voids: ["rule-1"] }]);
+  assert.deepEqual(boxes(), []);
+});
+
+test("settled while the board cannot be read: the box does not come back, now or with the old board", async (t) => {
+  const g = await rulePage(t, [draftedOf(BOTH)]);
+  const fetching = globalThis.fetch;
+  globalThis.fetch = (url, o) => (url === "/api/market/board" ? Promise.reject(new Error("offline")) : fetching(url, o));
+  await g.act("settle-rule");
+  assert.match(g.html(), /行情暂时拿不到，下面是上一次的数据。/);
+  assert.equal(boxOf(g.html()), null);
+  assert.deepEqual(g.toasts, ["规矩记下了。"]);
+  globalThis.fetch = fetching;
+  await g.page.refresh(); await settle();
+  assert.equal(boxOf(g.html()), null);
+  await g.act("settle-rule");
+  assert.equal(g.posts.length, 1);
+});
+
+test("outside the session a daily K that failed is asked for once a minute, however often the timer reads the board; by hand, at once", async (t) => {
+  let at = Date.parse("2026-12-14T12:00:00.000Z"), down = true;
+  t.mock.method(Date, "now", () => at);
+  const board = rolesBoard();
+  const answer = answerOf({ taught: [taughtOf({ judging: { state: "running", reason: null } })] });
+  board.themes = [withAnswer(answer)];
+  const f = fixture(t, (url, o) => {
+    if (url.startsWith("/api/market/history?") && down) return httpError(503, {});
+    return routes({ board })(url, o);
+  });
+  const asked = () => f.calls.filter((c) => c.url.startsWith("/api/market/history?")).length;
+  const clock = fakeClock(t);
+  const read = async (ms) => { at += ms; clock.tick(ms); await settle(); };
+  f.page.setActive(true); await settle();
+  assert.equal(asked(), 1);
+  for (let i = 0; i < 3; i += 1) await read(15_000);
+  assert.equal(asked(), 1);
+  assert.match(f.page.render(), /日 K 暂时拿不到/, "still said");
+  await read(15_000);
+  assert.equal(asked(), 2);
+  // Nor does the read that brings the judged answer ask sooner.
+  answer.taught = [draftedOf()];
+  const boards = f.calls.filter((c) => c.url === "/api/market/board").length;
+  await read(15_000);
+  assert.equal(f.calls.filter((c) => c.url === "/api/market/board").length, boards + 1);
+  assert.equal(asked(), 2);
+  f.click("select", { themeId: "quantum", symbol: "sz002268" }); await settle();
+  assert.equal(asked(), 3);
+  at += 1000;
+  f.click("refresh"); await settle();
+  assert.equal(asked(), 4);
+  // In the session it is as before.
+  board.session = { ...board.session, isOpen: true };
+  await f.page.refresh(); await settle();
+  assert.equal(asked(), 5);
+  await read(15_000);
+  assert.equal(asked(), 6);
+  down = false;
+  await read(15_000);
+  assert.doesNotMatch(f.page.render(), /日 K 暂时拿不到/);
+});
+
+test("a button of the rule box that cannot be pressed looks as in the form beside it", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const css = await readFile(new URL("../workbench.css", import.meta.url), "utf8");
+  assert.match(css, /\.ans-form > \.ans-adopt:disabled,\s*\.ans-rule-acts > \.ans-adopt:disabled \{/);
 });
 
 test("what a drafted rule, its old rules and a refusal carry is text", async (t) => {

@@ -10,6 +10,7 @@ import { icon } from "./shell-ui.js";
 import { createWatchEditor } from "./watch-editor.js";
 
 const HISTORY_TTL_MS = 300000;
+const HISTORY_RETRY_MS = 60000;
 // The daily review changes once a day: with no day waiting for its review, it is read again after this long.
 const REVIEW_TTL_MS = 300000;
 // The board waits for the holdings, the quotes and up to 8 s of sector data.
@@ -250,14 +251,18 @@ const proposalText = (stock) => [stock.identity, stock.suffix].filter(isText).jo
 // Only a stock on the theme's list (a member, a leader or a follower the board sends) can be given an identity on it.
 const isListed = (theme, symbol) => [rowsOf(theme), theme.members, theme.leaders, theme.followers].some((items) => list(items).some((item) => item?.symbol === symbol));
 // The re-judge of a line just taught, while it is under way; "" when it is not.
-const JUDGING = { queued: "正在重判这条线，约两三分钟", running: "正在重判这条线，约两三分钟", plan: "排在预案后面，等它跑完再判。" };
+const JUDGING = { queued: "排着队，轮到了就重判这条线", running: "正在重判这条线，约两三分钟", plan: "排在预案后面，等它跑完再判。" };
 const underWay = (judging) => (Object.hasOwn(JUDGING, judging?.state ?? "") ? KEPT + JUDGING[judging.state] : "");
 const unstopped = (reason) => (isText(reason) ? reason.trim().replace(/[。.]+$/, "") : "");
-// Why it was left for the evening's round. The reasons are line-model.mjs's and line-service.mjs's.
+// Why it was not judged at once. The next close's round is promised only where
+// it can be kept: not with the day's twelve used, the day's record gone, or
+// Codex not set up. The reasons are line-model.mjs's, line-answerer.mjs's and line-service.mjs's.
 function leftWords(reason) {
   if (reason === "模型关着。") return MODEL_OFF;
-  if (/^今天(?:重判已经|答案已经跑满) ?\d+ ?次/.test(reason ?? "")) return "今天次数用完了，已经定下。今晚那一轮一起判。";
-  return `这次没当场判${isText(reason) ? `：${unstopped(reason)}` : ""}。今晚那一轮一起判。`;
+  if (/^今天答案已经跑满/.test(reason ?? "")) return "今天的次数用完了，已经定下。等有次数了再判。";
+  if (/^今天重判已经/.test(reason ?? "")) return "今天重判的次数用完了，已经定下。下一次收盘后那一轮一起判。";
+  const said = `这次没当场判${isText(reason) ? `：${unstopped(reason)}` : ""}。`;
+  return reason === "那天的行情记录已经不在了。" || /Codex CLI/.test(reason ?? "") ? said : `${said}下一次收盘后那一轮一起判。`;
 }
 // What settling a rule came to, as the server answered; `sent`: the words the
 // owner sent to be recorded. A rule in other words, from an earlier try, is quoted.
@@ -358,7 +363,7 @@ export function createMarketPage({
   function schedule() {
     clearTimeout(timer);
     if (state.active && !state.paused && !state.offline && !document.hidden)
-      timer = setTimeout(poll, state.board?.session?.isOpen || rejudging() ? 15000 : 60000);
+      timer = setTimeout(() => poll({ timed: true }), state.board?.session?.isOpen || rejudging() ? 15000 : 60000);
   }
 
   // The four index charts share the daily-bar budget with the leader's K.
@@ -407,7 +412,7 @@ export function createMarketPage({
   }
 
   // Reads the board, and the pool when that view shows; settles when both are done.
-  async function readBoard() {
+  async function readBoard({ timed = false } = {}) {
     clearTimeout(timer);
     if (state.offline) return changed();
     const id = ++boardId;
@@ -430,7 +435,7 @@ export function createMarketPage({
       if (data && state.theme === null) state.theme = themes()[0]?.id ?? null;
       state.boardFailed = !data;
       state.loading = false;
-      loadHistory(selectedLeader()?.symbol);
+      loadHistory(selectedLeader()?.symbol, { timed });
       const day = data?.session?.expectedQuoteDate;
       if (!state.offline && !data?.calendarMissing && validDay(day)) {
         for (const row of data.indices) loadIndexTrend(row, day);
@@ -442,7 +447,7 @@ export function createMarketPage({
     await pool;
   }
   // The timer's and 刷新's read: skipped while a board read is already out.
-  const poll = () => (state.active && !state.loading ? readBoard() : Promise.resolve());
+  const poll = (how) => (state.active && !state.loading ? readBoard(how) : Promise.resolve());
   // After a save the read already out may predate it: it is aborted and read again.
   const reload = () => (state.active ? readBoard() : Promise.resolve());
   const reread = () => { rereading = state.active; return reload(); };
@@ -478,11 +483,16 @@ export function createMarketPage({
       changed();
     } catch { /* the review is an extra: the page stays as it is */ }
   }
-  // Daily bars of a theme's stock, kept for 300 seconds.
-  async function loadHistory(symbol) {
+  // Daily bars of a theme's stock, kept for 300 seconds. Outside the session the
+  // timer asks again for one that failed once a minute, though a re-judge has it
+  // read the board more often.
+  const historyDown = new Map(); // code -> when the try that failed began
+  async function loadHistory(symbol, { timed = false } = {}) {
     if (!symbol || !CHARTED.test(symbol)) return;
     const cached = history.get(symbol);
     if ((cached && Date.now() - cached.at < HISTORY_TTL_MS) || (historyLoading && historyFor === symbol)) return;
+    const at = Date.now();
+    if (timed && state.board?.session?.isOpen !== true && at - (historyDown.get(symbol) ?? -Infinity) < HISTORY_RETRY_MS) return;
     const id = ++historyId;
     historyFor = symbol; historyLoading = true; historyFailed = null;
     changed();
@@ -492,7 +502,10 @@ export function createMarketPage({
       if (!bars.length) throw new Error("没有日 K");
       history.set(symbol, { bars, adjustment: data.adjustment, stale: data.cache?.state === "stale", at: Date.now() });
     } catch {
-      if (id === historyId) historyFailed = symbol;
+      if (id === historyId) {
+        historyFailed = symbol;
+        historyDown.set(symbol, at);
+      }
     } finally {
       if (id === historyId) { historyLoading = false; changed(); }
     }
@@ -604,7 +617,7 @@ export function createMarketPage({
     if (result?.ok) {
       delete state.teaching[key];
       delete state.asks[key];
-      toast(state.daily?.model?.enabled === false ? MODEL_OFF : "已经定下，正在重判。");
+      toast("已经定下。"); // the card says when it is judged
     } else draft.note = result?.message ?? NOT_SAVED;
     reread();
     answered();
@@ -650,10 +663,10 @@ export function createMarketPage({
       state.rules.delete(id);
       toast(settledWords(result.data ?? {}, sent));
     } else draft.note = result?.message ?? NOT_SAVED;
-    const read = reread();
+    const boardRead = reread();
     answered();
     if (result?.ok) return;
-    await read;
+    await boardRead;
     // Settled or taken back elsewhere, or by this very try: no box is left to say it on.
     if (!openProposal(id)) toast(allTaught().some((item) => item.id === id && item.closed) ? "这条已经定过了。" : draft.note);
   }
@@ -993,7 +1006,8 @@ export function createMarketPage({
     // An evening's round since then is the later word.
     if (item.cold) return "这条线这几天没动静，还没重判。";
     if (item.skipped) return "上一轮没轮到，下一轮一起判。";
-    return item.judging?.state === "left" ? esc(leftWords(item.judging.reason)) : TAUGHT_WAITS;
+    if (item.judging?.state === "left") return esc(leftWords(item.judging.reason));
+    return state.daily?.model?.enabled === false ? MODEL_OFF : TAUGHT_WAITS;
   }
   // What else its re-judge changed, as HTML; said once a theme, under the first
   // of the examples judged in that answer.
@@ -1015,8 +1029,8 @@ export function createMarketPage({
     if (!proposal) return "";
     const draft = ruleDraft(item.id, proposal);
     const editing = typeof draft?.words === "string";
-    const id = `data-id="${esc(item.id)}"`, off = draft?.sending ? " disabled" : "";
-    const button = (look, action, text, disabled = off) => `<button type="button" class="${look}" data-market-page="${action}" ${id}${disabled}>${text}</button>`;
+    const id = `data-theme-id="${esc(theme.id)}" data-id="${esc(item.id)}"`, off = draft?.sending ? " disabled" : "";
+    const button = (look, action, text, disabled = off) => `<button type="button" class="${look}"${action === "settle-edit" ? ` id="${esc(`settle-edit-${theme.id}-${item.id}`)}"` : ""} data-market-page="${action}" ${id}${disabled}>${text}</button>`;
     const against = list(proposal.against).filter((rule) => isText(rule?.id) && isText(rule.text));
     const gone = ticked(proposal, draft);
     // The new rule takes the place of one of them; the rest are open again.
@@ -1417,10 +1431,15 @@ export function createMarketPage({
     if (action === "teach-void") voidTaught(el.dataset.id);
     if (["settle-rule", "settle-edited", "settle-only"].includes(action)) settleRule(el.dataset.id, action.slice("settle-".length));
     if (action === "settle-edit" || action === "settle-close") {
-      const draft = touchRule(el.dataset.id);
+      const { id } = el.dataset, draft = touchRule(id);
       if (draft && !draft.sending) {
-        draft.words = action === "settle-edit" ? draft.words ?? draft.text : null;
+        const editing = action === "settle-edit";
+        draft.words = editing ? draft.words ?? draft.text : null;
         changed();
+        // The button pressed is gone: on to what took its place.
+        const next = document.getElementById?.(`settle-${editing ? "words" : "edit"}-${themeId}-${id}`);
+        next?.focus({ preventScroll: true });
+        if (editing) next?.setSelectionRange(next.value.length, next.value.length);
       }
     }
     if (action === "all-events" && isText(themeId) && isText(symbol)) {

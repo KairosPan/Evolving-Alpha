@@ -1672,7 +1672,8 @@ main > [data-market-page-review] {
   color: var(--ink);
   font-size: 15px;
 }
-.ans-form > .ans-adopt:disabled {
+.ans-form > .ans-adopt:disabled,
+.ans-rule-acts > .ans-adopt:disabled {
   background: var(--line);
   color: var(--ink2);
   opacity: 1;
