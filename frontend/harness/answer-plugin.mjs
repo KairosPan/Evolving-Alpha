@@ -28,7 +28,7 @@ export function buildFormatExample(evidence) {
     stage: { pick: "还看不出", events: [] },
     conclusion: EXAMPLE_TEXT,
     unclear: [],
-    ...(evidence.lessons?.length ? { lessons: evidence.lessons.map((id) => ({ example: id, rule: EXAMPLE_TEXT, same: null, against: [] })) } : {}),
+    ...(evidence.lessons?.length ? { lessons: evidence.lessons.map((id) => ({ example: id, rule: EXAMPLE_TEXT, same: null, against: Object.fromEntries((evidence.rules ?? []).map((rule) => [rule.id, false])) })) } : {}),
   };
   // Check the shape with stand-in sentences; the placeholder itself is refused on purpose.
   const shape = JSON.parse(JSON.stringify(example).replaceAll(EXAMPLE_TEXT, "示例"));

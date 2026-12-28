@@ -670,7 +670,7 @@ const TEACH = { lineId: "l1", day: DATE, at: "2026-12-02T21:10:00+08:00", kind: 
 const PLAN_FIRST = "排在预案后面。";
 // An answer with a line of `lessons` for each example it was asked for: the rule given for that example's name, else one of its own.
 const withLessons = (evidence, rules = {}) => ({ ...answerFor(evidence),
-  ...(evidence.lessons ? { lessons: evidence.lessons.map((id) => ({ example: id, rule: null, same: null, against: [], ...(rules[id] ?? { rule: `只靠参股沾边的判跟风（${id}）。` }) })) } : {}) });
+  ...(evidence.lessons ? { lessons: evidence.lessons.map((id) => ({ example: id, rule: null, same: null, against: Object.fromEntries(evidence.rules.map((rule) => [rule.id, false])), ...(rules[id] ?? { rule: `只靠参股沾边的判跟风（${id}）。` }) })) } : {}) });
 const lessonsOn = (examples) => new Map(examples.kinds("judged").filter((r) => r.lesson).map((r) => [r.exampleId, r.lesson]));
 
 test("a taught line is judged again on the day of its answer", async () => {

@@ -733,8 +733,8 @@ const RULES = [{ id: "rule-a", text: "先比身位，身位高的是龙头。" }
 // Evidence that asks for the lessons of x1 and x2; x3 is shown only.
 const lessonEvidence = (over = {}) => evidenceOf({ examples: TAUGHT, rules: RULES, lessonsFor: ["example-a", "example-b"], ...over });
 const lessonsOf = () => [
-  { example: "x1", rule: "只靠持股沾边、没带出跟风涨停的，判跟风。", same: null, against: ["r1"] },
-  { example: "x2", rule: null, same: null, against: [] },
+  { example: "x1", rule: "只靠持股沾边、没带出跟风涨停的，判跟风。", same: null, against: { r1: true, r2: false } },
+  { example: "x2", rule: null, same: null, against: { r1: false, r2: false } },
 ];
 const withLessons = (evidence, change = () => {}) => {
   const answer = { ...good(evidence), lessons: lessonsOf() };
@@ -764,7 +764,7 @@ test("lessons are asked for only when an example lacks one", () => {
 });
 
 test("the lesson hint is the text that was tried, word for word", () => {
-  assert.equal(LESSON_HINT, "另外在回答 JSON 的最外层多交一栏 lessons，下面点名的每个例子写一行：{\"example\":\"x1\",\"rule\":\"……\"或null,\"same\":\"r1\"或null,\"against\":[\"r2\"]}。rule：把那个例子的“因为什么”写成一条以后都能用的规矩，说清遇到什么情形、判成什么；不写股票名、公司名和题材名；所有者没说过的条件不要添；60 个字以内。原因只说得到这一只票、推不到别的票上，就写 null。same：rules 里已经有一条说的是同一件事，就写它的编号，没有就写 null。against：rules 里哪几条照字面跟这条对不上（照那条判会得出不同的身份），写编号；没有就写 []。");
+  assert.equal(LESSON_HINT, "另外在回答 JSON 的最外层多交一栏 lessons，下面点名的每个例子写一行：{\"example\":\"x1\",\"rule\":\"……\"或null,\"same\":\"r1\"或null,\"against\":{\"r1\":false,\"r2\":true}}。rule：把那个例子的“因为什么”写成一条以后都能用的规矩，说清遇到什么情形、判成什么；不写股票名、公司名和题材名；所有者没说过的条件不要添；60 个字以内。原因只说得到这一只票、推不到别的票上，就写 null。same：rules 里已经有一条说的是同一件事，就写它的编号，没有就写 null。against：rules 里每一条都要答，一条也不能漏：照字面跟这条对不上（照那条判会得出不同的身份）写 true，对得上或者不相干写 false；没有 rules 就写 {}。");
 });
 
 test("each named example gets exactly one line", () => {
@@ -813,17 +813,38 @@ test("a rule is null or 1 to 120 characters, with no paragraph number and no lin
 test("same and against name real rules", () => {
   const evidence = lessonEvidence();
   const put = (over, given = evidence) => () => validateAnswer(withLessons(given, (lessons) => { Object.assign(lessons[0], over); }), given);
-  assert.equal(put({ same: "r2", against: [] })().lessons[0].same, "r2");
-  assert.deepEqual(put({ against: ["r1", "r2", "r1"] })().lessons[0].against, ["r1", "r2"]);
+  // An old rule that says the same may still be answered with others that contradict.
+  assert.equal(put({ same: "r2", against: { r1: true, r2: false } })().lessons[0].same, "r2");
   refused(put({ same: "r9" }), "REFERENCE", /x1.*r9/);
-  refused(put({ against: ["r1", "r9"] }), "REFERENCE", /x1.*r9/);
   for (const same of [undefined, "", 3, ["r1"]]) refused(put({ same }), same === "" ? "REFERENCE" : "SCHEMA", /x1.*same/);
-  for (const against of [undefined, null, "r1", [1]]) refused(put({ against }), "SCHEMA", /x1.*against/);
   // With no rules given there is nothing to point at.
   const bare = lessonEvidence({ rules: [] });
-  assert.ok(put({ same: null, against: [] }, bare)());
-  refused(put({ same: "r1", against: [] }, bare), "REFERENCE", /r1/);
-  refused(put({ same: null, against: ["r1"] }, bare), "REFERENCE", /r1/);
+  const none = (over) => () => validateAnswer(withLessons(bare, (lessons) => { for (const row of lessons) row.against = {}; Object.assign(lessons[0], over); }), bare);
+  assert.deepEqual(none({})().lessons[0].against, {});
+  refused(none({ same: "r1" }), "REFERENCE", /r1/);
+  refused(none({ against: { r1: false } }), "REFERENCE", /x1.*r1.*\{\}/);
+  refused(none({ against: [] }), "SCHEMA", /x1.*against.*\{\}/);
+});
+
+test("against answers every rule with true or false", () => {
+  const rules = [...RULES, { id: "rule-c", text: "断板的不算。" }];
+  const evidence = lessonEvidence({ rules });
+  const put = (against) => () => validateAnswer(withLessons(evidence, (lessons) => {
+    lessons[0].against = against;
+    lessons[1].against = { r1: false, r2: false, r3: false };
+  }), evidence);
+  assert.deepEqual(put({ r1: false, r2: false, r3: false })().lessons[0].against, { r1: false, r2: false, r3: false });
+  // Every one left out is named at once, and none that was answered.
+  refused(put({ r2: true }), "SCHEMA", /x1.*against.*r1、r3/);
+  refused(put({}), "SCHEMA", /r1、r2、r3/);
+  refused(put({ r1: true, r2: false, r3: false, r9: true, "rule-a": true }), "REFERENCE", /x1.*r9、rule-a/);
+  refused(put({ r1: "true", r2: false, r3: null }), "SCHEMA", /x1.*r1、r3.*true.*false/);
+  // The old shape, a list of ids, and anything else that is no object: told what to write.
+  for (const old of [[], ["r1"], undefined, null, "r1", true]) refused(put(old), "SCHEMA", /x1.*against.*r1、r2、r3.*true.*false/);
+  // Stored in the order the rules were given, whatever order they were answered in.
+  const answer = put({ r3: true, r2: false, r1: true })();
+  assert.deepEqual(Object.keys(answer.lessons[0].against), ["r1", "r2", "r3"]);
+  assert.deepEqual(resolveLessons(answer, evidence).map((lesson) => lesson.against), [["rule-a", "rule-c"], []]);
 });
 
 test("resolveLessons gives the lasting ids", () => {

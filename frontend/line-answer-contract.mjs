@@ -16,8 +16,9 @@
 //     stage: { pick, events: ["e30"] },
 //     conclusion: string,
 //     unclear: [{ text, events: ["e5"] }],                            // 0..3
-//     lessons: [{ example: "x1", rule: string|null, same: "r1"|null, against: ["r2"] }],
-//                 // only when evidence.lessons asks for them: one for each example it names
+//     lessons: [{ example: "x1", rule: string|null, same: "r1"|null, against: { r1: false, r2: true } }],
+//                 // only when evidence.lessons asks for them: one for each example it names;
+//                 // against: whether each rule given contradicts the drafted one
 //   }
 //
 // Resolved (what resolveAnswer returns; stored as it is, rendered later):
@@ -320,10 +321,24 @@ function checkLessons(value, evidence, ix) {
     const drafted = item.rule === null ? null : lessonRule(item.rule, id, whyOf.get(id), names);
     if (item.same !== null && !isText(item.same)) throw schema(`lessons 里 ${id} 的 same 要写一个规矩编号（r1..），没有就写 null。`);
     if (item.same !== null && !rules.has(item.same)) throw reference(`lessons 里 ${id} 的 same“${item.same}”不是给你的规矩编号；没有同样的规矩就写 null。`);
-    return { example: id, rule: drafted, same: item.same, against: [...new Set(idsIn(item.against, rules, `lessons 里 ${id} 的 against `, "规矩"))] };
+    return { example: id, rule: drafted, same: item.same, against: checkAgainst(item.against, [...rules], id) };
   });
   for (const id of asked) if (!seen.has(id)) throw schema(`lessons 里缺 ${id}，点名的每个例子都要写一行。`);
   return lessons;
+}
+
+// A yes or no for every rule given: in a list, one left out would not show.
+function checkAgainst(value, rules, id) {
+  const where = `lessons 里 ${id} 的 against `;
+  const answered = rules.length ? `${rules.join("、")} 每条都写 true（对不上）或 false` : "没有给你规矩，就写 {}";
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw schema(`${where}要是一个对象，不是编号的数组：${answered}。`);
+  const unknown = Object.keys(value).filter((key) => !rules.includes(key));
+  if (unknown.length) throw reference(`${where}里的 ${unknown.join("、")} 不是给你的规矩编号，删掉；${answered}。`);
+  const missing = rules.filter((key) => !Object.hasOwn(value, key));
+  if (missing.length) throw schema(`${where}漏了 ${missing.join("、")}；每条规矩都要答，对不上写 true，对得上或者不相干写 false。`);
+  const unclear = rules.filter((key) => typeof value[key] !== "boolean");
+  if (unclear.length) throw schema(`${where}里 ${unclear.join("、")} 的值只能写 true 或 false。`);
+  return Object.fromEntries(rules.map((key) => [key, value[key]]));
 }
 
 // A drafted rule is to hold for other stocks: no name, and no number the owner did not give.
@@ -467,7 +482,8 @@ export function resolveAnswer(answer, evidence) {
 
 /**
  * The rules a checked answer drafted, with the lasting ids of the examples and
- * the rules; [] when none were asked for.
+ * the rules (`against`: those answered true, in the order given); [] when
+ * none were asked for.
  */
 export function resolveLessons(answer, evidence) {
   const lessons = list(answer?.lessons);
@@ -478,7 +494,7 @@ export function resolveLessons(answer, evidence) {
     exampleId: hidden.examples.get(item.example),
     text: item.rule,
     same: item.same === null ? null : hidden.rules.get(item.same),
-    against: item.against.map((id) => hidden.rules.get(id)),
+    against: [...hidden.rules].filter(([id]) => item.against[id] === true).map(([, lasting]) => lasting),
   }));
 }
 
@@ -518,7 +534,7 @@ export const ANSWER_HINT = [
 ].join("\n");
 
 /** What is added when the evidence names examples to draft a rule from. */
-export const LESSON_HINT = '另外在回答 JSON 的最外层多交一栏 lessons，下面点名的每个例子写一行：{"example":"x1","rule":"……"或null,"same":"r1"或null,"against":["r2"]}。rule：把那个例子的“因为什么”写成一条以后都能用的规矩，说清遇到什么情形、判成什么；不写股票名、公司名和题材名；所有者没说过的条件不要添；60 个字以内。原因只说得到这一只票、推不到别的票上，就写 null。same：rules 里已经有一条说的是同一件事，就写它的编号，没有就写 null。against：rules 里哪几条照字面跟这条对不上（照那条判会得出不同的身份），写编号；没有就写 []。';
+export const LESSON_HINT = '另外在回答 JSON 的最外层多交一栏 lessons，下面点名的每个例子写一行：{"example":"x1","rule":"……"或null,"same":"r1"或null,"against":{"r1":false,"r2":true}}。rule：把那个例子的“因为什么”写成一条以后都能用的规矩，说清遇到什么情形、判成什么；不写股票名、公司名和题材名；所有者没说过的条件不要添；60 个字以内。原因只说得到这一只票、推不到别的票上，就写 null。same：rules 里已经有一条说的是同一件事，就写它的编号，没有就写 null。against：rules 里每一条都要答，一条也不能漏：照字面跟这条对不上（照那条判会得出不同的身份）写 true，对得上或者不相干写 false；没有 rules 就写 {}。';
 
 /** The hint for this evidence: ANSWER_HINT, and the lessons when it asks for them. */
 export function answerHintOf(evidence) {

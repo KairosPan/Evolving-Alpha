@@ -288,7 +288,7 @@ test("the lessons are asked for in the rules and shown in the format example, wh
   assert.equal(rules.instructions, answerHintOf(evidence));
   assert.match(rules.instructions, /要写的例子：x1。$/);
   assert.deepEqual(rules.formatExample, buildFormatExample(evidence));
-  assert.deepEqual(rules.formatExample.lessons, [{ example: "x1", rule: EXAMPLE_TEXT, same: null, against: [] }]);
+  assert.deepEqual(rules.formatExample.lessons, [{ example: "x1", rule: EXAMPLE_TEXT, same: null, against: { r1: false } }]);
   assert.throws(() => validateAnswer(rules.formatExample, evidence), { category: "TEXT" });
   // The lesson's sentence alone, copied, is refused too.
   const own = structuredClone(rules.formatExample);
