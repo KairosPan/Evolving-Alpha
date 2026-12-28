@@ -17,7 +17,7 @@
 //   "answer"  the evening round: does not queue, tried once more when it fails;
 //   "teach"   a line judged again right after the owner taught it: queues for
 //             the lane, asked once, and has a cap of its own too (taught);
-//   "cold"    a line gone quiet, judged for the day it was taught: queues,
+//   "cold"    a line gone quiet, judged for the day of its answer on show: queues,
 //             asked once.
 // An answer never delays a plan round: it has until PLAN_LEAD_MS before the
 // next round's latest start (planAhead), half an hour without one, and does

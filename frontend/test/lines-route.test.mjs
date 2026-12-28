@@ -1147,6 +1147,84 @@ test("what else changed when the line was judged again: not the taught stocks, a
   }
 });
 
+test("what it was before being taught is what the answer judged again said, not an older day's", async (t) => {
+  const says = (identity) => ({ ...KEPT_ANSWER.answer, stocks: [{ ...KEPT_ANSWER.answer.stocks[0], identity, suffix: null }] });
+  // Taught on 12-07's answer while 12-08's was on show already.
+  const taught = { ...TAUGHT, at: "2026-12-08T09:00:00.000Z" };
+  const shown = { ...KEPT_ANSWER, id: "a2", day: "2026-12-08", at: LATER, asked: LATER, answer: says("龙头") };
+  const again = { ...shown, id: "a3", at: "2026-12-08T09:05:00.000Z", asked: "2026-12-08T09:02:00.000Z", revises: "a2", answer: says("活口") };
+  const judged = (answerId) => lessonOf({ text: DRAFT }, { answerId });
+  const one = async (options) => (await (await taughtBoard(t, options)).board()).q.taught[0];
+  assert.deepEqual((await one({ taught: [taught, judged("a3")], rounds: [KEPT_ANSWER, shown, again] })).before, { identity: "龙头", suffix: null });
+  // Judged once more for another stock: still what stood when it was taught.
+  const third = { ...again, id: "a4", at: "2026-12-08T09:15:00.000Z", asked: "2026-12-08T09:12:00.000Z", revises: "a3" };
+  assert.deepEqual((await one({ taught: [taught, judged("a4")], rounds: [KEPT_ANSWER, shown, again, third] })).before, { identity: "龙头", suffix: null });
+  // The answer it took the place of did not name it: nothing is said of before.
+  const without = { ...shown, answer: { ...shown.answer, stocks: [] } };
+  assert.equal((await one({ taught: [taught, judged("a3")], rounds: [KEPT_ANSWER, without, again] })).before, null);
+  // Judged on the day it was taught on, or in an evening's round: as it was kept.
+  assert.deepEqual((await one({ taught: [taught, judged("a5")], rounds: [KEPT_ANSWER, { ...again, id: "a5", day: "2026-12-07", revises: "a1" }] })).before, TAUGHT.before);
+  assert.deepEqual((await one({ taught: [taught, judged("a2")], rounds: [KEPT_ANSWER, shown] })).before, TAUGHT.before);
+});
+
+test("an answer asked before the example was taught is no round it had no turn in", async (t) => {
+  const running = { ...KEPT_ANSWER, id: "a2", day: "2026-12-08", at: LATER, asked: "2026-12-07T09:59:00.000Z" };
+  const { board } = await taughtBoard(t, { rounds: [KEPT_ANSWER, running], alive: ["量子"] });
+  assert.deepEqual(stands((await board()).q.taught[0]), { state: "waiting", reason: null, cold: false, skipped: false });
+  const since = await taughtBoard(t, { rounds: [KEPT_ANSWER, { ...running, asked: "2026-12-07T10:01:00.000Z" }], alive: ["量子"] });
+  assert.equal((await since.board()).q.taught[0].skipped, true);
+});
+
+test("taught on an old answer while the evening's round runs: that answer does not count, and its day is the one judged again", async (t) => {
+  const saved = process.env.LUNHUI_LINES_MODEL;
+  t.after(() => (saved === undefined ? delete process.env.LUNHUI_LINES_MODEL : (process.env.LUNHUI_LINES_MODEL = saved)));
+  process.env.LUNHUI_LINES_MODEL = "on";
+  t.mock.method(console, "log", () => {});
+  const store = await tempStore(t), cache = await tempStore(t);
+  const entry = { v: 1, at: "2026-12-04T01:00:00.000Z", by: "owner", run: null, why: "", evidence: [] };
+  store.appendLine("lines.jsonl", { ...entry, id: "k1", kind: "line.create", line: { id: "L1", name: "量子", catalyst: "", events: [], links: [], pending: false } });
+  store.appendLine("lines.jsonl", { ...entry, id: "k2", kind: "theme.link", themeId: "q", themeName: "量子", lineId: "L1", owner: "owner" });
+  store.appendLine("line-answers.jsonl", { ...KEPT_ANSWER, day: "2026-12-04", at: "2026-12-04T12:40:00.000Z" });
+  const up = Object.fromEntries([["sz000001", "平安银行"], ["sz000002", "万科Ａ"], ["sz000003", "名3"]].map(([symbol, n]) => [symbol, { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n, r: "量子" }]));
+  const kept = { up, broken: [], down: [], totals: { up: 3, broken: 0, down: 0 }, truncated: false, reasons: true, facts: true };
+  cache.writeJson("role-days.json", { v: 1, asked: 0, days: { "2026-12-04": kept, "2026-12-07": kept } });
+  // A clock that moves on at every look.
+  let clock = Date.parse("2026-12-07T08:00:00Z");
+  const asked = [], gates = [];
+  const lineModel = { ...fakeModel(), request: async ({ kind, evidence }, hooks) => {
+    if (!["answer", "teach"].includes(kind)) return { status: "skipped", reason: "x" };
+    hooks?.started?.();
+    asked.push({ kind, evidence });
+    await new Promise((go) => gates.push(go));
+    const identity = (stock) => (stock.name === "万科Ａ" ? (kind === "teach" ? "活口" : "淘汰") : "还看不出");
+    return { status: "done", run: `run-${kind}`, output: { ignition: { pick: "none", notFound: true }, catalysts: [], stage: { pick: "还看不出", events: [] }, conclusion: "还看不出谁领。", unclear: [],
+      stocks: evidence.stocks.map((stock) => ({ stock: stock.id, identity: identity(stock), since: evidence.date, basis: [], watch: null })) } };
+  } };
+  const themes = createThemesService({ store, seed: QUANTUM_SEED, resolveNames: async () => new Map() });
+  const { call } = await serve(t, { store, cache, themes, lineModel, memory: createMemoryService({ store: await tempStore(t) }), poolFetchers: { up: async () => CANDIDATE_POOL, market: NO_POOLS.market }, now: () => new Date((clock += 1000)) });
+  const until = async (check) => { for (let i = 0; i < 300 && !check(); i++) await new Promise((res) => setTimeout(res, 10)); assert.ok(check(), "never happened"); };
+  const card = async () => (await call("GET", "/api/market/board")).data.themes[0].answer;
+  assert.equal((await call("POST", "/api/review/run")).status, 200);
+  await until(() => asked.length === 1);
+  assert.deepEqual([asked[0].kind, asked[0].evidence.date], ["answer", "2026-12-07"]);
+  // The form was opened on Friday's answer.
+  assert.equal((await call("POST", "/api/lines/teach", { headers: JSON_HEADERS, body: JSON.stringify(TEACH) })).status, 201);
+  assert.equal((await card()).taught[0].judging.state, "queued");
+  gates[0]();
+  await until(() => asked.length === 2);
+  const evening = await card();
+  assert.deepEqual([evening.latest.day, evening.latest.stocks.find((x) => x.symbol === "sz000002").identity], ["2026-12-07", "淘汰"]);
+  assert.deepEqual([evening.taught[0].state, evening.taught[0].judging.state], ["waiting", "running"], "asked before the example was there");
+  assert.deepEqual([asked[1].kind, asked[1].evidence.date, asked[1].evidence.examples.map((x) => [x.name, x.date])], ["teach", "2026-12-07", [["万科Ａ", "2026-12-04"]]]);
+  gates[1]();
+  await until(() => store.readLines("teachings.jsonl").records.some((r) => r.kind === "judged"));
+  const { latest, taught: [item] } = await card();
+  assert.deepEqual([latest.day, latest.stocks.find((x) => x.symbol === "sz000002").identity], ["2026-12-07", "活口"]);
+  assert.deepEqual([item.state, item.day, item.answerId, item.judging], ["judged", "2026-12-04", latest.id, null]);
+  assert.deepEqual([item.before.identity, item.after.identity], ["淘汰", "活口"]);
+  assert.equal(asked.length, 2);
+});
+
 test("an answer leaves the plan rounds their time only on a trading day with the rounds on", async (t) => {
   const saved = process.env.LUNHUI_LINES_MODEL;
   process.env.LUNHUI_LINES_MODEL = "on";

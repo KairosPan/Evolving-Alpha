@@ -694,6 +694,53 @@ test("a taught line is judged again on the day of its answer", async () => {
   assert.deepEqual(examples.kinds("judged").map((r) => [r.exampleId, r.answerId]), [["x-l1", second.id]]);
 });
 
+// The line's answer of `day`, as an evening kept it.
+const answered = (book, lineId, day, identity) => book.add({ lineId, lineName: lineId, day, run: `r-${day}`, themeIds: ["t1"], evidenceSummary: {},
+  resolved: { stocks: [{ symbol: "sz000011", name: "l1甲", identity }], stage: { pick: "还在走", events: [] } } });
+
+test("with a newer answer on show, that one's day is judged again; the example keeps its own", async () => {
+  const examples = examplesOf(L1_FIRST); // of 12-01
+  const { answerer, calls, book, store } = setup({ count: 1, deps: { teachings: () => examples.book }, request: (evidence) => ({ status: "done", run: "run-1", output: withLessons(evidence) }) });
+  answered(book, "l1", "2026-12-01", "总龙");
+  const shown = answered(book, "l1", DATE, "龙头");
+  const { answerId } = await answerer.judge({ ...TEACH, day: "2026-12-01" });
+  const [evidence] = calls.requests;
+  assert.deepEqual([evidence.date, calls.liveLines, calls.factsOf.map((x) => x.date)], [DATE, [DATE], [DATE]]);
+  assert.deepEqual(evidence.examples, [{ id: "x1", stock: "s1", name: "l1甲", date: "2026-12-01", identity: "跟风", why: "没带出别人" }]);
+  assert.deepEqual([evidence.lessons, evidence.previous.date], [["x1"], "2026-12-01"]);
+  const kept = book.latest("l1");
+  assert.deepEqual([kept.id, kept.day, kept.revises], [answerId, DATE, shown.id]);
+  assert.equal(store.lines.filter((r) => r.day === "2026-12-01").length, 1, "the old day's answer is left as it is");
+  assert.deepEqual(examples.kinds("judged").map((r) => [r.answerId, r.after]), [[answerId, { identity: "还看不出", suffix: null }]]);
+  assert.equal(lessonsOn(examples).get("x-l1").text, "只靠参股沾边的判跟风（x1）。");
+  assert.equal(examples.book.byId("x-l1").day, "2026-12-01");
+});
+
+test("the day on show is the one that may be gone, and a failure is noted on the day it was tried", async () => {
+  const examples = examplesOf(L1_FIRST);
+  // The old day is still in the book, the one on show is not.
+  const dayBook = { reasonsOf: (date) => (date === "2026-12-01" ? new Map() : null), fill: async () => {} };
+  const gone = setup({ count: 1, deps: { teachings: () => examples.book, dayBook } });
+  answered(gone.book, "l1", DATE, "龙头");
+  assert.deepEqual(await gone.answerer.judge({ ...TEACH, day: "2026-12-01" }), { lineId: "l1", status: "skipped", reason: "那天的行情记录已经不在了。" });
+  assert.equal(gone.calls.requests.length, 0);
+  assert.ok(gone.calls.logs.some((line) => line.includes(DATE)));
+  const failing = setup({ count: 1, deps: { teachings: () => examples.book }, request: () => ({ status: "failed", run: "rx", reason: "没答出来。" }) });
+  answered(failing.book, "l1", DATE, "龙头");
+  await failing.answerer.judge({ ...TEACH, day: "2026-12-01", at: "2026-12-02T17:30:00.000Z" });
+  assert.equal(failing.calls.requests[0].date, DATE);
+  assert.deepEqual(examples.kinds("failed").map((r) => r.day), ["2026-12-03"]);
+});
+
+test("the example's day is judged when the line's answers are older, or another line's", async () => {
+  const examples = examplesOf({ ...L1_FIRST, day: DATE });
+  const { answerer, calls, book } = setup({ count: 2, deps: { teachings: () => examples.book } });
+  answered(book, "l1", "2026-12-01", "总龙");
+  answered(book, "l2", "2026-12-03", "总龙");
+  await answerer.judge(TEACH);
+  assert.deepEqual([calls.requests[0].date, book.latest("l1").revises], [DATE, null]);
+});
+
 test("judge() passes on when the model is its own, and whether a plan round goes first", async () => {
   const examples = examplesOf();
   const { answerer, model } = setup({ count: 1, deps: { teachings: () => examples.book } });
@@ -846,6 +893,16 @@ test("cold lines with a pending example come after the round", async () => {
   const next = coldSetup({ examples: later, book });
   assert.deepEqual((await next.answerer.answer({ ...ASK, only: ["l1"] })).map((r) => r.lineId), ["l1"]);
   assert.deepEqual((await next.answerer.answer(ASK)).map((r) => [r.lineId, r.status]), [["l1", "skipped"], ["l8", "done"]]);
+});
+
+test("a cold line is judged on the day of its answer on show, not on an older one its example was taught on", async () => {
+  const examples = examplesOf({ ...COLD[0], day: "2026-11-30" });
+  const { answerer, calls, book } = coldSetup({ examples });
+  answered(book, "l8", "2026-11-30", "总龙");
+  const shown = answered(book, "l8", "2026-12-01", "龙头");
+  assert.deepEqual((await answerer.answer(ASK)).map((r) => [r.lineId, r.status]), [["l1", "done"], ["l8", "done"]]);
+  assert.deepEqual([calls.requests[1].date, calls.requests[1].examples.length, book.latest("l8").revises], ["2026-12-01", 1, shown.id]);
+  assert.deepEqual(examples.book.pendingLines(), []);
 });
 
 test("cold lines wait for another night when the round was stopped, or when they are", async () => {

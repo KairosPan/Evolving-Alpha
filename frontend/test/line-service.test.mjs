@@ -3081,7 +3081,7 @@ test("teaching judges the line at once, in the session too", async (t) => {
   assert.equal(example.id, "op1", "answered before the model is through");
   await flush();
   assert.deepEqual(all.judging(), { state: "running", reason: null });
-  assert.deepEqual(all.judged, [{ lineId: all.lineId, day: "2026-12-11", at: NOW, kind: "teach" }], "the day of the answer it corrects");
+  assert.deepEqual(all.judged, [{ lineId: all.lineId, day: "2026-12-11", at: NOW, kind: "teach" }], "the day it was taught on: the answerer takes a newer answer's");
   assert.equal(all.lines.answersPending("2026-12-11"), false, "no evening round");
   gate.resolve();
   await all.lines.settled();

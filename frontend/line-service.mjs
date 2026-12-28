@@ -488,11 +488,12 @@ export function createLineService({
   const judgings = new Map();
   // An example still in use that no round has judged or failed on.
   const isWaiting = (book, example) => book.stateOf(example.id) === "waiting" && book.pending(example.lineId).some((x) => x.id === example.id);
-  // The line of a stock just taught judged again, for the day of the answer it
-  // corrects: on the answers' queue, in the session too. By its turn a round
-  // before it may have judged the example along, or the owner taken it back:
-  // then nothing is asked. One that waits for a plan round leaves the queue
-  // meanwhile (`waits`: how often it has waited).
+  // The line of a stock just taught judged again, for the day of its answer on
+  // show by its turn (the answerer's judge()): on the answers' queue, in the
+  // session too. By its turn a round before it may have judged the example
+  // along, or the owner taken it back: then nothing is asked. One that waits
+  // for a plan round leaves the queue meanwhile (`waits`: how often it has
+  // waited).
   function startJudging(id, waits = 0) {
     const put = (state, reason = null) => judgings.set(id, { state, reason });
     if (!answerer) {

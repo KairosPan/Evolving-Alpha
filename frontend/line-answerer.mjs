@@ -429,16 +429,24 @@ export function createAnswerer({
     return { lineId: line.lineId, status: "failed", reason, ...(run ? { run } : {}) };
   }
 
+  // The day of the line's answer on show, the one the owner sees corrected; never before `day`.
+  const dayOnShow = (lineId, day) => {
+    const newest = value(book).latest(lineId)?.day;
+    return newest > day ? newest : day;
+  };
+
   // judge(), with `stop` on a "skipped" or "waiting" that every other line would get too.
-  async function judgeLine({ lineId, day, at, kind, triedOn, tell, started }) {
+  async function judgeLine({ lineId, day: taughtDay, at, kind, triedOn, tell, started }) {
+    let day = taughtDay;
     const gone = () => {
       say(`没重判（${lineId}，${day}）：${DAY_GONE}`);
       return { lineId, status: "skipped", reason: DAY_GONE };
     };
-    // The day had an answer, so the book had it: gone now, it was dropped for its age and is not fetched again.
-    if (!hasDay(day)) return gone();
     let entry = null;
     try {
+      day = dayOnShow(lineId, taughtDay);
+      // The day had an answer, so the book had it: gone now, it was dropped for its age and is not fetched again.
+      if (!hasDay(day)) return gone();
       const ready = await model.ready(kind);
       if (!ready?.ok) return { lineId, status: ready?.wait === true ? "waiting" : "skipped", reason: ready?.reason ?? "模型用不了。", stop: true };
       const line = list((typeof allLiveLines === "function" ? allLiveLines : liveLines)(day)).find((item) => item?.lineId === lineId);
@@ -453,7 +461,7 @@ export function createAnswerer({
     }
   }
 
-  // The lines an example waits on that are not among `tonight`, each judged for the day it was taught, until the model turns one down.
+  // The lines an example waits on that are not among `tonight`, each judged as judge() does, until the model turns one down.
   async function judgeCold({ date, at, tonight, tell }) {
     let waiting = [];
     try {
@@ -576,10 +584,11 @@ export function createAnswerer({
     },
 
     /**
-     * Judge one line again for the closed day `day`, whether or not it has an
-     * answer or news of that day. `lineId`: the id the line goes by now. `kind`:
+     * Judge one line again, whether or not it has an answer or news of that
+     * day: for the day of its newest answer as this is called, or for `day`, the
+     * closed day its example was taught on, when that is later. `lineId`: the id the line goes by now. `kind`:
      * "teach" right after the owner taught it, "cold" for a line gone quiet.
-     * "done": one more answer of that day, `answerId`; "failed":
+     * "done": one more answer of the day judged, `answerId`; "failed":
      * noted on the examples; "skipped" (the model turned it down, or the day's
      * record is gone) and "waiting" (a plan round goes first): nothing on record.
      * `started` is called when the model is this line's own, after its queue.

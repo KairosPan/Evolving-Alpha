@@ -913,7 +913,7 @@ export function createWorkbenchServer({
     try {
       const view = teachingBook().view(lineId);
       const symbols = new Set(view.map((example) => example.symbol));
-      taught = view.map((example) => ({ ...standingOf(example, lineId, book), ...followUpOf(example, book, symbols, pass) }));
+      taught = view.map((example) => ({ ...standingOf(example, lineId, book), before: beforeOf(example, book), ...followUpOf(example, book, symbols, pass) }));
       taughtFaults.delete(UNREAD);
     } catch (error) {
       pass.unread = true;
@@ -922,7 +922,8 @@ export function createWorkbenchServer({
     }
     const day = book.lastDay();
     // A line judged again by itself is no round of the day: the others had no turn in it.
-    const passed = day === null ? [] : taught.filter((item) => item.state === "waiting" && book.ofDay(day).some((round) => round.at > item.at && !Object.hasOwn(round, "revises")));
+    // Nor is an answer asked before the example was there, however late it came.
+    const passed = day === null ? [] : taught.filter((item) => item.state === "waiting" && book.ofDay(day).some((round) => (round.asked ?? round.at) > item.at && !Object.hasOwn(round, "revises")));
     if (passed.length) {
       if (pass.live === undefined) pass.live = liveIdsAfter(day);
       if (pass.live) for (const item of passed) item[pass.live.has(lineId) ? "skipped" : "cold"] = true;
@@ -943,6 +944,17 @@ export function createWorkbenchServer({
     // An older failure's reason stays in the book once the example is judged.
     if (!["failed", "gaveUp"].includes(item.state)) item.reason = null;
     return item;
+  }
+  // What the stock was before it was taught. Judged again on a later day than
+  // it was taught on: as that day's last answer asked before then had it, null
+  // when it did not name the stock.
+  function beforeOf({ symbol, day, at, before, answerId }, book) {
+    let answer = answerId === null ? null : book.byId(answerId);
+    if (!answer?.revises || answer.day === day) return before;
+    while (answer?.revises && (answer.asked ?? answer.at) > at) answer = book.byId(answer.revises);
+    if (!answer || (answer.asked ?? answer.at) > at) return before;
+    const said = (answer.answer?.stocks ?? []).find((stock) => stock.symbol === symbol);
+    return said ? { identity: said.identity, suffix: said.suffix ?? null } : null;
   }
   // What came of an example: how far its line's re-judge got, the rule drafted
   // from it while the owner has not said (never shown to the model), how that
