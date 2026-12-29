@@ -130,3 +130,72 @@ test("the newest failed round of a line, whatever the day of the last round", as
   add(book, "2026-12-14", resolved());
   assert.deepEqual([book.lastFailure("L1").day, book.lastFailure("L1").reason], ["2026-12-11", "二"]);
 });
+
+// --- A day's answer revised (2026-12-27) ------------------------------------------
+
+const DAY = "2026-12-14";
+const TAKEN = (e) => e instanceof RangeError && e.message === "这条线这一天又有了新的答案。";
+const revise = (book, day, resolvedAnswer, revises, more = {}) =>
+  book.add({ lineId: "L1", lineName: "量子科技", day, run: { steps: 1 }, themeIds: ["t1"], resolved: resolvedAnswer, evidenceSummary: summary, revises, ...more });
+
+test("a second answer of a day is kept only when it names the last one", async (t) => {
+  const { book, make } = await setup(t);
+  assert.equal(book.lastOfDay("L1", DAY), null);
+  assert.throws(() => revise(book, DAY, resolved(), "id0"), TAKEN, "there is none of the day to revise");
+  const first = add(book, DAY, resolved(stk("a", "前龙头")));
+  assert.deepEqual([Object.hasOwn(first, "revises"), Object.hasOwn(first, "asked")], [false, false]);
+  assert.throws(() => revise(book, DAY, resolved(), null), TAKEN, "null says the day has none");
+  const asked = "2026-12-15T06:58:00.000Z";
+  const second = revise(book, DAY, resolved(stk("a", "跟风")), first.id, { asked });
+  assert.deepEqual([second.revises, second.asked, second.at], [first.id, asked, "2026-12-15T07:00:00.000Z"]);
+  assert.throws(() => revise(book, DAY, resolved(), first.id), TAKEN);
+  assert.throws(() => add(book, DAY, resolved()), (e) => e instanceof RangeError && e.message === "这条线这一天已经有答案了。");
+  // The line's own, of that day: another line's or another day's answer cannot be named.
+  const other = add(book, DAY, resolved(), "L2");
+  const next = add(book, "2026-12-15", resolved());
+  for (const { id } of [other, next]) assert.throws(() => revise(book, DAY, resolved(), id), TAKEN);
+  assert.equal(book.ofDay(DAY).length, 3);
+  // The same from the file.
+  assert.deepEqual(make().lastOfDay("L1", DAY), second);
+  assert.throws(() => book.lastOfDay("L1", "2026-02-30"), TypeError);
+});
+
+test("the first answer of a day may be a revising one, kept with the key", async (t) => {
+  const { book, make } = await setup(t);
+  book.fail({ lineId: "L1", day: DAY, run: null, reason: "依据不过" });
+  const r = revise(book, DAY, resolved(), null);
+  assert.equal(r.revises, null);
+  const kept = make().lastOfDay("L1", DAY);
+  assert.deepEqual([kept.id, Object.hasOwn(kept, "revises"), kept.revises], [r.id, true, null]);
+});
+
+test("latest gives the later answer of a day; ofDay gives both in order", async (t) => {
+  const { book } = await setup(t);
+  const first = add(book, DAY, resolved(stk("a", "前龙头")));
+  const second = revise(book, DAY, resolved(stk("a", "跟风")), first.id);
+  book.fail({ lineId: "L1", day: DAY, run: null, reason: "x" });
+  assert.equal(book.latest("L1").id, second.id);
+  assert.equal(book.latest("L1", { before: "2026-12-15" }).id, second.id);
+  assert.equal(book.lastOfDay("L1", DAY).id, second.id);
+  assert.deepEqual(book.ofDay(DAY).slice(0, 2).map((r) => r.id), [first.id, second.id]);
+  assert.equal(book.byId(first.id).id, first.id);
+});
+
+test("history takes the last answer of each day", async (t) => {
+  const { book } = await setup(t);
+  add(book, "2026-12-15", resolved(stk("a", "龙头")));
+  const first = add(book, DAY, resolved(stk("a", "前龙头")));
+  revise(book, DAY, resolved(stk("a", "跟风")), first.id);
+  const h = book.history("L1");
+  assert.deepEqual(h.map((d) => [d.day, d.identities[0].identity, d.identities[0].changedFrom]), [[DAY, "跟风", null], ["2026-12-15", "龙头", "跟风"]]);
+});
+
+test("an answer kept before asked and revises still reads", async (t) => {
+  const { dir, make } = await setup(t);
+  const old = { v: 1, id: "old", at: "2026-12-14T12:00:00.000Z", kind: "answer", lineId: "L1", lineName: "量子科技", day: DAY, run: null, themeIds: ["t1"], answer: resolved(stk("a", "总龙")), facts: summary };
+  await writeFile(join(dir, ANSWERS_FILE), `${JSON.stringify(old)}\n`);
+  const book = make();
+  assert.equal(book.damaged(), 0);
+  assert.deepEqual([book.lastOfDay("L1", DAY), book.latest("L1"), book.byId("old")], [old, old, old]);
+  assert.equal(revise(book, DAY, resolved(), "old").revises, "old");
+});

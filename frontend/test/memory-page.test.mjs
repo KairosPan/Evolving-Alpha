@@ -288,7 +288,7 @@ test("draft survives a redraw", async (t) => {
   assert.match(f.page.render(null), /<textarea id="memory-text"[^>]*>退潮先看高标<\/textarea>/, "and across sub-pages");
 });
 
-test("it reads once on entry, not on a sub-route change; again after a failed read when re-entered", async (t) => {
+test("it reads on every entry, not on a sub-route change", async (t) => {
   let fail = true;
   const f = fixture(t, { read: () => (fail ? { status: 500, body: { error: { message: "坏了" } } } : VIEW) });
   f.page.setActive(true, null);
@@ -307,7 +307,39 @@ test("it reads once on entry, not on a sub-route change; again after a failed re
   f.page.setActive(false, null);
   f.page.setActive(true, "mine");
   await settle();
-  assert.equal(f.gets(), 2, "re-entered after a good read: nothing new");
+  assert.equal(f.gets(), 3, "re-entered after a good read too: rules are written on the market tab as well");
+});
+
+test("a rule written on another tab shows on coming back, with the words typed here kept and what was shown till then", async (t) => {
+  let answer = () => VIEW;
+  const f = fixture(t, { read: () => answer() });
+  f.page.setActive(true, "mine");
+  await settle();
+  await f.type("memory-text", "写到一半");
+  await f.type("memory-search", "主线");
+  f.page.setActive(false, null);
+  let land;
+  answer = () => new Promise((resolve) => { land = resolve; });
+  f.page.setActive(true, "mine");
+  await settle();
+  assert.match(f.page.render("mine"), /<h1>你定的<\/h1>/, "no blank page meanwhile");
+  await f.type("memory-text", "写到一半，接着写");
+  land({ ...VIEW, rules: [...VIEW.rules, { ...VIEW.rules[0], id: "rule-new", text: "在行情栏新定的一条。" }] });
+  await settle();
+  const html = f.page.render("mine");
+  assert.match(html, /在行情栏新定的一条。/);
+  assert.match(html, /<textarea id="memory-text"[^>]*>写到一半，接着写<\/textarea>/);
+  assert.match(f.page.render("book"), /<input id="memory-search"[^>]*value="主线"/);
+  // A read begun before leaving, landing after the newer one, does not bring the old page back.
+  f.page.setActive(false, null);
+  const lands = [];
+  answer = () => new Promise((resolve) => lands.push(resolve));
+  f.page.setActive(true, "mine"); f.page.setActive(false, null); f.page.setActive(true, "mine");
+  await settle();
+  lands[1]({ ...VIEW, rules: [] }); await settle();
+  lands[0](VIEW); await settle();
+  assert.match(f.page.render("mine"), /<p class="wb-empty">/);
+  assert.doesNotMatch(f.page.render("mine"), /data-memory="void"/);
 });
 
 test("record: posts the draft with a new opId, says where it went, clears the draft", async (t) => {

@@ -1,4 +1,4 @@
-import { ANSWER_HINT, EXAMPLE_TEXT, validateAnswer } from "../line-answer-contract.mjs";
+import { EXAMPLE_TEXT, answerHintOf, validateAnswer } from "../line-answer-contract.mjs";
 
 const CATEGORIES = new Set(["SCHEMA", "REFERENCE", "TEXT", "RULE"]);
 
@@ -7,6 +7,7 @@ const CATEGORIES = new Set(["SCHEMA", "REFERENCE", "TEXT", "RULE"]);
  * the model was given: the first stock and one event of it, with the fixed
  * placeholder sentence (EXAMPLE_TEXT), which validateAnswer refuses, so a
  * verbatim copy never passes. The shape is checked against that one stock.
+ * When rules are asked for (evidence.lessons), it has a line for each example named.
  * `evidence` is the caller's own object (its hidden maps are not needed here).
  */
 export function buildFormatExample(evidence) {
@@ -27,6 +28,7 @@ export function buildFormatExample(evidence) {
     stage: { pick: "还看不出", events: [] },
     conclusion: EXAMPLE_TEXT,
     unclear: [],
+    ...(evidence.lessons?.length ? { lessons: evidence.lessons.map((id) => ({ example: id, rule: EXAMPLE_TEXT, same: null, against: Object.fromEntries((evidence.rules ?? []).map((rule) => [rule.id, false])) })) } : {}),
   };
   // Check the shape with stand-in sentences; the placeholder itself is refused on purpose.
   const shape = JSON.parse(JSON.stringify(example).replaceAll(EXAMPLE_TEXT, "示例"));
@@ -61,7 +63,7 @@ const task =
 export function answerPreset(evidence) {
   const evidenceText = JSON.stringify(evidence);
   const rulesText = JSON.stringify({
-    instructions: ANSWER_HINT,
+    instructions: answerHintOf(evidence),
     judgment: evidence.judgment,
     rules: evidence.rules,
     examples: evidence.examples,

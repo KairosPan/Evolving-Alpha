@@ -111,10 +111,30 @@ export function createMemoryService({ store, now = () => new Date(), root = REPO
       };
     },
 
-    /** The owner's rules in force, without the book, cards or judgments; each names who recorded it, and its judgment when it has one. */
+    /** The owner's rules in force, without the book, cards or judgments; each names who recorded it, and its judgment and the place it settles when it has them. */
     rules() {
-      return foldRules(records().records).rules.map(({ id, recordedAt, text, by, judgment }) =>
-        ({ id, recordedAt, text, by, ...(judgment ? { judgment } : {}) }));
+      return foldRules(records().records).rules.map(({ id, recordedAt, text, by, judgment, settles }) =>
+        ({ id, recordedAt, text, by, ...(judgment ? { judgment } : {}), ...(settles ? { settles } : {}) }));
+    },
+
+    /** The rule under `id`, voided or not; null when there is none. */
+    ruleById(id) {
+      const record = foldRules(records().records).byId.get(id);
+      return record?.kind === "rule" ? record : null;
+    },
+
+    /** What was recorded under an operation's id, a rule or a void; null when nothing was. */
+    byOpId(opId) {
+      return foldRules(records().records).byOp.get(opId) ?? null;
+    },
+
+    /**
+     * Whether recordRule would take this rule once the rules `voided` are voided: throws
+     * what it would throw, and writes nothing.
+     */
+    tryRule(input, { voided = [] } = {}) {
+      const after = voided.map((targetId) => ({ kind: "void", id: `try-${targetId}`, opId: `try-${targetId}`, recordedAt: "", targetId }));
+      planRule([...records().records, ...after], input, clock(), targets());
     },
 
     recordRule(input) {

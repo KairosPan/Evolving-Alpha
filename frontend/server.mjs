@@ -27,9 +27,10 @@ import { createLineModel, createNamer, lineMembersOf, namerNewsOf, namerWordsOf,
 import { parseNeighborsSwitch } from "./line-neighbors.mjs";
 import { lineOf } from "./line-ledger.mjs";
 import { createAnswerBook } from "./line-answers.mjs";
-import { createAnswerer, isDirty } from "./line-answerer.mjs";
+import { createAnswerer } from "./line-answerer.mjs";
 import { IDENTITIES } from "./line-answer-contract.mjs";
 import { createTeachingBook, GIVE_UP_DAYS } from "./line-teachings.mjs";
+import { wordsProblem } from "./line-settle.mjs";
 import { answerRulesOf, judgmentForAnswer, readWhoLeads } from "./line-answer-evidence.mjs";
 import { isRealDate } from "./line-naming.mjs";
 import { createMarketBoardService } from "./market-board-service.mjs";
@@ -56,6 +57,7 @@ import { ownerIdentityOf } from "./plan-contract.mjs";
 import { createPlanBook, firstPlanDate, inForce } from "./plan-ledger.mjs";
 import { createPlanExecutor } from "./plan-executor.mjs";
 import { createPlanRounds } from "./plan-rounds.mjs";
+import { nextPlanTime } from "./plan-times.mjs";
 import { createKeepAwake } from "./keep-awake.mjs";
 import { planDayOf, planView } from "./plan-view.mjs";
 import { createPlanEvidenceReader } from "./plan-evidence-input.mjs";
@@ -103,10 +105,8 @@ const PLAN_MAX_WHY = 200;
 // The owner's identity for a stock, with why (POST /api/lines/teach).
 const TEACH_KEYS = ["opId", "answerId", "themeId", "symbol", "identity", "why"];
 const TEACH_IDENTITIES = IDENTITIES.filter((word) => word !== "还看不出");
-const TEACH_MAX_WHY = 200;
-// Room for the longest reason in emoji (one can take some 30 bytes).
+// Room for the longest reason (or rule) in emoji (one can take some 30 bytes).
 const TEACH_BODY_LIMIT = 16 * 1024;
-const graphemes = new Intl.Segmenter("zh", { granularity: "grapheme" });
 // A run's folder name (the plan's, the lines model's).
 const RUN_ID_RE = /^[A-Za-z0-9-]{1,80}$/;
 // Workbench API methods that never write; every other method needs the write guard.
@@ -177,9 +177,8 @@ function teachProblem(input) {
   // A UUID in lower case: the evidence file is named after it.
   if (typeof input.opId !== "string" || !UUID_RE.test(input.opId)) return "操作标识不对，刷新页面后再试。";
   if (!TEACH_IDENTITIES.includes(input.identity)) return `身份只能是：${TEACH_IDENTITIES.join("、")}。`;
-  if (!isFilledText(input.why)) return "写一句为什么。";
-  if ([...graphemes.segment(input.why.trim())].length > TEACH_MAX_WHY) return `原因最多 ${TEACH_MAX_WHY} 个字。`;
-  if (isDirty(input.why) || /https?:|www\./i.test(input.why)) return "原因里不要写段落号或链接，写了那条线晚上就不会问模型。";
+  const why = wordsProblem(input.why, { empty: "写一句为什么。", what: "原因", dirty: "写了那条线晚上就不会问模型。" });
+  if (why) return why;
   if (input.by !== undefined && input.by !== "owner" && input.by !== "claude") return "by 只能是 owner 或 claude。";
   return null;
 }
@@ -638,13 +637,15 @@ export function createWorkbenchServer({
   // One model run at a time, whoever asks: the naming, the answers and the
   // plan rounds share this lane (model-lane.mjs). 09:20–09:30 is kept for the
   // auction round only on a trading day with the plan rounds on.
+  const plansRunOn = (at) => planRounds === true && isKnownTradingDate(beijing(at).date) === true;
   let lane;
-  const modelLane = () =>
-    (lane ??= createModelLane({ now, reserved: (at) => planRounds === true && isKnownTradingDate(beijing(at).date) === true }));
+  const modelLane = () => (lane ??= createModelLane({ now, reserved: plansRunOn }));
   const lineModelService = () =>
     (lineModel ??= createLineModel({
       store: workbenchStore(), directory: linesRunDir, enabled: linesModelOn(), now, log: (line) => console.log(line),
       lane: modelLane(), configure: configureModel,
+      // An answer leaves the plan rounds their time, on the same days.
+      planAhead: (at) => (plansRunOn(at) ? nextPlanTime(at) : null),
     }));
   // What the namer reads besides the pool: the KOLs' posts and the flashes
   // the news tab already holds (nothing is fetched, nobody's tracked list is
@@ -718,6 +719,7 @@ export function createWorkbenchServer({
     nameOf: (symbol, date) => roleDayBook().days().get(date)?.up?.[symbol]?.n ?? null,
     // The closed day must be in the day book with its reasons before any model is asked.
     dayBook: roleDayBook(),
+    now,
     log: (line) => console.log(line),
   });
   // A closed day's Tonghuashun reasons for the new words: the day book's, else
@@ -771,7 +773,7 @@ export function createWorkbenchServer({
     return (lines = createLineService({
       store: workbenchStore(), themes: themesService(), reasons: lineReasons(), dayBook: roleDayBook(),
       now, log: (line) => console.log(line), namer, answers: answerBook(),
-      teachings: teachingBook, evidenceOf: lineEvidenceOf,
+      teachings: teachingBook, memory: memoryService, evidenceOf: lineEvidenceOf,
       answerer: linesModelOn() ? lineAnswerer() : null,
       wide: linesNeighborsOn(),
       // The day's new words after the close, for the closing round (the run before the morning's).
@@ -902,13 +904,16 @@ export function createWorkbenchServer({
   };
   const UNREAD = "行情栏没带上所有者教的例子";
   const UNPLACED = "例子是没动静还是没轮到，没算出来";
+  const UNRULED = "起草的规矩跟哪条旧的对不上，没读出来";
   // The line's examples and where each stands, for its card; [] while they
   // cannot be read (one try a board: `pass`).
   function taughtOn(lineId, book, pass) {
     if (pass.unread) return [];
     let taught;
     try {
-      taught = teachingBook().view(lineId).map((example) => standingOf(example, lineId, book));
+      const view = teachingBook().view(lineId);
+      const symbols = new Set(view.map((example) => example.symbol));
+      taught = view.map((example) => ({ ...standingOf(example, lineId, book), before: beforeOf(example, book), ...followUpOf(example, book, symbols, pass) }));
       taughtFaults.delete(UNREAD);
     } catch (error) {
       pass.unread = true;
@@ -916,7 +921,9 @@ export function createWorkbenchServer({
       return [];
     }
     const day = book.lastDay();
-    const passed = day === null ? [] : taught.filter((item) => item.state === "waiting" && book.ofDay(day).some((round) => round.at > item.at));
+    // A line judged again by itself is no round of the day: the others had no turn in it.
+    // Nor is an answer asked before the example was there, however late it came.
+    const passed = day === null ? [] : taught.filter((item) => item.state === "waiting" && book.ofDay(day).some((round) => (round.asked ?? round.at) > item.at && !Object.hasOwn(round, "revises")));
     if (passed.length) {
       if (pass.live === undefined) pass.live = liveIdsAfter(day);
       if (pass.live) for (const item of passed) item[pass.live.has(lineId) ? "skipped" : "cold"] = true;
@@ -937,6 +944,54 @@ export function createWorkbenchServer({
     // An older failure's reason stays in the book once the example is judged.
     if (!["failed", "gaveUp"].includes(item.state)) item.reason = null;
     return item;
+  }
+  // What the stock was before it was taught. Judged again on a later day than
+  // it was taught on: as that day's last answer asked before then had it, null
+  // when it did not name the stock.
+  function beforeOf({ symbol, day, at, before, answerId }, book) {
+    let answer = answerId === null ? null : book.byId(answerId);
+    if (!answer?.revises || answer.day === day) return before;
+    while (answer?.revises && (answer.asked ?? answer.at) > at) answer = book.byId(answer.revises);
+    if (!answer || (answer.asked ?? answer.at) > at) return before;
+    const said = (answer.answer?.stocks ?? []).find((stock) => stock.symbol === symbol);
+    return said ? { identity: said.identity, suffix: said.suffix ?? null } : null;
+  }
+  // What came of an example: how far its line's re-judge got, the rule drafted
+  // from it while the owner has not said (never shown to the model), how that
+  // closed, and what else the re-judge changed (`taught`: the line's taught stocks).
+  function followUpOf({ id, lesson, settled, open, answerId }, book, taught, pass) {
+    // Its closing record may not have been written: the lesson says as much.
+    const drafted = lesson === null || open ? null : lesson.same !== null ? "same" : lesson.text === null ? "only" : null;
+    const choice = settled?.choice ?? drafted;
+    return {
+      judging: lineService().judgingOf?.(id) ?? null,
+      proposal: open ? { text: lesson.text, against: lesson.against.map((ruleId) => rulesInForce(pass).get(ruleId)).filter(Boolean) } : null,
+      closed: choice === null ? null : { choice, sameDay: choice === "same" ? rulesInForce(pass).get(settled?.ruleId ?? lesson?.same)?.day ?? null : null },
+      changed: changedBy(answerId, book, taught),
+    };
+  }
+  // The identities a re-judge gave otherwise than the answer it took the place of; [] for an evening's answer.
+  function changedBy(answerId, book, taught) {
+    const answer = answerId === null ? null : book.byId(answerId);
+    const before = answer?.revises ? book.byId(answer.revises) : null;
+    if (!before) return [];
+    const was = new Map((before.answer?.stocks ?? []).map((stock) => [stock.symbol, stock.identity]));
+    return (answer.answer?.stocks ?? [])
+      .filter(({ symbol, identity }) => !taught.has(symbol) && was.has(symbol) && was.get(symbol) !== identity)
+      .map(({ symbol, name, identity }) => ({ name, from: was.get(symbol), to: identity }));
+  }
+  // The owner's rules in force as the card shows them, by id: { id, text, day, settles }.
+  // Read once a board; none while they cannot be read.
+  function rulesInForce(pass) {
+    if (pass.rules) return pass.rules;
+    try {
+      pass.rules = new Map(memoryService().rules().map(({ id, text, recordedAt, settles }) => [id, { id, text, day: beijing(new Date(recordedAt)).date, settles: Boolean(settles) }]));
+      taughtFaults.delete(UNRULED);
+    } catch (error) {
+      pass.rules = new Map();
+      taughtFault(UNRULED, error);
+    }
+    return pass.rules;
   }
   // The ids of every line live on `day`, once its answer round is over: a
   // waiting example's line had no turn (`skipped`) when it is one of them, and
@@ -1751,6 +1806,21 @@ export function createWorkbenchServer({
           const problem = teachProblem(input);
           if (problem) throw badRequest(problem);
           const result = await adoptThrough(() => lineService().teach({ ...input, why: input.why.trim(), by: input.by ?? "owner" }));
+          json(res, result.duplicate ? 200 : 201, result);
+        },
+      },
+    },
+    {
+      // What the owner says of the rule drafted from an example: record it, in
+      // their own words or not, or not at all, and the old rules voided for it.
+      // One already settled is answered with what was settled.
+      path: /^\/api\/lines\/teach\/([^/]+)\/settle$/,
+      methods: {
+        POST: async (req, res, [id]) => {
+          const input = await body(req, TEACH_BODY_LIMIT);
+          if (!isPlainObject(input) || input.choice === undefined || Object.keys(input).some((key) => !["choice", "text", "voids"].includes(key)))
+            throw badRequest("定规矩只带 choice，另外只能带 text 和 voids。");
+          const result = await adoptThrough(() => lineService().settle({ ...input, id: pathPart(id) }));
           json(res, result.duplicate ? 200 : 201, result);
         },
       },

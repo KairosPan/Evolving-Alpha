@@ -101,6 +101,14 @@ export function createModelLane({ now = () => new Date(), timers = globalThis, r
     /** The run holding the lane, { kind, since }, or null. */
     holder: () => (held === null ? null : { ...held }),
     refusal,
+    /** Whether a plan round goes before `kind` as things stand: it holds the lane, came to the queue first, or has the window kept for it. Changes nothing. */
+    planFirst(kind) {
+      checkKind(kind);
+      const isPlan = (run) => run.kind.startsWith("plan-");
+      if (held !== null && isPlan(held)) return true;
+      const mine = queue.findIndex((w) => w.kind === kind);
+      return (mine === -1 ? queue : queue.slice(0, mine)).some(isPlan) || !mayStart(kind, now());
+    },
     /** The lane at once: a release function, or null (held, someone waiting, or 09:20–09:30 on a reserved day). */
     tryHold(kind) {
       return refusal(kind) === null ? take(kind) : null;

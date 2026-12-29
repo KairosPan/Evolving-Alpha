@@ -14,7 +14,7 @@ import { ANY_STAGE, MEMORY_STAGES } from "./mode-words.js";
 
 export const RULES_FILE = "memory.jsonl";
 
-const MAX_TEXT = 300;
+export const MAX_TEXT = 300;
 const MAX_NOTE = 200;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INPUT_KEYS = new Set(["opId", "text", "stages", "by", "note", "judgment", "settles"]);

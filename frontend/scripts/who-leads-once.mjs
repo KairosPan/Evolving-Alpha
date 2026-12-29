@@ -33,6 +33,8 @@
 // --dry:         builds the evidence the model would get, writes it into the
 //                temporary directory and stops.
 // --yes:         asks the model once (the real line model, counted in the copy).
+// The last lines name the examples in the evidence, each with the rule drafted
+// from it and the words of the rules it names (same, against), and the time taken.
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -301,10 +303,26 @@ function printEvidence(evidence, facts, { keepRoles }) {
   console.log(`事件 ${evidence.events.length} 条；标题 ${evidence.news.length} 条（起爆之后 ${evidence.after.length} 条）；规矩 ${evidence.rules.length} 条；那天模式栏的阶段：${evidence.stageToday ?? "没有"}；上一次的答案：${evidence.previous ? evidence.previous.date : "没有"}`);
 }
 
-// The last lines of a run: what it was given of the owner's, and what it took.
-function printTotals(evidence, { ms = null, tries = 0 } = {}) {
+// What an example taught, under it: the rule drafted from it, and the words of the rules it names.
+function printLesson(lesson, wordsOf) {
+  if (!lesson) {
+    console.log("    还没写规矩");
+    return;
+  }
+  console.log(`    写出来的规矩：${lesson.text ?? "没有（null：推不到别的票上）"}`);
+  if (lesson.same) console.log(`    已经有的同一条（same）：${wordsOf(lesson.same)}`);
+  for (const id of lesson.against) console.log(`    跟这条对不上（against）：${wordsOf(id)}`);
+}
+
+// The last lines of a run: what it was given of the owner's, the rules drafted
+// (read off the copy: `lessonOf` an example's lasting id), and what it took.
+function printTotals(evidence, { lessonOf, wordsOf, ms = null, tries = 0 }) {
   console.log(`证据里的例子 ${evidence.examples.length} 条${evidence.examples.length ? "：" : ""}`);
-  for (const x of evidence.examples) console.log(`  ${x.id} ${x.name} ${x.date} ${x.identity}：${x.why}${x.stock ? "" : "（这只不在表的列里）"}`);
+  for (const x of evidence.examples) {
+    console.log(`  ${x.id} ${x.name} ${x.date} ${x.identity}：${x.why}${x.stock ? "" : "（这只不在表的列里）"}`);
+    printLesson(lessonOf(evidence.hidden.examples.get(x.id)), wordsOf);
+  }
+  console.log(`要写规矩的例子：${evidence.lessons?.join("、") ?? "没有"}`);
   console.log(`规矩 ${evidence.rules.length} 条`);
   console.log(tries ? `用时 ${(ms / 1000).toFixed(1)} 秒，重试 ${tries - 1} 次` : "用时：没调模型");
 }
@@ -558,8 +576,9 @@ async function run(args, { root, dataDir, cacheDir }) {
   if (notes.length) writeFileSync(join(root, "evidence-note.txt"), `${notes.join("\n")}\n`, { mode: 0o600 });
   printEvidence(seen.evidence, seen.facts, args);
   console.log(`证据写在：${join(root, "evidence.json")}${notes.length ? `（旁边 evidence-note.txt 写明了手工标题）` : ""}`);
+  const drafted = { lessonOf: teachings.lessonOf, wordsOf: (id) => memory.ruleById(id)?.text ?? `（记忆里没有 ${id}）` };
   if (args.dry) {
-    printTotals(seen.evidence);
+    printTotals(seen.evidence, drafted);
     console.log("只建了证据，没调模型；加 --yes 会调一次模型。");
     return;
   }
@@ -581,7 +600,7 @@ async function run(args, { root, dataDir, cacheDir }) {
   appendFileSync(join(root, "calls.jsonl"), `${JSON.stringify(call)}\n`, { mode: 0o600 });
   console.log(`这一次：${call.status}${call.reason ? `（${call.reason}）` : ""}；试了 ${call.tries} 次；用了 ${call.ms === null ? "?" : (call.ms / 1000).toFixed(1)} 秒、${call.steps ?? "?"} 步、${call.toolCalls ?? "?"} 次工具调用（记在 ${join(root, "calls.jsonl")}）`);
   if (runDir) console.log(`这一轮的目录：${runDir}`);
-  const took = { ms: seen.ms, tries: seen.tries.length };
+  const took = { ...drafted, ms: seen.ms, tries: seen.tries.length };
   if (reply?.status !== "done") {
     printTotals(seen.evidence, took);
     return;

@@ -109,8 +109,9 @@ export function createMarketBoardService({
   lineOf = null, headlines = null, tableDays = TABLE_DAYS,
   // The "who leads" answer of a theme's line (`answerOf(themeId, today, pass)`:
   // { latest: the line's newest answer record or null, failed: the reason
-  // its last round failed or null, taught: the owner's examples and where each
-  // stands }, or null), for the board only. `pass` is an object of the
+  // its last round failed or null, taught: the owner's examples, where each
+  // stands, how far its re-judge got and the rule drafted from it, passed
+  // through as they come }, or null), for the board only. `pass` is an object of the
   // snapshot's own, for what it works out once for all the themes.
   answerOf = null,
 }) {

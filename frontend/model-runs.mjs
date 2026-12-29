@@ -1,12 +1,15 @@
 // What the naming/answer model (line-model.mjs) and the plan model
 // (plan-model.mjs) share about their runs: the plain words for why a run did
 // not come through, the clean-up of old run directories, an append-only runs
-// file read once, and whether the Codex CLI can be used now.
+// file read once, whether the Codex CLI can be used now, and whether the
+// machine slept during a run.
 import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { safeErrors } from "./analysis-service.mjs";
 
 const DAY_MS = 86_400_000;
+// The clock looked at this often during a run; further apart than SLEPT_MS, the machine slept (runs lived through naps of 28 s).
+const WATCH_MS = 10_000, SLEPT_MS = 120_000;
 const NO_LOGIN = "本项目的 Codex CLI 尚未登录。";
 
 // Why a run did not come through, in a few plain words; anything else is 运行出错.
@@ -90,4 +93,26 @@ export async function configuredOrReason(configure) {
   }
   if (config?.configured) return { config };
   return { reason: config?.code === "MISSING_CREDENTIAL" || !safeErrors[config?.code] ? NO_LOGIN : safeErrors[config.code] };
+}
+
+/**
+ * Watch the clock during a run: `signal` is aborted once the machine has slept
+ * (the run's connection is dead by then, and it would wait on it till its
+ * deadline). stop() ends the watch.
+ */
+export function watchSleep({ now, timers }) {
+  const slept = new AbortController();
+  let seen = now().getTime(), watch = null;
+  const look = () => {
+    const at = now().getTime();
+    if (at - seen > SLEPT_MS) return slept.abort();
+    seen = at;
+    watch = timers.setTimeout(look, WATCH_MS);
+    watch?.unref?.();
+  };
+  look();
+  return {
+    signal: slept.signal,
+    stop() { if (watch !== null) timers.clearTimeout(watch); },
+  };
 }

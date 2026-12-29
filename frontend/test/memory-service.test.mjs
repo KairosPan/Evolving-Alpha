@@ -186,6 +186,7 @@ test("a rule settling a gap marks it settled; a second is refused; a void opens 
   assert.equal(w.groups[1].items[0].openGaps.includes("ice-point"), false);
   assert.ok(w.groups[1].items[0].openGaps.length > 0, "总龙 still touches other open gaps");
   assert.equal(service.view().rules[0].settles, "ice-point");
+  assert.equal(service.rules()[0].settles, "ice-point");
   assert.throws(() => service.recordRule({ opId: OP2, ...settle, text: "换一句" }), (e) => e.code === "ALREADY_SETTLED");
   assert.throws(() => service.recordRule({ opId: OP2, text: "x", judgment: "who-leads", settles: "nope" }), (e) => e.code === "INVALID_RULE");
   assert.throws(() => service.recordRule({ opId: OP2, text: "x", judgment: "turning-point" }), (e) => e.code === "INVALID_RULE", "a judgment without a file");
@@ -201,6 +202,28 @@ test("the rules alone name who recorded them, and the judgment they belong to wh
   service.recordRule({ opId: OP2, text: "退潮不接力。" });
   assert.deepEqual(service.rules().map(({ text, by, judgment }) => [text, by, judgment]), [["退潮不接力。", "owner", undefined], ["龙头要带出跟风。", "claude", "who-leads"]]);
   assert.ok(!("judgment" in service.rules()[0]));
+  assert.ok(!("settles" in service.rules()[0]));
+});
+
+test("a rule is found by its id, voided or not, and a record by its opId", () => {
+  const { service } = make(REPO_ROOT);
+  const { record } = service.recordRule({ opId: OP1, text: "退潮不接力。" });
+  assert.deepEqual([service.ruleById(record.id), service.byOpId(OP1)], [record, record]);
+  const { record: gone } = service.voidRule(record.id, { opId: OP2 });
+  assert.deepEqual(service.ruleById(record.id), record);
+  assert.deepEqual(service.byOpId(OP2), gone);
+  assert.deepEqual([service.ruleById(gone.id), service.ruleById("nope"), service.byOpId("nope")], [null, null, null], "a void is no rule");
+});
+
+test("a rule is tried without being written, as if some others were voided", () => {
+  const { service } = make(REPO_ROOT);
+  const old = service.recordRule({ opId: OP1, text: "旧的", judgment: "who-leads", settles: "ice-point" }).record;
+  const next = { opId: OP2, text: "新的", judgment: "who-leads", settles: "ice-point" };
+  assert.throws(() => service.tryRule(next), (e) => e.code === "ALREADY_SETTLED");
+  service.tryRule(next, { voided: [old.id] });
+  assert.throws(() => service.tryRule({ ...next, settles: "nope" }, { voided: [old.id] }), (e) => e.code === "INVALID_RULE");
+  assert.deepEqual(service.rules().map((rule) => rule.text), ["旧的"]);
+  assert.equal(service.byOpId(OP2), null);
 });
 
 test("a rule settling an ask shows in place of the ask; one naming only the judgment shows among the related rules", () => {

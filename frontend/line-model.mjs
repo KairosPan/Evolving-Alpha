@@ -1,7 +1,7 @@
 // When the naming model may run, and how its answers land.
 //
 // createLineModel keeps the daily cap: a count in the data store
-// (line-model.json, { v: 1, date, runs, intraday, answers }, date = Beijing date, reset
+// (line-model.json, { v: 1, date, runs, intraday, answers, taught }, date = Beijing date, reset
 // on a new day; a damaged record counts as a full day). Every call of
 // runLines is a run and is counted before it starts, a retry too; a skipped
 // request starts nothing and counts nothing. One model run at a time: a
@@ -12,6 +12,20 @@
 // run id and directory (directory/<run>/, made by the runner, which writes
 // evidence.json and output.json there);
 // directories older than keepDays (by mtime) are removed at each request.
+//
+// Three kinds ask for a line's answer (runAnswer), and all count as answers:
+//   "answer"  the evening round: does not queue, tried once more when it fails;
+//   "teach"   a line judged again right after the owner taught it: queues for
+//             the lane, asked once, and has a cap of its own too (taught);
+//   "cold"    a line gone quiet, judged for the day of its answer on show: queues,
+//             asked once.
+// An answer never delays a plan round: it has until PLAN_LEAD_MS before the
+// next round's latest start, or the auction round's opening (planAhead), half an hour without one, and does
+// not start with less than MIN_ANSWER_MS of that left (looked at before every
+// start, the second try's and after queueing too). Then, and when a plan
+// round holds the lane or the auction window keeps it, the request is
+// "waiting": nothing ran, ask again later. An answer the machine slept
+// through is ended at the wake, as one out of time.
 //
 // createNamer asks the model whether it could run now (ready), and only then
 // builds the evidence, asks the model, and hands the answer to the lines
@@ -26,20 +40,27 @@ import { lineCounts } from "./line-groups.mjs";
 import { ROUND_WHY, lineOf } from "./line-ledger.mjs";
 import { previousTradingDates } from "./market-calendar.mjs";
 import { createModelLane } from "./model-lane.mjs";
-import { configuredOrReason, createRunsLedger, removeOldRuns, runWords } from "./model-runs.mjs";
+import { configuredOrReason, createRunsLedger, removeOldRuns, runWords, watchSleep } from "./model-runs.mjs";
 
 export const COUNT_FILE = "line-model.json";
 // One line a run the model made (a retry too), append-only:
-//   { v: 1, at, day, kind: "intraday"|"close"|"answer", run, ok, code }
+//   { v: 1, at, day, kind: "intraday"|"close"|"answer", run, ok, code, taught? }
 // `day`: the trading day the run's evidence is about (its `date`), else the
-// Beijing day it ran; `code`: why it did not come through (null when it did).
+// Beijing day it ran; `code`: why it did not come through (null when it did);
+// `taught`: true on a "teach" run, which the day's rounds leave out.
 // Read by roundsOf(day), for the page to say how the model's day went.
 export const RUNS_FILE = "line-model-runs.jsonl";
 const RECENT_DAYS = 5;
 const OFF = "模型关着。";
 const BUSY = "上一轮还在跑。";
 const AUCTION_KEPT = "09:20–09:30 留给竞价后那一轮。";
+const PLAN_FIRST = "排在预案后面。";
+const TAKEN = "模型一直被占着。";
 const NOT_RUN = "模型这一轮没跑成。";
+const ANSWER_KINDS = new Set(["answer", "teach", "cold"]);
+// Those that wait their turn for the lane, and are asked only once.
+const QUEUED = new Set(["teach", "cold"]);
+const MAX_ANSWER_MS = 30 * 60_000, PLAN_LEAD_MS = 30_000, MIN_ANSWER_MS = 5 * 60_000, QUEUE_MS = 12 * 60_000;
 
 const BEIJING_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
 
@@ -62,9 +83,13 @@ export function createLineModel({
   maxRunsPerDay = 8,
   maxIntradayPerDay = 3,
   maxAnswersPerDay = 12,
+  maxTaughtPerDay = 4,
   keepDays = 45,
   log = () => {},
-  lane = createModelLane({ now }),
+  timers = globalThis,
+  lane = createModelLane({ now, timers }),
+  // The time to leave the next plan round after an instant (plan-times.mjs): (at: Date) → Date, or null when none is to come.
+  planAhead = () => null,
 }) {
   let last = null;
   const today = () => BEIJING_DATE.format(now());
@@ -80,7 +105,7 @@ export function createLineModel({
         toldUnreadable = true;
         log(`模型的轮数记录读不懂，今天先按跑满算：${why}`);
       }
-      const capped = { v: 1, date, runs: maxRunsPerDay, intraday: maxIntradayPerDay, answers: maxAnswersPerDay };
+      const capped = { v: 1, date, runs: maxRunsPerDay, intraday: maxIntradayPerDay, answers: maxAnswersPerDay, taught: maxTaughtPerDay };
       try { store.writeJson(COUNT_FILE, capped); } catch { /* still counted as full */ }
       return capped;
     };
@@ -90,23 +115,36 @@ export function createLineModel({
     } catch (error) {
       return full(error?.message ?? error);
     }
-    if (saved === null) return { v: 1, date, runs: 0, intraday: 0, answers: 0 };
+    if (saved === null) return { v: 1, date, runs: 0, intraday: 0, answers: 0, taught: 0 };
     const isCount = (x) => Number.isSafeInteger(x) && x >= 0;
     if (saved?.v !== 1 || typeof saved.date !== "string") return full("格式不对");
-    if (saved.date !== date) return { v: 1, date, runs: 0, intraday: 0, answers: 0 };
+    if (saved.date !== date) return { v: 1, date, runs: 0, intraday: 0, answers: 0, taught: 0 };
     if (!isCount(saved.runs) || !isCount(saved.intraday)) return full("轮数不对");
-    // A record from before the answers were counted has no `answers`: zero, not damaged.
+    // A record from before the answers (or the taught ones) were counted has no such number: zero, not damaged.
     const answers = saved.answers === undefined ? 0 : saved.answers;
     if (!isCount(answers)) return full("答案次数不对");
-    return { v: 1, date, runs: saved.runs, intraday: saved.intraday, answers };
+    const taught = saved.taught === undefined ? 0 : saved.taught;
+    if (!isCount(taught)) return full("重判次数不对");
+    return { v: 1, date, runs: saved.runs, intraday: saved.intraday, answers, taught };
   }
 
   // Why a run of this kind may not start now, or null.
   function capReason(kind, c) {
-    if (kind === "answer") return c.answers >= maxAnswersPerDay ? `今天答案已经跑满 ${maxAnswersPerDay} 次。` : null;
+    if (ANSWER_KINDS.has(kind)) {
+      if (c.answers >= maxAnswersPerDay) return `今天答案已经跑满 ${maxAnswersPerDay} 次。`;
+      return kind === "teach" && c.taught >= maxTaughtPerDay ? `今天重判已经 ${maxTaughtPerDay} 次。` : null;
+    }
     if (c.runs >= maxRunsPerDay) return `今天模型已经跑满 ${maxRunsPerDay} 轮。`;
     if (kind === "intraday" && c.intraday >= maxIntradayPerDay) return `今天盘中起名已经 ${maxIntradayPerDay} 轮。`;
     return null;
+  }
+
+  // How long an answer starting now may run, or null when too little is left before the next plan round.
+  function answerTime() {
+    const at = now();
+    const plan = planAhead(at);
+    const left = plan === null ? MAX_ANSWER_MS : Math.min(MAX_ANSWER_MS, plan.getTime() - PLAN_LEAD_MS - at.getTime());
+    return left < MIN_ANSWER_MS ? null : left;
   }
 
   const removeOld = () => removeOldRuns({ directory, keepDays, now, log, label: "模型" });
@@ -124,95 +162,146 @@ export function createLineModel({
   // A run on record; a record that cannot be written is said and the run goes on.
   function note(kind, evidence, run, code) {
     const day = typeof evidence?.date === "string" && isRealDate(evidence.date) ? evidence.date : today();
-    ledger.append({ v: 1, at: now().toISOString(), day, kind, run, ok: code === null, code });
+    ledger.append({ v: 1, at: now().toISOString(), day, kind: ANSWER_KINDS.has(kind) ? "answer" : kind, run, ok: code === null, code, ...(kind === "teach" ? { taught: true } : {}) });
   }
 
+  // One try, counted first: { run, output } | { run, error }, or, with nothing started, { blocked } (the cap) | { waiting }.
   async function attempt(kind, evidence, config) {
     const c = count();
     const blocked = capReason(kind, c);
     if (blocked) return { blocked };
-    const isAnswer = kind === "answer";
+    const isAnswer = ANSWER_KINDS.has(kind);
+    const timeoutMs = isAnswer ? answerTime() : undefined;
+    if (timeoutMs === null) return { waiting: true };
     store.writeJson(COUNT_FILE, isAnswer
-      ? { ...c, answers: c.answers + 1 }
+      ? { ...c, answers: c.answers + 1, taught: c.taught + (kind === "teach" ? 1 : 0) }
       : { ...c, runs: c.runs + 1, intraday: c.intraday + (kind === "intraday" ? 1 : 0) });
     const run = String(newId());
+    const slept = isAnswer ? watchSleep({ now, timers }) : null;
     try {
       const result = await (isAnswer ? runAnswer : runLines)({
         evidence,
         runDirectory: join(directory, run),
         model: config.runtime?.model,
+        ...(slept ? { timeoutMs, signal: slept.signal } : {}),
       });
       note(kind, evidence, run, result?.output !== undefined ? null : "HARNESS_INCOMPLETE");
       return { run, output: result?.output };
-    } catch (error) {
+    } catch (thrown) {
+      const asleep = slept?.signal.aborted === true;
+      const error = asleep ? { code: "HARNESS_TIMEOUT" } : thrown;
       const code = Object.hasOwn(safeErrors, error?.code) ? error.code : "HARNESS_FAILED";
-      log(`${isAnswer ? "答案" : "起名"}的模型这一轮没成（${run}） ${code}`);
+      log(`${isAnswer ? "答案" : "起名"}的模型这一轮没成（${run}） ${code}${asleep ? "（电脑中途睡过，连接断了）" : ""}`);
       note(kind, evidence, run, code);
       return { run, error };
+    } finally {
+      slept?.stop();
     }
   }
 
   // The configuration, or why it cannot be used ({ config } | { reason }).
   const configured = () => configuredOrReason(configure);
 
-  async function requestNow(kind, evidence) {
-    await removeOld();
-    if (!enabled) return { status: "skipped", reason: OFF };
-    const blocked = capReason(kind, count());
-    if (blocked) return { status: "skipped", reason: blocked };
-    const { config, reason } = await configured();
-    if (reason) return { status: "skipped", reason };
+  // Whether a run of this kind may start, the lane apart: { config }, or { refused } (the switch, the cap, the login, then the plan ahead).
+  async function admit(kind) {
+    const reason = !enabled ? OFF : capReason(kind, count());
+    if (reason) return { refused: { status: "skipped", reason } };
+    const { config, reason: unusable } = await configured();
+    if (unusable) return { refused: { status: "skipped", reason: unusable } };
+    if (ANSWER_KINDS.has(kind) && answerTime() === null) return { refused: { status: "waiting", reason: PLAN_FIRST } };
+    return { config };
+  }
+
+  // With the lane held.
+  async function runHeld(kind, evidence, config) {
     const first = await attempt(kind, evidence, config);
+    if (first.blocked) return { status: "skipped", reason: first.blocked };
+    if (first.waiting) return { status: "waiting", reason: PLAN_FIRST };
     if (first.output !== undefined) return { status: "done", run: first.run, output: first.output };
-    // Once more, if today's cap (runs, or answers for an answer) allows it.
+    const failed = (tried) => ({ status: "failed", run: tried.run, reason: safeErrors[tried.error?.code] ?? NOT_RUN });
+    if (QUEUED.has(kind)) return failed(first);
+    // Once more, if today's cap (runs, or answers for an answer) and the plan ahead allow it.
     const second = await attempt(kind, evidence, config);
-    if (second.blocked) return { status: "failed", run: first.run, reason: safeErrors[first.error?.code] ?? NOT_RUN };
+    if (second.blocked || second.waiting) return failed(first);
     if (second.output !== undefined) return { status: "done", run: second.run, output: second.output };
-    return { status: "failed", run: second.run, reason: safeErrors[second.error?.code] ?? NOT_RUN };
+    return failed(second);
+  }
+
+  // Runs with the lane taken at once, or why it was not.
+  async function requestAtOnce(kind, evidence) {
+    const release = lane.tryHold(laneKind(kind));
+    if (!release) return laneRefusal(kind) ?? { status: "skipped", reason: BUSY, busy: true };
+    try {
+      await removeOld();
+      const { config, refused } = await admit(kind);
+      return refused ?? await runHeld(kind, evidence, config);
+    } finally {
+      release();
+    }
+  }
+
+  const planHolds = () => lane.holder()?.kind.startsWith("plan-") === true;
+
+  // Runs when its turn for the lane comes; one that could not run anyway does not queue.
+  async function requestQueued(kind, evidence, started) {
+    await removeOld();
+    const { config, refused } = await admit(kind);
+    if (refused) return refused;
+    const release = await lane.wait(laneKind(kind), { until: new Date(now().getTime() + QUEUE_MS) });
+    // Behind a plan round it is asked again later; behind anything else it had its time.
+    if (!release) return planHolds() ? { status: "waiting", reason: PLAN_FIRST } : { status: "skipped", reason: TAKEN };
+    try {
+      started?.();
+      return await runHeld(kind, evidence, config);
+    } finally {
+      release();
+    }
   }
 
   const checkKind = (kind) => {
-    if (kind !== "intraday" && kind !== "close" && kind !== "answer") throw new TypeError("line model request kind must be intraday, close or answer");
+    if (kind !== "intraday" && kind !== "close" && !ANSWER_KINDS.has(kind)) throw new TypeError("line model request kind must be intraday, close, answer, teach or cold");
   };
-  const laneKind = (kind) => (kind === "answer" ? "answer" : "lines");
-  // Why the lane turns this kind down now, in words, or null.
-  const laneWords = (kind) => {
+  const laneKind = (kind) => (ANSWER_KINDS.has(kind) ? "answer" : "lines");
+  // Why the lane turns this kind down now, as a request's answer, or null.
+  // An answer waits for a plan round (the lane held by one, or kept for the
+  // auction round); anything else is busy, to be asked again soon.
+  const laneRefusal = (kind) => {
     const why = lane.refusal(laneKind(kind));
-    return why === null ? null : why === "auction-only" ? AUCTION_KEPT : BUSY;
+    if (why === null) return null;
+    const kept = why === "auction-only";
+    if (kind === "answer" && (kept || planHolds())) return { status: "waiting", reason: kept ? AUCTION_KEPT : PLAN_FIRST };
+    return { status: "skipped", reason: kept ? AUCTION_KEPT : BUSY, busy: true };
   };
 
   return {
     /**
      * Whether a request of this kind could start now, before any evidence is
-     * built: the same checks as request, in the same order (busy, switch, cap,
-     * login). { ok: true } or { ok: false, reason }; a "no" is kept as the last
-     * answer, as a skipped request would be. It starts and counts nothing.
+     * built: the same checks as request, in the same order (the lane, switch,
+     * cap, login, the plan ahead); those that queue ("teach", "cold") are not
+     * asked about the lane. { ok: true } or { ok: false, reason }, with
+     * busy: true when only the lane was taken (worth asking again soon) or
+     * wait: true when a plan round goes first; a "no" is kept as the last
+     * answer, as a request's would be. It starts and counts nothing.
      */
     async ready(kind) {
       checkKind(kind);
-      // Busy is said apart: a round turned down only because the lane was taken (or kept for
-      // the auction round) may be asked again soon.
-      const taken = laneWords(kind);
-      if (taken) {
-        finish(kind, { status: "skipped", reason: taken });
-        return { ok: false, reason: taken, busy: true };
-      }
-      let reason = !enabled ? OFF : capReason(kind, count());
-      if (!reason) reason = (await configured()).reason ?? null;
-      if (!reason) return { ok: true };
-      finish(kind, { status: "skipped", reason });
-      return { ok: false, reason };
+      const refused = (QUEUED.has(kind) ? null : laneRefusal(kind)) ?? (await admit(kind)).refused;
+      if (!refused) return { ok: true };
+      finish(kind, refused);
+      return { ok: false, reason: refused.reason, ...(refused.busy ? { busy: true } : {}), ...(refused.status === "waiting" ? { wait: true } : {}) };
     },
-    async request({ kind, evidence }) {
+    /**
+     * Run the model: { status: "done", run, output } | { status: "failed", run,
+     * reason } | { status: "skipped", reason, busy? } | { status: "waiting", reason }
+     * (a plan round goes first: nothing ran, ask again later). One that queues
+     * calls `started` when the lane is its own.
+     */
+    async request({ kind, evidence }, { started } = {}) {
       checkKind(kind);
-      const release = lane.tryHold(laneKind(kind));
-      if (!release) return finish(kind, { status: "skipped", reason: laneWords(kind) ?? BUSY, busy: true });
-      try {
-        return finish(kind, await requestNow(kind, evidence));
-      } finally {
-        release();
-      }
+      return finish(kind, await (QUEUED.has(kind) ? requestQueued(kind, evidence, started) : requestAtOnce(kind, evidence)));
     },
+    /** Whether a plan round goes before an answer as things stand: on the lane, ahead in its queue, or too near. */
+    planFirst: () => lane.planFirst("answer") || answerTime() === null,
     status() {
       const c = count();
       return { enabled, date: c.date, runs: c.runs, max: maxRunsPerDay, answers: c.answers, maxAnswers: maxAnswersPerDay, last };
@@ -221,11 +310,12 @@ export function createLineModel({
      * How the model's runs about trading day `day` went, from the runs file:
      * { day, today, tried, ok, failed, naming: { tried, ok }, answers: { tried, ok },
      *   reasons: plain words of the failed ones (newest first, each once), lastOk: the last run's, null without one }.
+     * The runs right after the owner taught something are left out: this is how the day's own rounds went.
      * @throws {TypeError} when `day` is not a real YYYY-MM-DD day
      */
     roundsOf(day) {
       if (typeof day !== "string" || !isRealDate(day)) throw new TypeError("roundsOf needs a real YYYY-MM-DD day");
-      const of = runRecords().filter((r) => r.day === day);
+      const of = runRecords().filter((r) => r.day === day && r.taught !== true);
       const tally = (list) => ({ tried: list.length, ok: list.filter((r) => r.ok).length });
       const reasons = [];
       for (const r of [...of].reverse()) {

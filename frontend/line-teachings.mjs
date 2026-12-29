@@ -5,11 +5,16 @@
 // Records:
 //   { v: 1, kind: "example", id, opId, at, by, lineId, lineName, themeId, symbol, name, day,
 //     identity, why, answerId, before: { identity, suffix } | null, evidenceFile | null }   id === opId
-//   { v: 1, kind: "judged", id, at, exampleId, run, answerId, after: { identity, suffix } | null }
+//   { v: 1, kind: "judged", id, at, exampleId, run, answerId, after: { identity, suffix } | null,
+//     lesson?: { text | null, same: rule id | null, against: [rule id] } }
 //   { v: 1, kind: "failed", id, at, day, exampleId, run | null, reason }
-//   { v: 1, kind: "settled", id, at, exampleId, ... }   read, not used yet
+//   { v: 1, kind: "settled", id, at, exampleId, choice: "rule" | "edited" | "only" | "same",
+//     ruleId | null, voided: [rule id] }
 //   { v: 1, kind: "void", id, at, targetId, why }
 // Nothing says "waiting": an example's state is worked out from the records.
+// `lesson` is the rule the model drafted from the example, `settled` what became
+// of it. An example judged before there were lessons has none; it may be judged
+// again to get one, and the newest lesson counts. The first `settled` counts.
 // Lines the file cannot read are skipped and counted (`damaged`).
 import { isRealDate } from "./line-naming.mjs";
 
@@ -22,11 +27,17 @@ export const GIVE_UP_DAYS = 3;
 const isText = (value) => typeof value === "string" && value !== "";
 const isDay = (value) => typeof value === "string" && isRealDate(value);
 
+const isIds = (value) => Array.isArray(value) && value.every(isText);
+const isLesson = (value) => value !== null && typeof value === "object"
+  && (value.text === null || (isText(value.text) && value.text.trim() !== ""))
+  && (value.same === null || isText(value.same)) && isIds(value.against);
+const CHOICES = ["rule", "edited", "only", "same"];
+
 const READABLE = {
   example: (r) => [r.id, r.lineId, r.symbol, r.identity, r.why].every(isText) && isDay(r.day),
-  judged: (r) => isText(r.exampleId),
+  judged: (r) => isText(r.exampleId) && (r.lesson === undefined || isLesson(r.lesson)),
   failed: (r) => isText(r.exampleId) && isDay(r.day) && isText(r.reason) && r.reason.trim() !== "",
-  settled: (r) => isText(r.exampleId),
+  settled: (r) => isText(r.exampleId) && CHOICES.includes(r.choice) && (r.ruleId === null || isText(r.ruleId)) && isIds(r.voided),
   void: (r) => isText(r.targetId),
 };
 const readable = (r) => Object.hasOwn(READABLE, r.kind) && READABLE[r.kind](r);
@@ -47,6 +58,8 @@ export const conflict = () =>
 export function createTeachingBook({ store, now, newId, lineOf = (id) => id }) {
   const examples = new Map(); // id → example, in the order written
   const judged = new Map(); // example id → its newest "judged"
+  const lessons = new Map(); // example id → its newest lesson
+  const settled = new Map(); // example id → its first "settled"
   const failures = new Map(); // example id → its "failed" records
   const voided = new Set();
   // Two lines it knows nothing of must not come out the same.
@@ -54,7 +67,12 @@ export function createTeachingBook({ store, now, newId, lineOf = (id) => id }) {
 
   const keep = (r) => {
     if (r.kind === "example") examples.set(r.id, r);
-    else if (r.kind === "judged") judged.set(r.exampleId, r);
+    else if (r.kind === "judged") {
+      judged.set(r.exampleId, r);
+      if (r.lesson) lessons.set(r.exampleId, r.lesson);
+    } else if (r.kind === "settled") {
+      if (!settled.has(r.exampleId)) settled.set(r.exampleId, r);
+    }
     else if (r.kind === "failed") failures.set(r.exampleId, [...(failures.get(r.exampleId) ?? []), r]);
     else if (r.kind === "void") voided.add(r.targetId);
   };
@@ -96,6 +114,21 @@ export function createTeachingBook({ store, now, newId, lineOf = (id) => id }) {
     return days < GIVE_UP_DAYS ? "failed" : "gaveUp";
   };
 
+  const isPending = (r) => ["waiting", "failed"].includes(stateOf(r.id));
+  const lessonOf = (id) => lessons.get(id) ?? null;
+  const settledOf = (id) => settled.get(id) ?? null;
+  // Read off the lesson too: its closing record may not have been written.
+  const isOpen = (id) => {
+    const lesson = lessonOf(id);
+    return lesson !== null && lesson.text !== null && lesson.same === null && !settled.has(id);
+  };
+
+  const settle = ({ exampleId, choice, ruleId, voided: gone }) => {
+    known(exampleId);
+    return settledOf(exampleId)
+      ?? append({ v: 1, kind: "settled", id: newId(), at: stamp(), exampleId, choice, ruleId: ruleId ?? null, voided: gone ?? [] });
+  };
+
   return {
     /** How many lines of the file could not be read. */
     damaged: () => damaged,
@@ -110,7 +143,28 @@ export function createTeachingBook({ store, now, newId, lineOf = (id) => id }) {
     inUse,
 
     /** Those in use still to be judged. */
-    pending: (lineId) => inUse(lineId).filter((r) => ["waiting", "failed"].includes(stateOf(r.id))),
+    pending: (lineId) => inUse(lineId).filter(isPending),
+
+    /** The lines with an example still to be judged, by the id they go by now; `day` is that of the newest such example. */
+    pendingLines() {
+      const lines = new Set([...examples.values()].reverse().map((r) => resolved(r.lineId)));
+      return [...lines].flatMap((lineId) => {
+        const next = inUse(lineId).find(isPending);
+        return next ? [{ lineId, day: next.day }] : [];
+      });
+    },
+
+    /** Those in use no rule was drafted from yet, judged or not, newest first. */
+    unwritten: (lineId) => inUse(lineId).filter((r) => !lessons.has(r.id) && !settled.has(r.id)),
+
+    /** "waiting", "failed", "gaveUp" or "judged". */
+    stateOf,
+
+    /** The rule drafted from the example; null when there is none. */
+    lessonOf,
+
+    /** What became of that rule; null when nothing is written. */
+    settledOf,
 
     /** Keep an example; the same opId again gives back the one kept. */
     add({ opId, by, lineId, lineName, themeId, symbol, name, day, identity, why, answerId, before, evidenceFile }) {
@@ -124,11 +178,25 @@ export function createTeachingBook({ store, now, newId, lineOf = (id) => id }) {
       return { record: earlier, duplicate: true };
     },
 
-    /** `after` is what the model's answer said of the stock; null when it did not name it. */
-    judged({ exampleId, run, answerId, after }) {
+    /**
+     * `after` is what the model's answer said of the stock; null when it did not
+     * name it. A lesson an old rule already says, or with no rule in it, is
+     * settled at once: there is nothing to ask the owner. That is a second
+     * write: it may throw although the judgment is already kept.
+     */
+    judged({ exampleId, run, answerId, after, lesson }) {
       known(exampleId);
-      return append({ v: 1, kind: "judged", id: newId(), at: stamp(), exampleId, run, answerId, after: after ?? null });
+      const record = append({
+        v: 1, kind: "judged", id: newId(), at: stamp(), exampleId, run, answerId, after: after ?? null,
+        ...(lesson != null && { lesson: { text: lesson.text, same: lesson.same, against: lesson.against } }),
+      });
+      if (record.lesson?.same) settle({ exampleId, choice: "same", ruleId: record.lesson.same });
+      else if (record.lesson?.text === null) settle({ exampleId, choice: "only" });
+      return record;
     },
+
+    /** What became of the drafted rule. Settled before: that record, and nothing written. */
+    settle,
 
     failed({ exampleId, day, run, reason }) {
       known(exampleId);
@@ -150,6 +218,9 @@ export function createTeachingBook({ store, now, newId, lineOf = (id) => id }) {
         answerId: judged.get(id)?.answerId ?? null,
         state: stateOf(id),
         reason: failures.get(id)?.at(-1)?.reason ?? null,
+        lesson: lessonOf(id),
+        settled: settledOf(id),
+        open: isOpen(id),
       }));
     },
   };

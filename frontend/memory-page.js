@@ -366,7 +366,7 @@ export function memoryPageHtml(data, ui) {
 export function createMemoryPage({ onChange, toast, getToken, todayStage = () => null, newOpId = () => crypto.randomUUID(), timers = globalThis }) {
   void timers;
   const state = {
-    active: false, view: null, failed: false, reading: false, sub: null, route: parseMemorySub(null),
+    active: false, view: null, failed: false, sub: null, route: parseMemorySub(null),
     open: new Set(), query: "", chapter: null, draft: { text: "", stage: "" },
     armed: null, busy: false, note: null, voidNote: null,
   };
@@ -384,14 +384,12 @@ export function createMemoryPage({ onChange, toast, getToken, todayStage = () =>
 
   async function read() {
     const id = ++readId;
-    state.reading = true;
     let data = null;
     try {
       data = await readJson(MEMORY);
       if (!isView(data)) data = null;
     } catch { /* counted as a failed read below */ }
     if (id !== readId) return;
-    state.reading = false;
     if (data) state.view = data;
     state.failed = !data;
     changed();
@@ -524,9 +522,9 @@ export function createMemoryPage({ onChange, toast, getToken, todayStage = () =>
       state.route = parseMemorySub(sub);
       return memoryPageHtml(state.view, uiOf(state.route));
     },
-    // Reads on entering the tab the first time, and again on entry when the
-    // last read failed; a sub-route change reads nothing. Moving to another
-    // sub-page lets the record box preselect that page's stage again.
+    // Reads on every entry (rules are written on the market tab too), with
+    // the last view shown meanwhile; a sub-route change reads nothing. Moving to
+    // another sub-page lets the record box preselect that page's stage again.
     setActive(active, sub = null) {
       if (sub !== state.sub) {
         state.sub = sub;
@@ -541,7 +539,7 @@ export function createMemoryPage({ onChange, toast, getToken, todayStage = () =>
       }
       if (state.active) return;
       state.active = true;
-      if (!state.reading && (!state.view || state.failed)) read();
+      read();
     },
   };
 }
