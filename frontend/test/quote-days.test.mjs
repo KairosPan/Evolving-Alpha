@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createQuoteDays, closesIn, DAY_ASKS, QUOTE_PURPOSES } from "../quote-days.mjs";
+import { createQuoteDays, closeIn, closesIn, DAY_ASKS, QUOTE_PURPOSES } from "../quote-days.mjs";
 import { createQuoteGate } from "../quote-gate.mjs";
 import { createStore } from "../workbench-store.mjs";
 
@@ -278,4 +278,124 @@ test("closesIn reads a kept file without the reader: the day's closes only", () 
   assert.ok(Math.abs(closes.get("sz000001").change - 10) < 1e-9);
   assert.equal(closesIn(null, DAY).size, 0);
   assert.equal(closesIn({ quotes: "x" }, DAY).size, 0);
+});
+
+// closesFor: the closes of a day, read by whichever purpose the clock allows.
+const friday = (symbol) => quote(symbol, { quotedAt: stamp(DAY, "15:00:03") });
+const PASSED = "那天已经过了，只用存着的收盘价。";
+
+test("a close carries the day's volume", () => {
+  const entry = { name: "甲", last: 11, previousClose: 10, open: 10.2, volumeShares: 1234, quotedAt: stamp(DAY, "15:00:03") };
+  const close = closeIn(entry, DAY);
+  assert.deepEqual(Object.keys(close).sort(), ["change", "last", "name", "previousClose", "volumeShares"]);
+  assert.equal(close.volumeShares, 1234);
+});
+
+test("closesFor reads the day's own closes after 15:00, once", async () => {
+  const env = setup({ clock: at(DAY, "15:05:00") });
+  const out = await env.days.closesFor(DAY, codes(3));
+  assert.equal(out.asked, 1);
+  assert.equal(out.reason, null);
+  assert.deepEqual(out.missing, []);
+  const { change, ...rest } = out.values.get("sz000001");
+  assert.ok(Math.abs(change - 10) < 1e-9);
+  assert.deepEqual(rest, { last: 11, previousClose: 10, name: "股001", volumeShares: 1000 });
+  assert.deepEqual(env.days.account(DAY).used, { previousClose: 0, open: 0, close: 1 });
+  const again = await env.days.closesFor(DAY, codes(3));
+  assert.equal(again.asked, 0);
+  assert.equal(again.values.size, 3);
+  assert.equal(env.calls.length, 1);
+});
+
+test("closesFor before the close asks nothing and says why", async () => {
+  const env = setup({ clock: at(DAY, "14:50:00") });
+  const out = await env.days.closesFor(DAY, codes(2));
+  assert.equal(out.asked, 0);
+  assert.equal(env.calls.length, 0);
+  assert.match(out.reason, /15:00 之后/);
+  assert.deepEqual(out.missing, codes(2));
+});
+
+test("closesFor before the next opening reads them as the closes before, over a weekend too", async () => {
+  const cases = [
+    [BEFORE, DAY],              // Thursday's, on Friday
+    [DAY, "2026-12-21"],        // Friday's, on Monday
+  ];
+  for (const [date, next] of cases) {
+    const env = setup({ clock: at(next, "08:30:00"), answer: (symbol) => quote(symbol, { quotedAt: stamp(date, "15:00:03") }) });
+    const out = await env.days.closesFor(date, codes(3));
+    assert.equal(out.asked, 1, date);
+    assert.equal(out.values.size, 3);
+    assert.equal(env.days.account(next).used.previousClose, 1);
+    assert.equal(env.days.account(date).total, 0);
+    assert.equal(Object.keys(env.file(date).quotes).length, 3, "kept in the file of the day they are of");
+  }
+});
+
+test("closesFor at any other time gives what is kept and asks nothing", async () => {
+  const clocks = [
+    [at("2026-12-21", "10:00:00"), "the next trading day, open"],
+    [at("2026-12-19", "10:00:00"), "a Saturday"],
+    [at("2026-12-22", "08:30:00"), "two trading days on"],
+  ];
+  for (const [clock, when] of clocks) {
+    const env = setup({ clock: at(DAY, "15:05:00"), answer: friday });
+    await env.days.closesFor(DAY, codes(2));
+    env.clock = clock;
+    const out = await env.days.closesFor(DAY, codes(3));
+    assert.equal(out.asked, 0, when);
+    assert.equal(env.calls.length, 1, when);
+    assert.deepEqual([...out.values.keys()], codes(2), "only the codes asked about");
+    assert.deepEqual(out.missing, ["sz000003"]);
+    assert.equal(out.reason, PASSED);
+    const one = await env.days.closesFor(DAY, codes(1));
+    assert.deepEqual([...one.values.keys()], codes(1), "only the codes asked about");
+    assert.equal(one.reason, null, "nothing missing: nothing to say");
+  }
+});
+
+test("closesFor takes two requests for a hundred and fifty codes", async () => {
+  const env = setup({ clock: at(DAY, "15:05:00") });
+  const out = await env.days.closesFor(DAY, codes(150));
+  assert.equal(out.asked, 2);
+  assert.deepEqual(env.calls.map((call) => call.length), [100, 50]);
+  assert.equal(out.values.size, 150);
+});
+
+test("closesFor does not throw when the source fails, nor while the gate cools", async () => {
+  let sent = 0;
+  const env = setup({ fetch: async () => { sent++; throw Object.assign(new Error("腾讯行情请求超时。"), { code: "PROVIDER_TIMEOUT" }); } });
+  const failed = await env.days.closesFor(DAY, codes(3));
+  assert.deepEqual([failed.asked, failed.values.size, failed.missing], [1, 0, codes(3)]);
+  assert.match(failed.reason, /没读到/);
+  const held = await env.days.closesFor(DAY, codes(3));
+  assert.equal(sent, 1, "nothing is sent while cooling");
+  assert.deepEqual([held.asked, held.values.size, held.missing], [0, 0, codes(3)]);
+  assert.match(held.reason, /腾讯报价没回应/);
+});
+
+test("closesFor leaves a suspended stock missing and does not ask for it again", async () => {
+  const env = setup({ answer: (symbol) => quote(symbol, symbol === "sz000002" ? { volumeShares: 0, last: 10, open: null } : {}) });
+  const out = await env.days.closesFor(DAY, codes(2));
+  assert.deepEqual(out.missing, ["sz000002"]);
+  const again = await env.days.closesFor(DAY, codes(2));
+  assert.equal(again.asked, 0);
+  assert.deepEqual(again.missing, ["sz000002"]);
+});
+
+test("closesFor counts a code the source does not take as missing", async () => {
+  const env = setup();
+  const out = await env.days.closesFor(DAY, ["bj920001", "sz000001", "sz000001"]);
+  assert.deepEqual(env.calls, [["sz000001"]]);
+  assert.deepEqual(out.missing, ["bj920001"]);
+});
+
+test("closesFor gives what is kept, with the error's words, when the read throws", async () => {
+  const env = setup();
+  await env.days.closesFor(DAY, codes(1));
+  const broken = createQuoteDays({ getStore: env.store, gate: env.gate, fetchQuotesImpl: env.fetch, now: env.now, getSession: () => { throw new Error("日历坏了。"); } });
+  const out = await broken.closesFor(DAY, codes(2));
+  assert.deepEqual([...out.values.keys()], ["sz000001"]);
+  assert.deepEqual([out.asked, out.missing, out.reason], [0, ["sz000002"], "日历坏了。"]);
+  for (const [date, symbols] of [[null, codes(1)], ["12-18", codes(1)], [DAY, null]]) await assert.doesNotReject(env.days.closesFor(date, symbols));
 });
