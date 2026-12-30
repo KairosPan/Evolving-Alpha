@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { createAnswerer } from "../line-answerer.mjs";
 import { createAnswerBook } from "../line-answers.mjs";
 import { createTeachingBook } from "../line-teachings.mjs";
+import { createMarketBoardService } from "../market-board-service.mjs";
+import { createQuoteDays } from "../quote-days.mjs";
 
 const DATE = "2026-12-02";
 const DATES = ["2026-11-26", "2026-11-27", "2026-11-30", "2026-12-01", DATE];
@@ -1081,7 +1083,7 @@ test("closes that cannot be read, or facts that cannot be read again, leave the 
     ["empty", { answers: none }, "今天的 7 次报价已经用完。", 1],
     ["nothing at all", { answers: () => null }, "补上 0 只，还缺 3 只。", 1],
     ["second read throws", { second: () => { throw new Error("日线坏了"); } }, "日线坏了", 2],
-    ["second read without the line", { second: () => [] }, "补上 3 只", 2],
+    ["second read without the line", { second: () => [] }, "补了收盘价再取的事实里没有这条线，用原来的（l1）。", 2],
     ["second read without the bars", { second: barsGone }, "日线比头一次少", 2],
   ]) {
     const { answerer, calls, seen } = closesSetup(options);
@@ -1173,4 +1175,46 @@ test("without closesFor the facts are read once, with no word of closes", async 
   assert.equal(Object.hasOwn(seen.facts[0], "closes"), false);
   assert.equal(lastCells(calls.requests[0])[1].unknown, true);
   assert.ok(!calls.logs.some((line) => line.includes("收盘报价")));
+});
+
+test("a suspended stock, from the quote to the evidence: not read, no gain, never the first by gain", async () => {
+  // 甲 rose most up to the day before and does not trade on the day; 乙 and 丙 do.
+  const bars = (...closes) => DATES.slice(0, -1).map((date, i) => ({ date, close: closes[i], volumeShares: 1000 }));
+  const stocks = [["sz000011", "甲", bars(10, 10, 11, 15), 0], ["sz000012", "乙", bars(10, 10, 11, 12), 1000], ["sz000013", "丙", bars(10, 10, 10.5, 11), 1000]];
+  const record = (up) => ({ up, broken: [], down: [], totals: { up: 60, broken: 10, down: 5 }, truncated: false, reasons: true });
+  const first = Object.fromEntries(["sz300001", "sz300002", "sz300003"].map((symbol) => [symbol, { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: symbol, r: "量子" }]));
+  const records = new Map(DATES.map((date) => [date, record(date === "2026-11-30" ? first : {})]));
+  const now = () => new Date(`${DATE}T20:30:00+08:00`);
+  const files = new Map();
+  const quoteStore = { readJson: (name, fallback) => files.get(name) ?? fallback, writeJson: (name, data) => { files.set(name, structuredClone(data)); } };
+  const fetchQuotesImpl = async (symbols) => symbols.map((symbol) => {
+    const [, name, own, volumeShares] = stocks.find(([code]) => code === symbol);
+    const previousClose = own.at(-1).close;
+    return { symbol, name, last: volumeShares ? previousClose + 0.5 : previousClose, previousClose, open: volumeShares ? previousClose : null, volumeShares, quotedAt: `${DATE}T15:00:03+08:00` };
+  });
+  const evidenceWith = async (ignition) => {
+    files.clear();
+    const theme = { id: "t1", name: "量子科技", index: null, reasonWords: ["量子"], ...(ignition ? { ignition } : {}),
+      cores: stocks.map(([symbol, name]) => ({ symbol, name, role: "龙头" })), followers: [] };
+    const unused = () => { throw new Error("not for a closed day"); };
+    const board = createMarketBoardService({
+      themes: { list: () => [theme] }, market: { quotes: unused }, holdings: { view: unused }, watchlist: { list: unused },
+      coreSectors: { snapshot: async () => ({ date: DATE, cache: { state: "fresh" }, groups: [{ id: "t1", cores: stocks.map(([symbol, , own]) => ({ symbol, bars: own })), followers: [] }] }) },
+      dayBook: { days: () => records, fill: () => {} }, lineOf: () => ({ id: "l1", name: "量子科技", tags: [] }), now,
+    });
+    const quoteDays = createQuoteDays({ getStore: () => quoteStore, fetchQuotesImpl, now });
+    const { answerer, calls } = setup({ count: 1, deps: { board, closesFor: quoteDays.closesFor } });
+    assert.deepEqual((await answerer.answer(ASK)).map((r) => r.status), ["done"]);
+    assert.ok(calls.logs.includes("收盘报价（12-02）：问了 1 次，补上 2 只，还缺 1 只。"), calls.logs.join(" | "));
+    return calls.requests[0];
+  };
+  const open = await evidenceWith(null);
+  assert.deepEqual(open.stocks.map((stock) => stock.symbol), ["sz000011", "sz000012", "sz000013"]);
+  assert.deepEqual(lastCells(open).map((c) => [c.k, c.unknown ?? false]), [["none", true], ["none", false], ["none", false]]);
+  assert.deepEqual(open.stocks.map((stock) => stock.gains), [undefined, { d1: 25 }, { d1: 15 }]);
+  // With an ignition day the first by gain on the day is told among those that were read.
+  const lit = await evidenceWith({ date: "2026-11-30", driver: "新规发布" });
+  assert.equal(lastCells(lit)[0].unknown, true);
+  assert.deepEqual(lit.stocks.map((stock) => stock.gain), [null, 25, 15]);
+  assert.deepEqual(lit.events.filter((e) => e.kind === "gainTop" && e.date === DATE).map((e) => e.stock), ["s2"]);
 });

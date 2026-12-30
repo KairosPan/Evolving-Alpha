@@ -376,14 +376,20 @@ export function createAnswerer({
       const themed = ({ themes }) => themes.some((facts) => isText(facts.themeId));
       const priced = (themes) => membersOf(themes).reduce((n, { days }) => n + list(days).filter((day) => (day.close ?? null) !== null).length, 0);
       let byLine = new Map();
+      let threw = false;
       try {
         if (entries.some(themed)) byLine = await factsByLine(date, live, stripRoles, closes);
       } catch (error) {
+        threw = true;
         say(`补了收盘价再取事实时出错，用原来的：${messageOf(error)}`);
       }
       return entries.map((entry) => {
         const themes = themed(entry) ? byLine.get(entry.lineId) : [themelessFacts(entry.live, date, closes)].filter(Boolean);
-        if (!themes?.length) return entry;
+        if (!themes?.length) {
+          // An error was said above, once for every line with a theme.
+          if (!(threw && themed(entry))) say(`补了收盘价再取的事实里没有这条线，用原来的（${entry.lineName}）。`);
+          return entry;
+        }
         if (priced(themes) >= priced(entry.themes)) return { ...entry, themes };
         say(`补了收盘价再取的事实，日线比头一次少，用原来的（${entry.lineName}）。`);
         return entry;

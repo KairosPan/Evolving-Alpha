@@ -480,7 +480,7 @@ export function createMarketBoardService({
         if (typeof proposedDragonOf === "function") proposedDragon = proposedDragonOf(theme.id) ?? null;
       } catch { /* no proposed dragon */ }
       const facts = themeFactsOf(theme, {
-        window, records, stages, group: sectors.groups.get(theme.id), nameOf: closedNameOf, todayQuote: (symbol) => closes?.get(symbol) ?? null, todayPool: null, whole: true, stripRoles, proposedDragon,
+        window, records, stages, group: sectors.groups.get(theme.id), nameOf: closedNameOf, todayQuote: closedQuotes(closes), todayPool: null, whole: true, stripRoles, proposedDragon,
       });
       return closedFacts({ themeId: theme.id, themeName: theme.name, owner: facts.line?.owner, catalysts: catalystsOf(theme), facts, window, records, stages });
     });
@@ -526,7 +526,7 @@ export function createMarketBoardService({
       .map(({ symbol, name: stockName }) => ({ symbol, name: closedNameOf(symbol, stockName), role: "" }));
     const asTheme = { id: null, name, cores, followers: [], reasonWords: [name].filter(isText), ignition: null };
     const facts = themeFactsOf(asTheme, {
-      window, records, stages, group: null, nameOf: closedNameOf, todayQuote: (symbol) => closes?.get(symbol) ?? null, todayPool: null, whole: true, stripRoles: true,
+      window, records, stages, group: null, nameOf: closedNameOf, todayQuote: closedQuotes(closes), todayPool: null, whole: true, stripRoles: true,
       proposedDragon, ofLine: { id: line.id, name, tagKeys, tags, lineWords },
     });
     return closedFacts({ themeId: null, themeName: name, owner: null, catalysts: [], facts, window, records, stages });
@@ -541,6 +541,11 @@ export function createMarketBoardService({
     const window = { dates: tableDates.slice(-TRACK_DAYS), tableDates, today: date, live: false, done: true };
     return { window, records: readDays(window), stages: stagesOf(tableDates) };
   }
+  // The closes handed in, as a closed day's quotes: raw prices, so a limit is met to the cent (daysOf).
+  const closedQuotes = (closes) => (symbol) => {
+    const close = closes?.get(symbol);
+    return close ? { ...close, exact: true } : null;
+  };
   const closedNameOf = (symbol, ...candidates) => candidates.find((name) => realName(name, symbol)) ?? symbol;
 
   // Why each member was at its limit-up, as Tonghuashun wrote it that day, from
@@ -593,7 +598,10 @@ export function createMarketBoardService({
   // others are the members and the theme's limit-ups off its list (`outside`,
   // as the events count them); for a line without a theme, whose members are
   // eight at most, all of the line's limit-ups of the day (`counts`), their
-  // runs counted as the members' are. A day not read among them all says nothing.
+  // runs counted as the members' are. A day not read among them all says
+  // nothing. Nor does one whose run reaches back to a day without a record
+  // (any day of the run, or the one before it): the runs start again there, so
+  // the heights cannot be compared. The first of `dates` has no day before it.
   function peersOf({ members, outside, counts, records, dates, themeless }) {
     const daysBySymbol = new Map(members.map(({ symbol, days }) => [symbol, days]));
     const daysFor = (symbol) => {
@@ -601,6 +609,10 @@ export function createMarketBoardService({
       return daysBySymbol.get(symbol);
     };
     const on = (days, date) => days.find((day) => day.date === date);
+    const runRead = (date, streak) => {
+      const at = dates.indexOf(date);
+      return dates.slice(Math.max(0, at - streak), at).every((day) => Boolean(records.get(day)));
+    };
     const allOn = (date) => {
       if (themeless) {
         const count = counts.find((day) => day.date === date);
@@ -613,7 +625,7 @@ export function createMarketBoardService({
     for (const { symbol, days } of members) {
       const peers = new Map();
       for (const { date, one, streak } of days) {
-        const same = one ? allOn(date)?.filter((other) => other.symbol !== symbol && other.day?.sealed && other.day.streak === streak) : null;
+        const same = one && runRead(date, streak) ? allOn(date)?.filter((other) => other.symbol !== symbol && other.day?.sealed && other.day.streak === streak) : null;
         if (same) peers.set(date, { same: same.length, turnover: same.filter(({ day }) => day.boardType === "换手板").length });
       }
       if (peers.size) out.set(symbol, peers);

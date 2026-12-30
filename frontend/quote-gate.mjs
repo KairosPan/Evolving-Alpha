@@ -1,6 +1,7 @@
-// One gate for the quote reads of the morning forecast, the auction check and
-// the score after the close (stage 2C; the owner allowed them on 2026-12-18:
-// at most seven a trading day, counted in quote-days.mjs). The reads go one at
+// One gate for the quote reads of the answerer (line-answerer.mjs: the day's
+// closes the bars lack), the morning forecast, the auction check and the score
+// after the close (stage 2C; the owner allowed them on 2026-12-18: at most
+// seven a trading day, counted in quote-days.mjs). The reads go one at
 // a time, at most three in any minute, and after a failure (no answer, an
 // HTTP error, an answer without one priced quote) nothing is sent for ten
 // minutes. What the gate knows is kept in the cache directory's

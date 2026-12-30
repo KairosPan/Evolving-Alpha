@@ -444,3 +444,23 @@ test("closesFor asks again after a read that failed, and the next morning", asyn
   await env.days.closesFor(DAY, codes(2));
   assert.deepEqual(env.calls[2], ["sz000002"]);
 });
+
+test("closesFor gives what is kept, and says why, when the day's three asks are used up or its account is damaged", async () => {
+  const env = setup();
+  for (let i = 0; i < 3; i += 1) assert.equal((await env.days.closesFor(DAY, codes(1, i))).asked, 1);
+  const spent = await env.days.closesFor(DAY, codes(4));
+  assert.equal(env.calls.length, 3, "nothing more is sent");
+  assert.deepEqual([spent.asked, [...spent.values.keys()], spent.missing, spent.reason], [0, codes(3), ["sz000004"], "当天收盘今天已经读了 3 次。"]);
+  // Before the next opening the asks are booked on that day's account: a damaged one sends nothing; the closes are in the file of their own day.
+  env.clock = at("2026-12-21", "08:30:00");
+  writeFileSync(join(env.dir, "quotes-2026-12-21.json"), "{ not json");
+  const damaged = await env.days.closesFor(DAY, codes(4));
+  assert.equal(env.calls.length, 3);
+  assert.deepEqual([damaged.asked, [...damaged.values.keys()], damaged.missing, damaged.reason], [0, codes(3), ["sz000004"], "报价的记账文件读不了，今天不再读。"]);
+  // The day's own file damaged, account and closes in one: nothing kept, nothing sent, no throw.
+  env.clock = at(DAY, "15:10:00");
+  writeFileSync(join(env.dir, `quotes-${DAY}.json`), "{ not json");
+  const lost = await env.days.closesFor(DAY, codes(1));
+  assert.deepEqual([lost.asked, lost.values.size, lost.missing, lost.reason], [0, 0, codes(1), "报价的记账文件读不了，今天不再读。"]);
+  assert.equal(env.calls.length, 3);
+});

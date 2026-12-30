@@ -156,7 +156,10 @@ export function gainSince({ bars = [], since = null, close = null }) {
  * - `dates`: the window, oldest first; the last one is today.
  * - `bars`: the stock's daily bars, { date, close, volumeShares }, oldest first.
  * - `records`: Map date -> day record (role-days.mjs).
- * - `quote`: today's quote, or null; `poolEntry`: today's limit-up pool entry
+ * - `quote`: today's quote, or null. A cent of slack is left at both limits,
+ *   for the rounding of forward-adjusted bars; with `exact: true` on the quote
+ *   (a closed day's raw close) there is none.
+ * - `poolEntry`: today's limit-up pool entry
  *   ({ streak, brokenCount, firstSealTime, lastSealTime, boardType }), or
  *   undefined when it is not sealed, or null when there is no pool for today.
  */
@@ -175,6 +178,7 @@ export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = 
     const record = records.get(date) ?? null;
     const isToday = date === today;
     const live = Boolean(isToday && quote && finite(quote.last) && finite(quote.previousClose) && quote.last > 0 && quote.previousClose > 0);
+    const slack = live && quote.exact === true ? 0 : 1;
     const daily = byDate.get(date);
     const close = live ? quote.last : daily?.bar.close ?? null;
     const previousClose = live ? quote.previousClose : daily?.previous?.close ?? null;
@@ -182,10 +186,10 @@ export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = 
     const up = priced ? limitUpCents(previousClose, pct) : null;
     const downAt = priced ? limitDownCents(previousClose, pct) : null;
     const entry = isToday && poolEntry !== null ? poolEntry : record?.up?.[symbol];
-    const sealed = Boolean(entry) || (priced && cents(close) >= up - 1);
-    const touched = !sealed && (Boolean(record?.broken?.includes(symbol)) || Boolean(live && finite(quote.high) && cents(quote.high) >= up - 1));
-    const down = !sealed && (Boolean(record?.down?.includes(symbol)) || (priced && cents(close) <= downAt + 1));
-    const downIntraday = !down && Boolean(live && finite(quote.low) && cents(quote.low) <= downAt + 1);
+    const sealed = Boolean(entry) || (priced && cents(close) >= up - slack);
+    const touched = !sealed && (Boolean(record?.broken?.includes(symbol)) || Boolean(live && finite(quote.high) && cents(quote.high) >= up - slack));
+    const down = !sealed && (Boolean(record?.down?.includes(symbol)) || (priced && cents(close) <= downAt + slack));
+    const downIntraday = !down && Boolean(live && finite(quote.low) && cents(quote.low) <= downAt + slack);
     const flat = (value) => finite(value) && cents(value) === up;
     const one = sealed && (entry?.boardType === "一字板" || entry?.t === "一字板" ||
       Boolean(live && flat(quote.open) && flat(quote.high) && flat(quote.low)));

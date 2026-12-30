@@ -439,9 +439,15 @@ test("noAnchor is said only when every theme of the line is known to have no 中
 
 test("facts kept before these were known give the evidence they gave", () => {
   const f = facts({ candidates: CANDIDATES });
-  const evidence = buildAnswerEvidence(base({ facts: [f] }));
+  const news = { candidates: new Map([["2026-11-30", [flash("f1", "2026-11-29 20:00", "量子通信新规发布")]]]), after: [flash("f2", "2026-12-01 09:00", "量子通信试点扩围")] };
+  const evidence = buildAnswerEvidence(base({ facts: [f], news }));
   assert.deepEqual(Object.keys(evidence), ["v", "date", "at", "lineId", "lineName", "stocks", "table", "events", "ignition", "news", "after",
     "stages", "judgment", "examples", "rules", "stageToday", "previous"]);
   assert.deepEqual(evidence.stocks, [{ id: "s1", symbol: "sz002268", name: "电科网安", gain: 40 }, { id: "s2", symbol: "sh603232", name: "格尔软件", gain: 3 }]);
   assert.deepEqual(evidence.table.rows, f.table.rows);
+  assert.deepEqual(evidence.ignition, { candidates: [
+    { id: "d1", date: "2026-11-30", lineUp: 4, firstBoards: 4, marketUp: 70, broad: false, news: ["n1"] },
+    { id: "d2", date: "2026-12-02", lineUp: 9, firstBoards: 5, marketUp: 80, broad: false, news: [] },
+  ] });
+  assert.deepEqual(evidence.news, [{ id: "n1", time: "2026-11-29 20:00", title: "量子通信新规发布" }, { id: "n2", time: "2026-12-01 09:00", title: "量子通信试点扩围" }]);
 });

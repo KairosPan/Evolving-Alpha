@@ -61,7 +61,8 @@ function eventsMap() {
   ]);
 }
 
-function facts({ ignition = { date: "2026-12-07", driver: "量子通信新规" }, candidates = [], stages, dragonDays, reasons } = {}) {
+// `more`: further keys of the facts; `oneOn`: the day 电科网安's board was 一字.
+function facts({ ignition = { date: "2026-12-07", driver: "量子通信新规" }, candidates = [], stages, dragonDays, reasons, more = {}, oneOn = null } = {}) {
   const ms = members({ dragonDays });
   const cols = ms.slice(0, 5);
   return {
@@ -75,11 +76,11 @@ function facts({ ignition = { date: "2026-12-07", driver: "量子通信新规" }
     stages: stages ?? new Map([["2026-12-08", "修复"], ["2026-12-09", "修复"], ["2026-12-10", "分歧"], ["2026-12-11", "退潮"]]),
     table: {
       from: DATES[0],
-      rows: DATES.map((d) => ({ date: d, marketUp: 60, marketDown: 5, cells: cols.map((m) => cell(m.days.find((x) => x.date === d))) })),
+      rows: DATES.map((d) => ({ date: d, marketUp: 60, marketDown: 5, cells: cols.map((m) => ({ ...cell(m.days.find((x) => x.date === d)), ...(d === oneOn && m.symbol === DRAGON ? { type: "一字" } : {}) })) })),
       gains: cols.map((m) => ({ symbol: m.symbol, percent: m.days.at(-1).gain })),
       columns: cols.map(({ symbol, name, short }) => ({ symbol, name, short })),
     },
-    lead: { symbol: DRAGON, name: "电科网安" }, leadBy: "owner", ...(reasons ? { reasons } : {}),
+    lead: { symbol: DRAGON, name: "电科网安" }, leadBy: "owner", ...(reasons ? { reasons } : {}), ...more,
   };
 }
 
@@ -95,8 +96,9 @@ function evidenceOf({ news, rules = [], examples = [], lessonsFor, ...over } = {
 }
 
 // Candidate days instead of a kept ignition.
-function candidateEvidence({ withNews = true } = {}) {
+function candidateEvidence({ withNews = true, ...over } = {}) {
   return evidenceOf({
+    ...over,
     ignition: null,
     candidates: [{ date: "2026-12-07", lineUp: 3, firstBoards: 3, marketUp: 60, broad: false }, { date: "2026-12-09", lineUp: 6, firstBoards: 2, marketUp: 70, broad: false }],
     news: withNews
@@ -279,6 +281,26 @@ test("digits in a sentence must appear in what it cites", () => {
   refused(() => validateAnswer(driver, candidateEvidence()), "TEXT", /2025/);
   driver.ignition.driver = "量子密钥分发示范网 12 月开通";
   assert.ok(validateAnswer(driver, candidateEvidence()));
+});
+
+test("the numbers of cap, gains and peers are for comparing: written down they are refused, said in words they pass", () => {
+  const evidence = candidateEvidence({ more: {
+    caps: new Map([[DRAGON, { date: "2026-12-10", yi: 345.6 }]]),
+    gainsSince: new Map([[DRAGON, new Map([["2026-12-07", 88.8], ["2026-12-09", 66.6]])]]),
+    peers: new Map([[DRAGON, new Map([["2026-12-10", { same: 0, turnover: 0 }]])]]),
+  }, oneOn: "2026-12-10" });
+  assert.deepEqual([evidence.stocks[0].cap, evidence.stocks[0].gains], [{ date: "2026-12-10", yi: 345.6 }, { d1: 88.8, d2: 66.6 }]);
+  assert.deepEqual(evidence.table.rows[3].cells[0].peers, { same: 0, turnover: 0 });
+  const saying = (text, where) => {
+    const answer = good(evidence);
+    answer.ignition = { pick: "d1", notFound: true };
+    if (where === "basis") answer.stocks[0].basis[1].text = text;
+    else answer.conclusion = text;
+    return answer;
+  };
+  for (const [text, digits] of [["流通市值 345.6 亿，身位最高", "345"], ["从候选日算涨了 88.8%", "88"]])
+    for (const where of ["basis", "conclusion"]) refused(() => validateAnswer(saying(text, where), evidence), "TEXT", new RegExp(`“${digits}”在.*找不到；数字只能照抄引用的原文`));
+  for (const where of ["basis", "conclusion"]) assert.ok(validateAnswer(saying("市值大、涨幅最大、没有对手", where), evidence));
 });
 
 test("a sentence on a stock may say what its own limit-up reasons say; another stock's reasons are no source", () => {
