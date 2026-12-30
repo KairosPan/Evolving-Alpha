@@ -309,14 +309,14 @@ test("the first quote day after the baseline has a day result", async () => {
 // Quotes as market-service.mjs gives them once its calendar has run out: the
 // session has no expected quote day, so every quote is "stale" with the label
 // 行情日期未核验, and its validity carries the China date of its own time.
-const AFTER_CALENDAR = "2027-01-04T10:00:00+08:00";
+const AFTER_CALENDAR = `${PAST_CALENDAR}T10:00:00+08:00`;
 const unverified = (dates = {}, overrides = {}) => ({
   quotes: async (symbols) => ({
     cache: { state: "fresh" },
-    session: { date: "2027-01-04", status: "unknown", label: "交易日历未知", expectedQuoteDate: null, isOpen: false },
+    session: { date: PAST_CALENDAR, status: "unknown", label: "交易日历未知", expectedQuoteDate: null, isOpen: false },
     quotes: QUOTES.filter((q) => symbols.includes(q.symbol)).map((q) => ({
       ...q, quality: "stale", qualityLabel: "行情日期未核验",
-      validity: { quoteDate: Object.hasOwn(dates, q.symbol) ? dates[q.symbol] : "2027-01-04", expectedQuoteDate: null, dateMatches: false },
+      validity: { quoteDate: Object.hasOwn(dates, q.symbol) ? dates[q.symbol] : PAST_CALENDAR, expectedQuoteDate: null, dateMatches: false },
       ...overrides[q.symbol],
     })),
   }),
@@ -328,7 +328,7 @@ test("final fix M3: past the calendar, quotes dated today still value the holdin
   const v = await service.view();
   assert.deepEqual(
     [v.calendarMissing, v.today, v.resultDate, v.quoteState, v.incomplete, v.marketValue, r2(v.floatingPnl), v.todayPnl, v.todayPnlPct],
-    [true, "2027-01-04", null, "fresh", 0, 61676, 492, null, null],
+    [true, PAST_CALENDAR, null, "fresh", 0, 61676, 492, null, null],
   );
   assert.equal(Math.round(v.positionRatio * 1000), 384);
   assert.equal(Math.round(v.floatingPct * 1e6), Math.round((492 / (18600 + 18624 + 23960)) * 1e6));
@@ -337,10 +337,10 @@ test("final fix M3: past the calendar, quotes dated today still value the holdin
 
 test("final fix M3: past the calendar, a quote counts only when it is dated within the 10 days up to today", async () => {
   for (const [label, dates, overrides, unused] of [
-    ["30 days back", { sz002242: "2026-12-05" }, {}, ["sz002242"]],
-    ["11 days back", { sz002242: "2026-12-24" }, {}, ["sz002242"]],
-    ["10 days back", { sz002242: "2026-12-25" }, {}, []],
-    ["tomorrow", { sz002242: "2027-01-05" }, {}, ["sz002242"]],
+    ["30 days back", { sz002242: dayAfter(PAST_CALENDAR, -30) }, {}, ["sz002242"]],
+    ["11 days back", { sz002242: dayAfter(PAST_CALENDAR, -11) }, {}, ["sz002242"]],
+    ["10 days back", { sz002242: dayAfter(PAST_CALENDAR, -10) }, {}, []],
+    ["tomorrow", { sz002242: dayAfter(PAST_CALENDAR) }, {}, ["sz002242"]],
     ["no date", { sz002242: null }, {}, ["sz002242"]],
     ["not a real date", { sz002242: "2027-02-30" }, {}, ["sz002242"]],
     ["no price", {}, { sz002242: { last: null } }, ["sz002242"]],

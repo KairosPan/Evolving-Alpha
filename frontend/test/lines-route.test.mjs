@@ -8,6 +8,7 @@ import { createWorkbenchServer, workbenchInternalsForTests } from "../server.mjs
 import { createMemoryService } from "../memory-service.mjs";
 import { createThemesService } from "../themes-service.mjs";
 import { createStore } from "../workbench-store.mjs";
+import { PAST_CALENDAR } from "./fixtures/calendar-edge.mjs";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 // Pool pages that are never asked: a server built with them has no Tonghuashun source.
@@ -1229,8 +1230,8 @@ test("an answer leaves the plan rounds their time only on a trading day with the
   const saved = process.env.LUNHUI_LINES_MODEL;
   process.env.LUNHUI_LINES_MODEL = "on";
   t.after(() => { process.env.LUNHUI_LINES_MODEL = saved; });
-  // 21:27 in Beijing on a Monday and on a Sunday.
-  for (const [at, planRounds, ok] of [["2026-12-21T13:27:00Z", true, false], ["2026-12-21T13:27:00Z", false, true], ["2026-12-20T13:27:00Z", true, true], ["2027-06-01T13:27:00Z", true, true]]) {
+  // 21:27 in Beijing on a Monday, on a Sunday and on a Monday past the calendar.
+  for (const [at, planRounds, ok] of [["2026-12-21T13:27:00Z", true, false], ["2026-12-21T13:27:00Z", false, true], ["2026-12-20T13:27:00Z", true, true], [`${PAST_CALENDAR}T13:27:00Z`, true, true]]) {
     // Never listening, so no round starts.
     const server = createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, poolFetchers: NO_POOLS, store: await tempStore(t), planRounds, now: () => new Date(at),
       configureModel: async () => ({ configured: true, runtime: { model: "test-model" } }) });
