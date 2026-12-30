@@ -161,19 +161,33 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
   const answered = (symbol) => !NOT_ANSWERED.test(members.get(symbol)?.member.short ?? "");
 
   // The stocks: the table's front row, less those outside this judgment; each
-  // with what Tonghuashun wrote of its limit-ups (reasonsOf in the board service).
+  // with what Tonghuashun wrote of its limit-ups (reasonsOf in the board
+  // service), its float cap and, with no ignition day, its gain from each candidate.
   const stockIds = new Map();
   const hiddenStocks = new Map();
   const gains = new Map(list(lead.table?.gains).filter(Boolean).map((gain) => [gain.symbol, gain.percent]));
+  const ignition = lead.ignition ?? null;
+  const candidateDays = ignition ? [] : list(lead.candidates).map((candidate, i) => ({ id: `d${i + 1}`, candidate }));
+  const gainsFor = (symbol) => {
+    const since = lead.gainsSince instanceof Map ? lead.gainsSince.get(symbol) : null;
+    return Object.fromEntries(candidateDays.map(({ id, candidate }) => [id, round1(since?.get(candidate.date))]).filter(([, gain]) => gain !== null));
+  };
   const stocks = [];
   for (const column of list(lead.columns)) {
     if (!isText(column?.symbol) || stockIds.has(column.symbol) || !answered(column.symbol)) continue;
     const id = `s${stocks.length + 1}`;
     stockIds.set(column.symbol, id);
     hiddenStocks.set(id, column.symbol);
-    const reasons = members.get(column.symbol)?.facts?.reasons;
+    const { reasons, caps } = members.get(column.symbol)?.facts ?? {};
+    const cap = caps instanceof Map ? caps.get(column.symbol) : null;
+    const since = gainsFor(column.symbol);
     const said = reasons instanceof Map ? list(reasons.get(column.symbol)).slice(-MAX_REASONS) : [];
-    stocks.push({ id, symbol: column.symbol, name: column.name, gain: round1(gains.get(column.symbol)), ...(said.length ? { reasons: said } : {}) });
+    stocks.push({
+      id, symbol: column.symbol, name: column.name, gain: round1(gains.get(column.symbol)),
+      ...(said.length ? { reasons: said } : {}),
+      ...(cap ? { cap: { date: cap.date, yi: cap.yi } } : {}),
+      ...(Object.keys(since).length ? { gains: since } : {}),
+    });
   }
 
   // The events of every member, from the theme it was taken from; oldest
@@ -203,8 +217,7 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
   const keyOf = (item) => (isText(item.id) ? `id:${item.id}` : `t:${item.time}|${item.title}`);
   const byKey = new Map();
   const candidateNews = new Map();
-  const ignition = lead.ignition ?? null;
-  if (!ignition) for (const candidate of list(lead.candidates)) candidateNews.set(candidate.date, cap(news?.candidates?.get?.(candidate.date), MAX_NEWS_PER_DAY));
+  for (const { candidate } of candidateDays) candidateNews.set(candidate.date, cap(news?.candidates?.get?.(candidate.date), MAX_NEWS_PER_DAY));
   const afterNews = cap(news?.after, MAX_AFTER_NEWS);
   for (const item of [...[...candidateNews.values()].flat(), ...afterNews]) if (!byKey.has(keyOf(item))) byKey.set(keyOf(item), item);
   const sorted = [...byKey.values()].sort((a, b) => (String(a.time) < String(b.time) ? -1 : String(a.time) > String(b.time) ? 1 : 0));
@@ -221,8 +234,7 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
   const hiddenCandidates = new Map();
   const ignitionPart = ignition
     ? { kept: { date: ignition.date, driver: ignition.driver } }
-    : { candidates: list(lead.candidates).map((candidate, i) => {
-      const id = `d${i + 1}`;
+    : { candidates: candidateDays.map(({ id, candidate }) => {
       hiddenCandidates.set(id, candidate.date);
       return { id, date: candidate.date, lineUp: candidate.lineUp, firstBoards: candidate.firstBoards, marketUp: candidate.marketUp, broad: candidate.broad,
         news: refs(candidateNews.get(candidate.date) ?? []) };
@@ -250,7 +262,7 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
     v: 1, date, at, lineId, lineName,
     stocks,
     table: {
-      from: table.from, rows, gains: list(table.gains),
+      from: table.from, rows: rowsOf(table, lead.peers), gains: list(table.gains),
       // Which stock each cell of a row is: a stock's id, or null for one outside this judgment.
       columns: list(table.columns).map((column) => ({ stock: stockIds.get(column.symbol) ?? null, name: column.name })),
     },
@@ -264,6 +276,8 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
     rules: ruleList,
     stageToday: isText(stageToday) ? stageToday : null,
     previous: previousOf(previous, stockIds),
+    // Said only when every theme is known to have none: older facts do not say.
+    ...(themes.every((theme) => theme?.anchor === false) ? { noAnchor: true } : {}),
     ...(lessons.length ? { lessons } : {}),
   };
   Object.defineProperty(evidence, "hidden", {
@@ -271,6 +285,19 @@ export function buildAnswerEvidence({ date, at, lineId, lineName, facts, news = 
     enumerable: false,
   });
   return evidence;
+}
+
+// The table's rows as the model reads them, copied: a cell whose change was not
+// read says so (`unknown`), and a 一字 cell carries its rivals of the day
+// (`peers`: Map symbol → Map date → { same, turnover }, from the board service).
+function rowsOf(table, peers) {
+  const symbols = list(table.columns).map((column) => column.symbol);
+  const rivalsOf = (symbol, date) => (peers instanceof Map ? peers.get(symbol)?.get(date) : null);
+  return list(table.rows).map((row) => ({ ...row, cells: list(row.cells).map((cell, i) => {
+    if (["none", "touch", "down"].includes(cell.k) && (cell.change ?? null) === null) return { ...cell, unknown: true };
+    const rivals = cell.type === "一字" ? rivalsOf(symbols[i], row.date) : null;
+    return rivals ? { ...cell, peers: { same: rivals.same, turnover: rivals.turnover } } : { ...cell };
+  }) }));
 }
 
 // At most MAX_EVENTS of `sorted` (oldest first), in the same order: the plain

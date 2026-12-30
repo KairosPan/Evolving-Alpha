@@ -386,3 +386,62 @@ test("the answer reads the who-leads rules, and those the owner typed without na
   ]), [{ id: "a", text: "龙头要带出跟风" }, { id: "b", text: "退潮不接力" }, { id: "g", text: "首开是跟风" }]);
   assert.deepEqual(answerRulesOf(undefined), []);
 });
+
+// ---- caps, gains by candidate day, rivals, what was not read, no 中军 ----
+
+const CANDIDATES = [
+  { date: "2026-11-30", lineUp: 4, firstBoards: 4, marketUp: 70, broad: false, why: "first" },
+  { date: "2026-12-02", lineUp: 9, firstBoards: 5, marketUp: 80, broad: false, why: "jump" },
+];
+
+test("a stock carries its cap, and its gain from each candidate day; one without them has no such keys", () => {
+  const more = {
+    caps: new Map([["sz002268", { date: "2026-12-01", yi: 45.3 }]]),
+    gainsSince: new Map([["sz002268", new Map([["2026-11-30", 12.345], ["2026-12-02", -3]])], ["sh603232", new Map([["2026-12-02", 0]])]]),
+  };
+  const evidence = buildAnswerEvidence(base({ facts: [{ ...facts({ candidates: CANDIDATES }), ...more }] }));
+  assert.deepEqual(evidence.stocks, [
+    { id: "s1", symbol: "sz002268", name: "电科网安", gain: 40, cap: { date: "2026-12-01", yi: 45.3 }, gains: { d1: 12.3, d2: -3 } },
+    { id: "s2", symbol: "sh603232", name: "格尔软件", gain: 3, gains: { d2: 0 } },
+  ]);
+  // With the ignition day kept there are no candidate days to count from.
+  const kept = buildAnswerEvidence(base({ facts: [{ ...facts({ ignition: { date: "2026-11-30", driver: "量子通信新规" } }), ...more }] }));
+  assert.ok(kept.stocks.every((stock) => !Object.hasOwn(stock, "gains")));
+  assert.equal(kept.stocks[0].gain, 40);
+});
+
+test("a cell that was not read says so, and a 一字 cell its rivals; the facts' own table is left as it was", () => {
+  const f = facts();
+  const one = { k: "up", streak: 1, first: 92500, last: 92500, broken: 0, type: "一字", turnover: null, seal: null };
+  const cells = [
+    [one, { k: "none", change: null, volumeTimes: null }, { k: "touch", change: null }],
+    [{ ...one, type: "换手" }, { k: "none", change: 0, volumeTimes: null }, { k: "down", change: null }],
+    [{ ...one, streak: 3 }, { k: "gap" }, { k: "down", change: -10 }],
+  ];
+  f.table.rows = f.table.rows.map((row, i) => ({ ...row, cells: cells[i] }));
+  f.peers = new Map([["sz002268", new Map([["2026-11-30", { same: 0, turnover: 0 }]])]]);
+  const before = structuredClone(f.table);
+  const evidence = buildAnswerEvidence(base({ facts: [f] }));
+  assert.deepEqual(evidence.table.rows.map((row) => row.cells), [
+    [{ ...one, peers: { same: 0, turnover: 0 } }, { k: "none", change: null, volumeTimes: null, unknown: true }, { k: "touch", change: null, unknown: true }],
+    [cells[1][0], cells[1][1], { k: "down", change: null, unknown: true }],
+    [cells[2][0], cells[2][1], cells[2][2]],
+  ]);
+  assert.deepEqual(f.table, before);
+});
+
+test("noAnchor is said only when every theme of the line is known to have no 中军", () => {
+  const built = (...anchors) => buildAnswerEvidence(base({ facts: anchors.map((anchor) => ({ ...facts(), ...(anchor === undefined ? {} : { anchor }) })) }));
+  assert.equal(built(false).noAnchor, true);
+  assert.equal(built(false, false).noAnchor, true);
+  for (const anchors of [[true], [false, true], [undefined], [false, undefined]]) assert.ok(!Object.hasOwn(built(...anchors), "noAnchor"), String(anchors));
+});
+
+test("facts kept before these were known give the evidence they gave", () => {
+  const f = facts({ candidates: CANDIDATES });
+  const evidence = buildAnswerEvidence(base({ facts: [f] }));
+  assert.deepEqual(Object.keys(evidence), ["v", "date", "at", "lineId", "lineName", "stocks", "table", "events", "ignition", "news", "after",
+    "stages", "judgment", "examples", "rules", "stageToday", "previous"]);
+  assert.deepEqual(evidence.stocks, [{ id: "s1", symbol: "sz002268", name: "电科网安", gain: 40 }, { id: "s2", symbol: "sh603232", name: "格尔软件", gain: 3 }]);
+  assert.deepEqual(evidence.table.rows, f.table.rows);
+});

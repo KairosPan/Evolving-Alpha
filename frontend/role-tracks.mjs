@@ -132,6 +132,19 @@ export function roleTone(short) {
  */
 export const hasIdentities = (members) => members.some((member) => isIdentity(shortRole(member.role), member.slotDefault));
 
+// The daily bars with a price, in their order.
+const pricedBars = (bars) => bars.filter((bar) => typeof bar?.date === "string" && finite(bar.close) && bar.close > 0);
+
+/**
+ * The rise in % from the last close before `since` to `close`; null without
+ * either. `bars`: the stock's daily bars, { date, close }, oldest first.
+ */
+export function gainSince({ bars = [], since = null, close = null }) {
+  if (typeof since !== "string" || !finite(close)) return null;
+  const base = pricedBars(bars).findLast((bar) => bar.date < since)?.close ?? null;
+  return base === null ? null : (close / base - 1) * 100;
+}
+
 /**
  * One stock's days, oldest first, from LEAD_DAYS before the window to its
  * last date (today). Each: { date, known, sealed, streak, one, touched, down,
@@ -151,7 +164,7 @@ export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = 
   const today = dates.at(-1);
   const pct = limitPercent(symbol);
   const byDate = new Map();
-  const usable = bars.filter((bar) => typeof bar?.date === "string" && finite(bar.close) && bar.close > 0);
+  const usable = pricedBars(bars);
   usable.forEach((bar, i) => byDate.set(bar.date, { bar, previous: usable[i - 1] ?? null }));
   const window = new Set(dates);
   const before = usable.map((bar) => bar.date).filter((date) => date < dates[0]).slice(-LEAD_DAYS);
@@ -204,13 +217,12 @@ export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = 
   // and the day before it, not read, one board fewer (a stock just added to a
   // list has no daily closes yet: its fourth board had three before it).
   // And the gain since the theme's ignition day: from the close before it.
-  const base = typeof since === "string" ? usable.findLast((bar) => bar.date < since)?.close ?? null : null;
   days.forEach((day, i) => {
     const prior = days[i - 1];
     day.streak = !day.sealed ? 0 : prior ? (prior.sealed ? prior.streak + 1 : 1) : day.sourceStreak ?? 1;
     day.previousStreak = prior ? prior.streak : day.sealed ? day.streak - 1 : 0;
     day.previousLast = prior?.sealed ? prior.last : null;
-    day.gain = finite(base) && day.date >= since && finite(day.close) ? (day.close / base - 1) * 100 : null;
+    day.gain = since !== null && day.date >= since ? gainSince({ bars: usable, since, close: day.close }) : null;
     day.since = day.gain === null ? null : since;
   });
   return days.filter((day) => day.inWindow);
@@ -308,6 +320,7 @@ export function outsideOf({ listed, words, dates, records }) {
           sealed: true, streak, previousStreak: streak - 1, one: entry?.t === "一字板", touched: false,
           first: Number.isSafeInteger(entry?.f) ? entry.f : null, last: Number.isSafeInteger(entry?.l) ? entry.l : null,
           broken: Number.isSafeInteger(entry?.b) ? entry.b : 0,
+          boardType: typeof entry?.t === "string" ? entry.t : null,
         },
       });
     }
@@ -315,7 +328,7 @@ export function outsideOf({ listed, words, dates, records }) {
       if (nowTheirs.has(symbol) || listed.has(symbol)) continue;
       rows.push({
         member: { symbol, name, outside: true },
-        day: { sealed: false, streak: 0, previousStreak: streak, one: false, touched: record.broken.includes(symbol), first: null, last: null, broken: null },
+        day: { sealed: false, streak: 0, previousStreak: streak, one: false, touched: record.broken.includes(symbol), first: null, last: null, broken: null, boardType: null },
       });
     }
     theirs = nowTheirs;

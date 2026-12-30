@@ -12,7 +12,7 @@
 import { INDICES, INDEX_NAMES } from "./market-defaults.js";
 import { streakText } from "./streak.mjs";
 import { getMarketSession, isKnownTradingDate, previousTradingDates } from "./market-calendar.mjs";
-import { cellOf, daysOf, eventsOf, evidenceOf, hasIdentities, outsideOf, roleTone, shortRole } from "./role-tracks.mjs";
+import { SEPARATOR, cellOf, daysOf, eventsOf, evidenceOf, gainSince, hasIdentities, outsideOf, roleTone, shortRole } from "./role-tracks.mjs";
 import { belongsTo, countsOf, roundStart } from "./line-days.mjs";
 import { ignitionCandidates } from "./line-ignition.mjs";
 import { MAX_COLUMNS, alertsOf, columnsOf, conclusionAlertsOf, tableOf } from "./line-table.mjs";
@@ -409,7 +409,7 @@ export function createMarketBoardService({
     // with (its own words and its line's tags): the days that have them are
     // compared among all of them.
     const words = [...new Set([...reasonWords, ...lineTags])];
-    const facts = { leaders, members, identities, ignition, line, lineTags, words };
+    const facts = { leaders, members, identities, ignition, line, lineTags, words, barsOf };
     if (!window) return { ...facts, tracked, outside: new Map(), events: new Map(), parts: null };
     const lineWords = Array.isArray(line?.lineWords) ? line.lineWords.filter(isText) : [];
     const counts = countsOf({ dates: window.tableDates, records, belongs: belongsTo({ tagKeys, words: reasonWords, lineWords }) });
@@ -559,9 +559,72 @@ export function createMarketBoardService({
     return out;
   }
 
+  // Each member's float cap (亿, one decimal) as the pool said it on its last
+  // limit-up of `dates` that has one. The book may hold later days: only `dates` are read.
+  function capsOf(members, records, dates) {
+    const out = new Map();
+    for (const { symbol } of members) {
+      const capOn = (date) => records.get(date)?.up?.[symbol]?.c;
+      const date = dates.findLast((day) => finite(capOn(day)) && capOn(day) > 0);
+      if (date) out.set(symbol, { date, yi: Math.round(capOn(date) / 1e7) / 10 });
+    }
+    return out;
+  }
+
+  // Each column's rise from the close before every candidate day to the
+  // close of the day asked about (its bar, or the close handed in), in %.
+  // One that cannot be told is left out.
+  function gainsSinceOf({ columns, members, candidates, barsOf }) {
+    const out = new Map();
+    for (const { symbol } of columns) {
+      const close = members.find((member) => member.symbol === symbol)?.days.at(-1)?.close ?? null;
+      const gains = new Map();
+      for (const { date } of candidates) {
+        const gain = gainSince({ bars: barsOf.get(symbol) ?? [], since: date, close });
+        if (gain !== null) gains.set(date, gain);
+      }
+      if (gains.size) out.set(symbol, gains);
+    }
+    return out;
+  }
+
+  // For each day a member closed 一字: how many others of the theme closed at
+  // the same board count, and how many of those by turnover (换手板). The
+  // others are the members and the theme's limit-ups off its list (`outside`,
+  // as the events count them); for a line without a theme, whose members are
+  // eight at most, all of the line's limit-ups of the day (`counts`), their
+  // runs counted as the members' are. A day not read among them all says nothing.
+  function peersOf({ members, outside, counts, records, dates, themeless }) {
+    const daysBySymbol = new Map(members.map(({ symbol, days }) => [symbol, days]));
+    const daysFor = (symbol) => {
+      if (!daysBySymbol.has(symbol)) daysBySymbol.set(symbol, daysOf(symbol, { dates, records }));
+      return daysBySymbol.get(symbol);
+    };
+    const on = (days, date) => days.find((day) => day.date === date);
+    const allOn = (date) => {
+      if (themeless) {
+        const count = counts.find((day) => day.date === date);
+        return count?.read ? count.symbols.map((symbol) => ({ symbol, day: on(daysFor(symbol), date) })) : null;
+      }
+      return outside.has(date) ? [...members.map(({ symbol, days }) => ({ symbol, day: on(days, date) })),
+        ...outside.get(date).map(({ member, day }) => ({ symbol: member.symbol, day }))] : null;
+    };
+    const out = new Map();
+    for (const { symbol, days } of members) {
+      const peers = new Map();
+      for (const { date, one, streak } of days) {
+        const same = one ? allOn(date)?.filter((other) => other.symbol !== symbol && other.day?.sealed && other.day.streak === streak) : null;
+        if (same) peers.set(date, { same: same.length, turnover: same.filter(({ day }) => day.boardType === "换手板").length });
+      }
+      if (peers.size) out.set(symbol, peers);
+    }
+    return out;
+  }
+
   // One ThemeFacts (the model's evidence) out of themeFactsOf's parts.
+  // `anchor`: whether a member's role, as written, starts with a 中军.
   function closedFacts({ themeId, themeName, owner, catalysts, facts, window, records, stages }) {
-    const { tracked, line, lineTags, ignition, events, parts } = facts;
+    const { tracked, line, lineTags, ignition, outside, events, barsOf, parts } = facts;
     return {
       themeId,
       themeName,
@@ -574,6 +637,10 @@ export function createMarketBoardService({
       members: tracked.map(({ symbol, name, short, days }) => ({ symbol, name, short, days })),
       columns: parts.table.columns.map(({ symbol, name }) => ({ symbol, name })),
       reasons: reasonsOf(tracked, records, parts.from),
+      caps: capsOf(tracked, records, window.tableDates),
+      gainsSince: gainsSinceOf({ columns: parts.table.columns, members: tracked, candidates: parts.candidates, barsOf }),
+      peers: peersOf({ members: tracked, outside, counts: parts.counts, records, dates: window.tableDates, themeless: themeId === null }),
+      anchor: tracked.some(({ role }) => role.trim().split(SEPARATOR)[0].includes("中军")),
       events,
       counts: parts.counts,
       candidates: parts.candidates,

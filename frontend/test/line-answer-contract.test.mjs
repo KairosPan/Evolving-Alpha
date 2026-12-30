@@ -645,6 +645,14 @@ test("the hint says the format and the checks, whose word goes first and how to 
     "规矩要看的东西证据里看不出来，不等于没有：先照看得出的写，再在“还要看”里写明没看出什么。上一份答案写过的不要照抄，按今天的证据答。",
     "所有者判过的例子在 examples：每个写着哪只票、哪天、判成什么、因为什么。要学的是“因为什么”这层道理：这条线上别的票有同样的情形，照同样的道理判。例子里这只票今天怎么答，看那条原因今天还成不成立：还成立，就照它答，后来又涨又跌也不改；原因讲的是那天的走势、后来变了，才按今天的证据答。例子里的股票不在这条线上时，回答里不写它的名字。",
   ]) assert.ok(ANSWER_HINT.split("\n").includes(paragraph), paragraph);
+  // What the numbers and marks of the evidence mean, right after how to read it.
+  const lines = ANSWER_HINT.split("\n");
+  const at = lines.findIndex((line) => line.startsWith("怎么看证据："));
+  assert.deepEqual(lines.slice(at + 1, at + 4), [
+    "表里带 unknown 的格子是没取到，不是没涨没跌。",
+    "每只股票的 cap 是它最近一次涨停那天（date）的流通市值，yi 的单位是亿；gains 是从各个候选日的前一天收盘算到今天的涨幅（%），你选哪个候选日就看哪一个；一字那格的 peers 是那天同题材、同身位的另外几只：same 是几只，turnover 是其中的换手板，都是 0 就是没有对手。这些数字只拿来比，不写进回答。",
+    "noAnchor 是这条线没定中军：要看中军的规矩用不上，不算没看出来。",
+  ]);
   assert.doesNotMatch(ANSWER_HINT, /https?:\/\//);
 });
 

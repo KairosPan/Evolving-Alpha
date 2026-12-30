@@ -1208,7 +1208,7 @@ test("factsOf never asks for quotes or holdings", async () => {
     lineOf: (id) => (id === "quantum" ? { id: "L1", name: "量子科技", tagKeys: new Set(["抗量子密码"]), tags: ["抗量子密码"], owner: "agent" } : null) });
   const [facts] = await service.factsOf({ date: "2026-12-14" });
   assert.deepEqual(Object.keys(facts), ["themeId", "themeName", "owner", "line", "ignition", "catalysts", "dates", "from", "members",
-    "columns", "reasons", "events", "counts", "candidates", "stages", "table", "lead", "leadBy"]);
+    "columns", "reasons", "caps", "gainsSince", "peers", "anchor", "events", "counts", "candidates", "stages", "table", "lead", "leadBy"]);
   assert.deepEqual([facts.themeId, facts.themeName, facts.owner, facts.line], ["quantum", "量子科技", "agent", { id: "L1", name: "量子科技", tags: ["抗量子密码"] }]);
   assert.equal(facts.dates.length, 40);
   assert.equal(facts.dates.at(-1), "2026-12-14");
@@ -1530,4 +1530,95 @@ test("a line's words bound by the word find its limit-ups, for a theme's facts a
   const facts = await factsService({ themes: [], records: SPACE_RECORDS.map, tableDays: 8 })
     .lineFactsOf({ date: SPACE_DAY, line: { id: "L9", name: "某线", tagKeys: new Set(), tags: [], lineWords: ["卫星"] } });
   assert.equal(facts.members.length, 8);
+});
+
+// ---- what the closed day's facts say of caps, gains by candidate day, rivals and the 中军 ----
+
+const sealed = (s, t, n, more = {}) => ({ s, b: 0, f: 93000, l: 93000, t, n, r: "量子", ...more });
+
+test("a member's cap is that of its last limit-up that has one, on the day asked about or before", async () => {
+  const theme = QUANTUM_NO_IGNITION;
+  const recordsWith = (c) => new Map([
+    ["2026-11-20", dayRecord({ sz002268: sealed(1, "换手板", "电科网安", { c: 4532313600 }) })],
+    ["2026-12-10", dayRecord({ sz002268: sealed(1, "换手板", "电科网安", { c }) })],
+  ]);
+  const capOf = async (c, date) => (await factsService({ themes: [theme], records: recordsWith(c) }).factsOf({ date }))[0].caps;
+  assert.deepEqual([...await capOf(5012000000, "2026-12-14")], [["sz002268", { date: "2026-12-10", yi: 50.1 }]]);
+  assert.deepEqual((await capOf(5012000000, "2026-12-10")).get("sz002268"), { date: "2026-12-10", yi: 50.1 });
+  assert.deepEqual((await capOf(null, "2026-12-14")).get("sz002268"), { date: "2026-11-20", yi: 45.3 });
+  // The book may hold later days than the one asked about: they are not read.
+  assert.deepEqual((await capOf(5012000000, "2026-12-04")).get("sz002268"), { date: "2026-11-20", yi: 45.3 });
+});
+
+test("without an ignition day each column's gain is counted from every candidate day to the day's close", async () => {
+  // The candidates are 11-30 and 12-03. 电科网安 has closes up to 12-11 and the day's handed in; 格尔软件's begin on 12-01; 吉大正元 has none.
+  const bars = (list) => list.map(([date, close]) => ({ date, close, volumeShares: 1000 }));
+  const coreSectors = closesGroups([{ symbol: "sz002268", bars: bars([["2026-11-27", 10], ["2026-11-30", 11], ["2026-12-02", 12.5], ["2026-12-03", 13], ["2026-12-11", 14]]) }],
+    [{ symbol: "sh603232", bars: bars([["2026-12-01", 20], ["2026-12-02", 20], ["2026-12-14", 25]]) }]);
+  const closes = new Map([["sz002268", { last: 15, previousClose: 14, volumeShares: 1500 }]]);
+  const theme = { ...QUANTUM_NO_IGNITION };
+  const service = factsService({ themes: [theme], records: QUANTUM_RECORDS, coreSectors });
+  const [facts] = await service.factsOf({ date: CLOSES_DAY, closes });
+  assert.deepEqual(facts.candidates.map((c) => c.date), ["2026-11-30", "2026-12-03"]);
+  const rounded = (gains) => [...gains].map(([symbol, byDay]) => [symbol, [...byDay].map(([date, gain]) => [date, Math.round(gain * 10) / 10])]);
+  assert.deepEqual(rounded(facts.gainsSince), [["sz002268", [["2026-11-30", 50], ["2026-12-03", 20]]], ["sh603232", [["2026-12-03", 25]]]]);
+  // Without the day's close it cannot be told.
+  assert.equal((await service.factsOf({ date: CLOSES_DAY }))[0].gainsSince.has("sz002268"), false);
+  // With an ignition day there is the one gain, as before.
+  const [lit] = await factsService({ themes: [{ ...theme, ignition: { date: "2026-11-30", driver: "抗量子密码" } }], records: QUANTUM_RECORDS, coreSectors }).factsOf({ date: CLOSES_DAY, closes });
+  assert.equal(lit.gainsSince.size, 0);
+  assert.equal(Math.round(lit.table.gains[0].percent), 50);
+});
+
+// 电科网安 a 一字 third board on 12-14, 格尔软件 (listed) a third by turnover, and `others` off the list.
+const rivalRecords = (others = {}, { reasons = true, listed = 3 } = {}) => {
+  const [d1, d2] = CLOSES_BEFORE;
+  const day = (date, s) => {
+    const up = { sz002268: sealed(s, s === 3 ? "一字板" : "换手板", "电科网安") };
+    if (s > 3 - listed) up.sh603232 = sealed(s - 3 + listed, "换手板", "格尔软件");
+    for (const [symbol, [streak, type]] of Object.entries(others)) if (s > 3 - streak) up[symbol] = sealed(s - 3 + streak, type, symbol);
+    return [date, { ...dayRecord(up), ...(s === 3 && !reasons ? { reasons: undefined } : {}) }];
+  };
+  return new Map([day(d1, 1), day(d2, 2), day(CLOSES_DAY, 3)]);
+};
+const peersOn = async (records, theme = QUANTUM_NO_IGNITION) => (await factsService({ themes: [theme], records }).factsOf({ date: CLOSES_DAY }))[0].peers;
+
+test("a 一字 board counts the theme's others at its height, on the list and off it, and those by turnover", async () => {
+  const peers = await peersOn(rivalRecords({ sz300001: [3, "T字板"], sz300002: [2, "换手板"] }));
+  // Only the 一字 day of the 一字 stock: none for the boards by turnover.
+  assert.deepEqual([...peers].map(([symbol, days]) => [symbol, [...days]]), [["sz002268", [[CLOSES_DAY, { same: 2, turnover: 1 }]]]]);
+  // Alone at its height: nobody, and that is said.
+  assert.deepEqual((await peersOn(rivalRecords({ sz300002: [2, "换手板"] }, { listed: 1 }))).get("sz002268").get(CLOSES_DAY), { same: 0, turnover: 0 });
+});
+
+test("a day whose reasons were not read, or a theme with no words, says nothing of rivals", async () => {
+  assert.equal((await peersOn(rivalRecords({}, { reasons: false }))).size, 0);
+  assert.equal((await peersOn(rivalRecords(), { ...QUANTUM_NO_IGNITION, reasonWords: [] })).size, 0);
+});
+
+test("a line without a theme counts its rivals among all of the day's limit-ups, not its eight members", async () => {
+  // The last day: 航天甲 on its second board; nine first boards, 航天丁 一字; 航天4号..6号 are past the eight. 丁 is another line's.
+  const map = new Map(SPACE_RECORDS.map);
+  const last = map.get(SPACE_DAY);
+  const withType = (types) => new Map(map).set(SPACE_DAY, { ...last, up: { ...last.up, ...Object.fromEntries(Object.entries(types).map(([symbol, t]) => [symbol, { ...last.up[symbol], t }])) } });
+  const factsWith = (records) => factsService({ themes: [], records, tableDays: 8 }).lineFactsOf({ date: SPACE_DAY, line: SPACE_LINE });
+  const facts = factsWith(withType({ sz000005: "一字板", sz100005: "T字板" }));
+  assert.ok(!facts.members.some((member) => member.symbol === "sz100005"));
+  assert.deepEqual([...facts.peers].map(([symbol, days]) => [symbol, [...days]]), [["sz000005", [[SPACE_DAY, { same: 7, turnover: 6 }]]]]);
+  const unread = withType({ sz000005: "一字板" });
+  unread.set(SPACE_DAY, { ...unread.get(SPACE_DAY), reasons: undefined });
+  assert.equal(factsWith(unread).peers.size, 0);
+});
+
+test("the facts say whether the theme has a 中军, by the role as the owner wrote it, stripped or not", async () => {
+  const anchorOf = async (role, options = {}) => {
+    const theme = { ...QUANTUM_NO_IGNITION, followers: [{ symbol: "sh603232", name: "格尔软件", role }] };
+    return (await factsService({ themes: [theme] }).factsOf({ date: CLOSES_DAY, ...options }))[0].anchor;
+  };
+  assert.equal(await anchorOf("中军：容量最大"), true);
+  assert.equal(await anchorOf("中军：容量最大", { stripRoles: true }), true);
+  assert.equal(await anchorOf("容量参照"), false);
+  // Only its first piece is the identity.
+  assert.equal(await anchorOf("跟风，跟着中军走"), false);
+  assert.equal(factsService({ themes: [], records: SPACE_RECORDS.map, tableDays: 8 }).lineFactsOf({ date: SPACE_DAY, line: SPACE_LINE }).anchor, false);
 });
