@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { CALENDAR_COVERAGE, YEARS, calendarFrom, getMarketSession } from "../market-calendar.mjs";
-import { LAST_COVERED, LAST_TRADING_DAY, PAST_CALENDAR } from "./fixtures/calendar-edge.mjs";
+import {
+  CALENDAR_COVERAGE, YEARS, calendarFrom, getMarketSession, isKnownTradingDate, previousTradingDates, tradingDaysBetween,
+} from "../market-calendar.mjs";
+import { LAST_COVERED, LAST_TRADING_DAY, PAST_CALENDAR, dayAfter } from "./fixtures/calendar-edge.mjs";
 
 const session = (localTime) => getMarketSession(new Date(`${localTime}+08:00`));
 
@@ -47,6 +49,53 @@ test("every announced holiday range is closed and resumes on its announced date"
     }
     assert.equal(session(`${next}T10:00:00`).status, "morning", next);
   }
+});
+
+test("2027: every announced holiday range is closed, from its first day to its last", () => {
+  // SSE notice 上证函〔2026〕4229号, 2026-12-23. The last trading day before and
+  // the reopening day the notice names.
+  const cases = [
+    ["元旦", "2027-01-01", "2027-01-03", "2026-12-31", "2027-01-04"],
+    ["春节", "2027-02-05", "2027-02-13", "2027-02-04", "2027-02-15"],
+    ["清明节", "2027-04-03", "2027-04-05", "2027-04-02", "2027-04-06"],
+    ["劳动节", "2027-05-01", "2027-05-05", "2027-04-30", "2027-05-06"],
+    ["端午节", "2027-06-09", "2027-06-09", "2027-06-08", "2027-06-10"],
+    ["中秋节", "2027-09-15", "2027-09-15", "2027-09-14", "2027-09-16"],
+    ["国庆节", "2027-10-01", "2027-10-07", "2027-09-30", "2027-10-08"],
+  ];
+  assert.equal(YEARS[2027].holidays.length, cases.length);
+  for (const [name, first, last, previous, next] of cases) {
+    for (let date = first; date <= last; date = dayAfter(date)) {
+      const actual = session(`${date}T10:00:00`);
+      assert.equal(actual.status, "holiday", date);
+      assert.equal(actual.label, `${name}休市`, date);
+      assert.equal(actual.source, YEARS[2027].source, date);
+      assert.equal(actual.expectedQuoteDate, previous, date);
+      assert.equal(actual.nextTradingDate, next, date);
+      assert.equal(isKnownTradingDate(date), false, date);
+    }
+    for (const open of [previous, next]) {
+      assert.equal(session(`${open}T10:00:00`).status, "morning", open);
+      assert.equal(isKnownTradingDate(open), true, open);
+    }
+    assert.equal(session(`${previous}T15:00:00`).nextTradingDate, next, previous);
+    assert.deepEqual(previousTradingDates(next, 1), [previous], next);
+    assert.equal(tradingDaysBetween(previous, next), 1, next);
+  }
+  // The weekend days the notice names as closed around the make-up workdays.
+  for (const date of ["2027-01-31", "2027-02-14", "2027-05-08", "2027-09-26", "2027-10-09"]) {
+    assert.equal(session(`${date}T10:00:00`).status, "weekend", date);
+  }
+});
+
+test("December 31, 2026 leads into January 4, 2027 and back", () => {
+  assert.equal(session("2026-12-31T15:00:00").nextTradingDate, "2027-01-04");
+  assert.deepEqual(previousTradingDates("2027-01-04", 2), ["2026-12-31", "2026-12-30"]);
+  const opening = session("2027-01-04T09:00:00");
+  assert.equal(opening.status, "preopen");
+  assert.equal(opening.expectedQuoteDate, "2026-12-31");
+  assert.equal(opening.source, YEARS[2027].source);
+  assert.equal(session("2027-01-04T09:15:00").expectedQuoteDate, "2027-01-04");
 });
 
 test("ordinary and make-up-work weekends remain closed", () => {
@@ -185,8 +234,7 @@ test("default invocation is safe and does not mutate an injected Date", () => {
 });
 
 // A made-up next year, only to prove the calendar crosses years from data
-// alone. These are NOT 2027's real holidays: 2027 is not in the calendar until
-// the exchange's own notice is out.
+// alone. These are NOT 2027's real holidays; those are tested further up.
 const FAKE_SOURCE = "https://example.test/fake-next-year-notice";
 const FAKE_HOLIDAY_SOURCE = "https://example.test/fake-next-year-holiday";
 const twoYears = () =>

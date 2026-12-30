@@ -15,15 +15,17 @@ const SSE_2026_ANNUAL =
   "https://www.sse.com.cn/disclosure/announcement/general/c/c_20251222_10802507.shtml";
 const SSE_2026_AUTUMN =
   "https://www.sse.com.cn/disclosure/announcement/general/c/c_20260915_10832273.shtml";
+const SSE_2027_ANNUAL =
+  "https://www.sse.com.cn/disclosure/announcement/general/c/c_20261223_10841920.shtml";
 
 // The verified trading calendar, one entry per year. Coverage is the span from
 // the first year's January 1 to the last year's December 31; years must be
 // consecutive. Outside it every answer is "unknown"/null, never a guess.
 //
-// To add a year (e.g. 2027), edit only this table:
+// To add a year (e.g. 2028), edit only this table:
 // 1. Take the dates from the SSE (or SZSE) notice text itself, nothing else:
 //    not a futures exchange's notice, not the State Council holiday schedule.
-// 2. Add `2027: { source, holidays: [...] }` after the last year. `source` is
+// 2. Add `2028: { source, holidays: [...] }` after the last year. `source` is
 //    that year's annual notice, shown on its ordinary days.
 // 3. One holiday entry per closure period as the notice gives it: the first
 //    and last closed day (`start`/`end`, inclusive, weekend days inside
@@ -44,6 +46,18 @@ export const YEARS = deepFreeze({
       { start: "2026-06-19", end: "2026-06-21", name: "端午节", source: SSE_2026_ANNUAL },
       { start: "2026-09-25", end: "2026-09-27", name: "中秋节", source: SSE_2026_AUTUMN },
       { start: "2026-10-01", end: "2026-10-07", name: "国庆节", source: SSE_2026_AUTUMN },
+    ],
+  },
+  2027: {
+    source: SSE_2027_ANNUAL,
+    holidays: [
+      { start: "2027-01-01", end: "2027-01-03", name: "元旦", source: SSE_2027_ANNUAL },
+      { start: "2027-02-05", end: "2027-02-13", name: "春节", source: SSE_2027_ANNUAL },
+      { start: "2027-04-03", end: "2027-04-05", name: "清明节", source: SSE_2027_ANNUAL },
+      { start: "2027-05-01", end: "2027-05-05", name: "劳动节", source: SSE_2027_ANNUAL },
+      { start: "2027-06-09", end: "2027-06-09", name: "端午节", source: SSE_2027_ANNUAL },
+      { start: "2027-09-15", end: "2027-09-15", name: "中秋节", source: SSE_2027_ANNUAL },
+      { start: "2027-10-01", end: "2027-10-07", name: "国庆节", source: SSE_2027_ANNUAL },
     ],
   },
 });
@@ -136,7 +150,7 @@ export function calendarFrom(years) {
   const lastYear = table[table.length - 1];
   const FIRST_DATE = `${firstYear.year}-01-01`;
   const LAST_DATE = `${lastYear.year}-12-31`;
-  // "2026", or "2026–2027" once a second year is in.
+  // One year alone is "2026"; more are a span, "2026–2027".
   const COVERAGE =
     table.length === 1 ? firstYear.year : `${firstYear.year}–${lastYear.year}`;
   const holidays = table.flatMap((entry) => entry.holidays);
@@ -173,7 +187,7 @@ export function calendarFrom(years) {
    * `isOpen` marks the configured ordinary quote-changing phases, not proof that
    * an individual security is trading. Post-close services and unscheduled market
    * closures are outside this freshness hint; it must not authorize an order.
-   * `calendarCoverage` names the verified years: "2026", or "2026–2027".
+   * `calendarCoverage` names the verified years, e.g. "2026–2027".
    *
    * @param {Date} [now]
    * @returns {{date: string|null, status: string, label: string,
@@ -352,7 +366,7 @@ export function calendarFrom(years) {
 
 const calendar = calendarFrom(YEARS);
 
-// The verified span: "2026" / "2026-01-01" / "2026-12-31" today.
+// The verified span, e.g. "2026–2027" / "2026-01-01" / "2027-12-31".
 export const {
   coverage: CALENDAR_COVERAGE,
   firstDate: CALENDAR_FIRST_DATE,
