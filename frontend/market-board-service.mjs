@@ -371,10 +371,17 @@ export function createMarketBoardService({
     const everyone = [...theme.cores, ...theme.followers].filter(({ symbol }) => !once.has(symbol) && once.add(symbol));
     const listsAll = whole || identities;
     const barsOf = new Map([...(group?.cores ?? []), ...(group?.followers ?? [])].map((item) => [item.symbol, Array.isArray(item.bars) ? item.bars : []]));
-    const daysFor = (symbol, dates) => daysOf(symbol, {
-      dates, bars: barsOf.get(symbol) ?? [], records, quote: todayQuote(symbol), since,
-      poolEntry: todayPool ? todayPool.get(symbol) : null,
-    });
+    // A quote stands for its whole day in daysOf. On the board it is today's
+    // and wins over a bar of today; a closed day's (`whole`) only fills in for
+    // the bars, so a stock whose bars have the day priced is given none.
+    const daysFor = (symbol, dates) => {
+      const bars = barsOf.get(symbol) ?? [];
+      const barred = whole && bars.some((bar) => bar?.date === dates.at(-1) && finite(bar.close) && bar.close > 0);
+      return daysOf(symbol, {
+        dates, bars, records, quote: barred ? null : todayQuote(symbol), since,
+        poolEntry: todayPool ? todayPool.get(symbol) : null,
+      });
+    };
     const track = ({ symbol, name, role }) => {
       // Without identities a leader is 龙头, whatever note its role carries;
       // in a theme the daily review added it is 领涨: 龙头 is the owner's to give.
@@ -453,13 +460,17 @@ export function createMarketBoardService({
 
   // The closed day's facts of each theme, for the model's evidence. `date` is
   // a trading day that is over; the table is it and the trading days before
-  // it. Nothing of the session is read (no quote, no today's pool) and
-  // nothing of the owner's (no holdings, no watchlist): the days stand on the
-  // day book and the daily bars. `stripRoles` reads every member as having no
-  // identity: no event leans on the owner's 总龙, and the lead is the rules'.
+  // it. Nothing of the session is read (no quote asked for, no today's pool)
+  // and nothing of the owner's (no holdings, no watchlist): the days stand on
+  // the day book and the daily bars. `closes`: the closes of `date` the caller
+  // has read, Map<symbol, { last, previousClose, volumeShares }> or null; one
+  // tells that day for a stock whose bars have not reached it, and is left
+  // aside for a stock whose bars have. `stripRoles` reads every member as
+  // having no identity: no event leans on the owner's 总龙, and the lead is
+  // the rules'.
   // `proposedDragonOf(themeId) -> symbol | null`: the model's last 总龙 for
   // the theme, the events' dragon when the owner named none (dragonOfDays).
-  async function factsOf({ date, stripRoles = false, proposedDragonOf = null } = {}) {
+  async function factsOf({ date, stripRoles = false, proposedDragonOf = null, closes = null } = {}) {
     const { window, records, stages } = closedDay(date, "factsOf");
     const themeList = await themes.list();
     const sectors = await readSectors();
@@ -469,7 +480,7 @@ export function createMarketBoardService({
         if (typeof proposedDragonOf === "function") proposedDragon = proposedDragonOf(theme.id) ?? null;
       } catch { /* no proposed dragon */ }
       const facts = themeFactsOf(theme, {
-        window, records, stages, group: sectors.groups.get(theme.id), nameOf: closedNameOf, todayQuote: () => null, todayPool: null, whole: true, stripRoles, proposedDragon,
+        window, records, stages, group: sectors.groups.get(theme.id), nameOf: closedNameOf, todayQuote: (symbol) => closes?.get(symbol) ?? null, todayPool: null, whole: true, stripRoles, proposedDragon,
       });
       return closedFacts({ themeId: theme.id, themeName: theme.name, owner: facts.line?.owner, catalysts: catalystsOf(theme), facts, window, records, stages });
     });
@@ -481,9 +492,10 @@ export function createMarketBoardService({
   // of this round over the table's days (by its tags and its name, as
   // liveLinesOf counts them), the highest board first, then the earliest
   // first seal, eight at most; their days stand on the day book alone (no
-  // daily bars: no gain, no volume). `proposedDragon`: the model's last 总龙
-  // of the line, the events' dragon when it is a member.
-  function lineFactsOf({ date, line, proposedDragon = null } = {}) {
+  // daily bars: no gain, and no change or volume but on `date` itself, for a
+  // stock with a close in `closes`, as in factsOf). `proposedDragon`: the
+  // model's last 总龙 of the line, the events' dragon when it is a member.
+  function lineFactsOf({ date, line, proposedDragon = null, closes = null } = {}) {
     if (!line || !isText(line.id)) throw new Error("lineFactsOf: no line");
     const { window, records, stages } = closedDay(date, "lineFactsOf");
     const name = isText(line.name) ? line.name : "";
@@ -514,7 +526,7 @@ export function createMarketBoardService({
       .map(({ symbol, name: stockName }) => ({ symbol, name: closedNameOf(symbol, stockName), role: "" }));
     const asTheme = { id: null, name, cores, followers: [], reasonWords: [name].filter(isText), ignition: null };
     const facts = themeFactsOf(asTheme, {
-      window, records, stages, group: null, nameOf: closedNameOf, todayQuote: () => null, todayPool: null, whole: true, stripRoles: true,
+      window, records, stages, group: null, nameOf: closedNameOf, todayQuote: (symbol) => closes?.get(symbol) ?? null, todayPool: null, whole: true, stripRoles: true,
       proposedDragon, ofLine: { id: line.id, name, tagKeys, tags, lineWords },
     });
     return closedFacts({ themeId: null, themeName: name, owner: null, catalysts: [], facts, window, records, stages });
@@ -522,7 +534,7 @@ export function createMarketBoardService({
 
   // The window, day records and stages of a closed trading day `date`: the
   // table is it and the trading days before it. Nothing of the session is
-  // read (no quote, no today's pool) and nothing of the owner's.
+  // read (no quote asked for, no today's pool) and nothing of the owner's.
   function closedDay(date, who) {
     if (isKnownTradingDate(date) !== true) throw new Error(`${who}: ${date} is not a known trading day`);
     const tableDates = [...previousTradingDates(date, tableDays - 1).reverse(), date];

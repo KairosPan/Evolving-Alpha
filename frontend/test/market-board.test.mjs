@@ -1408,6 +1408,94 @@ test("a line without a theme gets an answer from the pools alone, with no gains"
   assert.deepEqual(applied.map((input) => [input.lineId, input.themes]), [["L9", []]]);
 });
 
+// ---- the day's closes handed to the closed day's facts ----
+
+// 12-14, the day asked about; the bars stop at 12-11 (the close 10, 1000 shares) unless `withDay`.
+const CLOSES_DAY = "2026-12-14";
+const CLOSES_BEFORE = previousTradingDates(CLOSES_DAY, 2).reverse(); // 12-10, 12-11
+const closesBars = (symbol, withDay = null) => ({ symbol, bars: [
+  { date: CLOSES_BEFORE[0], close: 9, volumeShares: 900 }, { date: CLOSES_BEFORE[1], close: 10, volumeShares: 1000 },
+  ...(withDay ? [{ date: CLOSES_DAY, ...withDay }] : [])] });
+const closesGroups = (cores, followers = []) => ({ snapshot: async () => ({ date: CLOSES_DAY, cache: { state: "fresh" }, groups: [{ id: "quantum", cores, followers }] }) });
+const lastDayOf = (facts, symbol) => facts.members.find((member) => member.symbol === symbol).days.at(-1);
+
+test("a day the bars have not reached is told by the close handed in; without one it stays empty", async () => {
+  const service = factsService({ themes: [QUANTUM_NO_IGNITION], coreSectors: closesGroups([closesBars("sz002268")], [closesBars("sh603232")]) });
+  const closes = new Map([["sz002268", { last: 9.48, previousClose: 10, volumeShares: 1500 }]]);
+  const [facts] = await service.factsOf({ date: CLOSES_DAY, closes });
+  const day = lastDayOf(facts, "sz002268");
+  assert.deepEqual([day.date, day.close, day.volume, day.previousVolume], [CLOSES_DAY, 9.48, 1500, 1000]);
+  assert.ok(Math.abs(day.change + 5.2) < 1e-9, `${day.change}`);
+  // The day before still stands on the bars, and a stock with no close handed in has none.
+  assert.equal(facts.members[0].days.at(-2).close, 10);
+  assert.deepEqual([lastDayOf(facts, "sh603232").close, lastDayOf(facts, "sh603232").change], [null, null]);
+  // No closes at all: as before.
+  const [without] = await service.factsOf({ date: CLOSES_DAY });
+  assert.deepEqual([lastDayOf(without, "sz002268").close, lastDayOf(without, "sz002268").change], [null, null]);
+  assert.deepEqual((await service.factsOf({ date: CLOSES_DAY, closes: null }))[0], without);
+});
+
+test("a stock whose bars have the day keeps them, whatever close is handed in", async () => {
+  // 电科网安: second board, opened once and sealed again on 2.5 times the volume of the day before.
+  const records = new Map([
+    [CLOSES_BEFORE[1], dayRecord({ sz002268: { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: "电科网安", r: "量子" } })],
+    [CLOSES_DAY, dayRecord({ sz002268: { s: 2, b: 1, f: 93000, l: 101500, t: "换手板", n: "电科网安", r: "量子" } })],
+  ]);
+  const service = factsService({ themes: [QUANTUM_NO_IGNITION], records, coreSectors: closesGroups([closesBars("sz002268", { close: 11, volumeShares: 2500 })]) });
+  const [without] = await service.factsOf({ date: CLOSES_DAY });
+  const [given] = await service.factsOf({ date: CLOSES_DAY, closes: new Map([["sz002268", { last: 9.48, previousClose: 10.5, volumeShares: 7 }]]) });
+  assert.deepEqual(given, without);
+  assert.ok(given.events.get("sz002268").some((event) => event.date === CLOSES_DAY && event.name === "换手回封"));
+  assert.deepEqual([lastDayOf(given, "sz002268").close, lastDayOf(given, "sz002268").volume], [11, 2500]);
+  // A bar of the day with no price is no bar: the close handed in is taken.
+  const [unpriced] = await factsService({ themes: [QUANTUM_NO_IGNITION], records, coreSectors: closesGroups([closesBars("sz002268", { close: null })]) })
+    .factsOf({ date: CLOSES_DAY, closes: new Map([["sz002268", { last: 11, previousClose: 10, volumeShares: 2500 }]]) });
+  assert.equal(lastDayOf(unpriced, "sz002268").close, 11);
+});
+
+test("a limit-up with a close handed in keeps the pool's seal, and gets its gain since the ignition day", async () => {
+  const records = new Map([[CLOSES_DAY, dayRecord({ sz002268: { s: 3, b: 0, f: 94500, l: 94500, t: "换手板", n: "电科网安", r: "量子" } })],
+    [CLOSES_BEFORE[1], dayRecord({ sz002268: { s: 2, b: 0, f: 93000, l: 93000, t: "换手板", n: "电科网安", r: "量子" } })],
+    [CLOSES_BEFORE[0], dayRecord({ sz002268: { s: 1, b: 0, f: 93000, l: 93000, t: "换手板", n: "电科网安", r: "量子" } })]]);
+  const theme = { ...QUANTUM_NO_IGNITION, ignition: { date: CLOSES_BEFORE[1], driver: "抗量子密码" } };
+  const service = factsService({ themes: [theme], records, coreSectors: closesGroups([closesBars("sz002268")]) });
+  const [without] = await service.factsOf({ date: CLOSES_DAY });
+  const [given] = await service.factsOf({ date: CLOSES_DAY, closes: new Map([["sz002268", { last: 11, previousClose: 10, volumeShares: 1500 }]]) });
+  const sealOf = (facts) => { const { sealed, streak, first, last, broken, one } = lastDayOf(facts, "sz002268"); return { sealed, streak, first, last, broken, one }; };
+  assert.deepEqual(sealOf(given), { sealed: true, streak: 3, first: 94500, last: 94500, broken: 0, one: false });
+  assert.deepEqual(sealOf(given), sealOf(without));
+  // From the close before the ignition day (12-10: 9) to 11.
+  assert.equal(lastDayOf(without, "sz002268").gain, null);
+  assert.equal(Math.round(lastDayOf(given, "sz002268").gain * 100) / 100, 22.22);
+});
+
+test("lineFactsOf takes the day's closes too; the days before it stay empty", () => {
+  const service = factsService({ themes: [], records: SPACE_RECORDS.map, tableDays: 8 });
+  // 航天乙 sealed the day before and not on this one.
+  const facts = service.lineFactsOf({ date: SPACE_DAY, line: SPACE_LINE, closes: new Map([["sz000002", { last: 9.48, previousClose: 10, volumeShares: 1500 }]]) });
+  const { days } = facts.members.find((member) => member.symbol === "sz000002");
+  assert.ok(Math.abs(days.at(-1).change + 5.2) < 1e-9);
+  assert.ok(days.slice(0, -1).every((day) => day.change === null));
+  const without = service.lineFactsOf({ date: SPACE_DAY, line: SPACE_LINE });
+  assert.equal(lastDayOf(without, "sz000002").change, null);
+});
+
+test("the closed day's facts carry no alert, even with the 总龙 at its limit-down by the close handed in", async () => {
+  const service = factsService({ themes: [QUANTUM_NO_IGNITION], coreSectors: closesGroups([closesBars("sz002268")]) });
+  const [facts] = await service.factsOf({ date: CLOSES_DAY, closes: new Map([["sz002268", { last: 9, previousClose: 10, volumeShares: 1500 }]]) });
+  assert.deepEqual([facts.members[0].short, lastDayOf(facts, "sz002268").down], ["总龙", true]);
+  assert.equal("alerts" in facts, false);
+  assert.equal("conclusionAlerts" in facts, false);
+});
+
+test("the live board still takes today's quote over a bar of today", async () => {
+  const theme = { ...QUANTUM_NO_IGNITION, ignition: { date: CLOSES_BEFORE[1], driver: "抗量子密码" } };
+  const { service } = setup({ themes: [theme], now: "2026-12-14T03:00:00Z", coreSectors: closesGroups([closesBars("sz002268", { close: 9.5, volumeShares: 500 })]),
+    market: { quotes: async (symbols) => ({ cache: { state: "fresh" }, session: { isOpen: true }, quotes: symbols.map((symbol) => ({ ...q(symbol, 10.8, 8), previousClose: 10, open: 10, high: 10.8, low: 10 })) }) } });
+  const [member] = (await service.snapshot()).themes[0].members;
+  assert.equal(Math.round(member.gain.percent * 100) / 100, 20);
+});
+
 test("each theme says how strong it is: its stocks in today's pool, their highest streak, the average change it shows", async () => {
   const list = [
     { id: "robotics", name: "机器人", index: null, cores: [{ symbol: "sh603278", name: "大业股份", role: "龙头" }],
