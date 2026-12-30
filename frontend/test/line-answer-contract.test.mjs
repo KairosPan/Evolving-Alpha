@@ -61,7 +61,8 @@ function eventsMap() {
   ]);
 }
 
-function facts({ ignition = { date: "2026-12-07", driver: "量子通信新规" }, candidates = [], stages, dragonDays, reasons } = {}) {
+// `more`: further keys of the facts; `oneOn`: the day 电科网安's board was 一字.
+function facts({ ignition = { date: "2026-12-07", driver: "量子通信新规" }, candidates = [], stages, dragonDays, reasons, more = {}, oneOn = null } = {}) {
   const ms = members({ dragonDays });
   const cols = ms.slice(0, 5);
   return {
@@ -75,11 +76,11 @@ function facts({ ignition = { date: "2026-12-07", driver: "量子通信新规" }
     stages: stages ?? new Map([["2026-12-08", "修复"], ["2026-12-09", "修复"], ["2026-12-10", "分歧"], ["2026-12-11", "退潮"]]),
     table: {
       from: DATES[0],
-      rows: DATES.map((d) => ({ date: d, marketUp: 60, marketDown: 5, cells: cols.map((m) => cell(m.days.find((x) => x.date === d))) })),
+      rows: DATES.map((d) => ({ date: d, marketUp: 60, marketDown: 5, cells: cols.map((m) => ({ ...cell(m.days.find((x) => x.date === d)), ...(d === oneOn && m.symbol === DRAGON ? { type: "一字" } : {}) })) })),
       gains: cols.map((m) => ({ symbol: m.symbol, percent: m.days.at(-1).gain })),
       columns: cols.map(({ symbol, name, short }) => ({ symbol, name, short })),
     },
-    lead: { symbol: DRAGON, name: "电科网安" }, leadBy: "owner", ...(reasons ? { reasons } : {}),
+    lead: { symbol: DRAGON, name: "电科网安" }, leadBy: "owner", ...(reasons ? { reasons } : {}), ...more,
   };
 }
 
@@ -95,8 +96,9 @@ function evidenceOf({ news, rules = [], examples = [], lessonsFor, ...over } = {
 }
 
 // Candidate days instead of a kept ignition.
-function candidateEvidence({ withNews = true } = {}) {
+function candidateEvidence({ withNews = true, ...over } = {}) {
   return evidenceOf({
+    ...over,
     ignition: null,
     candidates: [{ date: "2026-12-07", lineUp: 3, firstBoards: 3, marketUp: 60, broad: false }, { date: "2026-12-09", lineUp: 6, firstBoards: 2, marketUp: 70, broad: false }],
     news: withNews
@@ -279,6 +281,26 @@ test("digits in a sentence must appear in what it cites", () => {
   refused(() => validateAnswer(driver, candidateEvidence()), "TEXT", /2025/);
   driver.ignition.driver = "量子密钥分发示范网 12 月开通";
   assert.ok(validateAnswer(driver, candidateEvidence()));
+});
+
+test("the numbers of cap, gains and peers are for comparing: written down they are refused, said in words they pass", () => {
+  const evidence = candidateEvidence({ more: {
+    caps: new Map([[DRAGON, { date: "2026-12-10", yi: 345.6 }]]),
+    gainsSince: new Map([[DRAGON, new Map([["2026-12-07", 88.8], ["2026-12-09", 66.6]])]]),
+    peers: new Map([[DRAGON, new Map([["2026-12-10", { same: 0, turnover: 0 }]])]]),
+  }, oneOn: "2026-12-10" });
+  assert.deepEqual([evidence.stocks[0].cap, evidence.stocks[0].gains], [{ date: "2026-12-10", yi: 345.6 }, { d1: 88.8, d2: 66.6 }]);
+  assert.deepEqual(evidence.table.rows[3].cells[0].peers, { same: 0, turnover: 0 });
+  const saying = (text, where) => {
+    const answer = good(evidence);
+    answer.ignition = { pick: "d1", notFound: true };
+    if (where === "basis") answer.stocks[0].basis[1].text = text;
+    else answer.conclusion = text;
+    return answer;
+  };
+  for (const [text, digits] of [["流通市值 345.6 亿，身位最高", "345"], ["从候选日算涨了 88.8%", "88"]])
+    for (const where of ["basis", "conclusion"]) refused(() => validateAnswer(saying(text, where), evidence), "TEXT", new RegExp(`“${digits}”在.*找不到；数字只能照抄引用的原文`));
+  for (const where of ["basis", "conclusion"]) assert.ok(validateAnswer(saying("市值大、涨幅最大、没有对手", where), evidence));
 });
 
 test("a sentence on a stock may say what its own limit-up reasons say; another stock's reasons are no source", () => {
@@ -645,6 +667,14 @@ test("the hint says the format and the checks, whose word goes first and how to 
     "规矩要看的东西证据里看不出来，不等于没有：先照看得出的写，再在“还要看”里写明没看出什么。上一份答案写过的不要照抄，按今天的证据答。",
     "所有者判过的例子在 examples：每个写着哪只票、哪天、判成什么、因为什么。要学的是“因为什么”这层道理：这条线上别的票有同样的情形，照同样的道理判。例子里这只票今天怎么答，看那条原因今天还成不成立：还成立，就照它答，后来又涨又跌也不改；原因讲的是那天的走势、后来变了，才按今天的证据答。例子里的股票不在这条线上时，回答里不写它的名字。",
   ]) assert.ok(ANSWER_HINT.split("\n").includes(paragraph), paragraph);
+  // What the numbers and marks of the evidence mean, right after how to read it.
+  const lines = ANSWER_HINT.split("\n");
+  const at = lines.findIndex((line) => line.startsWith("怎么看证据："));
+  assert.deepEqual(lines.slice(at + 1, at + 4), [
+    "表里带 unknown 的格子是没取到，不是没涨没跌。",
+    "每只股票的 cap 是它最近一次涨停那天（date）的流通市值，yi 的单位是亿；gains 是从各个候选日的前一天收盘算到今天的涨幅（%），你选哪个候选日就看哪一个；一字那格的 peers 是那天同题材、同身位的另外几只：same 是几只，turnover 是其中的换手板，都是 0 就是没有对手。这些数字只拿来比，不写进回答。",
+    "noAnchor 是这条线没定中军：要看中军的规矩用不上，不算没看出来。",
+  ]);
   assert.doesNotMatch(ANSWER_HINT, /https?:\/\//);
 });
 

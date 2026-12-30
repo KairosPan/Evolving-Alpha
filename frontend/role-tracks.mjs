@@ -132,6 +132,19 @@ export function roleTone(short) {
  */
 export const hasIdentities = (members) => members.some((member) => isIdentity(shortRole(member.role), member.slotDefault));
 
+// The daily bars with a price, in their order.
+const pricedBars = (bars) => bars.filter((bar) => typeof bar?.date === "string" && finite(bar.close) && bar.close > 0);
+
+/**
+ * The rise in % from the last close before `since` to `close`; null without
+ * either. `bars`: the stock's daily bars, { date, close }, oldest first.
+ */
+export function gainSince({ bars = [], since = null, close = null }) {
+  if (typeof since !== "string" || !finite(close)) return null;
+  const base = pricedBars(bars).findLast((bar) => bar.date < since)?.close ?? null;
+  return base === null ? null : (close / base - 1) * 100;
+}
+
 /**
  * One stock's days, oldest first, from LEAD_DAYS before the window to its
  * last date (today). Each: { date, known, sealed, streak, one, touched, down,
@@ -143,7 +156,10 @@ export const hasIdentities = (members) => members.some((member) => isIdentity(sh
  * - `dates`: the window, oldest first; the last one is today.
  * - `bars`: the stock's daily bars, { date, close, volumeShares }, oldest first.
  * - `records`: Map date -> day record (role-days.mjs).
- * - `quote`: today's quote, or null; `poolEntry`: today's limit-up pool entry
+ * - `quote`: today's quote, or null. A cent of slack is left at both limits,
+ *   for the rounding of forward-adjusted bars; with `exact: true` on the quote
+ *   (a closed day's raw close) there is none.
+ * - `poolEntry`: today's limit-up pool entry
  *   ({ streak, brokenCount, firstSealTime, lastSealTime, boardType }), or
  *   undefined when it is not sealed, or null when there is no pool for today.
  */
@@ -151,7 +167,7 @@ export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = 
   const today = dates.at(-1);
   const pct = limitPercent(symbol);
   const byDate = new Map();
-  const usable = bars.filter((bar) => typeof bar?.date === "string" && finite(bar.close) && bar.close > 0);
+  const usable = pricedBars(bars);
   usable.forEach((bar, i) => byDate.set(bar.date, { bar, previous: usable[i - 1] ?? null }));
   const window = new Set(dates);
   const before = usable.map((bar) => bar.date).filter((date) => date < dates[0]).slice(-LEAD_DAYS);
@@ -162,6 +178,7 @@ export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = 
     const record = records.get(date) ?? null;
     const isToday = date === today;
     const live = Boolean(isToday && quote && finite(quote.last) && finite(quote.previousClose) && quote.last > 0 && quote.previousClose > 0);
+    const slack = live && quote.exact === true ? 0 : 1;
     const daily = byDate.get(date);
     const close = live ? quote.last : daily?.bar.close ?? null;
     const previousClose = live ? quote.previousClose : daily?.previous?.close ?? null;
@@ -169,10 +186,10 @@ export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = 
     const up = priced ? limitUpCents(previousClose, pct) : null;
     const downAt = priced ? limitDownCents(previousClose, pct) : null;
     const entry = isToday && poolEntry !== null ? poolEntry : record?.up?.[symbol];
-    const sealed = Boolean(entry) || (priced && cents(close) >= up - 1);
-    const touched = !sealed && (Boolean(record?.broken?.includes(symbol)) || Boolean(live && finite(quote.high) && cents(quote.high) >= up - 1));
-    const down = !sealed && (Boolean(record?.down?.includes(symbol)) || (priced && cents(close) <= downAt + 1));
-    const downIntraday = !down && Boolean(live && finite(quote.low) && cents(quote.low) <= downAt + 1);
+    const sealed = Boolean(entry) || (priced && cents(close) >= up - slack);
+    const touched = !sealed && (Boolean(record?.broken?.includes(symbol)) || Boolean(live && finite(quote.high) && cents(quote.high) >= up - slack));
+    const down = !sealed && (Boolean(record?.down?.includes(symbol)) || (priced && cents(close) <= downAt + slack));
+    const downIntraday = !down && Boolean(live && finite(quote.low) && cents(quote.low) <= downAt + slack);
     const flat = (value) => finite(value) && cents(value) === up;
     const one = sealed && (entry?.boardType === "一字板" || entry?.t === "一字板" ||
       Boolean(live && flat(quote.open) && flat(quote.high) && flat(quote.low)));
@@ -204,13 +221,12 @@ export function daysOf(symbol, { dates, bars = [], records = new Map(), quote = 
   // and the day before it, not read, one board fewer (a stock just added to a
   // list has no daily closes yet: its fourth board had three before it).
   // And the gain since the theme's ignition day: from the close before it.
-  const base = typeof since === "string" ? usable.findLast((bar) => bar.date < since)?.close ?? null : null;
   days.forEach((day, i) => {
     const prior = days[i - 1];
     day.streak = !day.sealed ? 0 : prior ? (prior.sealed ? prior.streak + 1 : 1) : day.sourceStreak ?? 1;
     day.previousStreak = prior ? prior.streak : day.sealed ? day.streak - 1 : 0;
     day.previousLast = prior?.sealed ? prior.last : null;
-    day.gain = finite(base) && day.date >= since && finite(day.close) ? (day.close / base - 1) * 100 : null;
+    day.gain = since !== null && day.date >= since ? gainSince({ bars: usable, since, close: day.close }) : null;
     day.since = day.gain === null ? null : since;
   });
   return days.filter((day) => day.inWindow);
@@ -308,6 +324,7 @@ export function outsideOf({ listed, words, dates, records }) {
           sealed: true, streak, previousStreak: streak - 1, one: entry?.t === "一字板", touched: false,
           first: Number.isSafeInteger(entry?.f) ? entry.f : null, last: Number.isSafeInteger(entry?.l) ? entry.l : null,
           broken: Number.isSafeInteger(entry?.b) ? entry.b : 0,
+          boardType: typeof entry?.t === "string" ? entry.t : null,
         },
       });
     }
@@ -315,7 +332,7 @@ export function outsideOf({ listed, words, dates, records }) {
       if (nowTheirs.has(symbol) || listed.has(symbol)) continue;
       rows.push({
         member: { symbol, name, outside: true },
-        day: { sealed: false, streak: 0, previousStreak: streak, one: false, touched: record.broken.includes(symbol), first: null, last: null, broken: null },
+        day: { sealed: false, streak: 0, previousStreak: streak, one: false, touched: record.broken.includes(symbol), first: null, last: null, broken: null, boardType: null },
       });
     }
     theirs = nowTheirs;

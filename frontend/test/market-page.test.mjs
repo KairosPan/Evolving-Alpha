@@ -1336,7 +1336,9 @@ test("what the table, the candidates and the alerts carry is text", async (t) =>
 });
 
 // Has the page's redraws go through the shell's hold, as app.js does: its listeners come after the page's.
+// The timers are those of the moment it is built: a page left running must not meet a later test's fakeClock.
 const heldBy = (draw) => {
+  const { setTimeout, clearTimeout } = globalThis;
   let redraw = null;
   return { options: { onChange: (how) => (redraw ? redraw.request(how) : draw()) },
     attach: () => { redraw = createRedraw({ draw, doc: globalThis.document, view: globalThis.document,

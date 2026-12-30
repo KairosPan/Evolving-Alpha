@@ -28,6 +28,11 @@
 // is a suspended stock); an opening price is a quote from 09:25 on (the
 // auction's match) with an open. A quote of another day does not count and is
 // not kept.
+//
+// The evening round that asks a model who leads (line-answerer.mjs) takes the
+// closes of its day through closesFor, which picks the purpose by the clock.
+// A code a whole read gave no close for is not asked for again there: the
+// asks of the day are few, and the source has nothing more to say of it.
 import { randomUUID } from "node:crypto";
 import { fetchQuotes, MAX_SYMBOLS } from "./market-provider.mjs";
 import { getMarketSession, isKnownTradingDate, previousTradingDates } from "./market-calendar.mjs";
@@ -91,10 +96,10 @@ export function keptQuoteOf(quote, date, nowMs) {
   };
 }
 
-/** A kept quote's close on `date`: { change (%), last, previousClose, name }, or null. */
+/** A kept quote's close on `date`: { change (%), last, previousClose, name, volumeShares }, or null. */
 export function closeIn(entry, date) {
   if (!ofDateFrom(entry, date, CLOSE_FROM) || !positive(entry.last) || !positive(entry.previousClose) || !positive(entry.volumeShares)) return null;
-  return { change: (entry.last / entry.previousClose - 1) * 100, last: entry.last, previousClose: entry.previousClose, name: entry.name ?? null };
+  return { change: (entry.last / entry.previousClose - 1) * 100, last: entry.last, previousClose: entry.previousClose, name: entry.name ?? null, volumeShares: entry.volumeShares };
 }
 
 /** A kept quote's opening price on `date`: { open, previousClose, change (%), name }, or null. */
@@ -109,7 +114,7 @@ export function openIn(entry, date) {
 const settled = (entry, date, kind) => ofDateFrom(entry, date, kind === "close" ? CLOSE_FROM : OPEN_FROM);
 const valueIn = (entry, date, kind) => (kind === "close" ? closeIn(entry, date) : openIn(entry, date));
 
-/** The closes kept in a parsed quotes-<date>.json: Map symbol -> { change, last, previousClose, name }. */
+/** The closes kept in a parsed quotes-<date>.json: Map symbol -> closeIn. */
 export function closesIn(file, date) {
   const out = new Map();
   if (!isObject(file?.quotes)) return out;
@@ -138,10 +143,21 @@ const emptyFile = (date) => ({ v: 1, date, asks: [], quotes: {} });
  * something was not read, or null) }. It throws a RangeError for a purpose,
  * day or list that is not one. closesOf(date), opensOf(date) read the kept
  * file only; account(day) is { total, left, used: { purpose: n }, asks }.
+ *
+ * closesFor(date, symbols) gives the closes of `date` for these codes, reading
+ * what is not kept when the clock allows it: on `date` itself as `close`,
+ * before the next trading day's 09:15 as that day's `previousClose`, at any
+ * other time the kept ones only. It answers { values (Map symbol -> closeIn),
+ * asked, missing (every code without one, unquotable ones too), reason } and
+ * never throws. A code that a read which went through (reason null) left
+ * without a close is not sent again for that day and purpose, as long as the
+ * process lives; it stays missing.
  */
 export function createQuoteDays({ getStore, gate = null, fetchQuotesImpl = fetchQuotes, now = () => new Date(), getSession = getMarketSession, newId = randomUUID }) {
   const theGate = gate ?? createQuoteGate({ getStore, now });
   const clock = () => now().getTime();
+  // The codes closesFor no longer sends, for the day and purpose of its last read.
+  let givenUp = { of: null, codes: new Set() };
 
   // A day's file: { file } when it reads, { damaged: true } when it is not
   // one, { error } when it cannot be read; a missing file is an empty one.
@@ -301,6 +317,34 @@ export function createQuoteDays({ getStore, gate = null, fetchQuotesImpl = fetch
     return answer(asked, reason);
   }
 
+  async function closesFor(date, symbols) {
+    const wanted = [...new Set((Array.isArray(symbols) ? symbols : []).filter((symbol) => typeof symbol === "string"))];
+    const answer = (values, asked, reason) => ({ values, asked, missing: wanted.filter((symbol) => !values.has(symbol)), reason });
+    const kept = () => {
+      const closes = kindOf(date, closeIn);
+      return new Map(wanted.filter((symbol) => closes.has(symbol)).map((symbol) => [symbol, closes.get(symbol)]));
+    };
+    try {
+      const session = getSession(new Date(clock()));
+      let purpose = null;
+      if (session.date === date) purpose = "close";
+      else if (session.status === "preopen" && session.expectedQuoteDate === date) purpose = "previousClose";
+      if (purpose) {
+        const of = `${session.date} ${purpose}`;
+        if (givenUp.of !== of) givenUp = { of, codes: new Set() };
+        const { codes } = givenUp;
+        const { values, asked, reason } = await read({ day: session.date, purpose, symbols: wanted.filter((symbol) => !codes.has(symbol)) });
+        const out = answer(new Map([...kept(), ...values]), asked, reason);
+        if (reason === null) for (const symbol of out.missing) codes.add(symbol);
+        return out;
+      }
+      const out = answer(kept(), 0, null);
+      return out.missing.length ? { ...out, reason: "那天已经过了，只用存着的收盘价。" } : out;
+    } catch (error) {
+      return answer(kept(), 0, error?.message || "收盘价这次没读。");
+    }
+  }
+
   const kindOf = (date, pick) => {
     const out = new Map();
     for (const [symbol, entry] of Object.entries(load(date).file?.quotes ?? {})) {
@@ -312,6 +356,7 @@ export function createQuoteDays({ getStore, gate = null, fetchQuotesImpl = fetch
 
   return {
     read,
+    closesFor,
     account,
     closesOf: (date) => kindOf(date, closeIn),
     opensOf: (date) => kindOf(date, openIn),

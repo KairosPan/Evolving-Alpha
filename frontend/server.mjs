@@ -5,6 +5,7 @@ import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createMarketService, validateSymbols } from "./market-service.mjs";
 import { fetchDailyBars, fetchQuoteText, fetchQuotes, parseTencentBooks } from "./market-provider.mjs";
+import { createQuoteDays } from "./quote-days.mjs";
 import { createDailyBarGate, gateStateIn } from "./daily-bar-gate.mjs";
 import { createAnalysisService } from "./analysis-service.mjs";
 import { barCacheIn, createCoreSectorService, isSectorStockSymbol } from "./core-sector-service.mjs";
@@ -267,6 +268,10 @@ export function createWorkbenchServer({
   // out, it is Tonghuashun's when the pools are Eastmoney's own and none when
   // they were handed in (a test's never reach the network this way).
   backupPoolFetchers = poolFetchers === EASTMONEY_POOLS ? { up: fetchThsLimitUpPool, market: fetchThsMarketPool } : null,
+  // The closes the answerer reads before it asks (quote-days.mjs), through a
+  // gate and a daily account of their own. Left out, it is Tencent's quotes
+  // when the pools are Eastmoney's own and none when they were handed in, as above.
+  quoteDays,
   board,
   // The closed days' pools behind the market page's tracks (role-days.mjs).
   // Left out, they are asked of Tonghuashun through its gate when there is a
@@ -479,6 +484,7 @@ export function createWorkbenchServer({
   // Daily bars are kept apart from the owner's files: reading the board saves
   // them, and a GET must never create the data directory.
   const cacheStore = () => (cache ??= createStore({ dir: resolveCacheDir() }));
+  if (quoteDays === undefined) quoteDays = poolFetchers === EASTMONEY_POOLS ? createQuoteDays({ getStore: cacheStore, now }) : null;
   // The sector board follows the editable theme list, read at each snapshot.
   coreSectors ??= createCoreSectorService({
     groups: () => themesService().list(),
@@ -719,6 +725,7 @@ export function createWorkbenchServer({
     nameOf: (symbol, date) => roleDayBook().days().get(date)?.up?.[symbol]?.n ?? null,
     // The closed day must be in the day book with its reasons before any model is asked.
     dayBook: roleDayBook(),
+    closesFor: quoteDays ? (date, symbols) => quoteDays.closesFor(date, symbols) : null,
     now,
     log: (line) => console.log(line),
   });
@@ -2341,7 +2348,7 @@ export function createWorkbenchServer({
   // A drill's files and the watch go when the server does; a mode service never used has neither.
   server.once("close", () => mode?.close?.());
   internals.set(server, {
-    modelLane, lineModel: lineModelService, planModel: planModelService, paperAccount, paperPoolFacts,
+    modelLane, quoteDays, lineModel: lineModelService, planModel: planModelService, paperAccount, paperPoolFacts,
     planEvidenceInput: (...args) => planEvidenceReader().input(...args),
     planEvidence: (...args) => planEvidenceReader().evidence(...args),
   });
@@ -2365,7 +2372,7 @@ export function liveServerOptions(env = process.env) {
 // What the tests look at inside a server: the shared model lane, the models
 // built on it, and the plan's evidence as a round would read it.
 const internals = new WeakMap();
-/** Tests only: the server's model lane, models, the account's pool facts and plan evidence readers. */
+/** Tests only: the server's model lane, closes' reader, models, the account's pool facts and plan evidence readers. */
 export function workbenchInternalsForTests(server) {
   return internals.get(server);
 }

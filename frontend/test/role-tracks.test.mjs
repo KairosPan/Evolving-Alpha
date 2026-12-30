@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EVENT_KINDS, cellOf, daysOf, eventsOf, evidenceOf, hasIdentities, hhmm, outsideOf, roleTone, shortRole } from "../role-tracks.mjs";
+import { EVENT_KINDS, cellOf, daysOf, eventsOf, evidenceOf, gainSince, hasIdentities, hhmm, outsideOf, roleTone, shortRole } from "../role-tracks.mjs";
 
 // Eleven trading days, the last one today.
 const DATES = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14"];
@@ -279,6 +279,9 @@ test("a theme's limit-ups off its list: found by the day's reasons, runs counted
   assert.deepEqual(brief(out.get("2026-12-04")), ["甲 4板", "丙 断(1)碰"]);
   assert.deepEqual(out.get("2026-12-03")[0].member, { symbol: "sz000001", name: "甲", outside: true });
   assert.equal(out.get("2026-12-04")[0].day.broken, 2);
+  // Each says its board type as the record has it; one that did not seal has none.
+  assert.deepEqual(out.get("2026-12-03").map(({ day }) => day.boardType), ["换手板", "一字板"]);
+  assert.deepEqual(out.get("2026-12-04").map(({ day }) => day.boardType), ["换手板", null]);
   // A theme without words is compared within its list.
   assert.equal(outsideOf({ listed: new Set(), words: [], dates, records }).size, 0);
 });
@@ -385,4 +388,15 @@ test("卡位 needs a stock that had at least one board the day before", () => {
   const events = eventsOf(members, { records: new Map() });
   assert.deepEqual(events.get("B"), []);
   assert.deepEqual(events.get("C").map((e) => [e.name, e.fact]), [["被卡位", "1 连板后断板，碰过板没封住；甲封住 3 板"]]);
+});
+
+test("the gain since a day runs from the last close before it; without one there is none", () => {
+  const daily = [{ date: "2026-12-01", close: 10 }, { date: "2026-12-02", close: 11 }];
+  assert.equal(gainSince({ bars: daily, since: "2026-12-02", close: 12.5 }), 25);
+  assert.equal(gainSince({ bars: daily, since: "2026-12-01", close: 12.5 }), null);
+  assert.equal(gainSince({ bars: [], since: "2026-12-02", close: 12.5 }), null);
+  assert.equal(gainSince({ bars: daily, since: "2026-12-02", close: null }), null);
+  assert.equal(gainSince({ bars: daily, since: null, close: 12.5 }), null);
+  // A bar with no price is no bar.
+  assert.equal(gainSince({ bars: [...daily, { date: "2026-12-03", close: null }], since: "2026-12-04", close: 11 }), 0);
 });
