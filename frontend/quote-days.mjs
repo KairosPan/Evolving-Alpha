@@ -31,6 +31,8 @@
 //
 // The evening round that asks a model who leads (line-answerer.mjs) takes the
 // closes of its day through closesFor, which picks the purpose by the clock.
+// A code a whole read gave no close for is not asked for again there: the
+// asks of the day are few, and the source has nothing more to say of it.
 import { randomUUID } from "node:crypto";
 import { fetchQuotes, MAX_SYMBOLS } from "./market-provider.mjs";
 import { getMarketSession, isKnownTradingDate, previousTradingDates } from "./market-calendar.mjs";
@@ -147,11 +149,15 @@ const emptyFile = (date) => ({ v: 1, date, asks: [], quotes: {} });
  * before the next trading day's 09:15 as that day's `previousClose`, at any
  * other time the kept ones only. It answers { values (Map symbol -> closeIn),
  * asked, missing (every code without one, unquotable ones too), reason } and
- * never throws.
+ * never throws. A code that a read which went through (reason null) left
+ * without a close is not sent again for that day and purpose, as long as the
+ * process lives; it stays missing.
  */
 export function createQuoteDays({ getStore, gate = null, fetchQuotesImpl = fetchQuotes, now = () => new Date(), getSession = getMarketSession, newId = randomUUID }) {
   const theGate = gate ?? createQuoteGate({ getStore, now });
   const clock = () => now().getTime();
+  // The codes closesFor no longer sends, for the day and purpose of its last read.
+  let givenUp = { of: null, codes: new Set() };
 
   // A day's file: { file } when it reads, { damaged: true } when it is not
   // one, { error } when it cannot be read; a missing file is an empty one.
@@ -324,8 +330,13 @@ export function createQuoteDays({ getStore, gate = null, fetchQuotesImpl = fetch
       if (session.date === date) purpose = "close";
       else if (session.status === "preopen" && session.expectedQuoteDate === date) purpose = "previousClose";
       if (purpose) {
-        const { values, asked, reason } = await read({ day: session.date, purpose, symbols: wanted });
-        return answer(values, asked, reason);
+        const of = `${session.date} ${purpose}`;
+        if (givenUp.of !== of) givenUp = { of, codes: new Set() };
+        const { codes } = givenUp;
+        const { values, asked, reason } = await read({ day: session.date, purpose, symbols: wanted.filter((symbol) => !codes.has(symbol)) });
+        const out = answer(new Map([...kept(), ...values]), asked, reason);
+        if (reason === null) for (const symbol of out.missing) codes.add(symbol);
+        return out;
       }
       const out = answer(kept(), 0, null);
       return out.missing.length ? { ...out, reason: "那天已经过了，只用存着的收盘价。" } : out;

@@ -476,6 +476,39 @@ test("the answerer the server builds reads the who-leads rules and the owner's o
   assert.deepEqual(answer().examples.map((x) => [x.id, x.name, x.why]), [["x1", "名0", "没带出别人"]]);
 });
 
+test("the answerer the server builds reads the closes the bars lack through the quoteDays it was given; none under a test's pools", async (t) => {
+  const saved = process.env.LUNHUI_LINES_MODEL;
+  t.after(() => (saved === undefined ? delete process.env.LUNHUI_LINES_MODEL : (process.env.LUNHUI_LINES_MODEL = saved)));
+  process.env.LUNHUI_LINES_MODEL = "on";
+  const logged = [];
+  t.mock.method(console, "log", (...args) => logged.push(args.join(" ")));
+  const up = Object.fromEntries(CANDIDATE_POOL.stocks.map((stock) => [stock.symbol, { s: stock.streak, b: 0, f: stock.firstSealTime, l: stock.firstSealTime, t: "换手板", n: stock.name, r: "新题材" }]));
+  const kept = { up, broken: [], down: [], totals: { up: 3, broken: 0, down: 0 }, truncated: false, reasons: true, facts: true };
+  const round = async (options) => {
+    const store = await tempStore(t);
+    store.appendLine("lines.jsonl", { v: 1, at: "2026-12-07T01:00:00.000Z", by: "owner", run: null, why: "", evidence: [], id: "k1", kind: "line.create", line: { id: "L1", name: "新题材", catalyst: "", events: [], links: [], pending: false } });
+    const cache = await tempStore(t);
+    cache.writeJson("role-days.json", { v: 1, asked: 0, days: { "2026-12-04": kept, "2026-12-07": kept } });
+    const asked = [];
+    const lineModel = { ...fakeModel(), request: async (input) => { asked.push(input); return { status: "skipped", reason: "模型关着。" }; } };
+    const { call } = await serve(t, { store, cache, lineModel, memory: createMemoryService({ store: await tempStore(t) }), poolFetchers: { up: async () => CANDIDATE_POOL, market: NO_POOLS.market }, now: MONDAY_EVENING, ...options });
+    assert.equal((await call("POST", "/api/review/run")).status, 200);
+    for (let i = 0; i < 100 && !asked.some((input) => input.kind === "answer"); i++) await new Promise((res) => setTimeout(res, 10));
+    assert.ok(asked.some((input) => input.kind === "answer"));
+  };
+  const reads = [];
+  await round({ quoteDays: { closesFor: async (date, symbols) => { reads.push([date, [...symbols].sort()]); return { values: new Map(), asked: 0, missing: symbols, reason: "测试里不读。" }; } } });
+  assert.deepEqual(reads, [["2026-12-07", ["sz000555", "sz002195", "sz003005"]]]);
+  assert.ok(logged.includes("收盘报价（12-07）：问了 0 次，补上 0 只，还缺 3 只。测试里不读。"));
+  logged.length = 0;
+  await round({});
+  assert.ok(!logged.some((line) => line.startsWith("收盘报价")));
+  // Eastmoney's own pools bring the real one (never listening here, so nothing is asked); a test's pools bring none.
+  const built = (options) => workbenchInternalsForTests(createWorkbenchServer({ market: {}, coreSectors: {}, analysis: {}, ...options })).quoteDays;
+  assert.equal(typeof built({}).closesFor, "function");
+  assert.equal(built({ poolFetchers: NO_POOLS }), null);
+});
+
 // ---- decisions of the owner and of agent sessions ----
 
 const ROBOT_SEED = [

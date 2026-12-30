@@ -399,3 +399,48 @@ test("closesFor gives what is kept, with the error's words, when the read throws
   assert.deepEqual([out.asked, out.missing, out.reason], [0, ["sz000002"], "日历坏了。"]);
   for (const [date, symbols] of [[null, codes(1)], ["12-18", codes(1)], [DAY, null]]) await assert.doesNotReject(env.days.closesFor(date, symbols));
 });
+
+test("closesFor does not ask again for a code a whole read left without a close", async () => {
+  const early = { quotedAt: stamp(DAY, "14:40:00") };
+  const env = setup();
+  // The source leaves the second out and gives the third with an older time.
+  env.fetch = async (symbols) => { env.calls.push([...symbols]); return symbols.filter((symbol) => symbol !== "sz000002").map((symbol) => quote(symbol, symbol === "sz000003" ? early : {})); };
+  env.days = createQuoteDays({ getStore: env.store, gate: env.gate, fetchQuotesImpl: env.fetch, now: env.now });
+  const out = await env.days.closesFor(DAY, codes(3));
+  assert.deepEqual([out.asked, out.missing, out.reason], [1, ["sz000002", "sz000003"], null]);
+  const again = await env.days.closesFor(DAY, codes(3));
+  assert.deepEqual([again.asked, again.missing, again.reason], [0, ["sz000002", "sz000003"], null]);
+  assert.equal(env.days.account(DAY).total, 1);
+  const more = await env.days.closesFor(DAY, codes(4));
+  assert.deepEqual(env.calls.slice(1), [["sz000004"]], "the new code alone");
+  assert.deepEqual([more.asked, [...more.values.keys()].sort(), more.missing], [1, ["sz000001", "sz000004"], ["sz000002", "sz000003"]]);
+  // read itself asks as before.
+  const plain = await env.days.read({ day: DAY, purpose: "close", symbols: ["sz000003"] });
+  assert.equal(plain.asked, 1);
+});
+
+test("closesFor gives a close another read has found since for a code it no longer asks for", async () => {
+  let late = false;
+  const env = setup({ answer: (symbol) => quote(symbol, late ? {} : { quotedAt: stamp(DAY, "14:40:00") }) });
+  assert.deepEqual((await env.days.closesFor(DAY, codes(1))).missing, codes(1));
+  late = true;
+  await env.days.read({ day: DAY, purpose: "close", symbols: codes(1) });
+  const out = await env.days.closesFor(DAY, codes(1));
+  assert.deepEqual([out.asked, [...out.values.keys()], out.missing], [0, codes(1), []]);
+});
+
+test("closesFor asks again after a read that failed, and the next morning", async () => {
+  let failing = true;
+  const env = setup();
+  const answer = async (symbols) => { env.calls.push([...symbols]); if (failing) throw Object.assign(new Error("超时。"), { code: "PROVIDER_TIMEOUT" }); return [quote("sz000001")]; };
+  env.days = createQuoteDays({ getStore: env.store, gate: env.gate, fetchQuotesImpl: answer, now: env.now });
+  assert.match((await env.days.closesFor(DAY, codes(2))).reason, /没读到/);
+  failing = false;
+  env.clock += 11 * 60_000;
+  assert.deepEqual((await env.days.closesFor(DAY, codes(2))).missing, ["sz000002"]);
+  assert.equal(env.calls.length, 2, "a failed read remembers nothing");
+  // Before the next opening it is another purpose: one more try.
+  env.clock = at("2026-12-21", "08:30:00");
+  await env.days.closesFor(DAY, codes(2));
+  assert.deepEqual(env.calls[2], ["sz000002"]);
+});

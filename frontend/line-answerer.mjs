@@ -17,6 +17,9 @@
 //      A line with an example of the owner's not judged yet is asked without
 //      news, before the others, also when it is live but past liveLines' cap
 //      (allLiveLines); it takes one of the 8 places.
+//      Then the day's closes the bars lack for the members of the lines picked
+//      are read (closesFor), and the facts of those lines gathered once more
+//      with them; whatever fails there, the line is asked with what it had.
 //   4. One line at a time: a headline or a limit-up reason with a paragraph
 //      number or a link is dropped (so is such an example, and such a rule, for every line), then evidence →
 //      model.request → resolveAnswer → book.add
@@ -80,7 +83,7 @@ export function withoutParas(text) {
 /**
  * @param {{
  *   model: { ready(kind), request({ kind, evidence }) },
- *   board: { factsOf({ date, stripRoles, proposedDragonOf }), lineFactsOf?({ date, line, proposedDragon }) },
+ *   board: { factsOf({ date, stripRoles, proposedDragonOf, closes? }), lineFactsOf?({ date, line, proposedDragon, closes? }) },
  *   lines: { applyAnswer(input) } | (() => that),
  *   book: answer book (line-answers.mjs) | (() => that),
  *   archive: { find(query) } | null,
@@ -94,6 +97,7 @@ export function withoutParas(text) {
  *   nameOf?: (symbol, date) => string | null, // a limit-up's name off the day book
  *   log?: (line: string) => void,
  *   dayBook?: { reasonsOf(date), fill(dates) } | null, // the closed days; null: not waited for
+ *   closesFor?: (date, symbols) => Promise<{ values: Map, asked, reason }> | null, // the day's closes (quote-days.mjs); null: none read
  *   now?: () => Date,                         // when a line is asked (the answer's `asked`)
  *   dayWaitMs?: number, dayPollMs?: number, sleep?: (ms) => Promise, clock?: () => number,
  * }} deps
@@ -102,7 +106,7 @@ export function createAnswerer({
   model, board, lines, book, archive = null, judgment = null, rules = () => [], stageOf = () => null,
   teachings = null, liveLines, allLiveLines = null, wordsOf = () => [], nameOf = null, log = () => {},
   dayBook = null, dayWaitMs = DAY_WAIT_MS, dayPollMs = DAY_POLL_MS, sleep = realSleep, clock = () => Date.now(),
-  now = () => new Date(),
+  closesFor = null, now = () => new Date(),
 }) {
   // The cold lines that failed in the rounds of `date`: they have had their turn that night.
   let coldFailed = { date: null, lines: new Set() };
@@ -291,14 +295,15 @@ export function createAnswerer({
 
   // The facts of a line no theme is linked to (one ThemeFacts, themeId null),
   // or null: the board cannot give them, they cannot be read, or the line
-  // has no limit-up in them.
-  function themelessFacts(line, date) {
+  // has no limit-up in them. `closes`: the day's closes read, if any.
+  function themelessFacts(line, date, closes = null) {
     if (typeof board.lineFactsOf !== "function") return null;
     try {
       const facts = board.lineFactsOf({
         date,
         line: { id: line.lineId, name: isText(line.lineName) ? line.lineName : "", tagKeys: list(line.tagKeys), tags: list(line.tags), lineWords: list(line.lineWords) },
         proposedDragon: lastDragonOf(line.lineId, date),
+        ...(closes ? { closes } : {}),
       });
       return list(facts?.members).length ? facts : null;
     } catch (error) {
@@ -308,9 +313,9 @@ export function createAnswerer({
   }
 
   // The facts of each line, in the theme list's order: Map lineId → [ThemeFacts].
-  async function factsByLine(date, live, stripRoles) {
+  async function factsByLine(date, live, stripRoles, closes = null) {
     const byLine = new Map();
-    for (const item of list(await board.factsOf({ date, stripRoles, proposedDragonOf: proposedDragonsOf(live, date) }))) {
+    for (const item of list(await board.factsOf({ date, stripRoles, proposedDragonOf: proposedDragonsOf(live, date), ...(closes ? { closes } : {}) }))) {
       const lineId = item?.line?.id;
       if (!isText(lineId)) continue;
       if (!byLine.has(lineId)) byLine.set(lineId, []);
@@ -327,6 +332,66 @@ export function createAnswerer({
     const themes = own?.length ? own : [themelessFacts(line, date)].filter(Boolean);
     if (!themes.length) return null;
     return { lineId: line.lineId, lineName: isText(line.lineName) ? line.lineName : themes[0].line.name, themes, live: line, lineUp: line.lineUp, previous: previousOf(line.lineId, date) };
+  }
+
+  const membersOf = (themes) => themes.flatMap((facts) => list(facts.members));
+
+  // The members of `entries` without a close on `date`, the columns of their tables first.
+  function withoutClose(entries, date) {
+    const themes = entries.flatMap((entry) => entry.themes);
+    const lacking = new Set(membersOf(themes).filter(({ days }) => {
+      const last = list(days).at(-1);
+      return last?.date === date && (last.close ?? null) === null;
+    }).map(({ symbol }) => symbol));
+    const columns = themes.flatMap((facts) => list(facts.columns)).map(({ symbol }) => symbol).filter((symbol) => lacking.has(symbol));
+    return [...new Set([...columns, ...lacking])];
+  }
+
+  // The closes of `date` for `symbols`: a Map, empty when none came; said in the log either way.
+  async function readCloses(date, symbols) {
+    let got;
+    try {
+      got = await closesFor(date, symbols);
+    } catch (error) {
+      got = { reason: messageOf(error) };
+    }
+    const values = got?.values instanceof Map ? got.values : new Map();
+    const found = symbols.filter((symbol) => values.has(symbol)).length;
+    say(`收盘报价（${date.slice(5)}）：问了 ${got?.asked ?? 0} 次，补上 ${found} 只，还缺 ${symbols.length - found} 只。${got?.reason ?? ""}`);
+    return found ? values : new Map();
+  }
+
+  // The lines about to be asked, their facts gathered again with the closes of
+  // `date` the bars have not brought; everything else an entry holds stays. One
+  // whose facts do not come again, or come with fewer closes than before (the
+  // board answers without the bars when they are late), keeps those it had.
+  // `live`: the lines the first facts were gathered with. Never throws.
+  async function withCloses(entries, { date, live, stripRoles }) {
+    if (typeof closesFor !== "function") return entries;
+    try {
+      const symbols = withoutClose(entries, date);
+      if (!symbols.length) return entries;
+      const closes = await readCloses(date, symbols);
+      if (!closes.size) return entries;
+      const themed = ({ themes }) => themes.some((facts) => isText(facts.themeId));
+      const priced = (themes) => membersOf(themes).reduce((n, { days }) => n + list(days).filter((day) => (day.close ?? null) !== null).length, 0);
+      let byLine = new Map();
+      try {
+        if (entries.some(themed)) byLine = await factsByLine(date, live, stripRoles, closes);
+      } catch (error) {
+        say(`补了收盘价再取事实时出错，用原来的：${messageOf(error)}`);
+      }
+      return entries.map((entry) => {
+        const themes = themed(entry) ? byLine.get(entry.lineId) : [themelessFacts(entry.live, date, closes)].filter(Boolean);
+        if (!themes?.length) return entry;
+        if (priced(themes) >= priced(entry.themes)) return { ...entry, themes };
+        say(`补了收盘价再取的事实，日线比头一次少，用原来的（${entry.lineName}）。`);
+        return entry;
+      });
+    } catch (error) {
+      say(`收盘价没补成，用原来的事实：${messageOf(error)}`);
+      return entries;
+    }
   }
 
   // The judgment, the rules and the stage, the same for every line of `date`. Throws when the judgment cannot be read.
@@ -453,7 +518,9 @@ export function createAnswerer({
       if (!line) return gone();
       entry = entryOf(line, await factsByLine(day, [line], false), day);
       if (!entry) return gone();
-      return await answerLine({ entry, date: day, at, shared: await sharedFor(day, tell), kind, again: { triedOn }, started });
+      const shared = await sharedFor(day, tell);
+      [entry] = await withCloses([entry], { date: day, live: [line], stripRoles: false });
+      return await answerLine({ entry, date: day, at, shared, kind, again: { triedOn }, started });
     } catch (error) {
       const named = entry ?? { lineId, lineName: lineId };
       say(`重判这条线出错了（${named.lineName}）：${messageOf(error)}`);
@@ -559,7 +626,8 @@ export function createAnswerer({
         return results;
       }
 
-      const byId = new Map(entries.map((entry) => [entry.lineId, entry]));
+      const asking = await withCloses(entries.filter((entry) => picked.includes(entry.lineId)), { date, live, stripRoles });
+      const byId = new Map(asking.map((entry) => [entry.lineId, entry]));
       let stopped = null;
       for (const lineId of picked) {
         if (stopped) {

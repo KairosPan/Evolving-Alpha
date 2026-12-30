@@ -1005,3 +1005,172 @@ test("an answer says when the model was asked, not when it answered", async () =
   await answerer.judge(TEACH);
   assert.equal(book.lastOfDay("l1", DATE).asked, "2026-12-02T12:32:00.000Z");
 });
+
+// ---- the closes the bars lack, read before a line is asked ----
+
+// A member whose last day the bars lack: no close, no change, unless `closes` has it.
+function unread(symbol, name, { closes, sealed = false }) {
+  const quote = closes?.get(symbol) ?? null;
+  const last = { ...(sealed ? up(DATE, 1) : day(DATE)), close: quote?.last ?? null, change: quote ? Math.round((quote.last / quote.previousClose - 1) * 1000) / 10 : null };
+  return { symbol, name, short: "", days: [...DATES.slice(0, -1).map((d) => day(d, { close: 10 })), last] };
+}
+// The facts of a line: 甲 sealed and 乙 not, both without the day's close; 丙 with it; 丁, without it, is no column.
+function gappyFacts({ themeId, lineId, prefix, closes }) {
+  const read = { symbol: `sz${prefix}3`, name: `${lineId}丙`, short: "", days: DATES.map((d) => day(d, { close: 10 })) };
+  const facts = themeFacts({ themeId, lineId, prefix, members: [unread(`sz${prefix}1`, `${lineId}甲`, { closes, sealed: true }), unread(`sz${prefix}2`, `${lineId}乙`, { closes }), read] });
+  return { ...facts, members: [...facts.members, unread(`sz${prefix}4`, `${lineId}丁`, { closes })] };
+}
+const quoteOf = (last = 9.5) => ({ last, previousClose: 10, volumeShares: 1000, change: (last / 10 - 1) * 100, name: null });
+// `count` lines of gappyFacts, and what was asked of the board and of closesFor.
+// `answers`: closesFor's reply for the codes it is given; `second`: what the second factsOf does instead.
+function closesSetup({ count = 1, answers = (codes) => ({ values: new Map(codes.map((code) => [code, quoteOf()])), asked: 1, missing: [], reason: null }), second = null, deps = {}, ...options } = {}) {
+  const seen = { asked: [], facts: [], order: [] };
+  const board = {
+    async factsOf(input) {
+      seen.facts.push(input);
+      seen.order.push("facts");
+      if (second && seen.facts.length === 2) return second(input);
+      return Array.from({ length: count }, (_, i) => gappyFacts({ themeId: `t${i + 1}`, lineId: `l${i + 1}`, prefix: `0000${i + 1}`, closes: input.closes }));
+    },
+  };
+  const closesFor = async (date, codes) => { seen.asked.push([date, codes]); seen.order.push("closes"); return answers(codes); };
+  return { ...setup({ count, ...options, deps: { board, closesFor, ...deps } }), seen };
+}
+// The day's cells of the table the model was given.
+const lastCells = (evidence) => evidence.table.rows.at(-1).cells;
+
+test("the closes the picked lines lack are read once, before the first line is asked", async () => {
+  const { answerer, calls, seen } = closesSetup({ count: 3 });
+  const results = await answerer.answer({ ...ASK, only: ["l1", "l2"] });
+  assert.deepEqual(results.map((r) => [r.lineId, r.status]), [["l1", "done"], ["l2", "done"]]);
+  // The columns of every line first; not 丙, whose bars have the day, nor anyone of l3.
+  assert.deepEqual(seen.asked, [[DATE, ["sz000011", "sz000012", "sz000021", "sz000022", "sz000014", "sz000024"]]]);
+  assert.deepEqual(seen.order, ["facts", "closes", "facts"]);
+  assert.equal(Object.hasOwn(seen.facts[0], "closes"), false);
+  assert.deepEqual([...seen.facts[1].closes.keys()], seen.asked[0][1]);
+  assert.deepEqual([seen.facts[1].date, seen.facts[1].stripRoles, typeof seen.facts[1].proposedDragonOf], [DATE, false, "function"]);
+  for (const evidence of calls.requests) assert.equal(lastCells(evidence)[1].change, -5);
+  assert.deepEqual(calls.logs.filter((line) => line.startsWith("收盘报价")), ["收盘报价（12-02）：问了 1 次，补上 6 只，还缺 0 只。"]);
+});
+
+test("a stock of two themes of a line is asked for once", async () => {
+  const board = { factsOf: async ({ closes }) => ["t1", "t2"].map((themeId) => gappyFacts({ themeId, lineId: "l1", prefix: "00001", closes })) };
+  const { answerer, seen } = closesSetup({ deps: { board } });
+  await answerer.answer(ASK);
+  assert.deepEqual(seen.asked, [[DATE, ["sz000011", "sz000012", "sz000014"]]]);
+});
+
+test("a cell with a close read has its change; one without says it was not read", async () => {
+  const { answerer, calls } = closesSetup({ count: 2, answers: () => ({ values: new Map([["sz000012", quoteOf()]]), asked: 2, missing: [], reason: "腾讯报价没读到（PROVIDER_TIMEOUT）。" }) });
+  await answerer.answer(ASK);
+  const [first, second] = calls.requests.map((evidence) => lastCells(evidence)[1]);
+  assert.deepEqual([first.change, Object.hasOwn(first, "unknown")], [-5, false]);
+  assert.deepEqual([second.change, second.unknown], [null, true]);
+  assert.ok(calls.logs.includes("收盘报价（12-02）：问了 2 次，补上 1 只，还缺 5 只。腾讯报价没读到（PROVIDER_TIMEOUT）。"));
+});
+
+test("closes that cannot be read, or facts that cannot be read again, leave the line asked with the facts it had", async () => {
+  const none = (codes) => ({ values: new Map(), asked: 0, missing: codes, reason: "今天的 7 次报价已经用完。" });
+  // A board whose bars did not come this time answers all the same, with nothing in the days before.
+  const barsGone = ({ closes }) => {
+    const facts = gappyFacts({ themeId: "t1", lineId: "l1", prefix: "00001", closes });
+    return [{ ...facts, members: facts.members.map((m) => ({ ...m, days: m.days.map((d) => (d.date === DATE ? d : { ...d, close: null, change: null })) })) }];
+  };
+  for (const [label, options, reason, reads] of [
+    ["throws", { answers: () => { throw new Error("报价坏了。"); } }, "报价坏了。", 1],
+    ["empty", { answers: none }, "今天的 7 次报价已经用完。", 1],
+    ["nothing at all", { answers: () => null }, "补上 0 只，还缺 3 只。", 1],
+    ["second read throws", { second: () => { throw new Error("日线坏了"); } }, "日线坏了", 2],
+    ["second read without the line", { second: () => [] }, "补上 3 只", 2],
+    ["second read without the bars", { second: barsGone }, "日线比头一次少", 2],
+  ]) {
+    const { answerer, calls, seen } = closesSetup(options);
+    assert.deepEqual((await answerer.answer(ASK)).map((r) => [r.lineId, r.status]), [["l1", "done"]], label);
+    assert.equal(seen.facts.length, reads, label);
+    const cell = lastCells(calls.requests[0])[1];
+    assert.deepEqual([cell.change, cell.unknown], [null, true], label);
+    assert.ok(calls.logs.some((line) => line.includes(reason)), `${label}: ${calls.logs.join(" | ")}`);
+  }
+});
+
+test("a line without a theme gets its closes too, from lineFactsOf alone", async () => {
+  const given = [];
+  const board = {
+    factsOf: async (input) => { given.push(["factsOf", Object.hasOwn(input, "closes")]); return []; },
+    lineFactsOf: (input) => { given.push(["lineFactsOf", input.closes ?? null, input.proposedDragon]); return { ...gappyFacts({ themeId: null, lineId: "l9", prefix: "90000", closes: input.closes }), owner: null, ignition: null }; },
+  };
+  const { answerer, calls, seen } = closesSetup({ count: 0, deps: { board }, moreLive: [{ lineId: "l9", lineName: "商业航天", themeIds: [], lineUp: 9 }] });
+  assert.deepEqual((await answerer.answer(ASK)).map((r) => r.status), ["done"]);
+  assert.deepEqual(seen.asked, [[DATE, ["sz900001", "sz900002", "sz900004"]]]);
+  assert.deepEqual(given.map(([name]) => name), ["factsOf", "lineFactsOf", "lineFactsOf"], "the themes are not read again for it");
+  assert.equal(given[1][1], null);
+  assert.deepEqual([...given[2][1].keys()], seen.asked[0][1]);
+  assert.equal(lastCells(calls.requests[0])[1].change, -5);
+});
+
+test("a line judged again has the closes of the day judged, not of today", async () => {
+  const examples = examplesOf(L1_FIRST);
+  const { answerer, calls, seen } = closesSetup({ count: 2, now: () => new Date("2026-12-04T10:00:00+08:00"), deps: { teachings: () => examples.book } });
+  assert.equal((await answerer.judge({ ...TEACH, at: "2026-12-04T10:00:00+08:00" })).status, "done");
+  assert.deepEqual(seen.asked, [[DATE, ["sz000011", "sz000012", "sz000014"]]], "l1 alone");
+  assert.equal(lastCells(calls.requests[0])[1].change, -5);
+  assert.deepEqual(calls.requests[0].examples.map((x) => x.name), ["l1甲"]);
+  // One that throws does not fail the line.
+  const broken = closesSetup({ answers: () => { throw new Error("报价坏了。"); } });
+  assert.equal((await broken.answerer.judge(TEACH)).status, "done");
+});
+
+test("a line gone cold has its closes read for its own day", async () => {
+  const COLD_DAY = "2026-12-01";
+  const examples = examplesOf(COLD[0]);
+  const asked = [];
+  // The last day of the facts is the day asked for.
+  const board = { factsOf: async ({ date, closes }) => [["t1", "l1", "00001"], ["t8", "l8", "00008"]].map(([themeId, lineId, prefix]) => {
+    const facts = gappyFacts({ themeId, lineId, prefix, closes });
+    if (date === DATE) return facts;
+    return { ...facts, members: facts.members.map((m) => ({ ...m, days: m.days.slice(0, -1).map((d) => (d.date === date ? { ...d, close: closes?.get(m.symbol)?.last ?? null } : d)) })) };
+  }) };
+  const { answerer } = coldSetup({ examples, deps: { board, closesFor: async (date, codes) => { asked.push([date, codes]); return { values: new Map(), asked: 0, missing: codes, reason: null }; } } });
+  assert.deepEqual((await answerer.answer(ASK)).map((r) => [r.lineId, r.status]), [["l1", "done"], ["l8", "done"]]);
+  assert.deepEqual(asked.map(([date]) => date), [DATE, COLD_DAY]);
+  assert.deepEqual(asked[1][1], ["sz000081", "sz000082", "sz000083", "sz000084"]);
+});
+
+test("no close is asked for when the model cannot run, no line is picked, or none is missing", async () => {
+  const off = closesSetup({ ready: { ok: false, reason: "模型开关关着。" } });
+  await off.answerer.answer(ASK);
+  await off.answerer.judge(TEACH);
+  const nobody = closesSetup();
+  await nobody.answerer.answer({ ...ASK, only: [] });
+  const unjudged = closesSetup({ deps: { judgment: () => { throw new Error("判法坏了"); } } });
+  await unjudged.answerer.answer(ASK);
+  await unjudged.answerer.judge(TEACH);
+  const whole = closesSetup({ deps: { board: { factsOf: async () => [gappyFacts({ themeId: "t1", lineId: "l1", prefix: "00001", closes: new Map(["1", "2", "4"].map((n) => [`sz00001${n}`, quoteOf()])) })] } } });
+  await whole.answerer.answer(ASK);
+  assert.equal(whole.calls.requests.length, 1);
+  for (const { seen, calls } of [off, nobody, unjudged, whole]) {
+    assert.deepEqual(seen.asked, []);
+    assert.ok(!calls.logs.some((line) => line.startsWith("收盘报价")));
+  }
+});
+
+test("the example, the last answer and the place it gives the line outlive the second facts", async () => {
+  const examples = examplesOf({ ...L1_FIRST, opId: "x-l2", lineId: "l2", symbol: "sz000021", name: "l2甲" });
+  const { answerer, calls, book, seen } = closesSetup({ count: 2, deps: { teachings: () => examples.book } });
+  answered(book, "l2", "2026-12-01", "总龙");
+  await answerer.answer(ASK);
+  assert.equal(seen.facts.length, 2);
+  assert.deepEqual(calls.requests.map((evidence) => evidence.lineId), ["l2", "l1"], "the line with an example first");
+  const [evidence] = calls.requests;
+  assert.deepEqual([evidence.examples.map((x) => x.name), evidence.previous.date, lastCells(evidence)[1].change], [["l2甲"], "2026-12-01", -5]);
+  assert.deepEqual(examples.kinds("judged").map((r) => r.exampleId), ["x-l2"]);
+});
+
+test("without closesFor the facts are read once, with no word of closes", async () => {
+  const { answerer, calls, seen } = closesSetup({ deps: { closesFor: null } });
+  await answerer.answer(ASK);
+  assert.equal(seen.facts.length, 1);
+  assert.equal(Object.hasOwn(seen.facts[0], "closes"), false);
+  assert.equal(lastCells(calls.requests[0])[1].unknown, true);
+  assert.ok(!calls.logs.some((line) => line.includes("收盘报价")));
+});
